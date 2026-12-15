@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
-use super::{Placement, Plan, ScaleRequest, Scaling, annotation_placement, num, number, pairs, plans, real};
+use super::{Placement, Plan, ScaleRequest, Scaling, annotation_placement, num, number, pairs, plans, real, refuse};
 use crate::OrganizeError;
 
 /// What scaled pages use for a measuring scale that pages left as they are also use.
@@ -30,13 +30,16 @@ pub struct SharedScale {
     pub measure: ObjRef,
     /// Its `/R` ratio, as written.
     pub ratio: Option<String>,
-    /// The pages (0-based) whose use of it would be rescaled, and those whose use stays.
+    /// The pages (0-based) whose use of it would be rescaled, and the first
+    /// [`MAX_LISTED_PAGES`] of those whose use stays, of `kept_count`.
     pub scaled_pages: Vec<usize>,
     pub kept_pages: Vec<usize>,
+    pub kept_count: usize,
     /// The factor the scaled pages are scaled by; `None` when they differ, and then nothing
     /// matches them all.
     pub scale: Option<f64>,
-    /// Other scales in the document that read the same as the rescaled one.
+    /// Other scales in the document that read as the rescaled one does, to within rounding
+    /// (see [`MATCH_SPAN`]).
     pub matches: Vec<ScaleMatch>,
 }
 
@@ -45,12 +48,21 @@ pub struct SharedScale {
 pub struct ScaleMatch {
     pub measure: ObjRef,
     pub ratio: Option<String>,
-    /// The pages left as they are that use it.
+    /// The first [`MAX_LISTED_PAGES`] pages left as they are that use it, of `page_count`.
     pub pages: Vec<usize>,
+    pub page_count: usize,
 }
 
-/// Two scales match when a length this long in user space reads the same in both, to the
-/// precision of the last number format (§12.9).
+/// At most this many pages are listed per scale; the counts say how many there are.
+pub const MAX_LISTED_PAGES: usize = 20;
+
+fn listed(pages: &BTreeSet<usize>) -> Vec<usize> {
+    pages.iter().take(MAX_LISTED_PAGES).copied().collect()
+}
+
+/// Two scales match when their units and number formats are the same and a length up to this
+/// long in user space reads within half a shown step in both (§12.9). The match is to within
+/// rounding: a reading that falls on a rounding boundary can show one step apart.
 pub const MATCH_SPAN: f64 = 1000.0;
 
 /// What became of a `/Measure` dictionary.
@@ -238,9 +250,10 @@ fn ratio(doc: &Document, m: &Dict) -> Option<String> {
 
 /// The scales that scaling `pages` to `request` would rescale on some pages and leave on others,
 /// each with the other scales that already read as its rescaled copy would. Refused as
-/// [`super::scale_pages`] refuses the pages or the size.
+/// [`super::scale_pages`] refuses the pages, the size or the comments on them.
 pub fn shared_measures(doc: &Document, pages: &[usize], request: &ScaleRequest) -> Result<Vec<SharedScale>, OrganizeError> {
     let (all, plans) = plans(doc, pages, request)?;
+    refuse(doc, &all, &plans)?;
     Ok(shared(doc, &all, &plans))
 }
 
@@ -286,7 +299,7 @@ pub(super) fn shared(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> 
                 budget -= 1;
                 if other != r && target.reads_as(candidate) {
                     let ratio = doc.get(*other).as_dict().and_then(|c| ratio(doc, c));
-                    matches.push(ScaleMatch { measure: *other, ratio, pages: o.kept.iter().copied().collect() });
+                    matches.push(ScaleMatch { measure: *other, ratio, pages: listed(&o.kept), page_count: o.kept.len() });
                 }
             }
         }
@@ -294,7 +307,8 @@ pub(super) fn shared(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> 
             measure: *r,
             ratio: doc.get(*r).as_dict().and_then(|d| ratio(doc, d)),
             scaled_pages: u.scaled.iter().copied().collect(),
-            kept_pages: u.kept.iter().copied().collect(),
+            kept_pages: listed(&u.kept),
+            kept_count: u.kept.len(),
             scale: if let [s] = u.scales.as_slice() { Some(*s) } else { None },
             matches,
         });
@@ -338,11 +352,51 @@ pub(super) fn reuse_map(
     Ok(out)
 }
 
-/// One number format (§12.9): its unit and factor.
+/// One number format (§12.9): its factor, and every other entry (unit and how the value is
+/// written), with the defaults §12.9 gives filled in, for comparing.
 #[derive(Clone, Debug, PartialEq)]
 struct Format {
-    unit: Option<String>,
     factor: f64,
+    shown: Vec<(Vec<u8>, Object)>,
+}
+
+/// Number-format entries a reader takes when absent, and the values it takes (§12.9).
+fn format_default(key: &[u8]) -> Option<Object> {
+    Some(match key {
+        b"F" => Object::name("D"),
+        b"D" => Object::Real(100.0),
+        b"FD" => Object::Bool(false),
+        b"RT" => Object::String(PdfString::literal(",")),
+        b"RD" => Object::String(PdfString::literal(".")),
+        b"PS" | b"SS" => Object::String(PdfString::literal(" ")),
+        b"O" => Object::name("S"),
+        _ => return None,
+    })
+}
+
+/// A format entry as written, normalized so that equal values compare equal.
+fn normalized(o: &Object) -> Object {
+    match o {
+        Object::Int(i) => o.as_f64().map_or(Object::Int(*i), Object::Real),
+        Object::String(t) => Object::String(PdfString::literal(t.bytes.clone())),
+        other => other.clone(),
+    }
+}
+
+/// `f`'s entries other than `/C` and `/Type`, resolved and normalized, with absent ones a reader
+/// defaults filled in, sorted by key.
+fn shown(doc: &Document, f: &Dict) -> Vec<(Vec<u8>, Object)> {
+    let mut out: Vec<(Vec<u8>, Object)> =
+        f.iter().filter(|(k, _)| !matches!(k.as_slice(), b"C" | b"Type")).map(|(k, o)| (k.clone(), normalized(&doc.resolve(o)))).collect();
+    for key in [&b"F"[..], b"D", b"FD", b"RT", b"RD", b"PS", b"SS", b"O"] {
+        if !out.iter().any(|(k, _)| k == key)
+            && let Some(v) = format_default(key)
+        {
+            out.push((key.to_vec(), v));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// One chain of number formats (`/X`, `/Y`, `/D`, `/A`, `/T` or `/S`), and the smallest step
@@ -364,32 +418,33 @@ impl Chain {
             let f = doc.resolve(item);
             let f = f.as_dict()?;
             let factor = number(doc, f.get(b"C")?)?;
-            let unit = f.get(b"U").and_then(|u| doc.resolve(u).as_string().map(|t| t.to_text()));
             let whole = f.get(b"F").is_some_and(|n| matches!(doc.resolve(n).as_name(), Some(b"R" | b"T")));
             let d = f.get(b"D").and_then(|d| number(doc, d)).filter(|d| *d >= 1.0).unwrap_or(100.0);
             step = if whole { 1.0 } else { 1.0 / d };
-            formats.push(Format { unit, factor });
+            formats.push(Format { factor, shown: shown(doc, f) });
         }
         Some(Chain { formats, step })
     }
 
-    /// Whether `other` shows the same value as this chain for every length up to
-    /// [`MATCH_SPAN`]: same units, later factors equal, and the first factor close enough that
-    /// the shown value (in the last unit, after every factor) moves by under half a step.
+    /// Whether `other` shows the same value as this chain, to within rounding, for every length
+    /// up to [`MATCH_SPAN`]: same units and formats, later factors equal, and the first factor
+    /// close enough that the shown value (in the last unit, after every factor) moves by under
+    /// half a step.
     fn shows_as(&self, other: &Chain) -> bool {
         let (a, b) = (&self.formats, &other.formats);
         let (Some(x), Some(y)) = (a.first(), b.first()) else { return a.is_empty() && b.is_empty() };
         let later: f64 = a.iter().skip(1).map(|f| f.factor.abs()).product();
         a.len() == b.len()
-            && a.iter().zip(b).all(|(x, y)| x.unit == y.unit)
+            && a.iter().zip(b).all(|(x, y)| x.shown == y.shown)
             && a.iter().zip(b).skip(1).all(|(x, y)| same(x.factor, y.factor))
             && (x.factor - y.factor).abs() * later * MATCH_SPAN <= self.step.min(other.step) / 2.0
     }
 
-    /// Whether the chains are the same to a part in a million: for those scaling leaves alone.
+    /// Whether the chains are the same, factors to a part in a million: for those scaling leaves
+    /// alone.
     fn same_as(&self, other: &Chain) -> bool {
         self.formats.len() == other.formats.len()
-            && self.formats.iter().zip(&other.formats).all(|(x, y)| x.unit == y.unit && same(x.factor, y.factor))
+            && self.formats.iter().zip(&other.formats).all(|(x, y)| x.shown == y.shown && same(x.factor, y.factor))
     }
 }
 

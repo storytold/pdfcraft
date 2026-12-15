@@ -814,3 +814,79 @@ fn reuse_is_refused_when_the_pages_are_scaled_by_different_amounts() {
         assert_eq!(page(&doc, 0), before);
     }
 }
+
+#[test]
+fn a_scale_written_to_another_precision_or_style_does_not_match() {
+    let x = |c: &str, format: &str| format!("/X [<< /U (ft) /C {c} {format} >>]");
+    assert!(pair_matches(&x("1", "/D 100"), &x("2", "")), "an absent /D reads as 100");
+    assert!(pair_matches(&x("1", "/D 100"), &x("2.0", "/D 100.0")), "100 written as a real");
+    for other in ["/D 1", "/F /R", "/RD (,)", "/FD true", "/O /P"] {
+        assert!(!pair_matches(&x("1", "/D 100"), &x("2", &format!("/D 100 {other}"))), "{other}");
+    }
+}
+
+#[test]
+fn a_query_refuses_a_comment_the_scaling_would_refuse() {
+    let page = |annots: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 9 0 R {annots} >>");
+    let rl = |c: &str| format!("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C {c} >>] >>");
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &page("/Annots [6 0 R]"),
+        &page("/Annots [6 0 R]"),
+        &page("/VP [<< /BBox [0 0 100 100] /Measure 8 0 R >>]"),
+        "<< /Subtype /Line /Rect [0 0 10 10] /L [0 0 10 10] /Measure 7 0 R >>",
+        &rl("1"),
+        &rl("2"),
+        CONTENT,
+    ]);
+    let refused = shared_measures(&doc, &[0], &request(150.0, 300.0));
+    assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("share")), "{refused:?}");
+    assert_eq!(shared_measures(&doc, &[0, 1], &request(150.0, 300.0)).unwrap(), vec![], "scaled together, nothing is shared");
+}
+
+#[test]
+fn the_pages_listed_with_a_shared_scale_are_bounded() {
+    // Page 1 and the next KEPT pages use scale S; the KEPT + 1 pages after them use C, which
+    // reads as S halved.
+    const KEPT: usize = MAX_LISTED_PAGES * 3;
+    let count = 2 * KEPT + 2;
+    let (s, c, content) = (3 + count, 4 + count, 5 + count);
+    let page = |m: usize| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents {content} 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>")
+    };
+    let kids: Vec<String> = (3..3 + count).map(|n| format!("{n} 0 R")).collect();
+    let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{}] /Count {count} >>", kids.join(" "))];
+    objs.extend((0..count).map(|i| page(if i <= KEPT { s } else { c })));
+    objs.push("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 >>] >>".into());
+    objs.push("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 2 >>] >>".into());
+    objs.push(CONTENT.into());
+    let doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [s] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
+    let [m] = s.matches.as_slice() else { panic!("one match: {s:?}") };
+    assert_eq!((s.kept_count, m.page_count), (KEPT, KEPT + 1), "the counts are whole");
+    assert!(s.kept_pages.len() < s.kept_count && m.pages.len() < m.page_count, "the lists are not");
+    assert_eq!(m.pages.first(), Some(&(KEPT + 1)), "the list starts at the first page");
+}
+
+/// One Letter page with a redaction mark holding `quads`.
+fn redaction(quads: &str) -> Document {
+    letter(&format!("/Annots [<< /Subtype /Redact /Rect [100 100 200 200] /QuadPoints [{quads}] >>]"))
+}
+
+#[test]
+fn a_redaction_mark_that_cannot_move_in_full_is_refused() {
+    let mut doc = redaction("100 200 200 200 100 100 200 100");
+    scale_pages(&mut doc, &[0], request(1224.0, 1584.0)).unwrap();
+    for quads in ["100 200 200 200 100 100 200 (x)", "100 200 200 200 100 100 200", "100 200 200 200 100 100 2e38 100"] {
+        let mut doc = redaction(quads);
+        let before = page(&doc, 0);
+        for refused in
+            [scale_pages(&mut doc, &[0], request(1224.0, 1584.0)).map(|_| ()), shared_measures(&doc, &[0], &request(1224.0, 1584.0)).map(|_| ())]
+        {
+            assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("redaction")), "{quads}: {refused:?}");
+        }
+        assert_eq!(page(&doc, 0), before, "{quads}: nothing moved");
+    }
+}

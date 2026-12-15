@@ -47,8 +47,8 @@ pub use outline::{
 };
 pub use outline_io::{MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, import_outline, outline_tree, unmapped, view_arity};
 pub use scale::{
-    MATCH_SPAN, MAX_MATCHES, ScaleMatch, ScaleMode, ScaleOrientation, ScaleReport, ScaleRequest, SharedMeasures, SharedScale, scale_pages,
-    shared_measures,
+    MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, ScaleMatch, ScaleMode, ScaleOrientation, ScaleReport, ScaleRequest, SharedMeasures, SharedScale,
+    scale_pages, shared_measures,
 };
 pub use templates::{Template, set_template_hidden, spawn_template, templates};
 pub use transition::{TRANSITION_DIRECTIONS, TRANSITION_STYLES, Transition, TransitionSpec, set_transition};

@@ -142,7 +142,8 @@ impl PdfCraftApp {
         // A measuring scale pages left as they are also use: ask what the scaled pages use.
         let shared = self.session.get(id).and_then(|d| d.shared_scales(&pages, &request).ok()).unwrap_or_default();
         if !shared.is_empty() {
-            self.open_page_scale_shared(ctx, crate::dialogs::page_scale_shared_ui::Pending { doc: id, pages, request, shared });
+            let generation = self.session.get(id).map_or(0, |d| d.edit_generation());
+            self.open_page_scale_shared(ctx, crate::dialogs::page_scale_shared_ui::Pending { doc: id, generation, pages, request, shared });
             return;
         }
         self.apply_edit(ctx, Edit::ScalePages { pages, request });

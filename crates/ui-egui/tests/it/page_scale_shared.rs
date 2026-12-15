@@ -169,3 +169,78 @@ fn a_scale_every_scaled_page_shares_asks_nothing() {
     let doc = saved(&h);
     assert_eq!((scale(&doc, 0).1, scale(&doc, 1).1, scale(&doc, 2).1), (0.5, 0.5, 0.25));
 }
+
+/// Five 300 x 400 pages: pages 1-2 share a 1 pt = 1 ft scale, pages 3-4 a 1 pt = 3 ft one, and page 5 uses 1 pt = 0.5 ft.
+fn two_shared() -> Vec<u8> {
+    let page = |m: u32| format!("<< /Type /Page /Parent 2 0 R /Contents 11 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>");
+    let rl = |c: &str| format!("<< /Type /Measure /Subtype /RL /R (1 pt = {c} ft) /X [<< /U (ft) /C {c} /D 100 >>] >>");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 /MediaBox [0 0 300 400] >>".into(),
+        page(8),
+        page(8),
+        page(9),
+        page(9),
+        page(10),
+        rl("1"),
+        rl("3"),
+        rl("0.5"),
+        "<< /Length 8 >>\nstream\n0 0 m S\nendstream".into(),
+    ];
+    let mut out = String::from("%PDF-1.7\n");
+    for (i, o) in objs.iter().enumerate() {
+        out += &format!("{} 0 obj {o} endobj\n", i + 1);
+    }
+    out += "trailer << /Root 1 0 R >>\n%%EOF";
+    out.into_bytes()
+}
+
+#[test]
+fn a_shared_scale_with_no_match_is_named_beside_one_that_has_a_match() {
+    let bytes = two_shared();
+    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 1080.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, bytes.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app
+    });
+    h.run_steps(6);
+    scale_by_two(&mut h, &[0, 2]);
+    h.get_by_role_and_label(Role::Dialog, TITLE);
+    assert!(!h.get_by_label(EXISTING).accesskit_node().is_disabled(), "1 pt = 1 ft has a match");
+    h.get_by_label_contains("No other scale reads as 1 pt = 3 ft would");
+}
+
+#[test]
+fn a_second_scale_while_the_question_is_open_keeps_the_first_question() {
+    let mut h = harness("0.5");
+    scale_by_two(&mut h, &[0]);
+    assert!(h.execute("page.scale"));
+    h.run_steps(4);
+    let first = h.get_by_role_and_label(Role::Dialog, "Scale Pages");
+    first.get_by_label("Scale").click();
+    h.run_steps(4);
+    assert_eq!(h.get_all_by_role_and_label(Role::Dialog, TITLE).count(), 1);
+    h.get_by_role_and_label(Role::Dialog, TITLE).get_by_label("Scale").click();
+    h.run_steps(4);
+    assert_eq!(width(&h, 0), 600.0, "the question still open scales its pages");
+}
+
+#[test]
+fn an_undo_while_the_question_is_open_scales_nothing() {
+    let mut h = harness("0.5");
+    h.state_mut().views[0].select_pages(&[1]);
+    h.run_steps(2);
+    assert!(h.execute("page.rotate"));
+    h.run_steps(3);
+    scale_by_two(&mut h, &[0]);
+    h.get_by_role_and_label(Role::Dialog, TITLE);
+    h.execute("edit.undo");
+    h.run_steps(3);
+    h.get_by_label("Scale").click();
+    h.run_steps(4);
+    assert_eq!(width(&h, 0), 300.0, "the pages asked about may not be the pages now");
+    assert_eq!(scale(&saved(&h), 0).1, 1.0);
+}

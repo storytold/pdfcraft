@@ -21,9 +21,11 @@ use crate::{OrganizeError, check, resolved_rotation, walk};
 
 #[path = "scale_measure.rs"]
 mod measure;
+#[path = "scale_redact.rs"]
+mod redact;
 #[cfg(test)]
 use measure::rescaled_ratio;
-pub use measure::{MATCH_SPAN, MAX_MATCHES, ScaleMatch, SharedMeasures, SharedScale, shared_measures};
+pub use measure::{MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, ScaleMatch, SharedMeasures, SharedScale, shared_measures};
 
 /// How content meets a page size whose proportions differ from the page's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -589,10 +591,11 @@ impl DestScan<'_> {
 /// Scale the content of `pages` (0-based) to `request`'s size: to fit inside it or to fill it,
 /// centred. Every page box present on a page is set to the new page; the crop box is set when
 /// the page has or inherits one. Sizes are in points as the page is shown, so a turned page and
-/// a `/UserUnit` page get the size asked for. Everything is checked before anything is written.
+/// a `/UserUnit` page get the size asked for. Everything is checked before anything is written:
+/// a redaction mark whose area can't be moved in full is refused, not left behind.
 pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -> Result<ScaleReport, OrganizeError> {
     let (all, plans) = plans(doc, pages, &request)?;
-    check_shared(doc, &all, &plans.iter().map(|p| (p.page, p.placement)).collect())?;
+    refuse(doc, &all, &plans)?;
     let reuse = measure::reuse_map(doc, &all, &plans, &request.shared)?;
     let mut s = Scaling { seen: HashSet::new(), copies: HashMap::new(), reuse, report: ScaleReport::default() };
     let mut placed = HashMap::new();
@@ -700,6 +703,13 @@ fn check_shared(doc: &Document, all: &[(ObjRef, Dict)], placed: &HashMap<ObjRef,
         }
     }
     Ok(())
+}
+
+/// What [`scale_pages`] refuses once the pages are planned: a shared comment or bead it can't
+/// place for every page, and a redaction mark it can't move in full.
+fn refuse(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> Result<(), OrganizeError> {
+    check_shared(doc, all, &plans.iter().map(|p| (p.page, p.placement)).collect())?;
+    redact::check_redactions(doc, plans)
 }
 
 /// Write one planned page: its boxes, patterns, annotations, viewports and beads, and its contents.

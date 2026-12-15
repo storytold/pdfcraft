@@ -210,13 +210,14 @@ impl Automation {
                 let matches: Vec<Value> = s
                     .matches
                     .iter()
-                    .map(|m| json!({ "measure": [m.measure.num, m.measure.generation], "ratio": m.ratio, "pages": one_based(&m.pages) }))
+                    .map(|m| json!({ "measure": [m.measure.num, m.measure.generation], "ratio": m.ratio, "pages": one_based(&m.pages), "page_count": m.page_count }))
                     .collect();
                 json!({
                     "measure": [s.measure.num, s.measure.generation],
                     "ratio": s.ratio,
                     "scaled_pages": one_based(&s.scaled_pages),
                     "kept_pages": one_based(&s.kept_pages),
+                    "kept_count": s.kept_count,
                     "scale": s.scale,
                     "matches": matches,
                 })

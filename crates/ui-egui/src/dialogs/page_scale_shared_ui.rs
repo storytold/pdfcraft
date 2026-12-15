@@ -19,16 +19,23 @@ const EXISTING: &str = "existing";
 /// A scaling waiting on the answer.
 pub(crate) struct Pending {
     pub doc: DocId,
+    /// The document's edit generation when asked: an edit or Undo since makes `pages` stale.
+    pub generation: u64,
     pub pages: Vec<usize>,
     pub request: ScaleRequest,
     pub shared: Vec<SharedScale>,
 }
 
-/// "page 2" or "pages 2, 5" for 0-based `pages`.
-fn page_list(pages: &[usize]) -> String {
+/// "page 2" or "pages 2, 5" for 0-based `pages`, the first of `total`; "pages 2, 5 and 3 more"
+/// when the list is short of it.
+fn page_list(pages: &[usize], total: usize) -> String {
     let list = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ");
-    let words = if pages.len() == 1 { tl!("page {list}") } else { tl!("pages {list}") };
-    i18n::fmt(words, &[("list", &list)])
+    let words = if total == 1 { tl!("page {list}") } else { tl!("pages {list}") };
+    let named = i18n::fmt(words, &[("list", &list)]);
+    match total.checked_sub(pages.len()).filter(|more| *more > 0) {
+        Some(more) => i18n::fmt(tl!("{pages} and {n} more"), &[("pages", &named), ("n", &more.to_string())]),
+        None => named,
+    }
 }
 
 /// A scale as the user knows it: its ratio, else its object number.
@@ -77,8 +84,11 @@ fn params(shared: &[SharedScale]) -> Vec<Param> {
             .map(|m| {
                 (
                     match_id(m.measure),
-                    i18n::fmt(tl!("{scale} ({pages})"), &[("scale", &scale_name(m.ratio.as_deref(), m.measure)), ("pages", &page_list(&m.pages))])
-                        .into(),
+                    i18n::fmt(
+                        tl!("{scale} ({pages})"),
+                        &[("scale", &scale_name(m.ratio.as_deref(), m.measure)), ("pages", &page_list(&m.pages, m.page_count))],
+                    )
+                    .into(),
                 )
             })
             .collect();
@@ -105,27 +115,44 @@ fn choice_of(fields: &DialogFields, shared: &[SharedScale]) -> SharedMeasures {
     SharedMeasures::Reuse(pairs)
 }
 
-/// Why the question is asked, naming the shared scales and the pages that keep them.
+/// Why the question is asked, naming the shared scales and the pages that keep them. When some
+/// scale has a match, it also says which have none (they get their own scale either way) and
+/// that a match reads to within rounding.
 fn explanation(shared: &[SharedScale]) -> String {
-    let lines: Vec<String> = shared
+    let mut lines: Vec<String> = shared
         .iter()
         .map(|s| {
             i18n::fmt(
                 tl!("{scale} is also used on {kept}, which keeps it as it is."),
-                &[("scale", &scale_name(s.ratio.as_deref(), s.measure)), ("kept", &page_list(&s.kept_pages))],
+                &[("scale", &scale_name(s.ratio.as_deref(), s.measure)), ("kept", &page_list(&s.kept_pages, s.kept_count))],
             )
         })
         .collect();
-    let mut text = lines.join("\n");
-    if let Some(why) = no_match(shared) {
-        text = format!("{text}\n{why}");
+    match no_match(shared) {
+        Some(why) => lines.push(why.to_string()),
+        None => {
+            for s in shared.iter().filter(|s| s.matches.is_empty()) {
+                lines.push(i18n::fmt(
+                    tl!("No other scale reads as {scale} would, so its pages get their own scale either way."),
+                    &[("scale", &scale_name(s.ratio.as_deref(), s.measure))],
+                ));
+            }
+            lines.push(
+                tl!("A matching scale reads the same except where a value falls on a rounding step, which can show one step apart.").to_string(),
+            );
+        }
     }
-    text
+    lines.join("\n")
 }
 
 impl PdfCraftApp {
-    /// Asks what the scaled pages use for the shared scales in `pending`.
+    /// Asks what the scaled pages use for the shared scales in `pending`. While the question is
+    /// already open (a second Scale pages from an agent), the open one is kept and this one refused.
     pub(crate) fn open_page_scale_shared(&mut self, ctx: &egui::Context, pending: Pending) {
+        if self.dialogs.stack().contains(dialog_id(KEY)) {
+            self.notify_tr("Scale pages is already asking about a shared measuring scale, so nothing was scaled. Answer it first.");
+            return;
+        }
         let shared = pending.shared.clone();
         let dialog = HostedParamDialog::new(ctx, KEY, DialogFields::new(), move |fields| {
             let why = explanation(&shared);
@@ -148,6 +175,10 @@ impl PdfCraftApp {
         let Some(result) = answer.ok() else { return };
         if self.active_ids().is_none_or(|(_, id)| id != pending.doc) {
             self.notify_tr("Another document came to the front while Scale pages was open, so nothing was scaled. Open Scale pages again.");
+            return;
+        }
+        if self.session.get(pending.doc).map(|d| d.edit_generation()) != Some(pending.generation) {
+            self.notify_tr("The document changed while Scale pages was open, so nothing was scaled. Open Scale pages again.");
             return;
         }
         let request = ScaleRequest { shared: choice_of(&result.fields, &pending.shared), ..pending.request };
