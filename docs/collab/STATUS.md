@@ -7543,3 +7543,32 @@ are not part of this gate.
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
 reloads; a duplicated tab shares the lease token).
+
+## Drift `origin/main` `e56494bf4` merged (2026-12-15)
+
+`origin/main` moved 73 commits ahead of the truth head `f410ce578` (merge base `342fe2ec0`,
+61 files +2279/−167): PRs #4044, #8290, #9138, #7938, #9413, #9672, #9705, #9671, #9147,
+#9572, #5497, #4502 — edit colour preservation and flatten fixes, FormCalc IPmt/PPmt, fonts
+notdef/subset, prc-render wire budget, preflight limits, sign DER validation, automation
+documents/save wording, OCR worker error reporting, M3–M7 UI (appearance card, link keyboard
+tool, Tools side, GNOME title-bar help, Save As folder memory, layers/comments headers, startup
+log), parity notes. `git merge-tree` rc 0 on both branches, same merged tree
+`0dffb098cffe43d1969003d65ab56c259caacadc`; merged `--no-ff` as `51c2ce614` (truth
+`collab/integration`) and `611b13bc1` (`feat/collab-adapter-projection`), 0 behind. `.github`
+(fork base), the `craft-live` pin `83724dbd` and `Cargo.lock` are unchanged.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) on the merged tree: fmt and `metadata --locked` clean;
+`cargo xtask layers` 41 crates, no violations; tests green on all changed crates —
+automation 69+535+2, edit 784 (1 ignored)+107, engine 963 (2 ignored)+9+60 (2 ignored),
+fonts 158+3+1, js 241, prc-render 67+4, preflight 87+21, render 736+17+145 (7 ignored)+19+8,
+sign 143 (1 ignored)+169, ui-egui `--features collab` lib 517 (1 ignored)+1 and `it`
+1804/1804 (9 ignored), pdfcraft app 1+84+4+1+1, adapter 138/138 (a concurrent multi-crate run
+flaked 4 `hosted::tests` wall-clock checks, isolated rerun green); clippy edit/engine/fonts/js/
+prc-render/preflight/sign/automation and ui-egui `--features collab`, `--all-targets --no-deps
+-D warnings`, clean. Known host-env reds (`open_worker` LibreOffice, Tesseract pack test,
+upstream `crates/render` clippy) are not part of this gate.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
+reloads; a duplicated tab shares the lease token).
