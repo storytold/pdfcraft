@@ -2620,7 +2620,8 @@ fn a_dotted_rename_moves_the_field_and_its_calculations_follow() {
 }
 
 /// A script stored as a stream is a text stream: without a byte order mark its bytes are
-/// PDFDocEncoding, so an accented message reads as the same script stored as a string does.
+/// PDFDocEncoding, and with one they are UTF-16, so the script and its accented message read as
+/// the same script stored as a string does.
 #[test]
 fn a_script_stream_reads_its_accents_as_a_script_string_does() {
     let widget = |name: &str, y: u32, js: &str| {
@@ -2631,20 +2632,25 @@ fn a_script_stream_reads_its_accents_as_a_script_string_does() {
     };
     // `app.alert("é");`, with é as the PDFDocEncoding byte E9.
     let hex = "6170702E616C6572742822E922293B";
+    let stream = |hex: &str| format!("<< /Length {} /Filter /ASCIIHexDecode >>\nstream\n{hex}>\nendstream", hex.len() + 1);
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
-        "<< /Fields [5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 8 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
         widget("string", 700, &format!("<{hex}>")),
         widget("stream", 660, "7 0 R"),
-        format!("<< /Length {} /Filter /ASCIIHexDecode >>\nstream\n{hex}>\nendstream", hex.len() + 1),
+        stream(hex),
+        widget("utf16", 620, "9 0 R"),
+        // The same script in UTF-16BE behind its byte order mark.
+        stream("FEFF006100700070002E0061006C0065007200740028002200E900220029003B"),
     ];
     let doc = document(&objs);
     let all = fields(&doc);
     let validate = |name: &str| field(&all, name).actions.scripts.validate.clone().unwrap_or_default();
     assert!(validate("string").contains('é'), "{:?}", validate("string"));
     assert_eq!(validate("stream"), validate("string"));
+    assert_eq!(validate("utf16"), validate("string"));
 }
 
 /// The rename reaches a script stored as a stream, an indirect action and the only widget's
