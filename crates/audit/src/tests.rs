@@ -113,6 +113,31 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
+/// the page's edges there instead of infinities (which JSON writes as `null`).
+#[test]
+fn a_cover_with_infinite_edges_reports_the_page_edges() {
+    let content = b"BT /F1 24 Tf 72 700 Td (SECRET) Tj ET\n0 g\nq 1e300 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.covered_text, "SECRET");
+    assert!(f.rect.iter().all(|v| v.is_finite()), "every edge is a number: {:?}", f.rect);
+    assert_eq!((f.rect[0], f.rect[2]), (0.0, 612.0), "the infinite x edges are the page's");
+    assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
+}
+
+/// A cover with one infinite edge and its finite edge off the page keeps an ordered box.
+#[test]
+fn a_reported_rect_stays_ordered_when_the_finite_edge_is_off_the_page() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let inf = f64::INFINITY;
+    assert_eq!(crate::reported([-inf, 690.0, -100.0, 720.0], crop), [-100.0, 690.0, -100.0, 720.0]);
+    assert_eq!(crate::reported([700.0, 690.0, inf, 720.0], crop), [700.0, 690.0, 700.0, 720.0]);
+    assert_eq!(crate::reported([-inf, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([-inf, -inf, inf, inf], crop), crop);
+}
+
 #[test]
 fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     // A no-op `cm` inside the path must not drop the pending rectangle (#1333).
@@ -125,6 +150,92 @@ fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
         assert_eq!(findings[0].rect, [100.0, 688.0, 320.0, 720.0]);
         assert_eq!(findings[0].covered_text, "SECRET DATA 123");
     }
+}
+
+/// #9418: a cover drawn as many thin strips side by side in one fill hides the words as one
+/// box does, however many strips there are. Each strip alone covers too little of a word.
+#[test]
+fn a_cover_of_a_hundred_thin_strips_is_found() {
+    let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n".to_vec();
+    for i in 0..100 {
+        content.extend_from_slice(format!("{} 688 2.25 32 re\n", 100.0 + 2.25 * f64::from(i)).as_bytes());
+    }
+    content.extend_from_slice(b"f\n");
+    let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(findings[0].covered_text.contains("SECRET"), "covered_text was {:?}", findings[0].covered_text);
+}
+
+/// #9418's own widths: a strip's right edge is `x + w` in floating point, the next one's left edge
+/// is parsed from the file, and for most decimal widths the two differ by rounding noise.
+#[test]
+fn strips_with_inexact_decimal_widths_are_found_and_joined() {
+    // Strip counts below and above the pair-by-pair limit, each long enough to cover the words.
+    for (width, counts) in
+        [(2.2, [30, 60, 100, 300]), (2.3, [30, 60, 100, 300]), (3.7, [30, 60, 100, 300]), (1.1, [60, 100, 300, 600]), (0.6, [100, 300, 600, 900])]
+    {
+        for count in counts {
+            let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n0 g\n".to_vec();
+            for i in 0..count {
+                content.extend_from_slice(format!("{} 688 {width} 32 re\n", 100.0 + width * f64::from(i)).as_bytes());
+            }
+            content.extend_from_slice(b"f\n");
+            let findings = audit_redactions(&open(one_page(&content, ""))).expect("audit must run");
+            assert_eq!(findings.len(), 1, "{count} strips of {width}: {findings:?}");
+            assert!(findings[0].covered_text.contains("SECRET"), "{count} strips of {width}: {:?}", findings[0].covered_text);
+        }
+    }
+}
+
+/// A staircase built against the sweep joins two pieces per round (one along x, one along y). The
+/// sweep gives up once a round joins only a small share of the fill, so a page cannot make the
+/// audit sort a large fill over and over: the staircase is left partly unjoined.
+#[test]
+fn a_staircase_does_not_keep_the_sweep_going() {
+    let pieces: Vec<[f64; 4]> = (1..=40)
+        .flat_map(|s| [[s as f64, 0.0, s as f64 + 1.0, s as f64], [0.0, s as f64, s as f64 + 1.0, s as f64 + 1.0]])
+        .chain([[0.0, 0.0, 1.0, 1.0]])
+        .collect();
+    let count = pieces.len();
+    let kept = crate::cover::join_touching(pieces);
+    assert!(kept.len() < count, "the first round still joins");
+    assert!(kept.len() > 1, "{} rectangles left", kept.len());
+}
+
+/// The join is a sweep, not a pass over every pair: tens of thousands of strips in a row join at
+/// once, and so do rows of strips stacked into one block.
+#[test]
+fn touching_rectangles_join_in_rows_and_then_columns() {
+    let row = |y: f64, n: usize| (0..n).map(move |i| [i as f64, y, i as f64 + 1.0, y + 1.0]);
+    let started = std::time::Instant::now();
+    assert_eq!(crate::cover::join_touching(row(0.0, 60_000).collect()), [[0.0, 0.0, 60_000.0, 1.0]]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "a sweep, not every pair");
+    // Ten rows of ten unit squares: rows first, then the rows of equal width into one block.
+    let block: Vec<_> = (0..10).flat_map(|y| row(f64::from(y), 10)).collect();
+    assert_eq!(crate::cover::join_touching(block), [[0.0, 0.0, 10.0, 10.0]]);
+    // Thirteen pieces of a 6 x 6 square join into it pair by pair; sweeping rows and columns
+    // alone would leave six pieces here, so a fill this small is joined pair by pair as before.
+    let pieces = [
+        [3, 5, 4, 6],
+        [0, 0, 2, 4],
+        [2, 0, 3, 6],
+        [0, 4, 1, 6],
+        [4, 4, 5, 5],
+        [5, 1, 6, 6],
+        [5, 0, 6, 1],
+        [4, 0, 5, 1],
+        [1, 4, 2, 6],
+        [4, 1, 5, 3],
+        [3, 0, 4, 5],
+        [4, 3, 5, 4],
+        [4, 5, 5, 6],
+    ];
+    let pieces = pieces.iter().map(|r| r.map(f64::from)).collect();
+    assert_eq!(crate::cover::join_touching(pieces), [[0.0, 0.0, 6.0, 6.0]]);
+    // Overlapping and touching join; a gap, or a different height, does not.
+    let mut kept = crate::cover::join_touching(vec![[0.0, 0.0, 2.0, 1.0], [1.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
+    kept.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+    assert_eq!(kept, [[0.0, 0.0, 3.0, 1.0], [3.5, 0.0, 4.0, 1.0], [4.0, 0.0, 5.0, 2.0]]);
 }
 
 #[test]

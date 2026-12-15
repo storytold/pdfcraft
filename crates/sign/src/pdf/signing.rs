@@ -529,6 +529,11 @@ pub fn display_date(pdf: &str) -> String {
     format!("{}.{}.{} {}:{}:{}{tz}", g(0..4), g(4..6), g(6..8), g(8..10), g(10..12), g(12..14))
 }
 
+/// [`display_date`] of a PDF date, or `None` when the date is not a real one (month 13, hour 25...).
+pub fn display_date_checked(pdf: &str) -> Option<String> {
+    crate::der::time_from_pdf(pdf).map(|_| display_date(pdf))
+}
+
 /// What the appearance streams of one signing share: the embedded font (its resource
 /// dictionary, tag and metrics) and the signature image, each added to the document once.
 #[derive(Default)]
