@@ -275,6 +275,13 @@ impl PdfCraftApp {
         if ctx.input(|i| i.viewport().occluded == Some(true))
             && craft::ui::runtime::windows::WindowHost::of(ctx).shell().runtime == craft::host::target::Runtime::Web
         {
+            // A hidden tab runs no scripts or timers, but a pending timer needs a bounded poll so
+            // the first visible frame resumes it; an idle tab schedules nothing.
+            if let Some((_, id)) = self.active_ids()
+                && self.session.next_timer(id).is_some()
+            {
+                frame::request_repaint_after(ctx, 0.25);
+            }
             return;
         }
         if let Some((_, id)) = self.active_ids() {
