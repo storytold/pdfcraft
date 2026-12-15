@@ -113,6 +113,26 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #10034: nested same-winding rectangles in one fill cover the run once, whether or not an
+/// unrelated non-rectangular subpath is in the same path; separate fills remain separate covers.
+#[test]
+fn nested_same_winding_rectangles_report_one_cover_with_or_without_a_triangle() {
+    let text = "BT /F1 24 Tf 100 700 Td (SAMPLE NOTE 123) Tj ET\n0 g\n";
+    for (name, path) in [
+        ("nested only", "90 680 240 50 re 95 685 230 40 re f\n"),
+        ("with triangle", "400 400 m 450 400 l 425 450 l h\n90 680 240 50 re 95 685 230 40 re f\n"),
+    ] {
+        let content = format!("{text}{path}");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SAMPLE NOTE 123", "{name}");
+        assert_eq!(findings[0].rect, [90.0, 680.0, 330.0, 730.0], "{name}: keep the outer cover");
+    }
+    let separate = format!("{text}90 680 240 50 re f\n95 685 230 40 re f\n");
+    let findings = audit_redactions(&open(one_page(separate.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 2, "two separate fills are two covers, not deduplicated by text: {findings:?}");
+}
+
 /// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
 /// the page's edges there instead of infinities (which JSON writes as `null`).
 #[test]

@@ -434,22 +434,35 @@ enum Rule {
     Union,
 }
 
+fn inside(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3]
+}
+
+/// Within the exact subpath limit, a rectangle inside another (or the same one again) adds
+/// nothing to their union and would only report the same cover twice.
+fn outer_rects(rects: &[WoundRect]) -> Vec<[f64; 4]> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)))
+        .map(|(_, (r, _))| *r)
+        .collect()
+}
+
 /// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
 /// so rectangles of different heights side by side still cover a word together.
 pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
-    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
     // Past the subpaths whose region is worked out, the union is the rectangles themselves.
-    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
-        return Ok(own);
+    if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
+        return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
+    let mut own = outer_rects(&rects);
     // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
-    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
-    // added only where no rectangle holds it.
-    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-    let pieces = painted_by(rects, Rule::Union, work)?;
-    let mut out = own.clone();
-    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
-    Ok(out)
+    // keep the outer rectangles too, adding a piece only where no rectangle holds it.
+    let mut pieces = painted_by(rects, Rule::Union, work)?;
+    pieces.retain(|p| !own.iter().any(|r| inside(p, r)));
+    own.extend(pieces);
+    Ok(own)
 }
 
 fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
@@ -458,14 +471,7 @@ fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Resul
         return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
     if rule == Rule::NonZero && same_winding {
-        // The union: a rectangle inside another (or the same one again) adds nothing to it, and
-        // would only report the same cover twice.
-        let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-        let kept = rects
-            .iter()
-            .enumerate()
-            .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)));
-        return Ok(kept.map(|(_, (r, _))| *r).collect());
+        return Ok(outer_rects(&rects));
     }
     let edges = |lo: usize, hi: usize| {
         let mut v: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[lo], r[hi]]).collect();
