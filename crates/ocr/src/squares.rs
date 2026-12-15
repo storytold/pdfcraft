@@ -720,7 +720,11 @@ impl Page<'_> {
     /// starts a row or two out, a rule or a neighbour at that spacing, is no serif joined to
     /// the stroke), at most `reach` + [`RAGGED`] of them, none of them ink `reach` + 1 columns
     /// before `x0` or `reach` columns past `x1` (a rule or a neighbour the square is glued to
-    /// runs on), and the row beyond them paper or off the page.
+    /// runs on), and the row beyond them paper or off the page. `x0..x1` are the sides' outer
+    /// edges where they are known (below the bottom), as the paper beside the square and the
+    /// erasure's margin are measured from them; above the top the edges are not yet found and
+    /// the top run's ends stand in, which may fall short of an edge by the ragged margin, so
+    /// the guard there stands that much nearer the frame (from the fourth review).
     fn overhang(&self, edge: usize, up: bool, x0: usize, x1: usize, reach: usize) -> bool {
         let row = |k: usize| if up { edge.checked_sub(k) } else { Some(edge + k).filter(|&r| r < self.h) };
         let mut k = 1;
@@ -951,11 +955,16 @@ impl Page<'_> {
         // as a cross's arm does. A column off the page is paper. A typed X's serifs hang below
         // the bottom (6 rows on an SD2 box) and stand past a side on the rows next to the top
         // and bottom strokes (3 to 6 columns over 3 to 4 rows): below, an overhang within the
-        // cross's reach; beside, the paper is counted over the rows between, a reach in from
-        // each stroke, where a neighbour at letter spacing still stands, and on the serifs'
-        // rows from a reach out, so that the ink admitted there is no wider than a serif.
+        // cross's reach, measured from the sides' outer edges as the paper beside and the
+        // margin are (measured from the top run's ends, on a scanned frame whose top row fell
+        // short of a side by a ragged corner the guard stood two columns in, and a serif ending
+        // the reach past the edge, within the margin and the paper test beside, read as a
+        // neighbour the box is glued to; from the fourth review); beside, the paper is counted
+        // over the rows between, a reach in from each stroke, where a neighbour at letter
+        // spacing still stands, and on the serifs' rows from a reach out, so that the ink
+        // admitted there is no wider than a serif.
         if bottom + RAGGED + 1 < self.h && !clear_row(bottom + RAGGED + 1) {
-            if !self.overhang(bottom, false, x0, x1, limits.reach) {
+            if !self.overhang(bottom, false, left_edge, right_edge, limits.reach) {
                 return None;
             }
             crossed_only = true;
@@ -1818,6 +1827,30 @@ mod tests {
         assert_eq!(ink_in(&(e.pixels, 120, 100), 5, 15, 70, 85), 0, "the box, the X and the serif hanging 8 rows");
         fill(&mut img, 44, 74, 8, 1, 0);
         assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "a serif past the overhang");
+    }
+
+    /// The overhang below the bottom is measured from the sides' outer edges, as the paper
+    /// beside the square and the erasure's margin are, not from the top run's ends: on a
+    /// scanned frame whose top row falls short of its right side by two columns (the corner
+    /// faint through the stroke), a serif hanging below the bottom and ending five columns
+    /// past the right edge, one short of the reach, stands within the margin and the paper
+    /// test beside, and goes with the frame. At e55e3f676 the guard stood at the run's end
+    /// plus the reach, two columns into the serif, and read it as a neighbour the box is glued
+    /// to, so the box was kept whole, where the same serif at the left side, whose edge the
+    /// run met, went with the frame (from the fourth review).
+    #[test]
+    fn a_serif_past_a_side_the_top_run_falls_short_of_goes_with_the_frame() {
+        let mut img = page(120, 100, 255);
+        hollow(&mut img, 20, 30, 36, 4);
+        // The top stroke's rows stop two columns short of the right side's outer edge at 56.
+        fill(&mut img, 54, 30, 2, 4, 255);
+        typed_x(&mut img, 25, 34, 26, 30, 8, (8, 3));
+        // The bottom-right serif, four rows below the bottom, from inside the frame to column
+        // 60, five past the right edge.
+        fill(&mut img, 44, 66, 17, 4, 0);
+        let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box is a checkbox");
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 56, y1: 66, thick: 4, margin: 8, crossed: true }], "{:?}", e.squares);
+        assert_eq!(ink_in(&(e.pixels, 120, 100), 10, 20, 70, 80), 0, "the box, the X and the serif past the side");
     }
 
     /// A thin tail running down from a crossed box's corner (3 px, under [`OUTSIDE_INK_MAX`] of
