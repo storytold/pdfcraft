@@ -59,8 +59,13 @@ pub fn cjk_width(s: &str, size: f64) -> f64 {
 
 /// Approximate advance of `s` in Inter Regular at `size` points.
 pub fn inter_width(s: &str, size: f64) -> f64 {
+    face_width(INTER_REGULAR, s, size)
+}
+
+/// Advance from the selected font's horizontal metrics, in points.
+pub fn face_width(bytes: &[u8], s: &str, size: f64) -> f64 {
     use skrifa::MetadataProvider as _;
-    let Ok(font) = skrifa::FontRef::new(INTER_REGULAR) else { return helvetica_width(s, size) };
+    let Ok(font) = skrifa::FontRef::new(bytes) else { return helvetica_width(s, size) };
     let loc = skrifa::instance::LocationRef::default();
     let upem = font.metrics(skrifa::instance::Size::unscaled(), loc).units_per_em.max(1) as f64;
     let scale = size / upem;
