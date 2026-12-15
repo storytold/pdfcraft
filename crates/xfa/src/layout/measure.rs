@@ -340,12 +340,13 @@ impl Layouter<'_> {
     /// template's), for a field without a fixed height, which grows to hold its text. `ctx`
     /// is the field's own (its SOM ends in the field) and `outer_para` the paragraph around it.
     /// Zero for anything else. A nameless field takes no part in data binding (XFA 3.3 p. 194),
-    /// and its `ctx` ends in its parent: its text is the template's.
+    /// and its `ctx` ends in its parent: its text is the template's. So is a non-interactive
+    /// `match="none"` field's; an interactive one is measured by the data its widget shows.
     fn grown_text_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
         if !f.grows_with_text() {
             return 0.0;
         }
-        let bound = f.common.name.as_ref().and(self.data);
+        let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
         let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
