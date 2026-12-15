@@ -148,7 +148,7 @@ impl std::fmt::Display for EditNotice {
                 let n = carried.total();
                 write!(
                     f,
-                    "the inserted pages brought {n} action{} that can run a script, open another file or send form data ({}); they were kept with the pages",
+                    "the inserted pages brought {n} action{} that can run a script, open another file or send or fetch form data ({}); they were kept with the pages",
                     if n == 1 { "" } else { "s" },
                     types.join(", ")
                 )

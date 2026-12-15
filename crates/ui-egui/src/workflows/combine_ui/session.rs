@@ -542,10 +542,10 @@ impl PdfCraftApp {
                     crate::files::carried_actions_phrase(
                         &carried,
                         tl!(
-                            "Combined {files} files. Their pages brought 1 action that can run a script, open another file or send form data ({types})."
+                            "Combined {files} files. Their pages brought 1 action that can run a script, open another file or send or fetch form data ({types})."
                         ),
                         tl!(
-                            "Combined {files} files. Their pages brought {n} actions that can run a script, open another file or send form data ({types})."
+                            "Combined {files} files. Their pages brought {n} actions that can run a script, open another file or send or fetch form data ({types})."
                         ),
                         &[("files", &count.to_string())],
                     )

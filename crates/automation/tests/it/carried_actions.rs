@@ -75,3 +75,21 @@ fn insert_and_combine_results_count_the_actions_the_pages_brought() {
     assert_eq!(files[0]["types"], carried["types"], "{combined}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// doc_create_multiple (mode "combine") says what the files' pages brought, as doc_combine does.
+#[test]
+fn create_multiple_counts_the_actions_the_pages_brought() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-carried-actions-multiple-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("plain.pdf"), page_pdf("", &[])).unwrap();
+    std::fs::write(dir.join("scripted.pdf"), scripted()).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let plain = tool(&mut a, "doc_create_multiple", json!({ "paths": ["plain.pdf", "plain.pdf"], "out": "plain-out.pdf" }));
+    assert!(plain.get("actions_carried").is_none(), "plain files bring none: {plain}");
+    let created = tool(&mut a, "doc_create_multiple", json!({ "paths": ["plain.pdf", "scripted.pdf"], "out": "out.pdf" }));
+    let carried = &created["actions_carried"];
+    assert_eq!(carried["types"], json!({ "JavaScript": 3, "Launch": 1 }), "{created}");
+    let named: Vec<&str> = carried["files"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect();
+    assert_eq!(named, ["scripted"], "{created}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -10,6 +10,25 @@ fn carried_json(carried: &pdfcraft_organize::CarriedActions) -> Value {
     json!({ "total": carried.total(), "types": types })
 }
 
+/// The `actions_carried` of a combine's result: [`carried_json`] for all sources together, with
+/// `files` listing each source that brought some (its name and counts), or `None` when none did.
+fn combined_carried_json(sources: &[(String, pdfcraft_organize::CarriedActions)]) -> Option<Value> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut all = pdfcraft_organize::CarriedActions::default();
+    let mut files = Vec::new();
+    for (name, carried) in sources {
+        all.add(carried);
+        let mut file = carried_json(carried);
+        file["name"] = json!(name);
+        files.push(file);
+    }
+    let mut carried = carried_json(&all);
+    carried["files"] = json!(files);
+    Some(carried)
+}
+
 impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
     /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
@@ -250,8 +269,14 @@ impl Automation {
             let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok((title, pdf, range))
         });
-        let bytes = self.session.combine_each(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
-        self.deliver(a, "Combined", bytes)
+        let combined =
+            self.session.combine_each_reporting(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
+        let mut result = self.deliver(a, "Combined", combined.bytes)?;
+        // The scripts and launch actions the files' pages brought, as doc_combine says them (#9785).
+        if let Some(carried) = combined_carried_json(&combined.actions_carried) {
+            result["actions_carried"] = carried;
+        }
+        Ok(result)
     }
 
     /// One PDF per file, written into `out_dir`; a file that fails doesn't stop the others.
@@ -436,17 +461,7 @@ impl Automation {
         if !combined.renamed_fields.is_empty() {
             result["renamed_fields"] = json!(combined.renamed_fields.iter().map(|(old, new)| json!([old, new])).collect::<Vec<_>>());
         }
-        if !combined.actions_carried.is_empty() {
-            let mut all = pdfcraft_organize::CarriedActions::default();
-            let mut files = Vec::new();
-            for (name, carried) in &combined.actions_carried {
-                all.add(carried);
-                let mut file = carried_json(carried);
-                file["name"] = json!(name);
-                files.push(file);
-            }
-            let mut carried = carried_json(&all);
-            carried["files"] = json!(files);
+        if let Some(carried) = combined_carried_json(&combined.actions_carried) {
             result["actions_carried"] = carried;
         }
         Ok(result)

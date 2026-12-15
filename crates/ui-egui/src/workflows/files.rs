@@ -779,7 +779,7 @@ impl PdfCraftApp {
     }
 }
 
-/// What copied pages brought that can run a script, open another file or send form data: `one` or
+/// What copied pages brought that can run a script, open another file or send or fetch form data: `one` or
 /// `many` (each holding `{types}`, and `many` `{n}`), with the count, the actions' PDF types
 /// ("JavaScript 3, Launch 1") and `more` filled in. Inserting and combining keep the actions, and
 /// say so (#9785).
@@ -795,8 +795,26 @@ pub(crate) fn carried_actions_phrase(carried: &pdfcraft_engine::CarriedActions, 
 pub(crate) fn carried_actions_message(carried: &pdfcraft_engine::CarriedActions) -> String {
     carried_actions_phrase(
         carried,
-        tl!("The inserted pages brought 1 action that can run a script, open another file or send form data ({types}). It stays with the pages."),
-        tl!("The inserted pages brought {n} actions that can run a script, open another file or send form data ({types}). They stay with the pages."),
+        tl!(
+            "The inserted pages brought 1 action that can run a script, open another file or send or fetch form data ({types}). It stays with the pages."
+        ),
+        tl!(
+            "The inserted pages brought {n} actions that can run a script, open another file or send or fetch form data ({types}). They stay with the pages."
+        ),
+        &[],
+    )
+}
+
+/// The notice after Create ▸ Multiple files when the files' pages brought actions of their own.
+pub(crate) fn combined_carried_message(carried: &pdfcraft_engine::CarriedActions) -> String {
+    carried_actions_phrase(
+        carried,
+        tl!(
+            "The files' pages brought 1 action that can run a script, open another file or send or fetch form data ({types}). It stays with the pages."
+        ),
+        tl!(
+            "The files' pages brought {n} actions that can run a script, open another file or send or fetch form data ({types}). They stay with the pages."
+        ),
         &[],
     )
 }

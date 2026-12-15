@@ -312,8 +312,21 @@ pub(crate) fn combine(args: &[String]) -> Result<(), CliError> {
         return Err("combine: give at least two input files".into());
     }
     let sources = inputs.iter().map(|p| Ok((file_stem(p), read(p)?))).collect::<Result<Vec<_>, String>>()?;
-    let bytes = pdfcraft_engine::Session::new().combine(&sources).map_err(|e| e.to_string())?;
-    write_pdf(Path::new(out), &bytes)
+    let combined = pdfcraft_engine::Session::new().combine_reporting(&sources).map_err(|e| e.to_string())?;
+    write_pdf(Path::new(out), &combined.bytes)?;
+    // The scripts and launch actions each file's pages brought: kept, as they belong to the pages,
+    // and said (#9785).
+    for (name, carried) in &combined.actions_carried {
+        let types: Vec<String> = carried.by_type().iter().map(|(t, n)| format!("{t} {n}")).collect();
+        let n = carried.total();
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "warning: {name}: its pages brought {n} action{} that can run a script, open another file or send or fetch form data ({}); they were kept",
+            if n == 1 { "" } else { "s" },
+            types.join(", ")
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn extract(args: &[String]) -> Result<(), CliError> {

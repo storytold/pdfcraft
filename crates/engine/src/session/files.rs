@@ -408,10 +408,17 @@ impl Session {
 
     /// Combine whole files, in order, into new PDF bytes (one bookmark per file).
     pub fn combine(&self, sources: &[(String, Arc<Vec<u8>>)]) -> Result<Arc<Vec<u8>>, EditError> {
+        Ok(self.combine_reporting(sources)?.bytes)
+    }
+
+    /// [`Self::combine`] reporting what the combine renamed and the actions each source's pages
+    /// brought.
+    pub fn combine_reporting(&self, sources: &[(String, Arc<Vec<u8>>)]) -> Result<Combined, EditError> {
         let docs = sources.iter().map(|(n, b)| open_source(n, b)).collect::<Result<Vec<_>, _>>()?;
         let named: Vec<(&str, &pdfcraft_cos::Document)> = sources.iter().map(|(n, _)| n.as_str()).zip(docs.iter()).collect();
-        let out = pdfcraft_organize::combine(&named)?;
-        self.write_new(&out)
+        let out = pdfcraft_organize::combine_with(&named, pdfcraft_organize::FieldConflicts::Rename)?;
+        let bytes = self.write_new(&out.doc)?;
+        Ok(Combined { bytes, renamed_fields: out.renamed_fields, actions_carried: out.actions_carried })
     }
 
     /// Combine Files with a page range per file ("1-3, 6"; `None` or empty for all pages).
@@ -427,6 +434,16 @@ impl Session {
     /// document is held at a time. An item's error stops the combine and is returned as it is.
     /// `Ok(None)` when there are no sources.
     pub fn combine_each<I, E>(&self, sources: I) -> Result<Option<Arc<Vec<u8>>>, E>
+    where
+        I: IntoIterator<Item = Result<CombineSource, E>>,
+        E: From<EditError>,
+    {
+        Ok(self.combine_each_reporting(sources)?.map(|c| c.bytes))
+    }
+
+    /// [`Self::combine_each`] reporting what the combine renamed and the actions each source's
+    /// pages brought (as [`Self::combine_unlocked_reporting`] does).
+    pub fn combine_each_reporting<I, E>(&self, sources: I) -> Result<Option<Combined>, E>
     where
         I: IntoIterator<Item = Result<CombineSource, E>>,
         E: From<EditError>,
@@ -452,8 +469,9 @@ impl Session {
         if !added {
             return Ok(None);
         }
-        let out = combiner.finish().map_err(EditError::from)?;
-        Ok(Some(self.write_new(&out)?))
+        let out = combiner.finish_with_renames().map_err(EditError::from)?;
+        let bytes = self.write_new(&out.doc)?;
+        Ok(Some(Combined { bytes, renamed_fields: out.renamed_fields, actions_carried: out.actions_carried }))
     }
 
     /// [`Self::combine_ranges`] with the password each encrypted source is opened with, by
