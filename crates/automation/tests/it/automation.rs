@@ -4176,6 +4176,20 @@ fn page_duplicate_at_inserts_the_copies_there() {
 }
 
 #[test]
+fn duplicate_before_runs_as_a_command_only_with_a_position() {
+    let dir = workdir("duplicate-before-command");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    // Without `at` the tool would insert after the pages, not before them.
+    let no_at = json!({ "id": "page.duplicate_before", "params": { "doc": doc, "pages": [2] } });
+    assert!(matches!(a.call("command_run", &no_at), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"], "nothing changed");
+    let with_at = json!({ "id": "page.duplicate_before", "params": { "doc": doc, "pages": [2], "at": 2 } });
+    assert_eq!(ok(&mut a, "command_run", with_at)["pages"], 4);
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 2", "Page 3"]);
+}
+
+#[test]
 fn duplicating_and_cropping_through_tools() {
     let dir = workdir("boxes");
     let mut a = auto(&dir);
@@ -9183,6 +9197,21 @@ fn lines_and_corners_are_held_level_or_plumb_through_the_tool() {
 /// A visible signature drawn from an image, typed text or strokes through sign_document; bad
 /// graphics are refused before anything is written.
 #[test]
+fn signing_refuses_a_document_certified_with_no_changes() {
+    let dir = workdir("signing-certified");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "sign_document", json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "certify": "no_changes", "out": "certified.pdf" }));
+    // The document now shows the certified file; a second signature would make it read as modified.
+    match a.call("sign_document", &json!({ "doc": doc, "id": "ada.p12", "password": "secret12", "out": "second.pdf" })) {
+        Err(ToolError::Failed(m)) => assert!(m.contains("certified with no changes allowed"), "{m}"),
+        other => panic!("a P 1 certification forbids a second signature: {other:?}"),
+    }
+    assert!(!dir.join("second.pdf").exists());
+}
+
+#[test]
 fn signing_with_an_image_typed_or_drawn_graphic_through_tools() {
     let dir = workdir("signing-graphic");
     // A solid red 120 x 40 picture.
@@ -12143,6 +12172,57 @@ fn radius_and_diameter_fit_picked_points_and_survive_save_and_undo() {
     assert_eq!(ok(&mut a, "measure_list", json!({"doc":reopened}))["measurements"], listed["measurements"]);
     ok(&mut a, "edit_undo", json!({"doc":doc}));
     assert_eq!(ok(&mut a, "measure_list", json!({"doc":doc}))["count"], 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #9393: the fitted circle comes back in the page coordinates the points were given in (top-left
+/// origin, y down, as displayed), on a page that is cropped, turned and has a UserUnit, in
+/// `measure_info` and `measure_list` alike: the same displayed points give the same circle as on
+/// an ordinary page.
+#[test]
+fn a_fitted_circle_is_reported_in_the_callers_page_coordinates() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("measure-circle-view");
+    let mut turned = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&turned, 0).unwrap().obj;
+    turned
+        .update_dict(page, |d| {
+            d.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 215.into(), 280.into()]));
+            d.set(b"CropBox".to_vec(), Object::Array(vec![24.into(), 18.into(), 184.into(), 258.into()]));
+            d.set(b"Rotate".to_vec(), Object::Int(90));
+            d.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        })
+        .unwrap();
+    std::fs::write(dir.join("turned.pdf"), write_full(&turned, &SaveOptions::default()).unwrap()).unwrap();
+    std::fs::write(dir.join("plain.pdf"), fixture(1)).unwrap();
+    let mut a = auto(&dir);
+    // Points near a circle of radius 20 around (40, 60), one a little off it so the residual is not 0.
+    let points: Vec<[f64; 2]> = [(0.0f64, 20.0), (40.0, 20.0), (95.0, 21.0), (150.0, 20.0), (230.0, 20.0)]
+        .iter()
+        .map(|(d, r)| [40.0 + r * d.to_radians().cos(), 60.0 + r * d.to_radians().sin()])
+        .collect();
+    let circle_on = |a: &mut _, path: &str| {
+        let doc = ok(a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let live = ok(a, "measure_info", json!({"doc":doc,"page":1,"type":"radius","points":points}))["reading"]["circle"].clone();
+        ok(a, "measure_radius", json!({"doc":doc,"page":1,"points":points}));
+        let listed = ok(a, "measure_list", json!({"doc":doc}))["measurements"][0]["reading"]["circle"].clone();
+        (live, listed)
+    };
+    let (plain, plain_listed) = circle_on(&mut a, "plain.pdf");
+    let (live, listed) = circle_on(&mut a, "turned.pdf");
+    let get = |c: &Value, k: &str, i: Option<usize>| match i {
+        Some(i) => c[k][i].as_f64().unwrap(),
+        None => c[k].as_f64().unwrap(),
+    };
+    for (circle, what) in [(&plain, "plain info"), (&plain_listed, "plain list"), (&live, "turned info"), (&listed, "turned list")] {
+        assert!((get(circle, "center", Some(0)) - 40.0).abs() < 0.5 && (get(circle, "center", Some(1)) - 60.0).abs() < 0.5, "{what}: {circle}");
+        assert!((get(circle, "radius", None) - 20.0).abs() < 0.5, "{what}: {circle}");
+        assert!(get(circle, "residual", None) > 0.01, "{what}: {circle}");
+        for (k, i) in [("center", Some(0)), ("center", Some(1)), ("radius", None), ("residual", None)] {
+            assert!((get(circle, k, i) - get(&plain, k, i)).abs() < 1e-6, "{what}: {k} {circle} against {plain}");
+        }
+    }
     let _ = std::fs::remove_dir_all(dir);
 }
 
