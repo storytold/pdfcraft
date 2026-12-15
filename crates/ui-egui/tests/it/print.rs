@@ -1987,6 +1987,29 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
 
+/// A value pasted into Move right is read as a typed one, and pasted junk keeps the last value.
+#[test]
+fn move_right_takes_a_pasted_value() {
+    let mut h = harness_saving(None, 0);
+    h.open();
+    h.settle();
+    let k = h.state().print_draft.units.per_point();
+    let paste = |h: &mut Rig, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, "Move right").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Paste(text.to_owned()));
+        // Tab leaves the field, which takes the text.
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        h.state().print_draft.positions.of(0).dx
+    };
+    let dx = paste(&mut h, &format!("{}", 36.0 * k));
+    assert!((dx - 36.0).abs() < 0.01, "the pasted value moves the page: {dx}");
+    let dx = paste(&mut h, "twelve");
+    assert!((dx - 36.0).abs() < 0.01, "pasted junk keeps the last value: {dx}");
+}
+
 /// Move right and Move down move the page shown in the preview, on this print only: the move
 /// reaches the saved print, says what the paper cuts off, Reset puts it back, and a reopened
 /// dialog starts unmoved.
