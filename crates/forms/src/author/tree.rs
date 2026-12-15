@@ -378,7 +378,12 @@ pub(super) fn detach(doc: &mut Document, field: ObjRef) -> Result<(), FormError>
         Ok(())
     };
     match parent {
-        Some(p) => remove_from(doc, p, b"Kids")?,
+        Some(p) => {
+            remove_from(doc, p, b"Kids")?;
+            // The `/Parent` can be stale: the `/Kids` the reader reads the field through may be
+            // another node's, which names no such parent.
+            remove_stray_kids(doc, field)?;
+        }
         None => {
             let root = doc.root().ok_or(FormError::NoForm)?;
             match doc.get(root).as_dict().and_then(|d| d.get(b"AcroForm").cloned()) {
@@ -470,31 +475,61 @@ fn reader_roots(doc: &Document) -> Vec<Object> {
     roots
 }
 
-/// The first node whose `/Kids` lists `field`, searched where the reader reaches fields: the
-/// `/Fields` entries and adopted page widgets, down each node's `/Kids`, plus the `/Parent` up
-/// from each the way `unlisted_root` follows it. A field with no `/Parent` of its own is known
-/// only by the `/Kids` that lists it.
+/// The node whose `/Kids` the reader reads `field` through: the first to list it in the reader's
+/// order, which is the `/Fields` entries (a nameless kid after the topmost node its `/Parent`
+/// chain names), then the adopted page widgets, each walked depth-first down its named kids. A
+/// field with no `/Parent` of its own is known only by the `/Kids` that lists it, and a second
+/// owner listing it is not the one the reader read it under.
 fn listing_owner(doc: &Document, field: ObjRef) -> Option<ObjRef> {
-    let mut stack = reader_roots(doc);
+    let top_of = |r: ObjRef| {
+        let mut top = r;
+        let mut chain = std::collections::HashSet::from([r]);
+        while let Some(p) = doc.get(top).as_dict().and_then(|d| d.reference(b"Parent")) {
+            if !chain.insert(p) || chain.len() > 64 {
+                break;
+            }
+            top = p;
+        }
+        top
+    };
+    let roots: Vec<ObjRef> = reader_roots(doc).iter().filter_map(Object::as_ref).collect();
+    let listed: std::collections::HashSet<ObjRef> = doc
+        .root()
+        .and_then(|root| doc.get(root).as_dict().and_then(|d| d.get(b"AcroForm").cloned()))
+        .and_then(|af| doc.resolve(&af).as_dict().and_then(|d| d.get(b"Fields").cloned()))
+        .and_then(|f| doc.resolve(&f).as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Object::as_ref)
+        .collect();
+    let mut stack: Vec<(Option<ObjRef>, ObjRef)> = Vec::new();
+    for r in roots.into_iter().rev() {
+        stack.push((None, r));
+        let top = top_of(r);
+        if top != r {
+            stack.push((None, top));
+        }
+    }
     let mut seen = std::collections::HashSet::new();
-    while let Some(o) = stack.pop() {
-        let Some(r) = o.as_ref() else { continue };
+    while let Some((owner, r)) = stack.pop() {
+        if r == field {
+            return owner;
+        }
         if !seen.insert(r) {
             continue;
         }
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };
-        let mut up = d.reference(b"Parent");
-        let mut chain = std::collections::HashSet::new();
-        while let Some(p) = up.filter(|p| chain.insert(*p) && chain.len() <= 64) {
-            stack.push(Object::Ref(p));
-            up = doc.get(p).as_dict().and_then(|pd| pd.reference(b"Parent"));
-        }
         let Some(kids_obj) = d.get(b"Kids").cloned() else { continue };
         let kids = doc.resolve(&kids_obj).as_array().cloned().unwrap_or_default();
-        if kids.iter().any(|k| k.as_ref() == Some(field)) {
-            return Some(r);
+        for k in kids.iter().rev().filter_map(Object::as_ref) {
+            let kd = doc.get(k).as_dict().cloned().unwrap_or_default();
+            // Only a named kid is read as a field, and a root `/Fields` lists is read as a root
+            // unless it names this node as its `/Parent` (`read::not_a_child`).
+            let named = k == field || kd.contains(b"T");
+            if named && k != r && !(listed.contains(&k) && kd.reference(b"Parent") != Some(r)) {
+                stack.push((Some(r), k));
+            }
         }
-        stack.extend(kids);
     }
     None
 }

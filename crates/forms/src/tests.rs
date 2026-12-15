@@ -1918,6 +1918,49 @@ fn moving_a_root_field_that_another_roots_kids_list_keeps_only_its_own_data() {
     }
 }
 
+/// Two owners listing the same parentless kid: the reader reads it under the first owner in
+/// `/Fields` order, so a move keeps what that owner gave it, not what the other owner has.
+#[test]
+fn moving_a_parentless_kid_that_two_owners_list_keeps_what_the_first_owner_gives_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                          // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),          // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                            // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the parentless kid
+        "<< /Fields [6 0 R 7 0 R] >>".into(),                                                // 5
+        "<< /FT /Tx /T (a) /V (mine) /MaxLen 5 /Kids [4 0 R] >>".into(),                     // 6 the owner read first
+        "<< /FT /Btn /T (b) /V /Yes /MaxLen 9 /Q 2 /Kids [4 0 R] >>".into(),                 // 7 the other owner
+    ]);
+    let before = fields(&doc).into_iter().find(|f| f.name == "a.kid" || f.name == "kid").expect("the reader lists the kid");
+    assert_eq!((before.kind, before.max_len, before.quadding), (FieldKind::Text, Some(5), 0));
+    let name = before.name.clone();
+    set_props(&mut doc, &name, &FieldProps { name: Some("g.kid".into()), ..FieldProps::default() }).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let moved = fields(doc).into_iter().find(|f| f.name == "g.kid").expect("the moved field stays in the form");
+        assert_eq!((moved.kind, moved.max_len, moved.quadding), (FieldKind::Text, Some(5), 0), "what the first owner gave it");
+        assert_eq!(moved.value, before.value);
+    }
+}
+
+/// A field whose `/Parent` names a node that doesn't list it, while another field's `/Kids` does:
+/// the reader reads it through the listing owner, so Delete Field takes it out of that `/Kids` too.
+#[test]
+fn delete_field_removes_a_kid_whose_stale_parent_does_not_list_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                 // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                   // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Parent 6 0 R /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the kid
+        "<< /Fields [6 0 R 7 0 R] >>".into(),                                       // 5
+        "<< /FT /Tx /T (x) >>".into(),                                              // 6 its /Parent, not listing it
+        "<< /FT /Tx /T (y) /Kids [4 0 R] >>".into(),                                // 7 the owner that lists it
+    ]);
+    assert!(fields(&doc).iter().any(|f| f.name == "x.kid"), "the reader lists the kid through y");
+    delete_field(&mut doc, "x.kid").unwrap();
+    let doc = reopen(&doc);
+    assert!(!fields(&doc).iter().any(|f| f.name == "x.kid"), "the kid is gone from the form");
+}
+
 /// A parent `MASTER` with kids `a` and `b` (each a field merged with its widget) and `e` (a field
 /// with two widget kids), and the top-level fields `c` and `d`.
 fn dotted_form() -> Document {
