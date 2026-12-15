@@ -370,6 +370,8 @@ impl PdfCraftApp {
             printer_papers_source: None,
             spooler: None,
             two_sided_source: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            printer_resolution_source: None,
             palette_open: false,
             all_tools_expanded: false,
             all_tools_full: false,
@@ -898,6 +900,8 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         craft::quit::web::hold_leave(self.work_at_risk());
         self.poll_print();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_print_detail(ctx);
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
         let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
