@@ -993,7 +993,7 @@ mod tests {
         app.notify_office_export_truncation(std::path::Path::new("out.docx"), &[0, 2]);
         let said = crate::notices::texts(&mut app, &egui::Context::default());
         // The wording and its translations may change; the file and the pages must stay named.
-        assert!(said.iter().any(|t| t.contains("out.docx") && t.contains('1') && t.contains('3') && !t.contains('2')), "{said:?}");
+        assert!(said.iter().any(|t| t.contains("out.docx") && t.contains("1, 3") && !t.contains('2')), "{said:?}");
     }
 
     #[test]
