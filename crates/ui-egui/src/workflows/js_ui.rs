@@ -403,6 +403,41 @@ impl PdfCraftApp {
         }
     }
 
+    /// Run the JavaScript a click on text field `field`'s widget runs, `scripts` in order (#8685):
+    /// its Mouse Up action's, then that of each action chained after it, as its Mouse Up event
+    /// runs them. Each runs as a push button's script does, so its questions are asked, and the
+    /// next waits for it. Nothing follows a script that doesn't start (the typing was refused,
+    /// another script is active, JavaScript is off) or whose run is dropped.
+    pub(crate) fn run_mouse_up_scripts(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut scripts = scripts.into_iter();
+            let Some(script) = scripts.next() else { return };
+            // A script reads the fields: include what's still being typed in one (#166).
+            if !self.commit_form_typing(ctx) {
+                return;
+            }
+            let rest: Vec<String> = scripts.collect();
+            let then = (!rest.is_empty()).then(|| -> crate::script_dialog::ScriptThen {
+                let field = field.to_owned();
+                Box::new(move |app: &mut PdfCraftApp, ctx: &egui::Context| app.run_mouse_up_scripts(ctx, id, &field, identity, rest))
+            });
+            self.start_ui_script_then(id, &script, Some(field), Some(identity), then);
+        }
+        // The web build runs each script here, in turn. With JavaScript off the first says so, and
+        // the rest don't run.
+        #[cfg(target_arch = "wasm32")]
+        for script in scripts {
+            if !self.commit_form_typing(ctx) {
+                return;
+            }
+            self.run_button_script_target(ctx, id, field, Some(identity), &script);
+            if !self.session.javascript() {
+                return;
+            }
+        }
+    }
+
     /// `app.openDoc(path)`: resolve the path against document `id`'s folder (no file is touched)
     /// and ask before opening it, as for a link to another PDF given by an absolute path; a script
     /// never opens a file unasked. A request while another link waits for an answer is dropped,

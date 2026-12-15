@@ -145,8 +145,6 @@ pub struct Widget {
     pub rotation: i64,
     /// Push buttons: the normal label (`/MK /CA`), separate from the field's name.
     pub caption: Option<String>,
-    /// Text widget JavaScript to run on a mouse-up click.
-    pub mouse_up_script: Option<String>,
     /// The widget has a mouse-down action (`/AA /D`): a press runs it (the LaTeX `animate`
     /// package's controls act on mouse down), so a push button with only that still takes a press.
     pub mouse_down: bool,
