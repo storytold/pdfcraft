@@ -13,7 +13,7 @@ use super::{
 const FRAGMENT_NEIGHBORS: usize = 48;
 const BLOCK_NEIGHBORS: usize = 96;
 
-pub(super) fn join_fragments(segs: Vec<Seg>) -> Vec<Seg> {
+pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> {
     let mut groups: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate() {
         groups.entry((seg.region, seg.zone)).or_default().push(i);
@@ -43,7 +43,7 @@ pub(super) fn join_fragments(segs: Vec<Seg>) -> Vec<Seg> {
                     host.barcode == other.barcode && (host.cy() - other.cy()).abs() < 0.3 * h && (host.h / other.h - 1.0).abs() < 0.35 && close
                 });
                 let Some(other) = neighbor else { break };
-                merge_between(&mut slots, i, group[other]);
+                merge_between(&mut slots, i, group[other], Seg::merge);
                 active.remove(&other);
             }
         }
@@ -57,12 +57,13 @@ pub(super) fn join_fragments(segs: Vec<Seg>) -> Vec<Seg> {
                     (width(host) > width(script)
                         && horizontal_gap(host, script) < host.h * 1.2
                         && host.barcode == script.barcode
-                        && is_script_on(&host.bbox, host.h, &script.bbox, script.h))
-                    .then(|| (j, (host.cy() - script.cy()).abs()))
+                        && is_script_on(&host.bbox, host.h, &script.bbox, script.h)
+                        && host.covered(glyphs, script.bbox[0], script.bbox[2]) <= width(script) * 0.5)
+                        .then(|| (j, (host.cy() - script.cy()).abs()))
                 })
                 .min_by(|&(a, d), &(b, e)| d.total_cmp(&e).then_with(|| group[a].cmp(&group[b])));
             if let Some((host, _)) = host {
-                merge_between(&mut slots, group[host], group[rank]);
+                merge_between(&mut slots, group[host], group[rank], Seg::attach);
                 active.remove(&rank);
             }
         }
@@ -145,7 +146,7 @@ pub(super) fn join_grid_rows(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
     for row in joined {
         if let Some((&host, rest)) = row.split_first() {
             for &other in rest {
-                merge_between(&mut slots, host, other);
+                merge_between(&mut slots, host, other, Seg::merge);
             }
         }
     }
@@ -302,11 +303,11 @@ fn horizontal_gap(a: &Seg, b: &Seg) -> f32 {
     (b.bbox[0] - a.bbox[2]).max(a.bbox[0] - b.bbox[2])
 }
 
-fn merge_between(slots: &mut [Option<Seg>], host: usize, other: usize) {
+fn merge_between(slots: &mut [Option<Seg>], host: usize, other: usize, join: fn(&mut Seg, Seg)) {
     if let Some(source) = slots[other].take()
         && let Some(target) = slots[host].as_mut()
     {
-        target.merge(source);
+        join(target, source);
     }
 }
 

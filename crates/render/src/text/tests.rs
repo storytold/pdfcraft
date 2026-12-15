@@ -2998,6 +2998,34 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// Issue #5616: a smaller run drawn across a larger one is not a sub- or superscript of it, so
+/// their glyphs are not interleaved.
+#[test]
+fn overlapping_runs_of_different_sizes_stay_separate() {
+    let text = page_text("BT /F1 10 Tf 1 0 0 1 75 122 Tm (Fuel) Tj ET\nBT /F1 16 Tf 1 0 0 1 72 126.69 Tm (COPY ME) Tj ET\n");
+    assert!(text.contains("Fuel") && text.contains("COPY ME"), "{text:?}");
+}
+
+/// A superscript and a subscript at the same x, drawn after the body text, both attach to the line: the first
+/// one attached does not count as a glyph the second is drawn across.
+#[test]
+fn stacked_superscript_and_subscript_drawn_after_the_body_stay_on_the_line() {
+    let text = page_text(
+        "BT /F1 12 Tf 1 0 0 1 40 300 Tm (value x) Tj 1 0 0 1 90 300 Tm (= five) Tj \
+         /F1 8 Tf 1 0 0 1 78.5 305.5 Tm (2) Tj 1 0 0 1 78.5 297 Tm (i) Tj ET",
+    );
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.starts_with("value x") && text.ends_with("= five") && text.contains('2') && text.contains('i'), "{text:?}");
+}
+
+/// A footnote number drawn over a run of spaces in its line is not drawn across any text, so it stays on the line.
+#[test]
+fn footnote_number_over_spaces_stays_on_the_line() {
+    let text = page_text("BT /F1 12 Tf 1 0 0 1 40 300 Tm (the word   follows here) Tj /F1 8 Tf 1 0 0 1 88 305.5 Tm (1) Tj ET");
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.contains('1') && text.contains("follows here"), "{text:?}");
+}
+
 #[test]
 fn short_doubled_word_at_same_origin_does_not_interleave() {
     let ops = "BT /F1 12 Tf 50 Tz 1 0 0 1 100 200 Tm (world) Tj ET\n".repeat(2);

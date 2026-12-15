@@ -113,6 +113,31 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
+/// the page's edges there instead of infinities (which JSON writes as `null`).
+#[test]
+fn a_cover_with_infinite_edges_reports_the_page_edges() {
+    let content = b"BT /F1 24 Tf 72 700 Td (SECRET) Tj ET\n0 g\nq 1e300 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.covered_text, "SECRET");
+    assert!(f.rect.iter().all(|v| v.is_finite()), "every edge is a number: {:?}", f.rect);
+    assert_eq!((f.rect[0], f.rect[2]), (0.0, 612.0), "the infinite x edges are the page's");
+    assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
+}
+
+/// A cover with one infinite edge and its finite edge off the page keeps an ordered box.
+#[test]
+fn a_reported_rect_stays_ordered_when_the_finite_edge_is_off_the_page() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let inf = f64::INFINITY;
+    assert_eq!(crate::reported([-inf, 690.0, -100.0, 720.0], crop), [-100.0, 690.0, -100.0, 720.0]);
+    assert_eq!(crate::reported([700.0, 690.0, inf, 720.0], crop), [700.0, 690.0, 700.0, 720.0]);
+    assert_eq!(crate::reported([-inf, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([-inf, -inf, inf, inf], crop), crop);
+}
+
 #[test]
 fn identity_matrix_between_rectangle_and_fill_still_covers_text() {
     // A no-op `cm` inside the path must not drop the pending rectangle (#1333).

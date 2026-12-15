@@ -434,7 +434,7 @@ fn arrange(glyphs: &[TextGlyph], zones: &[Option<usize>]) -> (Vec<usize>, Vec<u3
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
-    let segs = join_grid_rows(&glyphs, join_fragments(placed_segments(&glyphs, &height, segs, &zones)));
+    let segs = join_grid_rows(&glyphs, join_fragments(&glyphs, placed_segments(&glyphs, &height, segs, &zones)));
     let blocks = group_blocks(&segs);
     let block_order = order_blocks(&segs, &blocks);
 
