@@ -8250,6 +8250,54 @@ fn a_replaced_block_whose_text_used_a_quote_operator_stays_balanced() {
 }
 
 #[test]
+fn replacing_a_paragraphs_group_keeps_what_else_its_text_object_holds() {
+    for extra in ["/Im0 Do", "40 395 100 1 re f", "q"] {
+        let mut doc = text_page(&format!("q BT /F1 12 Tf 40 400 Td (Title) Tj {extra} ET Q"));
+        text::rewrite_block(&mut doc, 0, 0, Some("Edited"), &text::BlockStyle::default()).unwrap();
+        let doc = reopen(&doc);
+        let ops = pdfcraft_content::parse(&page_content_bytes(&doc, 0)).ops;
+        let last = extra.split(' ').next_back().unwrap();
+        let count = ops.iter().filter(|op| op.is(last)).count();
+        // The new block's own `q` comes on top of the two there were.
+        assert_eq!(count, if last == "q" { 3 } else { 1 }, "{extra} was lost");
+    }
+}
+
+#[test]
+fn rewriting_an_underlined_paragraph_again_replaces_its_underline() {
+    let mut doc = text_page("BT /F1 24 Tf 40 400 Td (A rather long title) Tj ET");
+    let underline = text::BlockStyle { underline: Some(true), ..Default::default() };
+    // Each edit's text and style, and whether it leaves the paragraph underlined.
+    let edits = [
+        ("A rather long title", underline.clone(), true),
+        ("Shorter title", underline, true),
+        ("Short", text::BlockStyle::default(), true),
+        ("Plain", text::BlockStyle { underline: Some(false), ..Default::default() }, false),
+    ];
+    for (draft, style, underlined) in edits {
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+        doc = reopen(&doc);
+        let content = page_content_bytes(&doc, 0);
+        let ops = pdfcraft_content::parse(&content).ops;
+        let (mut depth, mut deepest) = (0usize, 0usize);
+        for op in &ops {
+            match op.op.as_slice() {
+                b"q" => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                b"Q" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let text_of = String::from_utf8_lossy(&content);
+        // The block's group, and the underline's inside it.
+        assert!(deepest <= 2, "{draft}: q nested {deepest} deep in {text_of}");
+        assert_eq!(ops.iter().filter(|op| op.is("S")).count(), usize::from(underlined), "{draft}: underlines in {text_of}");
+    }
+}
+
+#[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
     let style = text::BlockStyle { color: Some([1.0, 0.0, 0.0]), ..Default::default() };
