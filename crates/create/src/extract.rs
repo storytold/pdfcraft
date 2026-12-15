@@ -716,12 +716,13 @@ fn stencil_mask(doc: &Document, s: &Stream, w: usize, h: usize, budget: &mut Ima
 pub struct Masks(HashMap<ObjRef, Stream>);
 
 /// `f` on mask stream `r` with its `/Width` and `/Height` made direct ([`sized`]), taking the copy
-/// from `masks` or keeping it there. `None` when `r` is not a stream.
+/// from `masks` or keeping it there. `None` when `r` does not lead to a stream (through any
+/// number of references).
 fn with_mask<T>(doc: &Document, r: ObjRef, masks: &mut Masks, f: impl FnOnce(&Stream) -> Option<T>) -> Option<T> {
     if let Some(m) = masks.0.get(&r) {
         return f(m);
     }
-    let obj = doc.get(r);
+    let obj = doc.resolve(&Object::Ref(r));
     let Object::Stream(m) = &*obj else { return None };
     match sized(doc, m) {
         std::borrow::Cow::Borrowed(m) => f(m),

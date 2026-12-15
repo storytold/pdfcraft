@@ -974,6 +974,43 @@ fn soft_mask_decode_maps_packed_and_jpeg_masks_before_resizing() {
 }
 
 #[test]
+fn masks_reached_through_a_second_reference_still_become_alpha() {
+    // /SMask and /Mask pointing at an object that is itself only a reference to the mask stream.
+    let soft =
+        |doc: &mut Document| doc.add(Object::Stream(Stream::from_raw(image_dict(4, 2, "DeviceGray", 8), vec![0, 200, 200, 200, 200, 200, 200, 0])));
+    let stencil = |doc: &mut Document| {
+        let mut md = Dict::new();
+        md.set(b"Type".to_vec(), Object::name("XObject"));
+        md.set(b"Subtype".to_vec(), Object::name("Image"));
+        md.set(b"Width".to_vec(), Object::Int(4));
+        md.set(b"Height".to_vec(), Object::Int(2));
+        md.set(b"ImageMask".to_vec(), Object::Bool(true));
+        doc.add(Object::Stream(Stream::from_raw(md, vec![0b1100_0000, 0b0011_0000])))
+    };
+    for (key, mask, expected) in [
+        ("SMask", soft as fn(&mut Document) -> ObjRef, [0, 200, 200, 200, 200, 200, 200, 0]),
+        ("Mask", stencil as fn(&mut Document) -> ObjRef, [0, 0, 255, 255, 255, 255, 0, 0]),
+    ] {
+        let mut exported = Vec::new();
+        for hops in [1, 2] {
+            let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+            with_image(&mut doc, |doc| {
+                let mut r = mask(doc);
+                for _ in 1..hops {
+                    r = doc.add(Object::Ref(r));
+                }
+                let mut d = image_dict(4, 2, "DeviceRGB", 8);
+                d.set(key.as_bytes().to_vec(), Object::Ref(r));
+                Stream::from_raw(d, vec![10; 24])
+            });
+            exported.push(alphas(&exported_rgba(&doc).1));
+        }
+        assert_eq!(exported[0], expected, "{key}, one reference");
+        assert_eq!(exported[1], expected, "{key}, two references");
+    }
+}
+
+#[test]
 fn soft_masks_of_another_size_and_stencil_and_colour_key_masks_become_alpha() {
     // A 2×1 soft mask on a 4×2 image is scaled to the image's size.
     let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
