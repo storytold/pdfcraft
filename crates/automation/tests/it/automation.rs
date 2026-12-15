@@ -4176,6 +4176,20 @@ fn page_duplicate_at_inserts_the_copies_there() {
 }
 
 #[test]
+fn duplicate_before_runs_as_a_command_only_with_a_position() {
+    let dir = workdir("duplicate-before-command");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    // Without `at` the tool would insert after the pages, not before them.
+    let no_at = json!({ "id": "page.duplicate_before", "params": { "doc": doc, "pages": [2] } });
+    assert!(matches!(a.call("command_run", &no_at), Err(ToolError::InvalidArgs(_))));
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"], "nothing changed");
+    let with_at = json!({ "id": "page.duplicate_before", "params": { "doc": doc, "pages": [2], "at": 2 } });
+    assert_eq!(ok(&mut a, "command_run", with_at)["pages"], 4);
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 2", "Page 3"]);
+}
+
+#[test]
 fn duplicating_and_cropping_through_tools() {
     let dir = workdir("boxes");
     let mut a = auto(&dir);
