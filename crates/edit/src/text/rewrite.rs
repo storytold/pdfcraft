@@ -1240,8 +1240,10 @@ pub(crate) fn rewrite_block_from(
     let width = geometry.width(style.width)?;
     let align =
         if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };
-    // Where a right-aligned line ends, from the paragraph's left edge (user space).
-    let right_edge = if anchored_right { (frame[2] - frame[0]).max(0.0) } else { width };
+    // Where a right-aligned line ends, from the paragraph's left edge (user space): the row's
+    // advance, which is its box less the slant across its height. The new text's box overhangs its
+    // advance as far, so it ends where the old box did (review on #10059).
+    let right_edge = if anchored_right { ((frame[2] - frame[0]) - first.slant().abs() * (frame[3] - frame[1])).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
     let type3 = if !reuse && needs_type3(&flat) {

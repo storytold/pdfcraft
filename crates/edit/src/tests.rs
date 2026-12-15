@@ -9278,6 +9278,25 @@ fn a_row_turned_by_the_content_matrix_on_a_cropped_page_keeps_its_right_edge() {
     }
 }
 
+/// A slanted row (its text matrix sheared, as oblique text is drawn) has a box wider than its
+/// advance by the slant across its height. A right-aligned one keeps its right edge all the same,
+/// upright on its page and turned on a turned page (review on #10059).
+#[test]
+fn a_slanted_row_on_the_right_margin_keeps_its_right_edge() {
+    // The text's y axis leans 0.75 along the baseline per unit across it, and each box ends on the
+    // displayed right margin: at x = 564 upright, at y = 36 (along -36) on the page turned 270°.
+    for (rotation, matrix, origin) in [(0, "1 0 0.6 0.8", "468.132 400"), (270, "0 -1 0.8 -0.6", "300 131.868")] {
+        let before = turned_row(rotation, matrix, origin, "15 October 2026", None).remove(0).frame_rect();
+        let margin = if rotation == 0 { 564.0 } else { -36.0 };
+        assert!((before[2] - margin).abs() < 0.01, "{rotation}: {before:?}");
+        for (text, grows) in [("October", false), ("Friday 15 October 2026", true)] {
+            let after = turned_row(rotation, matrix, origin, "15 October 2026", Some(text)).remove(0).frame_rect();
+            assert!((after[2] - before[2]).abs() < 0.5, "{rotation} {text}: right edge {} → {}", before[2], after[2]);
+            assert!((after[0] < before[0]) == grows, "{rotation} {text}: {after:?} vs {before:?}");
+        }
+    }
+}
+
 /// #10025: the other evidence of right alignment, on a turned page. Two turned rows end level on
 /// screen, away from the margin, and the edited one keeps that right edge.
 #[test]
