@@ -164,21 +164,27 @@ fn indent(line: &str) -> usize {
 }
 
 /// The lines of code in `source`, numbered from 1, each with the top-level function or `impl`
-/// method it is in. Test items and comment lines are left out, and a line rustfmt continued (`.` or
-/// `?` first) is read with the one it continues, under that one's number.
+/// method it is in. Test items and comments are left out, and a line rustfmt continued (`.` or `?`
+/// first) is read with the one it continues, under that one's number.
 fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     let mut kept: Vec<(usize, Option<String>, String)> = Vec::new();
     let mut function: Option<String> = None;
+    // What the lines read so far leave open. The skip of a test item reads on from it and hands it
+    // back, so a comment that opens on the line that ends the item stays a comment.
+    let mut text = Text::default();
     let mut lines = source.lines().enumerate().map(|(n, line)| (n + 1, line)).peekable();
     while let Some((n, line)) = lines.next() {
-        let trimmed = line.trim();
+        let mut braces = Braces { text, ..Braces::default() };
+        let code = braces.count(line);
+        text = braces.text;
+        let trimmed = code.trim();
         if trimmed == "#[cfg(test)]" {
             // The test item, and only it: up to a line whose code ends in `;` or `,` (a statement, a
             // field, a variant, an arm) before any brace opens, or to the line that closes every
             // brace it opened. A `}` that would close more than the item opened belongs to the code
             // around it, and is left to it. Only code counts ([`Braces`]): a comment never ends an
             // item, and a line with only a comment never does.
-            let mut braces = Braces::default();
+            let mut braces = Braces { text, ..Braces::default() };
             while let Some(&(_, l)) = lines.peek() {
                 let l = l.trim();
                 let mut next = braces.clone();
@@ -188,6 +194,7 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
                 }
                 lines.next();
                 if !braces.opened && l.starts_with("#[") {
+                    braces.text = next.text;
                     continue;
                 }
                 braces = next;
@@ -195,16 +202,17 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
                     break;
                 }
             }
+            text = braces.text;
             continue;
         }
-        if indent(line) == 0 && trimmed.starts_with('}') {
+        if indent(&code) == 0 && trimmed.starts_with('}') {
             function = None;
-        } else if indent(line) <= 4
+        } else if indent(&code) <= 4
             && let Some(name) = declares(trimmed)
         {
             function = Some(name.to_owned());
         }
-        if trimmed.starts_with("//") || trimmed.is_empty() {
+        if trimmed.is_empty() {
             continue;
         }
         match kept.last_mut() {
@@ -213,6 +221,16 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
         }
     }
     kept
+}
+
+/// What earlier lines leave open: a string or block comments. The scan of the code around test
+/// items and the skip of each item read on from the same one.
+#[derive(Clone, Copy, Default)]
+struct Text {
+    /// In a string: whether it is raw, and how many `#` close it.
+    string: Option<(bool, usize)>,
+    /// How many block comments are open (they nest).
+    comment: usize,
 }
 
 /// The braces an item opens and closes, and how each line's code ends, read line by line: line and
@@ -225,10 +243,8 @@ struct Braces {
     opened: bool,
     /// Parentheses and brackets open, for a `;` or `,` that ends the item only outside them.
     nested: usize,
-    /// In a string: whether it is raw, and how many `#` close it.
-    string: Option<(bool, usize)>,
-    /// How many block comments are open (they nest).
-    comment: usize,
+    /// The string or comments open where the next line starts.
+    text: Text,
     /// Whether a `}` closed more than the item opened.
     closes_outside: bool,
     /// Whether the line counted last has code, not only comments and space.
@@ -239,31 +255,42 @@ struct Braces {
 }
 
 impl Braces {
-    fn count(&mut self, line: &str) {
+    /// Reads `line` on from what earlier lines left open, and gives it back with its comments as
+    /// spaces.
+    fn count(&mut self, line: &str) -> String {
         self.code = false;
         self.delimited = false;
-        let mut chars = line.chars().peekable();
-        while let Some(c) = chars.next() {
-            if self.comment > 0 {
+        // Where the comments in the line are, and where the one open now began.
+        let mut comments = Vec::new();
+        let mut began = (self.text.comment > 0).then_some(0);
+        let mut chars = line.char_indices().peekable();
+        let is = |want: char| move |&(_, c): &(usize, char)| c == want;
+        while let Some((at, c)) = chars.next() {
+            if self.text.comment > 0 {
                 match c {
-                    '*' if chars.next_if_eq(&'/').is_some() => self.comment -= 1,
-                    '/' if chars.next_if_eq(&'*').is_some() => self.comment += 1,
+                    '*' if chars.next_if(is('/')).is_some() => {
+                        self.text.comment -= 1;
+                        if self.text.comment == 0 {
+                            comments.push(began.take().unwrap_or(at)..at + 2);
+                        }
+                    }
+                    '/' if chars.next_if(is('*')).is_some() => self.text.comment += 1,
                     _ => {}
                 }
                 continue;
             }
-            if let Some((raw, hashes)) = self.string {
+            if let Some((raw, hashes)) = self.text.string {
                 match c {
                     '\\' if !raw => {
                         chars.next();
                     }
                     '"' => {
                         let mut closing = 0;
-                        while closing < hashes && chars.next_if_eq(&'#').is_some() {
+                        while closing < hashes && chars.next_if(is('#')).is_some() {
                             closing += 1;
                         }
                         if closing == hashes {
-                            self.string = None;
+                            self.text.string = None;
                         }
                     }
                     _ => {}
@@ -271,34 +298,38 @@ impl Braces {
                 continue;
             }
             match c {
-                '"' => self.string = Some((false, 0)),
-                'r' if matches!(chars.peek(), Some('"' | '#')) => {
+                '"' => self.text.string = Some((false, 0)),
+                'r' if chars.peek().is_some_and(|&(_, n)| matches!(n, '"' | '#')) => {
                     let mut hashes = 0;
-                    while chars.next_if_eq(&'#').is_some() {
+                    while chars.next_if(is('#')).is_some() {
                         hashes += 1;
                     }
-                    if chars.next_if_eq(&'"').is_some() {
-                        self.string = Some((true, hashes));
+                    if chars.next_if(is('"')).is_some() {
+                        self.text.string = Some((true, hashes));
                     }
                 }
                 // `'{'` and `'\''`; a lifetime has no closing quote.
                 '\'' => {
                     let mut ahead = chars.clone();
                     let literal = match ahead.next() {
-                        Some('\\') => {
+                        Some((_, '\\')) => {
                             ahead.next();
-                            ahead.any(|q| q == '\'')
+                            ahead.any(|(_, q)| q == '\'')
                         }
-                        Some(_) => ahead.next() == Some('\''),
+                        Some(_) => ahead.next().is_some_and(|(_, q)| q == '\''),
                         None => false,
                     };
                     if literal {
                         chars = ahead;
                     }
                 }
-                '/' if chars.peek() == Some(&'/') => break,
-                '/' if chars.next_if_eq(&'*').is_some() => {
-                    self.comment += 1;
+                '/' if chars.peek().is_some_and(|&(_, n)| n == '/') => {
+                    comments.push(at..line.len());
+                    break;
+                }
+                '/' if chars.next_if(is('*')).is_some() => {
+                    self.text.comment += 1;
+                    began = Some(at);
                     continue;
                 }
                 '{' => {
@@ -316,12 +347,25 @@ impl Braces {
                 self.delimited = matches!(c, ';' | ',') && self.nested == 0;
             }
         }
+        if let Some(began) = began {
+            comments.push(began..line.len());
+        }
+        let mut code = String::with_capacity(line.len());
+        let mut from = 0;
+        for comment in comments {
+            code.push_str(&line[from..comment.start]);
+            code.extend(line[comment.clone()].chars().map(|_| ' '));
+            from = comment.end;
+        }
+        code.push_str(&line[from..]);
+        code
     }
 
     /// Whether every brace opened has closed, outside any string, parenthesis or bracket. A block
-    /// comment still open after it is no part of the item.
+    /// comment still open after it is no part of the item: it stays open in [`Text`] for the lines
+    /// after.
     fn closed(&self) -> bool {
-        self.opened && self.depth == 0 && self.string.is_none() && self.nested == 0
+        self.opened && self.depth == 0 && self.text.string.is_none() && self.nested == 0
     }
 }
 
@@ -743,6 +787,57 @@ fn f(d: &Dict) -> S {
         let wrong: Vec<(&str, Vec<String>)> =
             cases.iter().map(|(case, source)| (*case, keys(source))).filter(|(_, found)| found != &["Production"]).collect();
         assert!(wrong.is_empty(), "the production read alone should be found: {wrong:?}");
+    }
+
+    #[test]
+    fn a_comment_that_opens_where_a_test_item_ends_stays_a_comment() {
+        // A block comment opens on the line that ends a test item, at its `;` or its `}`: what the
+        // comment holds is no read, and code after it closes, on its closing line, is.
+        let cases: [(&str, &str, &[&str]); 3] = [
+            (
+                "after a `;`",
+                r#"
+fn f(d: &Dict) {
+    #[cfg(test)]
+    let probe = 1; /* start
+    d.name(b"CommentOnly");
+    */
+}
+"#,
+                &[],
+            ),
+            (
+                "after a `}`",
+                r#"
+#[cfg(test)]
+fn helper() {} /* start
+fn g(d: &Dict) {
+    d.name(b"CommentOnly");
+}
+*/
+"#,
+                &[],
+            ),
+            (
+                "with code after it closes",
+                r#"
+fn f(d: &Dict) {
+    #[cfg(test)]
+    let probe = 1; /* start
+    d.name(b"CommentOnly");
+    */ let a = d.name(b"Production");
+}
+"#,
+                &["Production"],
+            ),
+        ];
+        let wrong: Vec<(&str, Vec<String>)> = cases
+            .iter()
+            .map(|(case, source, expected)| (*case, keys(source), expected))
+            .filter(|(_, found, expected)| found != *expected)
+            .map(|(case, found, _)| (case, found))
+            .collect();
+        assert!(wrong.is_empty(), "comment text is no read, and code after it is: {wrong:?}");
     }
 
     #[test]
