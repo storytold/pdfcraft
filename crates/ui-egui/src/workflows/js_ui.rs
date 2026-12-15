@@ -21,6 +21,12 @@ pub struct JsConsole {
 /// script engine's own limit), so only runs in quick succession reach it.
 const MAX_WAITING_MESSAGES: usize = 100;
 
+/// How long one frame may spend running timers that fell due together before the rest wait for
+/// the next frame (#7896): about half a frame at 60 Hz, so the window keeps drawing while they
+/// catch up. It is checked between runs: the first due timer always runs, and one run can still
+/// take longer.
+const TIMER_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
 /// The script notice on screen, so its end is known for the app's own: one message is shown at a time, each
 /// when the one before it has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,6 +275,13 @@ impl PdfCraftApp {
         if ctx.input(|i| i.viewport().occluded == Some(true))
             && craft::ui::runtime::windows::WindowHost::of(ctx).shell().runtime == craft::host::target::Runtime::Web
         {
+            // A hidden tab runs no scripts or timers, but a pending timer needs a bounded poll so
+            // the first visible frame resumes it; an idle tab schedules nothing.
+            if let Some((_, id)) = self.active_ids()
+                && self.session.next_timer(id).is_some()
+            {
+                frame::request_repaint_after(ctx, 0.25);
+            }
             return;
         }
         if let Some((_, id)) = self.active_ids() {
@@ -289,6 +302,8 @@ impl PdfCraftApp {
         let Some((i, id)) = self.active_ids() else { return };
         let now_ms = ctx.input(|input| input.time) * 1000.0;
         let page = self.views[i].current();
+        let started = web_time::Instant::now();
+        let mut within_frame = || started.elapsed() < TIMER_FRAME_BUDGET;
         // The page's actions, then its timers, if what the actions asked for left the viewer as it
         // was: a page they went to runs its close and open actions (next frame) before any timer,
         // and a dialog they opened holds the timers too.
@@ -302,7 +317,11 @@ impl PdfCraftApp {
             let before: Option<(String, Vec<String>)> = self.views[i].session.forms.focus.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            let run = if timers { self.session.run_timers(id, now_ms) } else { self.session.show_page(id, page, now_ms) };
+            let run = if timers {
+                self.session.run_timers_while(id, now_ms, pdfcraft_engine::MAX_TIMER_RUNS, &mut within_frame)
+            } else {
+                self.session.show_page(id, page, now_ms)
+            };
             if run.is_empty() {
                 continue;
             }
@@ -494,12 +513,12 @@ impl PdfCraftApp {
 mod doc_error_notice_tests {
     use super::*;
 
-    /// The off note is drawn by the app's own faces. Opening the console with JavaScript off
+    /// The off texts are drawn by the app's own faces. Opening the console with JavaScript off
     /// crashed when no installed face had its arrow (`PDFCRAFT_SYSTEM_FONTS=0`, or a system
     /// without one): egui 0.37 panics on a missing glyph. Checked against the bundled faces
     /// only, so an installed face that happens to have the character can't hide it (#5880).
     #[test]
-    fn the_javascript_off_note_has_glyphs_in_the_bundled_faces() {
+    fn the_javascript_off_texts_have_glyphs_in_the_bundled_faces() {
         crate::i18n::set_current(crate::i18n::Lang::EN);
         let mut fonts = egui::epaint::text::Fonts::new(
             egui::epaint::text::TextOptions::default(),
@@ -507,6 +526,15 @@ mod doc_error_notice_tests {
         );
         let note = crate::workflows::js_dialogs::javascript_off_note();
         assert!(fonts.has_glyphs(&egui::FontId::proportional(11.0), note), "a bundled face draws every character of {note:?}");
+        // The console draws the engine's own message in monospace (js_dialogs): the same arrow
+        // must be there too (#9939). The message is taken from the engine so it cannot go stale.
+        let mut session = pdfcraft_engine::Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("off.pdf", None, bytes, None).unwrap();
+        session.set_javascript(false);
+        let pdfcraft_engine::EditError::Invalid(msg) = session.run_javascript(id, "1 + 1;", None).unwrap_err() else { panic!("expected Invalid") };
+        let message = format!("Error: {msg}");
+        assert!(fonts.has_glyphs(&egui::FontId::monospace(12.0), &message), "a bundled monospace face draws every character of {message:?}");
     }
 
     /// A native app with a visible synthetic blank document and no renderer.

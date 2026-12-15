@@ -82,6 +82,21 @@ fn console_runs_scripts_against_the_document() {
     assert!(h.state().js_console.log.is_empty(), "{:?}", h.state().js_console.log);
 }
 
+/// #9939: with JavaScript off, Run puts the engine's refusal in the console with the arrow the
+/// UI note uses, not a box.
+#[test]
+fn the_console_names_the_javascript_preference_with_the_arrow() {
+    let mut h = harness();
+    assert!(h.execute("tools.js_console"));
+    h.run_steps(2);
+    h.state_mut().session.set_javascript(false);
+    h.state_mut().js_console.input = "1 + 1".into();
+    h.get_by_label("Run").click();
+    h.run_steps(2);
+    assert_eq!(h.state().js_console.log.last().unwrap(), "Error: JavaScript is turned off (Preferences → JavaScript)");
+    h.state_mut().session.set_javascript(true);
+}
+
 /// A button's script fills a field and its message takes the toast.
 #[test]
 fn button_scripts_run_and_alert() {
