@@ -697,6 +697,20 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
+/// Preferences names its Appearance card once: the theme settings in it have no second
+/// "Appearance" heading, and Show Page Edge Shadows is in that card, below its title.
+#[test]
+fn preferences_name_the_appearance_card_once() {
+    let label = egui::accesskit::Role::Label;
+    let mut h = harness(&[]);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role_and_label(label, "Appearance").count(), 1, "one Appearance heading");
+    let card = h.get_by_role_and_label(label, "Appearance").rect().top();
+    assert!(h.get_by_label("Show Page Edge Shadows").rect().top() > card, "the shadows box is in the Appearance card");
+    assert!(h.get_by_label("Appearance Mode").rect().top() > card, "so are the theme settings");
+}
+
 #[test]
 fn preferences_turn_on_always_use_my_default_zoom_and_page_layout() {
     let mut h = harness(&[]);
@@ -1182,6 +1196,23 @@ fn form_harness() -> Harness<'static, PdfCraftApp> {
 }
 
 #[test]
+fn form_fields_rail_marker_follows_the_active_document() {
+    let mut h = harness(&[]);
+    let marked = |h: &Harness<'static, PdfCraftApp>| {
+        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Form fields").rect();
+        h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill.a() > 0 && button.contains(c.center)))
+    };
+    assert!(!marked(&h), "no form fields on the first tab");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, FORM.to_vec()).unwrap();
+    h.run_steps(4);
+    assert!(marked(&h), "the form tab marks the closed Fields panel");
+    h.set_option("panel", "fields").unwrap();
+    h.run_steps(4);
+    assert!(!marked(&h), "the open panel already shows its content");
+}
+
+#[test]
 fn field_list_jumps_to_a_fields_page() {
     use egui_kittest::kittest::Queryable;
     let mut h = form_harness();
@@ -1359,6 +1390,35 @@ fn the_viewer_runs_the_pages_open_action_and_its_timers() {
     h.run_steps(4);
     let n = h.state_mut().session.run_javascript(id, "n", None).expect("runs").result;
     assert!(n.as_deref().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 1), "the interval ran: {n:?}");
+}
+
+#[test]
+fn page_actions_and_timers_wait_while_the_browser_tab_is_hidden() {
+    use craft::host::target::{Runtime, ShellInfo};
+    let mut h = Harness::builder().build_eframe(|cc| {
+        let spec = craft::ui::InstallSpec::new(ShellInfo::default().runtime(Runtime::Web), std::sync::Arc::new(craft::window::system::NoWindows));
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        crate::control::new_app()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "timer.pdf", None, PAGE_TIMER.to_vec()).unwrap();
+    let id = h.state().views[0].id;
+    let frame = |h: &mut Harness<'static, PdfCraftApp>, time, hidden| {
+        h.input_mut().time = Some(time);
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().occluded = Some(hidden);
+        h.step();
+    };
+    let count = |h: &mut Harness<'static, PdfCraftApp>| h.state_mut().session.run_javascript(id, "n", None).unwrap().result;
+    frame(&mut h, 1.0, true);
+    assert!(h.state_mut().session.next_timer(id).is_none(), "the page-open script waits");
+    frame(&mut h, 2.0, false);
+    assert!(h.state_mut().session.next_timer(id).is_some());
+    let before = count(&mut h);
+    frame(&mut h, 3.0, true);
+    frame(&mut h, 4.0, true);
+    assert_eq!(count(&mut h), before, "the running interval pauses");
+    frame(&mut h, 5.0, false);
+    assert_eq!(count(&mut h).as_deref(), Some("1"), "one overdue callback on return");
 }
 
 /// Under a dialog nothing acts on the document: the page's open action waits until it closes.
