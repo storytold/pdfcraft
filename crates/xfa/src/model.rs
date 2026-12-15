@@ -682,20 +682,34 @@ pub struct Field {
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
     /// page made from it (XFA 3.3, "Page Background").
     pub data_shared: bool,
+    /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
+    /// (XFA 3.3 p. 194).
+    pub data_unbound: bool,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
 }
 
 impl Field {
+    /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
+    /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
+    pub(crate) fn binds_data(&self) -> bool {
+        self.common.name.is_some() && !self.data_unbound
+    }
+
+    /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
+    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
+    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
+    /// in the clear.
+    pub(crate) fn draws_data_as_text(&self) -> bool {
+        self.access == Access::NonInteractive
+            && self.binds_data()
+            && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
-    }
-
-    /// Whether layout draws the bound text that determines the field's height.
-    pub(crate) fn draws_growing_text(&self) -> bool {
-        self.access == Access::NonInteractive && self.grows_with_text()
     }
 
     /// Whether a page break may split the field (XFA 3.3 pp. 291–292): text splits between its
@@ -908,8 +922,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
-    /// The data paths of fields whose bound values are drawn directly on the page.
-    pub drawn_field_paths: std::collections::BTreeSet<Vec<String>>,
+    /// Data paths, by name alone, that can affect content drawn directly on the page.
+    /// This includes barcodes and fields whose bound values are drawn as text.
+    pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

@@ -1602,6 +1602,11 @@ fn attribute(oid: &str, value: &[u8]) -> Vec<u8> {
 /// encapsulated content typed `encap_type`, the rest of the CMS built as the signer builds it, so
 /// only those differ.
 fn resigned_with_attributes(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &str, attrs: &[Vec<u8>]) -> Vec<u8> {
+    resigned_with_content(signed, id, encap_type, None, attrs)
+}
+
+/// [`resigned_with_attributes`], with `econtent` encapsulated in the CMS when there is one.
+fn resigned_with_content(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &str, econtent: Option<&[u8]>, attrs: &[Vec<u8>]) -> Vec<u8> {
     use pdfcraft_sign::DigestAlg;
     use pdfcraft_sign::der::tag;
     let alg = DigestAlg::Sha256;
@@ -1613,7 +1618,10 @@ fn resigned_with_attributes(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &
     let cert = &id.certificate;
     let sid = der::seq(&[&cert.issuer.raw, &der::uint(&cert.serial)]);
     let signer = der::seq(&[&der::int(1), &sid, &alg.algorithm(), &signed_attrs, &id.key.signature_algorithm(alg), &der::octets(&signature)]);
-    let encap = der::seq(&[&der::oid(encap_type)]);
+    let encap = match econtent {
+        Some(c) => der::seq(&[&der::oid(encap_type), &der::explicit(0, &der::octets(c))]),
+        None => der::seq(&[&der::oid(encap_type)]),
+    };
     let signed_data =
         der::seq(&[&der::int(1), &der::set_of(&[&alg.algorithm()]), &encap, &der::tlv(tag::ctx(0), &cert.raw), &der::set_of(&[&signer])]);
     let cms = der::seq(&[&der::oid("1.2.840.113549.1.7.2"), &der::explicit(0, &signed_data)]);
@@ -1689,6 +1697,97 @@ fn signed_attributes_must_bind_the_document() {
         let s = check(&[data_type.clone(), second.clone(), message_digest.clone()]);
         assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
         assert!(unreadable_because(&s, "one content type with one value"), "{:?}", s.details);
+    }
+}
+
+/// `signed` with its `/SubFilter` written as `sub_filter` (or left out) and its signature made
+/// again by `id` with SHA-256 over the signed attributes a signer writes: detached, or, when
+/// `encapsulate`, over the document's SHA-1 digest carried as encapsulated content, the
+/// adbe.pkcs7.sha1 shape.
+fn resigned_as(signed: &[u8], id: &pkcs12::DigitalId, sub_filter: Option<&str>, encapsulate: bool) -> Vec<u8> {
+    use pdfcraft_sign::DigestAlg;
+    let mut pdf = signed.to_vec();
+    let was = b"/SubFilter /ETSI.CAdES.detached";
+    let at = pdf.windows(was.len()).position(|w| w == was).expect("the signer writes a CAdES /SubFilter");
+    let now = sub_filter.map(|f| format!("/SubFilter /{f}")).unwrap_or_default();
+    // Padded with spaces, so no offset moves.
+    pdf[at..at + was.len()].copy_from_slice(format!("{now:<width$}", width = was.len()).as_bytes());
+    let (a, b) = contents_span(&pdf);
+    let ranges: [&[u8]; 2] = [&pdf[..a - 1], &pdf[b + 1..]];
+    let econtent = encapsulate.then(|| DigestAlg::Sha1.digest(&ranges));
+    let digest = match &econtent {
+        Some(c) => DigestAlg::Sha256.digest(&[c]),
+        None => DigestAlg::Sha256.digest(&ranges),
+    };
+    let attrs = [attribute(CONTENT_TYPE, &der::oid(DATA)), attribute(MESSAGE_DIGEST, &der::octets(&digest))];
+    resigned_with_content(&pdf, id, DATA, econtent.as_deref(), &attrs)
+}
+
+/// The `/SubFilter` says how a signature binds the document (#9108). A detached one digests the
+/// signed bytes itself; only adbe.pkcs7.sha1 signs their SHA-1 digest, carried inside the CMS. A
+/// signature marked detached that carries such a digest is bound by SHA-1 alone, so it is not
+/// valid; one that is what it says validates, and the SHA-1 binding is reported as SHA-1.
+#[test]
+fn the_sub_filter_decides_how_the_document_is_bound() {
+    use pdfcraft_sign::DigestAlg;
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let check = |pdf: &[u8]| signatures(&open(pdf), pdf, &trust).into_iter().find(|s| s.signed).unwrap();
+    let said = |s: &pdfcraft_sign::SignatureInfo, sentence: &str| s.details.iter().any(|d| d.message == sentence);
+    let sha1_weak = DigestAlg::Sha1.weakness().unwrap();
+    let refusal = "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.";
+
+    // PdfCraft's own signature validates.
+    let s = check(&signed);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    assert_ne!(s.digest, Some(DigestAlg::Sha1));
+
+    for detached in ["ETSI.CAdES.detached", "adbe.pkcs7.detached"] {
+        let s = check(&resigned_as(&signed, &id, Some(detached), false));
+        assert_eq!(s.status, Status::Valid, "{detached}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha256), "{detached}");
+        // The same signer, the same document, but bound by its SHA-1 digest.
+        let mismatched = resigned_as(&signed, &id, Some(detached), true);
+        let s = check(&mismatched);
+        assert_eq!(s.status, Status::Invalid, "{detached}: {:?}", s.details);
+        assert!(said(&s, refusal), "{detached}: {:?}", s.details);
+        // Refused, it is still checked and said: who signed, with what, and a later change it does
+        // not permit.
+        assert!(s.signer.is_some() && s.algorithm.is_some(), "{detached}: {:?} {:?}", s.signer, s.algorithm);
+        let s = check(&edit_after(&mismatched, change_text));
+        assert_eq!(s.status, Status::Invalid, "{detached}: {:?}", s.details);
+        assert!(said(&s, refusal), "{detached}: {:?}", s.details);
+        assert!(
+            s.details.iter().any(|d| d.pattern == "The document has been altered since this signature was applied in ways it does not permit ({})."),
+            "{detached}: {:?}",
+            s.details
+        );
+    }
+
+    // The rule runs one way. An adbe.pkcs7.sha1 signature without encapsulated content, and one
+    // whose /SubFilter is not known here, are read by their CMS's shape: detached, bound by the
+    // signature's own hash, and valid.
+    for sub_filter in ["adbe.pkcs7.sha1", "x.unknown"] {
+        let s = check(&resigned_as(&signed, &id, Some(sub_filter), false));
+        assert_eq!(s.status, Status::Valid, "{sub_filter}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha256), "{sub_filter}");
+    }
+
+    // What adbe.pkcs7.sha1 names, a signature with no /SubFilter that has its shape, and one whose
+    // /SubFilter is not known here: they validate, and say the document is bound by SHA-1.
+    for sub_filter in [Some("adbe.pkcs7.sha1"), None, Some("x.unknown")] {
+        let pdf = resigned_as(&signed, &id, sub_filter, true);
+        let s = check(&pdf);
+        assert_eq!(s.status, Status::Valid, "{sub_filter:?}: {:?}", s.details);
+        assert_eq!(s.digest, Some(DigestAlg::Sha1), "{sub_filter:?}");
+        assert!(s.algorithm.as_deref().is_some_and(|a| a.contains("SHA-1")), "{sub_filter:?}: {:?}", s.algorithm);
+        assert!(said(&s, sha1_weak), "{sub_filter:?}: {:?}", s.details);
+        // The SHA-1 digest still has to be the document's.
+        let mut tampered = pdf.clone();
+        let i = tampered.windows(13).position(|w| w == b"Contract text").unwrap();
+        tampered[i] = b'K';
+        assert_eq!(check(&tampered).status, Status::Invalid, "{sub_filter:?}");
     }
 }
 
@@ -2338,6 +2437,32 @@ fn a_revoked_certificate_stays_invalid_when_it_was_also_expired_at_signing() {
         assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
         assert!(s.details.iter().any(|d| d.message.contains("revoked")), "{:?}", s.details);
     }
+}
+
+/// A `/M` that is there but cannot be read gives no time to check the signer's certificate
+/// against, so the signature is not Valid, whether the certificate has expired or was revoked.
+#[test]
+fn an_unreadable_signing_date_keeps_an_expired_or_revoked_signer_from_being_valid() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor], ..TrustStore::default() };
+    let t = |year| Time { year, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    for date in ["D:20401301120000Z", "D:20261002120060Z", "D:20401301120000+01'00'", "not a date"] {
+        let bad = SignOptions { date: date.into(), ..opts() };
+        let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &bad).unwrap();
+        let crl = self_crl(&id, t(2026), t(2041), t(2026));
+        let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![crl] }).unwrap();
+        for file in [&signed, &ltv] {
+            let s = signatures(&open(file), file, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+            assert_eq!(s.status, Status::Unknown, "{date}: {:?}", s.details);
+            assert!(s.details.iter().any(|d| d.message.contains("signing time could not be read")), "{date}: {:?}", s.details);
+        }
+    }
+    // A readable date is still checked as before.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
 }
 
 #[test]
