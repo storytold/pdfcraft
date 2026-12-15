@@ -12,13 +12,19 @@ fn escape_id() -> egui::Id {
     egui::Id::unique("pdfcraft-escape-in-frame")
 }
 
-/// Records whether the frame's raw input holds an Escape press, before the runtime and the find bar's field take it.
+/// Notes the frame of an Escape press seen in the raw input, before the runtime and the find bar's field take it.
+/// The runtime can hold the press back (after a click into the field, say), so `find_bar` still counts it for the
+/// next two frames. Frames, not passes: one frame can run several passes.
 pub(crate) fn note_escape(ctx: &egui::Context, pressed: bool) {
-    ctx.data_mut(|d| d.insert_temp(escape_id(), pressed));
+    if pressed {
+        let frame = ctx.cumulative_frame_nr();
+        ctx.data_mut(|d| d.insert_temp(escape_id(), frame));
+    }
 }
 
 fn escape_in_frame(ctx: &egui::Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(escape_id())).unwrap_or(false)
+    let seen = ctx.data(|d| d.get_temp::<u64>(escape_id()));
+    seen.is_some_and(|at| ctx.cumulative_frame_nr().saturating_sub(at) <= 2)
 }
 
 /// The find bar (⌘F): query, matches across the document, current match.
