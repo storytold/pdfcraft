@@ -718,8 +718,7 @@ fn second_engine_joins(settings: &OcrSettings) -> bool {
 /// Whether Tesseract reads `language` as named (the web build has no Tesseract).
 #[cfg(not(target_arch = "wasm32"))]
 fn tesseract_reads(language: &str) -> bool {
-    let Ok(codes) = pdfcraft_ocr::languages::parse_set(language) else { return false };
-    codes.iter().all(|c| pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().any(|(k, _)| *k == c))
+    pdfcraft_ocr::tesseract::reads_language(language)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -749,8 +748,12 @@ fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
         let trimmed = settings.language.trim().to_ascii_lowercase();
         if trimmed.is_empty() { "en".to_string() } else { trimmed }
     };
+    let codes = pdfcraft_ocr::languages::parse_set(&lang)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let tess_supports_lang = |r: &Arc<dyn Recognizer>| tesseract_iso_languages(r.as_ref()).iter().any(|(c, _)| c == &lang);
+    let tess_supports_lang = |r: &Arc<dyn Recognizer>| {
+        let installed = tesseract_iso_languages(r.as_ref());
+        codes.iter().all(|code| installed.iter().any(|(c, _)| c == code))
+    };
     #[cfg(target_arch = "wasm32")]
     let tess_supports_lang = |_r: &Arc<dyn Recognizer>| false;
     match settings.engine {
@@ -769,7 +772,7 @@ fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
         }
         EngineChoice::Auto => {
             let os_rec: Option<Arc<dyn Recognizer>> = pdfcraft_ocr::os_recognizer().filter(|r| r.available()).map(Arc::from);
-            let os_supports_lang = |r: &Arc<dyn Recognizer>| r.languages().iter().any(|(c, _)| c.eq_ignore_ascii_case(&lang));
+            let os_supports_lang = |r: &Arc<dyn Recognizer>| codes.len() == 1 && r.languages().iter().any(|(c, _)| c.eq_ignore_ascii_case(&codes[0]));
             let tess_ok = tesseract.as_ref().filter(|r| tess_supports_lang(r)).cloned();
             let os_ok = os_rec.as_ref().filter(|r| os_supports_lang(r)).cloned();
             if lang != "en" {

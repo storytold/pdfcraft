@@ -140,15 +140,10 @@ fn addon_entry(m: &addons::OcrModel) -> EngineEntry {
     }
 }
 
-/// The (detection, recognition) file pairs a model folder may hold, preferred first.
-#[cfg(not(target_arch = "wasm32"))]
-const MODEL_PAIRS: [(&str, &str); 2] =
-    [(pdfcraft_ocr::DETECTION_MODEL, pdfcraft_ocr::RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")];
-
 /// The ocrs model pair `m` holds, preferring the current files.
 #[cfg(not(target_arch = "wasm32"))]
 fn ocrs_pair(m: &addons::OcrModel) -> Option<(&'static str, &'static str)> {
-    MODEL_PAIRS.into_iter().find(|(d, r)| m.has_files(&[d, r]))
+    pdfcraft_ocr::MODEL_PAIRS.into_iter().find(|(d, r)| m.has_files(&[d, r]))
 }
 
 /// Whether `m`'s manifest lists a SHA-256 for `rel`.
@@ -167,7 +162,7 @@ pub fn addon_unrunnable(m: &addons::OcrModel) -> Option<String> {
     match m.engine.as_str() {
         "ocrs" => match ocrs_pair(m) {
             None => {
-                let [(d, r), (ld, lr)] = MODEL_PAIRS;
+                let [(d, r), (ld, lr)] = pdfcraft_ocr::MODEL_PAIRS;
                 Some(format!("the folder holds neither {d} and {r} nor {ld} and {lr}"))
             }
             // The model parser can spin forever on bytes that are not a model, so a model file
@@ -186,7 +181,17 @@ pub fn addon_unrunnable(m: &addons::OcrModel) -> Option<String> {
 pub fn offered_languages(engine: EngineChoice, addon: Option<&[String]>) -> Vec<String> {
     let ocrs = || addon.filter(|l| !l.is_empty()).map_or_else(built_in_languages, <[String]>::to_vec);
     match engine {
-        EngineChoice::Ocrs | EngineChoice::Auto => ocrs(),
+        EngineChoice::Ocrs => ocrs(),
+        EngineChoice::Auto => {
+            if addon.is_some() {
+                return ocrs();
+            }
+            let mut langs: Vec<String> = super::available_languages().into_iter().map(|(c, _)| c).collect();
+            if !langs.iter().any(|c| c == "en") {
+                langs.insert(0, "en".to_string());
+            }
+            langs
+        }
         #[cfg(not(target_arch = "wasm32"))]
         EngineChoice::Tesseract => pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().map(|(c, _)| (*c).to_string()).collect(),
         #[cfg(target_arch = "wasm32")]
@@ -334,52 +339,15 @@ fn remember(loaded: &mut Vec<Loaded>, m: &addons::OcrModel, r: &Arc<dyn Recogniz
     loaded.push((m.clone(), r.clone()));
 }
 
-/// An add-on's `ocrs` recognizer wrapped with the languages declared in its manifest.
-#[cfg(not(target_arch = "wasm32"))]
-struct AddonRecognizer {
-    inner: pdfcraft_ocr::OcrsRecognizer,
-    languages: Vec<(String, String)>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Recognizer for AddonRecognizer {
-    fn id(&self) -> &'static str {
-        self.inner.id()
-    }
-
-    fn available(&self) -> bool {
-        self.inner.available()
-    }
-
-    fn languages(&self) -> Vec<(String, String)> {
-        self.languages.clone()
-    }
-
-    fn recognize(
-        &self,
-        image: &pdfcraft_ocr::OcrImage,
-        options: &pdfcraft_ocr::RecognizeOptions,
-    ) -> Result<Vec<pdfcraft_ocr::Line>, pdfcraft_ocr::OcrError> {
-        self.inner.recognize(image, options)
-    }
-}
-
-/// Check `m`'s listed files, then read and load its ocrs model pair.
+/// Check `m`'s listed files, then read and load its ocrs model pair from the verified bytes.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_addon(m: &addons::OcrModel) -> Result<Arc<dyn Recognizer>, String> {
     let name = &m.name;
     let (d, r) = ocrs_pair(m).ok_or_else(|| format!("the OCR add-on `{name}` lost its model files"))?;
     m.verify().map_err(|e| format!("the OCR add-on `{name}` failed its check: {e}"))?;
-    for rel in [d, r] {
-        let len = std::fs::metadata(m.folder.join(rel)).map_err(|e| format!("the OCR add-on `{name}`: {e}"))?.len();
-        if len > MAX_MODEL_FILE_BYTES {
-            return Err(format!("the OCR add-on `{name}`: {rel} exceeds {MAX_MODEL_FILE_BYTES} bytes"));
-        }
-    }
-    let models = pdfcraft_ocr::Models { detection: m.folder.join(d), recognition: m.folder.join(r) };
-    let inner = pdfcraft_ocr::OcrsRecognizer::load(&models).map_err(|e| format!("the OCR add-on `{name}`: {e}"))?;
-    let languages = m.languages().iter().map(|l| (l.clone(), l.clone())).collect();
-    Ok(Arc::new(AddonRecognizer { inner, languages }))
+    let read = |rel: &str| m.read_file(rel, MAX_MODEL_FILE_BYTES).map_err(|e| format!("the OCR add-on `{name}`: {e}"));
+    let ocr = pdfcraft_ocr::Ocr::from_installed_bytes(name, read(d)?, read(r)?).map_err(|e| e.to_string())?;
+    Ok(Arc::new(pdfcraft_ocr::OcrsRecognizer::from_addon(ocr, m.languages())))
 }
 
 /// The web build reads no add-on folders.
@@ -449,6 +417,15 @@ mod tests {
             settings.language = "en+fr".into();
             settings.engine = EngineChoice::Tesseract;
             assert!(check_language_set(&settings, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn automatic_offers_available_languages_for_routing() {
+        let offered = offered_languages(EngineChoice::Auto, None);
+        assert!(offered.iter().any(|c| c == "en"), "en is always offered: {offered:?}");
+        for (code, _) in super::super::available_languages() {
+            assert!(offered.iter().any(|c| c == &code), "Auto must offer available language {code}: {offered:?}");
         }
     }
 }

@@ -23,7 +23,6 @@
 pub mod addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod addons;
-pub mod languages;
 
 pub use craft_ocr::*;
 

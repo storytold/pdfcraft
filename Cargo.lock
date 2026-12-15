@@ -1555,7 +1555,7 @@ dependencies = [
 [[package]]
 name = "craft-dds"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9#453b5b0f38c21453ea765b5d0507d1535829d1d9"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219#56ed8260c80457c064b642ff24e1648feffcd219"
 dependencies = [
  "rayon",
 ]
@@ -1784,12 +1784,12 @@ dependencies = [
 [[package]]
 name = "craft-image-codecs"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9#453b5b0f38c21453ea765b5d0507d1535829d1d9"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219#56ed8260c80457c064b642ff24e1648feffcd219"
 dependencies = [
- "craft-dds 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9)",
- "craft-jpeg 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9)",
- "craft-metadata 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9)",
- "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9)",
+ "craft-dds 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219)",
+ "craft-jpeg 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219)",
+ "craft-metadata 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219)",
+ "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219)",
  "crc32fast",
  "exr",
  "flate2",
@@ -1856,7 +1856,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9#453b5b0f38c21453ea765b5d0507d1535829d1d9"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219#56ed8260c80457c064b642ff24e1648feffcd219"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -1941,11 +1941,11 @@ dependencies = [
 [[package]]
 name = "craft-metadata"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9#453b5b0f38c21453ea765b5d0507d1535829d1d9"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219#56ed8260c80457c064b642ff24e1648feffcd219"
 dependencies = [
  "brotli-decompressor 6.3.2",
  "chrono",
- "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9)",
+ "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219)",
  "quick-xml 0.41.0",
  "serde",
 ]
@@ -1996,9 +1996,9 @@ dependencies = [
 [[package]]
 name = "craft-ocr"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9#453b5b0f38c21453ea765b5d0507d1535829d1d9"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219#56ed8260c80457c064b642ff24e1648feffcd219"
 dependencies = [
- "craft-image-codecs 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9)",
+ "craft-image-codecs 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219)",
  "ocrs",
  "rten",
  "rten-imageproc",
@@ -2350,7 +2350,7 @@ dependencies = [
 [[package]]
 name = "craft-tiff"
 version = "0.1.0"
-source = "git+https://github.com/tareq-halaby/craft-libs?rev=453b5b0f38c21453ea765b5d0507d1535829d1d9#453b5b0f38c21453ea765b5d0507d1535829d1d9"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=56ed8260c80457c064b642ff24e1648feffcd219#56ed8260c80457c064b642ff24e1648feffcd219"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -9068,7 +9068,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
