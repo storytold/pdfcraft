@@ -741,6 +741,25 @@ fn an_accent_drawn_over_its_letter_joins_it() {
     assert_eq!(page.find("Cristóbal").len(), 1, "a search finds the word: {:?}", page.plain_text());
 }
 
+/// #10047, review on #10070: joining an accent leaves `/ActualText` alone. A letter joined inside
+/// one replacement doesn't change a letter at the same place in the next one, and a letter joined
+/// outside a replacement doesn't change the replacement's own text.
+#[test]
+fn a_join_leaves_actual_text_replacements_as_they_are() {
+    // An empty replacement over an accented "o", then one over a plain "o" at the same place and
+    // an "x" below it (two lines, so its glyphs stay as they are).
+    let spans = b"BT /F1 20 Tf 20 250 Td /Span <</ActualText ()>> BDC (o) Tj [444.5 (\xb4)] TJ EMC ET \
+                  BT /F1 20 Tf 20 250 Td /Span <</ActualText (ox)>> BDC (o) Tj 0 -100 Td (x) Tj EMC ET";
+    // A replacement reading "o", then an accented "o" drawn at its place outside it.
+    let outside = b"BT /F1 20 Tf 20 250 Td /Span <</ActualText (o)>> BDC (o) Tj EMC ET \
+                    BT /F1 20 Tf 20 250 Td (o) Tj [444.5 (\xb4)] TJ ET";
+    let win = lopdf::Object::Name(b"WinAnsiEncoding".to_vec());
+    let pdf = encoded_pages(&[(win.clone(), &spans[..]), (win, &outside[..])]);
+    let texts = |n| extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().glyphs.into_iter().map(|g| g.text).collect::<Vec<_>>();
+    assert_eq!(texts(0), ["o", "x"]);
+    assert_eq!(texts(1), ["o", "ó"]);
+}
+
 /// #3169, #3170: glyph names outside the Adobe Glyph List still read as text. Ligature
 /// (`f_i`) and suffixed (`hyphen.case`) names go by the glyph list specification's full
 /// mapping. A name that only numbers the glyph reads as nothing, not as a guess from the code
