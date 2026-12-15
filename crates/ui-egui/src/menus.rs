@@ -474,14 +474,16 @@ impl PdfCraftApp {
     }
 
     /// View ▸ Tools: the All tools groups, each a submenu of its ready tools that no other menu
-    /// lists, sections apart.
+    /// lists, sections apart. A command listed in one group is not listed again in a later one, and
+    /// a group left with no command is left out.
     fn tools_menu(&self, used: &[&str], mac: bool) -> Vec<Node> {
+        let mut seen: Vec<&str> = Vec::new();
         TOOL_GROUPS
             .iter()
             .filter(|g| g.availability == Availability::Ready)
-            .map(|group| {
+            .filter_map(|group| {
                 let mut nodes = Vec::new();
-                let mut seen: Vec<&str> = Vec::new();
+                let mut listed = false;
                 for section in group.sections {
                     nodes.push(Node::Separator);
                     for tool in section.items.iter().filter(|t| t.availability == Availability::Ready) {
@@ -491,12 +493,13 @@ impl PdfCraftApp {
                                 continue;
                             }
                             seen.push(id);
+                            listed = true;
                             let label = if tool.actions.is_empty() { Some(tl!(tool.label)) } else { None };
                             nodes.push(self.menu_item(id, label, mac));
                         }
                     }
                 }
-                Node::submenu(tl!(group.label), nodes)
+                listed.then(|| Node::submenu(tl!(group.label), nodes))
             })
             .collect()
     }
