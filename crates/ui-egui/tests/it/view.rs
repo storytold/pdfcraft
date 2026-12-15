@@ -2497,6 +2497,47 @@ fn full_screen_esc_closes_the_find_bar_before_leaving() {
     assert!(!h.state().full_screen(), "the next Esc leaves full screen");
 }
 
+/// One Esc closes the find bar while its field still holds a typed search, as in 0.22.0 (#9254):
+/// the field does not take the first Esc to clear itself first.
+#[test]
+fn one_esc_closes_the_find_bar_with_a_typed_search_in_the_field() {
+    let mut h = harness(&[]);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    let typed = h.state().views[0].find.as_ref().map(|f| f.query.clone());
+    assert_eq!(typed.as_deref(), Some("hello"), "the search term went into the focused field");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none(), "a single Esc closes the find bar");
+}
+
+/// A click into the field and the Esc can arrive in one batch; the runtime then holds the Esc for the next frame.
+#[test]
+fn one_esc_closes_the_find_bar_when_a_click_and_the_esc_share_a_batch() {
+    let mut h = harness(&[]);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    let at = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .rfind(|n| n.value().as_deref() == Some("hello"))
+        .expect("the find field holds the typed term")
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run_steps(1);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let esc = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    // `Harness::step` runs one frame per queued event, so put them into the raw input of a single frame instead.
+    h.input_mut().events.extend([press(true), press(false), esc(true), esc(false)]);
+    h.step();
+    h.run_steps(4);
+    assert!(h.state().views[0].find.is_none(), "one Esc closes the bar even right after a click into the field");
+}
+
 /// A search open in the Search panel, as the panel shows it.
 fn search_in_the_panel(options: &'static [(&'static str, &'static str)]) -> Harness<'static, PdfCraftApp> {
     let mut h = harness(options);
