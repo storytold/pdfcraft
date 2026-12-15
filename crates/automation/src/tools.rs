@@ -1872,7 +1872,8 @@ pub(crate) fn find(name: &str) -> Option<&'static ToolDef> {
 
 /// Commands a tool runs besides its own [`ToolDef::command`], each with the argument that makes
 /// the tool do what the command does: Update header & footer is `doc_header_footer`'s `update`.
-const MORE_COMMANDS: &[(&str, &str, &str)] = &[("edit.header_footer.update", "doc_header_footer", "update")];
+const MORE_COMMANDS: &[(&str, &str, &str)] =
+    &[("edit.header_footer.update", "doc_header_footer", "update"), ("page.duplicate_before", "page_duplicate", "at")];
 
 pub(crate) fn tool_for_command(id: &str) -> Option<&'static str> {
     let more = || MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, _)| *tool);
