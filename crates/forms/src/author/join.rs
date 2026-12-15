@@ -78,8 +78,9 @@ fn joined_choices(f: &Field, target: &Field) -> Result<JoinedChoices, FormError>
         let explicit = !f.options.is_empty();
         let state = if let Some(state) = incoming.get(export) {
             state.clone()
-        } else if let Some(state) = target_exports.get(export).filter(|_| explicit) {
-            // An explicitly repeated export represents the same checked choice.
+        } else if let Some(state) = target_exports.get(export).filter(|_| explicit || f.kind == FieldKind::CheckBox) {
+            // A repeated export, explicit or the on state a checkbox without /Opt exports,
+            // represents the same checked choice.
             (*state).clone()
         } else if f.kind == FieldKind::CheckBox && options.is_none() && target.widgets.iter().any(|w| w.on_state.as_ref() == Some(old)) {
             // Without /Opt a checkbox exports its on state: the same one is the same choice, so
@@ -91,8 +92,7 @@ fn joined_choices(f: &Field, target: &Field) -> Result<JoinedChoices, FormError>
             old.clone()
         };
         if let Some(options) = &mut options {
-            let value = if !explicit && target_exports.contains_key(export) { state.as_str() } else { export };
-            options.push(Object::String(super::PdfString::text(value)));
+            options.push(Object::String(super::PdfString::text(export)));
         }
         incoming.insert(export, state.clone());
         occupied.insert(state.clone());

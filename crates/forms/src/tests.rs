@@ -6943,6 +6943,26 @@ fn joined_default_checkboxes_toggle_together_and_export_their_on_state() {
     assert_eq!(group.value, ["Yes"], "the field exports Yes, not a generated ChoiceN");
 }
 
+/// A plain checkbox joining a field that already has export values shares the on state of the
+/// checkbox that exports the same "Yes", instead of getting a generated `ChoiceN`.
+#[test]
+fn a_plain_checkbox_joining_a_field_with_export_values_shares_the_yes_choice() {
+    let mut doc = two_checkboxes();
+    add_field(&mut doc, 0, [110.0, 600.0, 124.0, 614.0], &NewField::CheckBox, Some("Evening")).unwrap();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    set_props(&mut doc, "Morning", &FieldProps { export_value: Some((1, "Late".into())), ..Default::default() }).unwrap();
+    set_value(&mut doc, "Morning", &FieldValue::Widget(0)).unwrap();
+    rename_to(&mut doc, "Evening", "Morning").unwrap();
+    let mut doc = reopen(&doc);
+    let group = field(&fields(&doc), "Morning").clone();
+    assert_eq!((group.export_of(0), group.export_of(1), group.export_of(2)), (Some("Yes"), Some("Late"), Some("Yes")));
+    assert_eq!(group.widgets[2].on_state, group.widgets[0].on_state);
+    assert!(group.widget_on(0) && !group.widget_on(1) && group.widget_on(2));
+    set_value(&mut doc, "Morning", &FieldValue::Check(false)).unwrap();
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(!group.widget_on(0) && !group.widget_on(2));
+}
+
 /// A checkbox given the export value of another of its field's checkboxes becomes the same choice:
 /// joined copies can all take a new export value, and take the old one back.
 #[test]
