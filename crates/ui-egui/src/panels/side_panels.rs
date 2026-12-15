@@ -258,6 +258,21 @@ fn keep_toolbar_beside_the_page_edge(app: &mut PdfCraftApp, columns: &[(PanelId,
     true
 }
 
+/// The first pass that measures the page edge a document's panels set, after the app starts or the settings restore the
+/// layout (`toolbar_restored`), puts a floating toolbar that starts left of that edge, over the Tools pane, the rail or
+/// the panel beside it, just past the edge instead. The toolbar follows the edge while Home, Read mode or full screen
+/// hides those panels, and settings saved then hold that position, which a restart would otherwise show over the pane
+/// (#9348). A toolbar at or past the edge stays where it is. Returns whether it moved the toolbar.
+fn settle_a_restored_toolbar(app: &mut PdfCraftApp) -> bool {
+    let (Some((edge, _)), Some(rect)) = (app.toolbar_margin, toolbar_rect(&app.dock)) else { return false };
+    if !edge.is_finite() || rect.left() >= edge - 0.5 {
+        return false;
+    }
+    move_toolbar(app, rect.translate(egui::vec2(edge + TOOLBAR_INSET - rect.left(), 0.0)));
+    app.toolbar_margin = toolbar_rect(&app.dock).map(|rect| (edge, rect.left()));
+    true
+}
+
 /// Forgets the page edge the floating toolbar keeps to when the toolbar is no longer where the last dock pass left
 /// it: since then a drag, an automation request, a reset or restored settings placed it, and it stays where it was
 /// put, even when the same change also moved the page edge. The next pass measures the edge afresh. Call it at the
@@ -729,7 +744,14 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     // The toolbar follows the page edge while it is hidden too (Home, Read mode), so it is beside that edge when it
     // shows again: a rail moved on Home moves the edge once a document opens.
     let rtl = Env::of(ui).direction.is_rtl();
-    if keep_toolbar_beside_the_page_edge(app, &output.columns, output.float_space.as_ref().map(|space| space.area), rtl) {
+    let area = output.float_space.as_ref().map(|space| space.area);
+    let mut moved = keep_toolbar_beside_the_page_edge(app, &output.columns, area, rtl);
+    // Only a document's view shows the panels at the page's start, so only there is the page edge where it stays.
+    let page_edge = active && !read && !bare && !expanded;
+    if page_edge && area.is_some() && std::mem::take(&mut app.toolbar_restored) {
+        moved |= settle_a_restored_toolbar(app);
+    }
+    if moved {
         ui.ctx().request_repaint();
     }
     let before = right_of(&app.dock);

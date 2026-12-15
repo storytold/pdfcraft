@@ -713,6 +713,46 @@ fn a_rail_moved_on_home_keeps_the_toolbar_past_the_tools_pane_once_a_document_op
     assert!(bar.left() - tools.right() < bar.width(), "the toolbar at {bar:?} left the margin beside the Tools pane at {tools:?}");
 }
 
+/// Settings saved while Read mode, full screen or Home hides the floating toolbar, or in a session that never opened a
+/// document, bring the toolbar back past the Tools pane when the app restarts with a document, with the rail on either
+/// side. Hidden, the toolbar follows a page edge that the hidden or narrower Tools pane leaves, and that is the position
+/// the settings hold (#9348).
+#[test]
+fn a_toolbar_saved_while_hidden_comes_back_past_the_tools_pane() {
+    use egui::accesskit::Role;
+    fn open(app: &mut PdfCraftApp) {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    }
+    for side in ["right", "left"] {
+        // An empty command: the session stays on Home and never opens a document.
+        for hide in ["view.read_mode", "view.full_screen", "file.close", ""] {
+            let mut h = harness(move |app| {
+                if !hide.is_empty() {
+                    open(app);
+                }
+            });
+            pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &serde_json::json!({ "rail_side": side })).expect("the rail moves");
+            h.run_steps(4);
+            if !hide.is_empty() {
+                assert!(h.execute(hide), "{hide} ran");
+                h.run_steps(4);
+            }
+            let saved = h.state().settings_snapshot();
+            let mut h = harness(move |app| {
+                app.apply_settings(&saved);
+                open(app);
+            });
+            h.run_steps(4);
+            let (tools, bar) = (tools_dock_rect(&h), h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect());
+            assert!(tools.right() <= bar.left(), "rail {side}, saved after {hide:?}: the toolbar at {bar:?} covers the Tools pane at {tools:?}");
+            assert!(
+                bar.left() - tools.right() < bar.width(),
+                "rail {side}, saved after {hide:?}: the toolbar at {bar:?} left the margin beside {tools:?}"
+            );
+        }
+    }
+}
+
 /// One automation request that closes the Tools pane and moves the rail to the left leaves the floating toolbar just
 /// past the rail, not over it: the Tools pane's rule moves it by the pane's width and the rail's by the rest (#9348).
 #[test]

@@ -319,6 +319,10 @@ pub struct PdfCraftApp {
     /// The page area's left edge and the floating toolbar's left edge as the last pass that showed the toolbar placed
     /// them: the toolbar follows that edge as the rail and its panel move it. `None` until the toolbar has shown floating.
     pub(crate) toolbar_margin: Option<(f32, f32)>,
+    /// The layout is the one the app started with or the settings restored, and no pass has measured the page edge a
+    /// document's panels set since: that pass puts a floating toolbar the layout left over those panels beside the edge
+    /// (`settle_a_restored_toolbar`).
+    pub(crate) toolbar_restored: bool,
     /// The last automatic Tools width, for preserving a user-resized dock.
     pub(crate) default_tools_width: f32,
     /// The right panel that was open when the user switched to Read mode, which starts with the
