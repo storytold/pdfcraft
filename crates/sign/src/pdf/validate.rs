@@ -50,7 +50,7 @@ pub(super) fn is_doc_timestamp(d: &Dict) -> bool {
 
 /// The DocMDP permission level (`/P`, 1 to 3) that signature value `v` asks for in its `/Reference`,
 /// or `None` when it asks for none.
-fn docmdp_reference(doc: &Document, v: &Dict) -> Option<u8> {
+pub(super) fn docmdp_reference(doc: &Document, v: &Dict) -> Option<u8> {
     v.get(b"Reference")
         .map(|r| doc.resolve(r))
         .and_then(|r| r.as_array().cloned())
@@ -383,7 +383,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
 fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
     let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
     let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
-    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(Time::from_pdf));
+    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
     let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
@@ -500,6 +500,15 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     {
         info.details.push(Detail::plain("The signer's certificate was not valid at the time of signing."));
         // A verified revocation already made the signature invalid; keep it that way.
+        if !problems && !revoked {
+            info.status = Status::Unknown;
+        }
+        problems = true;
+    }
+    // A `/M` that is there but unreadable, with no other time to go by, leaves the signer's
+    // certificate unchecked against any time (expiry, revocation, issuers): not Valid.
+    if info.timestamp_time.is_none() && info.signing_time.is_none() && info.date.is_some() {
+        info.details.push(Detail::plain("The signing time could not be read, so the signer's certificate could not be checked against it."));
         if !problems && !revoked {
             info.status = Status::Unknown;
         }

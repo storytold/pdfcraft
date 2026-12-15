@@ -149,6 +149,7 @@ impl PdfCraftApp {
             update_check_at_start: Some(self.update_check_at_start),
             last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
+            show_signature_badges: Some(self.show_signature_badges),
             text_links: Some(self.text_links),
             selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
@@ -368,6 +369,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
+        }
+        if let Some(on) = s.show_signature_badges {
+            self.show_signature_badges = on;
         }
         if let Some(percent) = s.selection_footer_percent {
             self.set_selection_footer_percent(percent);
