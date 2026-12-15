@@ -171,6 +171,10 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &pdfcraft_engine::TrustS
                         tl!("You trust signatures made with this certificate. It does not vouch for any other certificate.")
                     } else if signer {
                         tl!("This certificate is in your trusted signers, but it can't be used to sign documents, so no signature made with it is trusted.")
+                    } else if tsa && can_stamp && can_sign && anchored {
+                        // The timestamp entry grants no signer trust, but a root above it in the
+                        // chain does: say both, not that it is untrusted as a signer (#6788 review).
+                        tl!("You trust timestamps made with this certificate. Its signatures are trusted through a certificate above it in the chain.")
                     } else if tsa && can_stamp {
                         tl!("You trust timestamps made with this certificate. It is not trusted as a signer and does not vouch for any other certificate.")
                     } else if tsa {

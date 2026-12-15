@@ -842,6 +842,11 @@ mod tests {
 
     /// The app with the Certificate Viewer open on `cert`'s Trust tab, after `setup`.
     fn viewer_on_trust_tab(cert: Certificate, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> egui_kittest::Harness<'static, PdfCraftApp> {
+        viewer_on_chain(vec![cert], setup)
+    }
+
+    /// The same, for the chain `chain` with its first certificate selected.
+    fn viewer_on_chain(chain: Vec<Certificate>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> egui_kittest::Harness<'static, PdfCraftApp> {
         let mut setup = Some(setup);
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
             PdfCraftApp::install_runtime(&cc.egui_ctx);
@@ -850,7 +855,7 @@ mod tests {
             if let Some(setup) = setup.take() {
                 setup(&mut app);
             }
-            app.cert_viewer = Some(CertViewer { chain: vec![cert.clone()], selected: 0, tab: panel::CertTab::Trust });
+            app.cert_viewer = Some(CertViewer { chain: chain.clone(), selected: 0, tab: panel::CertTab::Trust });
             app
         });
         h.run_steps(4);
@@ -872,6 +877,22 @@ mod tests {
         });
         h.get_by_label("You trust signatures made with this certificate. It does not vouch for any other certificate.");
         h.get_by_label("You also trust timestamps made with this certificate.");
+    }
+
+    /// #6774 and #6788 reviews: a certificate trusted for timestamps whose chain reaches a trusted
+    /// root is trusted as a signer through that root, and the Trust tab does not deny it.
+    #[test]
+    fn the_trust_tab_does_not_deny_signer_trust_a_root_gives() {
+        use egui_kittest::kittest::Queryable;
+        let cert = certificate_for(&["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.4"]);
+        let (_, root) = signer_and_root();
+        let (stamp, anchor) = (cert.clone(), root.clone());
+        let h = viewer_on_chain(vec![cert, root], move |app| {
+            app.trust_tsa(stamp);
+            app.trust_root(anchor);
+        });
+        h.get_by_label("You trust timestamps made with this certificate. Its signatures are trusted through a certificate above it in the chain.");
+        assert!(h.query_by_label_contains("not trusted as a signer").is_none());
     }
 
     /// #6788 pre-review: an entry the certificate can't be used for (a signer entry for a

@@ -684,20 +684,27 @@ impl PdfCraftApp {
         if roots.is_none() && signers.is_none() && tsas.is_none() && legacy.is_none() {
             return;
         }
-        let (roots, mut signers, mut tsas) = (roots.unwrap_or_default(), signers.unwrap_or_default(), tsas.unwrap_or_default());
-        for c in legacy.unwrap_or_default() {
-            let stamps = c.may_timestamp();
-            let signs = c.signing_problem().is_none() || !stamps;
-            for (list, wanted) in [(&mut tsas, stamps), (&mut signers, signs)] {
-                if wanted && !list.iter().any(|x| x.raw == c.raw) {
-                    list.push(c.clone());
+        // A scope the settings leave out keeps what the app trusts, as any absent setting does; one
+        // they give, even empty, replaces it (#6774 review).
+        self.update_trust(|trust| {
+            if let Some(roots) = roots {
+                trust.certs = roots;
+            }
+            if let Some(signers) = signers {
+                trust.signers = signers;
+            }
+            if let Some(tsas) = tsas {
+                trust.tsas = tsas;
+            }
+            for c in legacy.unwrap_or_default() {
+                let stamps = c.may_timestamp();
+                let signs = c.signing_problem().is_none() || !stamps;
+                for (list, wanted) in [(&mut trust.tsas, stamps), (&mut trust.signers, signs)] {
+                    if wanted && !list.iter().any(|x| x.raw == c.raw) {
+                        list.push(c.clone());
+                    }
                 }
             }
-        }
-        self.update_trust(|trust| {
-            trust.certs = roots;
-            trust.signers = signers;
-            trust.tsas = tsas;
         });
     }
 }

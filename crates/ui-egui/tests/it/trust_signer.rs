@@ -176,6 +176,28 @@ fn old_and_scoped_trust_in_one_file_are_merged() {
     assert_eq!(scopes(&app), (vec![root.raw.clone()], vec![signer.raw.clone(), later.raw.clone()], vec![]));
 }
 
+/// A scope the settings leave out keeps what the app trusts, as every other absent setting does;
+/// a scope given as an empty list clears it, and old entries join the scopes as they then stand
+/// (#6774 review).
+#[test]
+fn a_trust_scope_absent_from_settings_keeps_the_apps_trust() {
+    let pem = pdfcraft_engine::sign::x509::to_pem;
+    let (signer, root, later, tsa) = (cert("rsa-aes.p12"), cert("ec-p256.p12"), cert("ec-p384.p12"), TestTsa::new().id.certificate);
+    let mut app = app();
+    app.trust_root(root.clone());
+    app.trust_signer(signer.clone());
+    app.trust_tsa(tsa.clone());
+    let mut s = PdfCraftSettings::default();
+    s.signature.trusted_signers = Some(vec![pem(&later)]);
+    app.apply_settings(&s);
+    assert_eq!(scopes(&app), (vec![root.raw.clone()], vec![later.raw.clone()], vec![tsa.raw.clone()]), "only the signers are replaced");
+    let mut s = PdfCraftSettings::default();
+    s.signature.trusted_tsas = Some(Vec::new());
+    s.signature.trusted = Some(vec![pem(&signer)]);
+    app.apply_settings(&s);
+    assert_eq!(scopes(&app), (vec![root.raw.clone()], vec![later.raw.clone(), signer.raw.clone()], vec![]), "cleared, and the old entry migrated");
+}
+
 /// `config.toml` keeps keys it doesn't know. The old `trusted` key is known and written as nothing,
 /// so saving removes it from the file; a 0.23 build reading the file afterwards finds no old list
 /// to trust as roots (#6774 review).
