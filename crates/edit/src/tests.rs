@@ -2483,6 +2483,22 @@ fn added_greek_text_is_drawable_and_wraps_by_inter_advances() {
 }
 
 #[test]
+fn added_decomposed_greek_keeps_its_combining_marks() {
+    // NFD and polytonic text: acute; psili, acute and ypogegrammeni on one letter; rough breathing.
+    let text = "α\u{301}νθρωπος α\u{313}\u{301}\u{345} α\u{314}";
+    let t = AddedText { rect: [20.0, 100.0, 550.0, 300.0], text: text.into(), size: 16.0, ..AddedText::default() };
+    assert_eq!(first_undrawable(&t), None);
+    // A mark on anything but a Greek letter is still the standard font's to draw.
+    assert_eq!(first_undrawable(&AddedText { text: "α 1\u{301}".into(), ..t.clone() }), Some('\u{301}'));
+    // Nor is a mark Inter can't put on its letter.
+    assert_eq!(first_undrawable(&AddedText { text: "ε\u{345}".into(), ..t.clone() }), Some('\u{345}'));
+    let mut doc = fixture();
+    add_content(&mut doc, 0, &Content::Text(t)).unwrap();
+    let extracted: String = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert!(["α\u{301}", "α\u{313}\u{301}\u{345}", "α\u{314}"].iter().all(|s| extracted.contains(s)), "{extracted:?}");
+}
+
+#[test]
 fn group_moves_preserve_glyph_bytes_and_unselected_text_state() {
     for content in [
         "BT /F1 12 Tf 1.3 Tc 2 Tw 80 Tz 14 TL 1 0.2 -0.1 1 50 600 Tm (A\\101) Tj 1 0 0 rg (Neighbour) Tj T* (Next) Tj ET",

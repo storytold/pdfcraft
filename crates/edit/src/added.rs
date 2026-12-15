@@ -322,24 +322,52 @@ fn is_greek(c: char) -> bool {
     matches!(u32::from(c), 0x0370..=0x03FF | 0x1F00..=0x1FFF)
 }
 
+/// Each character, and whether Inter draws it as Greek: a Greek one, or a combining mark
+/// (U+0300–036F, as in decomposed and polytonic text) on a Greek letter.
+fn greek_chars(chars: impl Iterator<Item = char>) -> impl Iterator<Item = (char, bool)> {
+    let mut on_greek = false;
+    chars.map(move |c| {
+        if matches!(c, '\u{0300}'..='\u{036F}') {
+            (c, on_greek)
+        } else {
+            on_greek = is_greek(c) && c.is_alphabetic();
+            (c, is_greek(c))
+        }
+    })
+}
+
+/// The first Greek character of `text` that Inter can't draw. A letter is judged with its combining
+/// marks: Inter lacks some alone (rough breathing, ypogegrammeni) but draws them composed.
+fn first_missing_greek(text: &str) -> Option<char> {
+    let mut letters: Vec<String> = Vec::new();
+    for (c, _) in greek_chars(text.chars()).filter(|(_, greek)| *greek) {
+        match letters.last_mut() {
+            Some(letter) if !is_greek(c) => letter.push(c),
+            _ => letters.push(c.to_string()),
+        }
+    }
+    letters.iter().find_map(|letter| letter.chars().find(|c| !greek_has(*c)).filter(|_| shape_greek(letter).is_err()))
+}
+
 /// The first character of `t` that would be drawn as `?`: outside WinAnsiEncoding and not drawn
 /// with the craft-fonts Arabic face (#125), or Arabic that the face can't draw (or that has no
 /// face to draw it). Page-content tools refuse such text; the Add-text editor keeps it open.
 pub fn first_undrawable(t: &AddedText) -> Option<char> {
+    // Greek that the bundled Inter face can't draw: don't fall through to a WinAnsi `?` (#1835).
+    // Judged before Thai is taken out, so a mark after Thai never counts as on a Greek letter.
+    if t.text.chars().any(is_greek) {
+        if let Some(c) = first_missing_greek(&t.text) {
+            return Some(c);
+        }
+        // What Inter draws is checked; the rest is judged without it, as Thai is.
+        let rest = AddedText { text: greek_chars(t.text.chars()).filter(|(_, greek)| !greek).map(|(c, _)| c).collect(), ..t.clone() };
+        return first_undrawable(&rest);
+    }
     if t.text.chars().any(is_thai) {
         if let Some(c) = t.text.chars().find(|c| is_thai(*c) && !pdfcraft_fonts::thai_has(*c)) {
             return Some(c);
         }
         let rest = AddedText { text: t.text.chars().filter(|c| !is_thai(*c)).collect(), ..t.clone() };
-        return first_undrawable(&rest);
-    }
-    // Greek that the bundled Inter face can't draw: don't fall through to a WinAnsi `?` (#1835).
-    if t.text.chars().any(is_greek) {
-        if let Some(c) = t.text.chars().find(|c| is_greek(*c) && !greek_has(*c)) {
-            return Some(c);
-        }
-        // What Inter draws is checked; the rest is judged without it, as Thai is.
-        let rest = AddedText { text: t.text.chars().filter(|c| !is_greek(*c)).collect(), ..t.clone() };
         return first_undrawable(&rest);
     }
     // Arabic that nothing can draw: there's no face, or the face lacks it.
@@ -412,10 +440,10 @@ fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec<Piece>, f6
         // Arabic letters take the Arabic face; so do spaces and punctuation between them, which the
         // shaper then mirrors. Latin text (and what the face lacks) keeps the item's font.
         let mut segments: Vec<(Option<ShapedScript>, String)> = Vec::new();
-        for c in text.chars().filter(|c| !is_bidi_control(*c)) {
+        for (c, greek) in greek_chars(text.chars().filter(|c| !is_bidi_control(*c))) {
             let script = if is_thai(c) {
                 Some(ShapedScript::Thai)
-            } else if is_greek(c) {
+            } else if greek {
                 Some(ShapedScript::Greek)
             } else if is_arabic(c) || (run_rtl && !c.is_alphanumeric() && pdfcraft_fonts::arabic_has(c)) {
                 Some(ShapedScript::Arabic)
