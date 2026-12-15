@@ -496,7 +496,10 @@ impl Automation {
                 json!({ "profile": c.profile.name(), "rendering_intent": c.intent.id(), "black_point_compensation": c.black_point });
         }
         if settings.positions.any() {
-            out["moved"] = moved_json(&laid_out, &settings.positions);
+            // Will Print can add, remove or resize pages: report from the pages as printed.
+            let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
+            let printed = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
+            out["moved"] = moved_json(&printed, &settings.positions);
         }
         if !scripts.is_empty() {
             out["will_print"] = crate::a11y::form_tools::js_output_json(&scripts);
