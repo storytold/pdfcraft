@@ -1986,3 +1986,39 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+/// Move right and Move down move the page shown in the preview, on this print only: the move
+/// reaches the saved print, says what the paper cuts off, Reset puts it back, and a reopened
+/// dialog starts unmoved.
+#[test]
+fn move_on_paper_moves_the_shown_page_and_resets() {
+    let mut h = harness_saving(None, 2);
+    h.open();
+    h.settle();
+    let k = h.state().print_draft.units.per_point();
+    h.pick(None);
+    h.ok();
+    let unmoved = h.saved(0);
+
+    h.open();
+    h.settle();
+    assert_eq!(h.state().print_draft.shown_page, Some(0), "the one page is on the shown sheet");
+    assert!(!h.has_note("note.move_cut"), "a fitted page is not cut off");
+    h.set("move_x", json!(72.0 * k));
+    h.set("move_y", json!(-36.0 * k));
+    let at = h.state().print_draft.positions.of(0);
+    assert!(at.dx > 71.0 && at.dy < -35.0, "the typed values move the page right and up: {at:?}");
+    assert!(h.has_note("note.move_cut"), "a fitted page moved right is cut off");
+
+    h.action("move.reset");
+    assert!(!h.state().print_draft.positions.any(), "Reset page puts it back");
+    h.set("move_x", json!(72.0 * k));
+    h.pick(None);
+    h.ok();
+    assert!(!h.is_open());
+    assert_ne!(h.saved(1), unmoved, "the move reaches the print");
+
+    h.open();
+    h.settle();
+    assert!(!h.state().print_draft.positions.any(), "a reopened dialog starts unmoved");
+}

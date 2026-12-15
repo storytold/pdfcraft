@@ -90,6 +90,12 @@ pub struct PrintDraft {
     /// The sheet shown in the preview (0-based).
     pub sheet: usize,
     pub current_page: usize,
+    /// Pages moved on the paper (Size only); this print's, empty each time the dialog opens.
+    pub positions: print::placement::Positions,
+    /// The page on the preview's sheet while the Size tab lays out one page per sheet.
+    pub shown_page: Option<usize>,
+    /// How far the paper cuts off `shown_page`.
+    pub shown_cut: Option<print::placement::Cropped>,
     /// The printer driver's own options and the printer they were read for (Properties…, CUPS).
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
@@ -162,6 +168,9 @@ impl Default for PrintDraft {
             papers: default_papers(),
             sheet: 0,
             current_page: 0,
+            positions: Default::default(),
+            shown_page: None,
+            shown_cut: None,
             driver_options: None,
             driver_choices: Default::default(),
             show_driver_options: false,
@@ -518,7 +527,7 @@ impl PrintDraft {
             raster: self.raster(),
             crops: self.crops.clone(),
             area: None,
-            positions: Default::default(),
+            positions: if self.handling == Handling::Size { self.positions.clone() } else { Default::default() },
         })
     }
 
