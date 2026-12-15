@@ -94,13 +94,17 @@ fn audit_inline_images_through_cli_and_tool() {
     assert_eq!(rects(&tool), rects(&cli));
     assert_eq!(tool["count"], 2);
     // Unsupported image analysis must reach both public surfaces as an error.
-    let incomplete = body.replace("/CS /G", "/CS /Unknown");
+    let incomplete = format!("{}\n0 g 90 688 220 32 re f", body.replace("/CS /G", "/CS /Unknown"));
     std::fs::write(dir.join("image.pdf"), fixture_with(&incomplete)).unwrap();
     let out = Command::new(BIN).arg("audit").arg(dir.join("image.pdf")).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("image audit incomplete"));
+    let partial: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(partial["count"], 2, "{partial}");
+    assert_eq!(partial["findings"][0]["covered_text"], "TOP SECRET");
     let out = Command::new(BIN).arg("run").arg("--script").arg(dir.join("steps.json")).arg("--root").arg(&dir).output().unwrap();
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("image audit incomplete"));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("image audit incomplete") && error.contains("Partial findings") && error.contains("TOP SECRET"), "{error}");
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -106,6 +106,7 @@ pub struct TextLine {
     /// streams parsed joined).
     stream: usize,
     ops: Vec<usize>,
+    last_paint: (usize, usize),
     /// Where the line starts: text matrix (text space), the state there, and its `BT`.
     origin: Origin,
     /// Explicit marked-content scope (when present); distinct scopes must not be guessed into one paragraph.
@@ -126,9 +127,9 @@ pub struct TextLine {
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
     /// The runs the line joins, in content order: each one's text, the end of its words in
-    /// `ink`, whether joining put a space before it, and its showing operator. Empty when the line's text was put
+    /// `ink`, whether joining put a space before it, and its paint position. Empty when the line's text was put
     /// into another order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool, usize)>,
+    runs: Vec<(String, usize, bool, (usize, usize))>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).

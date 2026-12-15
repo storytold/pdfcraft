@@ -1069,10 +1069,11 @@ fn withheld_covered_text_is_not_assembled() {
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
     let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
+    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true, |_, _| panic!("the text must not be copied")).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
-    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false).expect("within the budget"), None);
-    let copied = budget.hidden_text(&lines, true, &[PAGE], |_| true).expect("within the budget");
+    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false, |_, _| panic!("the text must not be copied")).expect("within the budget"), None);
+    let copied =
+        budget.hidden_text(&lines, true, &[PAGE], |_| true, |line, out| crate::covered_words(&[PAGE], line, out)).expect("within the budget");
     assert_eq!(copied.as_deref(), Some("SECRET DATA 123"));
 }
 
@@ -1377,6 +1378,15 @@ fn image_compound_clipping_requires_complete_analysis() {
     }
 }
 
+#[test]
+fn malformed_clip_sequences_leave_image_analysis_incomplete() {
+    let bad_paths = [b"0 0 10 10 re W \n".as_slice(), b"0 0 m 10 0 l 10 10 l W 130 692 l n \n"];
+    for path in bad_paths {
+        let doc = open(gray_image(&joined(&[IMAGE_TEXT, path, IMAGE_DRAW, b" n"]), 0));
+        assert!(matches!(audit_redactions(&doc), Err(crate::AuditError::Image(_))));
+    }
+}
+
 /// Joined text lines retain each run's paint order: images cover earlier overlapped glyphs,
 /// and do not hide text painted after the image merely because its line starts earlier.
 #[test]
@@ -1385,8 +1395,11 @@ fn image_paint_order_is_checked_per_run_of_a_joined_line() {
     // every glyph it overlaps, even though it follows the line's first operator.
     let content = joined(&[b"BT /F1 24 Tf 72 700 Td (Hello ) Tj ET\n", IMAGE_DRAW, b"BT /F1 24 Tf 133.344 700 Td (secret world) Tj ET"]);
     assert!(audit_redactions(&open(gray_image(&content, 0))).unwrap().is_empty());
-    let content = joined(&[b"BT /F1 24 Tf 72 700 Td (Hello secret ) Tj ET\n", IMAGE_DRAW, b"BT /F1 24 Tf 205.368 700 Td (world) Tj ET"]);
-    assert_eq!(audit_redactions(&open(gray_image(&content, 0))).unwrap().len(), 1);
+    let wide_image = b"q 180 0 0 28 130 692 cm /Im Do Q\n";
+    let content = joined(&[b"BT /F1 24 Tf 72 700 Td (Hello secret ) Tj ET\n", wide_image, b"BT /F1 24 Tf 205.368 700 Td (world) Tj ET"]);
+    let findings = audit_redactions(&open(gray_image(&content, 0))).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].covered_text, "Hello secret");
 }
 
 /// A page combining images with text inside forms errors because that text is not fully audited.

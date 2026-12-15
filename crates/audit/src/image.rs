@@ -184,8 +184,8 @@ impl Coverage {
     /// Whether low-contrast tiles substantially hide text painted before `pos`, using the
     /// audit's word and line area thresholds and excluding later runs of a joined line.
     pub fn covers(&self, line: &TextLine, pos: (usize, usize)) -> bool {
-        let ink: Vec<[f64; 4]> = if line.painted_word_runs().next().is_some() {
-            line.painted_word_runs().filter(|(p, _)| *p < pos).flat_map(|(_, words)| words.iter().copied()).collect()
+        let ink: Vec<[f64; 4]> = if line.painted_runs().next().is_some() {
+            line.painted_runs().filter(|(p, _, _, _)| *p < pos).flat_map(|(_, _, words, _)| words.iter().copied()).collect()
         } else {
             line.ink.clone()
         };
@@ -199,14 +199,7 @@ impl Coverage {
                 [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
             })
         };
-        let hidden = |r: [f64; 4]| {
-            let clip = rectangle(Matrix::IDENTITY, r);
-            self.tiles
-                .iter()
-                .filter(|t| crate::contrast(t.rgb, line.color) < crate::COVER_CONTRAST)
-                .map(|t| signed_area(&intersection(t.polygon.clone(), &clip)).abs())
-                .sum::<f64>()
-        };
+        let hidden = |r| self.hidden_area(r, line.color);
         if ink.iter().any(|&r| crate::area(&r) > 0.0 && hidden(r) / crate::area(&r) >= crate::WORD_FRACTION) {
             return true;
         }
@@ -216,6 +209,16 @@ impl Coverage {
             || (crate::area(&line_rect) > 0.0
                 && hidden(line_rect) / crate::area(&line_rect) >= crate::COVER_FRACTION
                 && (ink.is_empty() || covered > 0.0))
+    }
+
+    /// Area of a word box actually painted by low-contrast image tiles.
+    pub fn hidden_area(&self, rect: [f64; 4], color: [f64; 3]) -> f64 {
+        let clip = rectangle(Matrix::IDENTITY, rect);
+        self.tiles
+            .iter()
+            .filter(|t| crate::contrast(t.rgb, color) < crate::COVER_CONTRAST)
+            .map(|t| signed_area(&intersection(t.polygon.clone(), &clip)).abs())
+            .sum()
     }
 }
 
@@ -469,6 +472,13 @@ impl ClipPath {
     /// Accumulate a supported path in user space and apply pending clipping when a path-ending
     /// operator arrives. Curves, compound or nonconvex paths mark image clipping unknown.
     pub fn observe(&mut self, op: &Op, ctm: Matrix, state: &mut State) {
+        // A clip operator must immediately precede the path-ending operator (ISO 32000-2
+        // §8.5.4). A renderer may recover malformed paths differently, so flag the image clip
+        // as unknown if another operator intervenes.
+        if self.pending && !matches!(op.op.as_slice(), b"n" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s") {
+            state.clip(None);
+            *self = Self::default();
+        }
         match op.op.as_slice() {
             b"re" => {
                 self.points = if self.active {

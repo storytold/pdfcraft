@@ -12,7 +12,11 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
     let bytes = read(path)?;
     let password = flag(args, "--password");
     let doc = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| format!("{path}: {e}"))?;
-    let findings = pdfcraft_audit::audit_redactions(&doc).map_err(|e| format!("{path}: {e}"))?;
+    let (findings, incomplete) = match pdfcraft_audit::audit_redactions(&doc) {
+        Ok(findings) => (findings, None),
+        Err(pdfcraft_audit::AuditError::PartialImages { reason, findings }) => (findings, Some(reason)),
+        Err(error) => return Err(format!("{path}: {error}").into()),
+    };
     // Rectangles in points from the top-left of the displayed page, as `doc_audit_redactions`
     // reports them; the page geometry is read only when there is something to place.
     let info = if findings.is_empty() {
@@ -34,6 +38,9 @@ pub(crate) fn audit(args: &[String]) -> Result<(), CliError> {
         })
         .collect();
     println!("{}", serde_json::json!({ "file": path, "findings": items, "count": items.len() }));
+    if let Some(reason) = incomplete {
+        return Err(format!("{path}: image audit incomplete: {reason}").into());
+    }
     if items.is_empty() { Ok(()) } else { Err(format!("audit: {} faux redaction(s) found", items.len()).into()) }
 }
 

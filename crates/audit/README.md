@@ -43,7 +43,7 @@ covers.
 
 Unsupported image codecs/colour spaces (including Default colour-space overrides), explicit image masks, interpolation, complex clips,
 optional content, transparency groups, graphics-state soft masks/blend/overprint/transfer effects and
-soft masks requiring resampling or matte removal return an **incomplete audit error**. Reordered
+soft masks requiring resampling or matte removal return an **incomplete audit error**. When the audit establishes findings despite incomplete image analysis, the error carries those findings. The CLI prints them before exiting with an error, and the automation error includes them. Reordered
 text whose operators straddle an image also errors when run order cannot be established. Pages
 combining images with form text also error: the text extractor does not audit form text. A page
 is limited to one million decoded image/mask pixels, 100,000 coverage vertices and a coordinate

@@ -165,6 +165,7 @@ struct Walker<'a> {
     ops_seen: usize,
     image_budget: image::Budget,
     images_seen: bool,
+    image_error: Option<String>,
     form_text: bool,
     /// Decoded bytes and form entries left for the page, its forms included: spending either
     /// fails the audit.
@@ -226,13 +227,7 @@ impl<'a> Walker<'a> {
                         optional_depth = optional_depth.saturating_sub(1);
                     }
                 }
-                b"BI" => {
-                    let (dict, data) = op.inline.as_ref().ok_or_else(|| AuditError::Image("unreadable inline image".into()))?;
-                    if optional_depth > 0 {
-                        return Err(AuditError::Image("image optional content requires further analysis".into()));
-                    }
-                    self.image(&image::inline(dict, data), gs, pos)?;
-                }
+                b"BI" => self.walk_inline_image(op, gs, pos, optional_depth > 0)?,
                 _ => {}
             }
             match op.op.as_slice() {
@@ -368,7 +363,10 @@ impl<'a> Walker<'a> {
                         if optional_depth > 0 {
                             sub.image.clip(None);
                         }
-                        self.walk_xobject(name, &sub, resources, depth, pos)?;
+                        match self.walk_xobject(name, &sub, resources, depth, pos) {
+                            Err(AuditError::Image(reason)) => self.record_image_error(reason),
+                            result => result?,
+                        }
                     }
                     path = Path::Empty;
                 }
@@ -378,14 +376,33 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
+    /// Handle an inline image without abandoning the path audit for unsupported image data.
+    fn walk_inline_image(&mut self, op: &Op, gs: &Gs, pos: (usize, usize), optional: bool) -> Result<(), AuditError> {
+        if optional {
+            self.record_image_error("image optional content requires further analysis".into());
+        } else if let Some((dict, data)) = &op.inline {
+            self.image(&image::inline(dict, data), gs, pos)?;
+        } else {
+            self.record_image_error("unreadable inline image".into());
+        }
+        Ok(())
+    }
+
     /// Charge image analysis to the page budgets and retain its painted coverage at `pos`.
     /// Record even invisible images as encountered, so unaudited form text cannot pass cleanly.
     fn image(&mut self, stream: &pdfcraft_cos::Stream, gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
         self.images_seen = true;
-        if let Some((rect, coverage)) = image::collect(self.doc, stream, &mut self.budget, &mut self.image_budget, &gs.image, gs.ctm, gs.fill)? {
-            self.out.push(FilledRect { rect, rgb: gs.fill, pos, image: Some(coverage) });
+        match image::collect(self.doc, stream, &mut self.budget, &mut self.image_budget, &gs.image, gs.ctm, gs.fill) {
+            Ok(Some((rect, coverage))) => self.out.push(FilledRect { rect, rgb: gs.fill, pos, image: Some(coverage) }),
+            Ok(None) => {}
+            Err(AuditError::Image(reason)) => self.record_image_error(reason),
+            Err(error) => return Err(error),
         }
         Ok(())
+    }
+
+    fn record_image_error(&mut self, reason: String) {
+        self.image_error.get_or_insert(reason);
     }
 
     /// Audit an image XObject or follow a form read-only, composing its matrix onto the CTM
@@ -516,7 +533,7 @@ fn resolve_content(doc: &Document, entry: &Object) -> Result<Arc<Object>, AuditE
 /// cannot be decoded, or content and forms that decode or enter past one page's [`DecodeBudget`]
 /// in all, is an audit failure, never an empty result. Image coverage also obeys the page box
 /// and its sample/geometry bounds; images combined with unaudited form text fail closed.
-pub fn filled_rects(doc: &Document, page: &Dict) -> Result<Vec<FilledRect>, AuditError> {
+pub fn filled_rects(doc: &Document, page: &Dict) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let contents = page.get(b"Contents").map(|entry| resolve_content(doc, entry)).transpose()?;
     let mut budget = DecodeBudget::page();
@@ -545,6 +562,7 @@ pub fn filled_rects(doc: &Document, page: &Dict) -> Result<Vec<FilledRect>, Audi
         ops_seen: 0,
         image_budget: image::Budget::default(),
         images_seen: false,
+        image_error: None,
         form_text: false,
         budget,
     };
@@ -565,7 +583,7 @@ pub fn filled_rects(doc: &Document, page: &Dict) -> Result<Vec<FilledRect>, Audi
         return Err(AuditError::Image("incomplete page content parse".into()));
     }
     if w.images_seen && w.form_text {
-        return Err(AuditError::Image("text inside form XObjects is not fully audited".into()));
+        w.record_image_error("text inside form XObjects is not fully audited".into());
     }
-    Ok(w.out)
+    Ok((w.out, w.image_error))
 }
