@@ -809,13 +809,15 @@ fn is_stencil(doc: &Document, mask: &Object) -> bool {
 /// One image: resample and/or recompress per `settings`; `ppi` is its effective resolution.
 /// Returns the new image and its new soft mask, if the result is smaller. With a `predictor`, an
 /// image set to Flate is stored again at its size to be predicted; a JPEG one is converted to
-/// Flate even without one.
+/// Flate even without one. `keeps_mask` says the soft mask it replaces stays in the file, for
+/// another image uses it too.
 fn process(
     doc: &Document,
     s: &Stream,
     ppi: f64,
     (settings, predictor): (&ImageSettings, FlatePredictor),
     n: usize,
+    keeps_mask: bool,
     budget: &mut ImageBudget,
 ) -> Option<(Stream, Option<(ObjRef, Stream)>)> {
     let d = &s.dict;
@@ -869,13 +871,13 @@ fn process(
         Some((new, smask))
     };
     let first = build(predictor)?;
-    if smaller(doc, s, &first)? {
+    if smaller(doc, s, &first, keeps_mask)? {
         return Some(first);
     }
     // Predicted output that isn't smaller may still be with the image, its mask or both plain.
     let predicted = predict::is_predicted(&first.0) || first.1.as_ref().is_some_and(|(_, m)| predict::is_predicted(m));
     let best = (predictor == FlatePredictor::Png && predicted).then(|| build(FlatePredictor::Auto)).flatten()?;
-    smaller(doc, s, &best)?.then_some(best)
+    smaller(doc, s, &best, keeps_mask)?.then_some(best)
 }
 
 /// A soft mask must keep the image's dimensions: resampled to `(nw, nh)` with the image
@@ -903,14 +905,18 @@ fn resampled_mask(
 }
 
 /// Whether the replacement `(new, smask)` is smaller as stored than image `s` and the soft mask
-/// it resamples, counting the dictionaries: a predicted stream's /DecodeParms among them.
-fn smaller(doc: &Document, s: &Stream, (new, smask): &(Stream, Option<(ObjRef, Stream)>)) -> Option<bool> {
+/// it resamples, counting the dictionaries: a predicted stream's /DecodeParms among them. A soft
+/// mask that stays in the file (`keeps_mask`) still counts after.
+fn smaller(doc: &Document, s: &Stream, (new, smask): &(Stream, Option<(ObjRef, Stream)>), keeps_mask: bool) -> Option<bool> {
     let old_mask = smask.as_ref().map_or(Some(0), |(r, _)| match &*doc.get(*r) {
         Object::Stream(m) => crate::stored_len(m),
         _ => Some(0),
     });
-    let before = crate::stored_len(s)?.checked_add(old_mask?)?;
-    let after = crate::stored_len(new)?.checked_add(smask.as_ref().map_or(Some(0), |(_, m)| crate::stored_len(m))?)?;
+    let old_mask = old_mask?;
+    let new_mask = smask.as_ref().map_or(Some(0), |(_, m)| crate::stored_len(m))?;
+    let kept = if keeps_mask { old_mask } else { 0 };
+    let before = crate::stored_len(s)?.checked_add(old_mask)?;
+    let after = crate::stored_len(new)?.checked_add(new_mask)?.checked_add(kept)?;
     Some(after < before)
 }
 
@@ -1507,7 +1513,7 @@ pub(crate) fn run(
         &mut out,
         &pictures,
         &|doc, rest| batch_len(doc, rest, &smask_uses, holds),
-        &|doc, r, ppi, budget| decide(doc, r, ppi, defaults.contains(&r.num), settings, budget),
+        &|doc, r, ppi, budget| decide(doc, r, ppi, defaults.contains(&r.num), settings, &smask_uses, budget),
         progress,
     )?;
     share(out.doc, &mut out.group, out.report);
@@ -1696,8 +1702,7 @@ fn batch_len(doc: &Document, rest: &[(ObjRef, f64)], smask_uses: &HashMap<u32, u
         .take_while(|(r, _)| {
             // Results wait for the end of the batch, samples kept to share a dictionary with them.
             samples = samples.saturating_add(if holds_samples { held_samples(doc, *r) } else { 0 });
-            // A soft mask two pictures share is changed by the first of them, and the second must
-            // see that, so they don't run beside others.
+            // Pictures sharing a soft mask don't run beside others.
             samples <= SHARED_BYTES
                 && !smask_uses.contains_key(&r.num)
                 && numbers.insert(r.num)
@@ -1794,10 +1799,13 @@ fn apply(doc: &mut Document, decision: Decision, report: &mut Report, jbig2: &mu
     }
     let side = |key: &[u8]| new.dict.int(key).and_then(|v| u32::try_from(v).ok());
     let held = bits.zip(side(b"Width")).zip(side(b"Height"));
-    doc.set(image, Object::Stream(new));
-    if let Some((mr, m)) = smask {
-        doc.set(mr, Object::Stream(m));
+    // The resized mask is a new object: other images may share the original, which must stay as it was.
+    let mut new = new;
+    if let Some((_, m)) = smask {
+        let mask = doc.add(Object::Stream(m));
+        new.dict.set(b"SMask".to_vec(), Object::Ref(mask));
     }
+    doc.set(image, Object::Stream(new));
     // A JBIG2 image waits for `share`, which codes the group once it is full.
     if let Some(((bits, width), height)) = held {
         hold_in(group, Held { image, bits, width, height }, SHARED_BYTES, |group| share(doc, group, report));
@@ -1805,7 +1813,15 @@ fn apply(doc: &mut Document, decision: Decision, report: &mut Report, jbig2: &mu
 }
 
 /// Work out what's to become of picture `r`, changing nothing yet.
-fn decide(doc: &Document, r: ObjRef, ppi: f64, defaults: bool, settings: &Settings, budget: &mut ImageBudget) -> Decision {
+fn decide(
+    doc: &Document,
+    r: ObjRef,
+    ppi: f64,
+    defaults: bool,
+    settings: &Settings,
+    smask_uses: &HashMap<u32, usize>,
+    budget: &mut ImageBudget,
+) -> Decision {
     let obj = doc.get(r);
     let Object::Stream(s) = &*obj else { return Decision::NotAnImage };
     let refused = budget.refused();
@@ -1821,16 +1837,19 @@ fn decide(doc: &Document, r: ObjRef, ppi: f64, defaults: bool, settings: &Settin
         return Decision::Replace { image: r, before: s.raw.len(), new, resampled, smask: None, bits };
     }
     let n = s.dict.get(b"ColorSpace").and_then(|cs| components(doc, cs));
-    let processed =
-        n.and_then(|n| process(doc, s, ppi, (if n == 1 { &settings.gray } else { &settings.color }, settings.flate_predictor), n, budget));
+    // Another picture using its soft mask keeps it in the file, whatever this one does.
+    let keeps_mask = smask_of(doc, r).is_some_and(|m| smask_uses.get(&m.num).is_some_and(|uses| *uses > 1));
+    let processed = n
+        .and_then(|n| process(doc, s, ppi, (if n == 1 { &settings.gray } else { &settings.color }, settings.flate_predictor), n, keeps_mask, budget));
     // A dithered scan, say, downsampled and JPEG-compressed: the smaller wins, counting a soft
-    // mask resampled with it.
+    // mask resampled with it, and the one it replaces if that stays.
+    let mask_len = |m: ObjRef| match &*doc.get(m) {
+        Object::Stream(m) => crate::stored_len(m).unwrap_or(0),
+        _ => 0,
+    };
     let smask_len = |smask: Option<&(ObjRef, Stream)>| match smask {
-        Some((_, m)) => Some(crate::stored_len(m).unwrap_or(0)),
-        None => s.dict.reference(b"SMask").map(|m| match &*doc.get(m) {
-            Object::Stream(m) => crate::stored_len(m).unwrap_or(0),
-            _ => 0,
-        }),
+        Some((m, new)) => Some(crate::stored_len(new).unwrap_or(0) + if keeps_mask { mask_len(*m) } else { 0 }),
+        None => s.dict.reference(b"SMask").map(mask_len),
     };
     let total = |new: &Stream, smask: Option<&(ObjRef, Stream)>| Some(crate::stored_len(new)?.saturating_add(smask_len(smask).unwrap_or(0)));
     let packed_wins = packed.as_ref().is_some_and(|(p, _, _)| {
@@ -2517,7 +2536,7 @@ mod dimension_tests {
         with_mask.dict.set(b"SMask".to_vec(), Object::Ref(masked));
         let spent = |s: &Stream| {
             let mut budget = ImageBudget::with_work(u64::MAX);
-            process(&doc, s, 720.0, (&Settings::default().gray, FlatePredictor::Off), 1, &mut budget).expect("resampled, and smaller");
+            process(&doc, s, 720.0, (&Settings::default().gray, FlatePredictor::Off), 1, false, &mut budget).expect("resampled, and smaller");
             u64::MAX - budget.work_left()
         };
         assert_eq!(spent(&with_mask), spent(&image("DeviceGray")) + cost);

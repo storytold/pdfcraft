@@ -3,7 +3,7 @@
 use craft::behavior::IconId;
 use craft::keymap::CommandRef;
 use craft::menu::ThemeChoice;
-use craft::theme::ModeChoice;
+use craft::theme::{ModeChoice, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
@@ -120,6 +120,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             // One click to the community, from anywhere in the app (hidden in embedded mode, #2490).
             if !embedded {
                 Button::command("help.discord")
+                    .variant(Variant::GHOST)
                     .label("Discord")
                     .icon(IconId::new("messages-square"))
                     .tooltip(tl!("Join the ArtCraft Discord"))
