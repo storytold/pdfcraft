@@ -890,3 +890,33 @@ fn a_redaction_mark_that_cannot_move_in_full_is_refused() {
         assert_eq!(page(&doc, 0), before, "{quads}: nothing moved");
     }
 }
+
+#[test]
+fn a_no_zoom_redaction_mark_still_covers_the_content_it_marked() {
+    let mut doc = letter("/Annots [<< /Subtype /Redact /F 8 /Rect [100 100 200 200] /QuadPoints [100 200 200 200 100 100 200 100] >>]");
+    scale_pages(&mut doc, &[0], request(1224.0, 1584.0)).unwrap();
+    let annots = page(&doc, 0).get(b"Annots").cloned().unwrap();
+    let mark = doc.resolve(&annots).as_array().unwrap()[0].as_dict().cloned().unwrap();
+    assert_eq!(rect_at(&doc, &mark, b"Rect"), [200.0, 200.0, 400.0, 400.0], "the mark scales with the content");
+    let quads: Vec<f64> = mark.get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(quads, [200.0, 400.0, 400.0, 400.0, 200.0, 200.0, 400.0, 200.0]);
+}
+
+#[test]
+fn a_fraction_without_a_denominator_reads_in_sixteenths() {
+    let x = |c: &str, format: &str| format!("/X [<< /U (ft) /C {c} /F /F {format} >>]");
+    assert!(pair_matches(&x("1", ""), &x("2", "/D 16")), "an absent /D reads as 16 for a fraction");
+    assert!(!pair_matches(&x("1", ""), &x("2", "/D 100")), "not as 100");
+}
+
+#[test]
+fn factors_scaling_leaves_alone_must_be_equal() {
+    let x = |c: &str| format!("/X [<< /U (ft) /C {c} >>]");
+    let d = |c: &str| format!("/D [<< /U (ft) /C {c} /D 1000000 >>]");
+    assert!(pair_matches(&format!("{} {}", x("1"), d("1")), &format!("{} {}", x("2"), d("1"))), "the control: these match");
+    // 1000 pt would read a thousand millionths apart.
+    assert!(!pair_matches(&format!("{} {}", x("1"), d("1")), &format!("{} {}", x("2"), d("1.000001"))), "a distance factor");
+    let chain = |inches: &str| format!("/X [<< /U (ft) /C 2 /D 1 >> << /U (in) /C {inches} /D 8 >>]");
+    assert!(!pair_matches(FEET_INCHES, &chain("12.000001")), "a later factor");
+    assert!(!pair_matches(&format!("{} /CYX 2", x("1")), &format!("{} /CYX 2.000001", x("2"))), "the axis ratio");
+}

@@ -384,13 +384,14 @@ fn normalized(o: &Object) -> Object {
 }
 
 /// `f`'s entries other than `/C` and `/Type`, resolved and normalized, with absent ones a reader
-/// defaults filled in, sorted by key.
+/// defaults filled in, sorted by key. A fraction's `/D` defaults to 16, a decimal's to 100.
 fn shown(doc: &Document, f: &Dict) -> Vec<(Vec<u8>, Object)> {
+    let fraction = is_fraction(doc, f);
     let mut out: Vec<(Vec<u8>, Object)> =
         f.iter().filter(|(k, _)| !matches!(k.as_slice(), b"C" | b"Type")).map(|(k, o)| (k.clone(), normalized(&doc.resolve(o)))).collect();
     for key in [&b"F"[..], b"D", b"FD", b"RT", b"RD", b"PS", b"SS", b"O"] {
         if !out.iter().any(|(k, _)| k == key)
-            && let Some(v) = format_default(key)
+            && let Some(v) = if key == b"D" && fraction { Some(Object::Real(16.0)) } else { format_default(key) }
         {
             out.push((key.to_vec(), v));
         }
@@ -419,7 +420,7 @@ impl Chain {
             let f = f.as_dict()?;
             let factor = number(doc, f.get(b"C")?)?;
             let whole = f.get(b"F").is_some_and(|n| matches!(doc.resolve(n).as_name(), Some(b"R" | b"T")));
-            let d = f.get(b"D").and_then(|d| number(doc, d)).filter(|d| *d >= 1.0).unwrap_or(100.0);
+            let d = f.get(b"D").and_then(|d| number(doc, d)).filter(|d| *d >= 1.0).unwrap_or(if is_fraction(doc, f) { 16.0 } else { 100.0 });
             step = if whole { 1.0 } else { 1.0 / d };
             formats.push(Format { factor, shown: shown(doc, f) });
         }
@@ -436,20 +437,14 @@ impl Chain {
         let later: f64 = a.iter().skip(1).map(|f| f.factor.abs()).product();
         a.len() == b.len()
             && a.iter().zip(b).all(|(x, y)| x.shown == y.shown)
-            && a.iter().zip(b).skip(1).all(|(x, y)| same(x.factor, y.factor))
+            && a.iter().zip(b).skip(1).all(|(x, y)| x.factor == y.factor)
             && (x.factor - y.factor).abs() * later * MATCH_SPAN <= self.step.min(other.step) / 2.0
-    }
-
-    /// Whether the chains are the same, factors to a part in a million: for those scaling leaves
-    /// alone.
-    fn same_as(&self, other: &Chain) -> bool {
-        self.formats.len() == other.formats.len()
-            && self.formats.iter().zip(&other.formats).all(|(x, y)| x.shown == y.shown && same(x.factor, y.factor))
     }
 }
 
-fn same(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-6 * a.abs().max(b.abs())
+/// Whether `f` shows its remainder as a fraction (`/F /F`).
+fn is_fraction(doc: &Document, f: &Dict) -> bool {
+    f.get(b"F").is_some_and(|n| doc.resolve(n).as_name() == Some(b"F"))
 }
 
 /// A rectilinear scale, read once for matching.
@@ -491,14 +486,8 @@ impl Scale {
             (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6),
             _ => false,
         };
-        let cyx = match (self.cyx, other.cyx) {
-            (None, None) => true,
-            (Some(a), Some(b)) => same(a, b),
-            _ => false,
-        };
-        origins
-            && cyx
-            && self.scaled.iter().zip(&other.scaled).all(|(a, b)| a.shows_as(b))
-            && self.fixed.iter().zip(&other.fixed).all(|(a, b)| a.same_as(b))
+        // Scaling copies every factor but the first of `/X` and `/Y` as written, so those must be
+        // equal: any difference would grow with the length read, past the shown precision.
+        origins && self.cyx == other.cyx && self.scaled.iter().zip(&other.scaled).all(|(a, b)| a.shows_as(b)) && self.fixed == other.fixed
     }
 }

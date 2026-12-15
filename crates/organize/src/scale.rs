@@ -272,10 +272,11 @@ fn pairs(doc: &Document, o: &Object, p: &Placement) -> Option<Object> {
 }
 
 /// `/F` bit 4, NoZoom (§12.5.3): the annotation keeps its size, its upper-left corner fixed. A text
-/// annotation always behaves as NoZoom (§12.5.6.4).
+/// annotation always behaves as NoZoom (§12.5.6.4). A redaction mark never does here: the area it
+/// marks is the content's, so it moves and scales with the content (§12.5.6.23).
 fn no_zoom(doc: &Document, annot: &Dict) -> bool {
-    annot.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Text"))
-        || annot.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 8 != 0)
+    let subtype = |s: &[u8]| annot.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(s));
+    !subtype(b"Redact") && (subtype(b"Text") || annot.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 8 != 0))
 }
 
 /// The transform an annotation's points move by: the page's, or for a NoZoom annotation the
