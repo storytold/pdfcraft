@@ -35,6 +35,7 @@ pub(crate) mod bars;
 mod cache;
 pub(super) mod crop;
 mod find;
+pub(crate) mod format_bar;
 pub(super) mod image_pick;
 mod navigation;
 pub(crate) mod organize;
@@ -746,11 +747,18 @@ impl DocView {
 
     /// Another view of this document changed it (split view: an edit, Undo,
     /// a reload): start afresh as a reload does, keeping the reader's place, so nothing here
-    /// points into the old version.
-    pub(crate) fn follow_document(&mut self, ctx: &egui::Context, info: &DocInfo) {
+    /// points into the old version. Bringing the other view forward applied the text typed here
+    /// (`apply_text_of_other_views`); what a change made some other way finds open stays open while
+    /// it is sure to belong where it did.
+    pub(crate) fn follow_document(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document) {
+        let pages = doc.info.pages.len();
+        let draft = self.session.content.draft.take().filter(|d| d.has_unapplied_typing() && d.page < pages);
+        let editor = self.session.line_editor.take().filter(|ed| ed.has_changes());
         let continuous = self.view.continuous;
-        self.document_replaced(ctx, info);
+        self.document_replaced(ctx, &doc.info);
         self.view.continuous = continuous;
+        self.session.content.draft = draft.map(|d| d.followed(doc.added()));
+        self.session.line_editor = editor.and_then(|ed| ed.followed(doc));
     }
 
     /// A second view of this document (split view), showing what this one shows.
@@ -954,6 +962,8 @@ struct PageBodyCx<'a> {
     shown_boxes: &'a [[Option<[f64; 4]>; 3]],
     find_marks: &'a [TextMark],
     table_preview: Option<&'a crate::field_table_ui::Preview>,
+    /// What the format bar reads.
+    format_bar: format_bar::FormatBarCx<'a>,
 }
 
 impl PageBodyCx<'_> {
@@ -1001,6 +1011,8 @@ struct BodyOut {
     over_part: bool,
     /// The page a primary press started on in this pass, so clicking a page in continuous view makes it current.
     pressed_page: Option<usize>,
+    /// What the format bar did this pass.
+    format_bar: Option<format_bar::FormatBarOut>,
 }
 
 /// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
@@ -1512,6 +1524,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         if let Some(edit) = edits.into_iter().flatten().next() {
             session.pending_edit = Some(edit);
         }
+        // The format bar, over what it formats; the app applies what it did after the pages.
+        out.format_bar = format_bar::show(ui, body, session, cx.doc, cx.tool, &cx.format_bar);
         // Consume Done in the real pass, even when the pin keeps Add text active (#4863).
         if body.pass.is_some() {
             out.back_to_select |= session.content.take_done() && !(cx.tool == QuickTool::AddText && cx.prefs.pinned);
@@ -1696,6 +1710,16 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
 /// canvas view, the middle-button scroll); nothing in the next pass reads them to compute its result.
 #[allow(clippy::cognitive_complexity)]
 pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mut egui::Ui) -> Option<PageViewOutput> {
+    // The format bar's All text formatting lists the installed fonts: look for them while there is text to format.
+    #[cfg(not(target_arch = "wasm32"))]
+    if !app.format_bar.hidden
+        && app.views.get(index).is_some_and(|v| {
+            let content = &v.session.content;
+            app.quick_tool == QuickTool::AddText || v.session.line_editor.is_some() || content.draft.is_some() || content.selected.is_some()
+        })
+    {
+        let _ = app.installed_document_fonts(false);
+    }
     // The seam returns `None` for a tab that closes, has no pages or shows the Organize grid: no page view runs there,
     // and `PageViewOutput` cannot be built outside its crate.
     // The Search panel closed: its search moves to the find bar.
@@ -1910,6 +1934,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         shown_boxes: &shown_boxes,
         find_marks: &find_marks,
         table_preview: table_preview.as_ref(),
+        format_bar: format_bar::FormatBarCx {
+            prefs: app.format_bar,
+            armed: crate::panels::edit::ArmedText::new(&app.text_style, doc_id, state.current, app.text_font_page),
+            #[cfg(not(target_arch = "wasm32"))]
+            installed: app.document_fonts.as_ref(),
+        },
     };
     let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
     // A modal over the pages blocks the canvas's keys and presses in the framework, so the view needs no gate here.
@@ -2145,6 +2175,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     let tool = finish_sign_requests(app, ui.ctx(), index, tool, body_out.area_choice);
     app.quick_tool = tool;
+    if let Some(bar) = body_out.format_bar.take() {
+        format_bar::apply(app, ui.ctx(), index, bar);
+    }
     let requests = FrameRequests {
         open_props,
         field_props,

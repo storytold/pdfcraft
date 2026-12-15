@@ -90,6 +90,8 @@ pub struct TextDraft {
     /// The box's formatting; its `text` and `rect` are what the page has (empty for new text), and
     /// its `aligns` follow `text` as it is typed.
     pub style: AddedText,
+    /// The item as the page has it, to find it again after another view changed the document.
+    pub(crate) source: AddedText,
     pub focus: bool,
     /// The selection in chars with its caret end, the value the box's `TextEditor` binds; it also
     /// says which lines an alignment touches. `None` until the editor reports one.
@@ -117,12 +119,27 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, rect, text, style, focus: false, selection: None, history }
+        TextDraft { page, index, rect, text, source: style.clone(), style, focus: false, selection: None, history }
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
     pub(crate) fn has_unapplied_typing(&self) -> bool {
         self.text != self.style.text
+    }
+
+    /// The box after another view changed the document to have `added`: on its item, wherever that
+    /// is now, or new text when the item is gone or was changed there, so it never overwrites
+    /// another one.
+    pub(crate) fn followed(mut self, added: &[Added]) -> TextDraft {
+        let Some(index) = self.index else { return self };
+        let items = on_page(added, self.page);
+        let same = |a: &Added| matches!(&a.content, AddedContent::Text(t) if *t == self.source);
+        let here = items.iter().find(|(k, a)| *k == index && same(a));
+        self.index = here.or_else(|| items.iter().find(|(_, a)| same(a))).map(|(k, _)| *k);
+        if self.index.is_none() {
+            self.style.text.clear();
+        }
+        self
     }
 
     /// The box as the history records it.
@@ -1060,12 +1077,15 @@ fn draft_session(
     // Hung below the box (above when there is no room), in place of production's bar beside it; the
     // warning for text the fonts can't draw is its first member.
     let corners = [paper.left_top(), paper.right_top(), paper.right_bottom(), paper.left_bottom()].map(|p| body.view.to_doc(p));
-    let _ = TaskBar::fixed(tl!("Text box actions"), &corners).compact(true).show(ui, body.rect, |ui, _| {
-        if let Some(c) = blocked {
-            let _ = Text::new(undrawable_message(c)).tone(Tone::Bad).show(ui);
-        }
-        done = IconButton::new(IconId::new("check")).label(tl!("Done adding text")).show(ui).clicks > 0;
-        discard = IconButton::new(IconId::new("close")).label(tl!("Discard this text (Esc)")).show(ui).clicks > 0;
+    // craft salts every fixed bar "task-bar": its own scope keeps it apart from the others in this body.
+    let _ = ui.push_id("text-box-actions", |ui| {
+        TaskBar::fixed(tl!("Text box actions"), &corners).compact(true).show(ui, body.rect, |ui, _| {
+            if let Some(c) = blocked {
+                let _ = Text::new(undrawable_message(c)).tone(Tone::Bad).show(ui);
+            }
+            done = IconButton::new(IconId::new("check")).label(tl!("Done adding text")).show(ui).clicks > 0;
+            discard = IconButton::new(IconId::new("close")).label(tl!("Discard this text (Esc)")).show(ui).clicks > 0;
+        })
     });
     if discard || ended == Some(EditorEnd::Cancel) {
         cv.draft = None;
@@ -1640,66 +1660,73 @@ const FLIP_VERTICAL_ICON: &str = "flip-horizontal-2";
 pub(crate) fn image_panel(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) -> Option<ImageAction> {
     let mut out = None;
     let _ = Section::fixed(tl!("Edit image")).strength(HeaderStrength::Overline).show(ui, |ui, _| {
-        let _ = Row::new().show(ui, |ui, _| {
-            let mut i = img.clone();
-            let r = i.rect;
-            let turn = |i: &mut pdfcraft_engine::AddedImage, k: u8| {
-                i.rotation = (i.rotation + k) % 4;
-                // The box turns with the picture, around its centre.
-                let (cx, cy, w, h) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, r[2] - r[0], r[3] - r[1]);
-                i.rect = [cx - h / 2.0, cy - w / 2.0, cx + h / 2.0, cy + w / 2.0];
-            };
-            let button = |ui: &mut egui::Ui, icon: IconId, label: &str| IconButton::new(icon).label(label.to_string()).show(ui).clicks > 0;
-            if button(ui, IconId::new("rotate_ccw"), tl!("Rotate counterclockwise")) {
-                turn(&mut i, 1);
-                out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
-            }
-            if button(ui, IconId::new("rotate_cw"), tl!("Rotate clockwise")) {
-                turn(&mut i, 3);
-                out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
-            }
-            if button(ui, IconId::new(FLIP_HORIZONTAL_ICON), tl!("Flip horizontal")) {
-                i.flip_h = !i.flip_h;
-                out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
-            }
-            if button(ui, IconId::new(FLIP_VERTICAL_ICON), tl!("Flip vertical")) {
-                i.flip_v = !i.flip_v;
-                out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
-            }
-            if button(ui, IconId::new("replace"), tl!("Replace image")) {
-                out = Some(ImageAction::Replace);
-            }
-        });
+        let _ = Row::new().show(ui, |ui, _| out = image_buttons(ui, img));
         let _ = Text::new(tl!("Crop (% trimmed from each side)")).shade(Shade::Muted).show(ui);
-        let most = (1.0 - pdfcraft_engine::AddedImage::MIN_CROP_KEEP) * 100.0;
-        // Unrounded: a side the user doesn't touch keeps its stored value, also one read from a file.
-        let shown = img.crop.map(|v| v * 100.0);
-        let mut changed = None;
-        let _ = Row::new().show(ui, |ui, _| {
-            for (k, label) in ["L", "B", "R", "T"].into_iter().enumerate() {
-                // Up to what the opposite side leaves.
-                let room = (most - shown.get((k + 2) % 4).copied().unwrap_or(0.0)).max(0.0);
-                let Some(side) = shown.get(k).copied() else { continue };
-                let shown_field = Field::new(label).show(ui, |ui, _| {
-                    NumberField::new(label, Bind::given(Some(side))).unit_kind(UnitKind::Percent).unit("%").range(0.0..=room).step(0.5).show(ui).edit
-                });
-                // A typing run or a scrub is one gesture: applied when it commits, one undo step.
-                if let Some(Some(value)) = shown_field.inner.as_ref().and_then(|edit| edit.events.committed()).copied() {
-                    changed = Some((k, value));
-                }
-            }
-        });
-        if let Some((k, value)) = changed {
-            let mut i = img.clone();
-            if let Some(stored) = i.crop.get_mut(k) {
-                *stored = value.clamp(0.0, most) / 100.0;
-            }
-            if i.crop != img.crop {
-                out = Some(ImageAction::Update(AddedContent::Image(i)));
+        out = out.take().or_else(|| crop_fields(ui, img));
+    });
+    out
+}
+
+/// Rotate, flip and replace for an added image, as one button each (Edit image, and the format bar).
+pub(crate) fn image_buttons(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) -> Option<ImageAction> {
+    let mut out = None;
+    let mut i = img.clone();
+    let r = i.rect;
+    let turn = |i: &mut pdfcraft_engine::AddedImage, k: u8| {
+        i.rotation = (i.rotation + k) % 4;
+        // The box turns with the picture, around its centre.
+        let (cx, cy, w, h) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0, r[2] - r[0], r[3] - r[1]);
+        i.rect = [cx - h / 2.0, cy - w / 2.0, cx + h / 2.0, cy + w / 2.0];
+    };
+    let button = |ui: &mut egui::Ui, icon: &'static str, label: &str| IconButton::new(IconId::new(icon)).label(label.to_string()).show(ui).clicks > 0;
+    if button(ui, "rotate_ccw", tl!("Rotate counterclockwise")) {
+        turn(&mut i, 1);
+        out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
+    }
+    if button(ui, "rotate_cw", tl!("Rotate clockwise")) {
+        turn(&mut i, 3);
+        out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
+    }
+    if button(ui, FLIP_HORIZONTAL_ICON, tl!("Flip horizontal")) {
+        i.flip_h = !i.flip_h;
+        out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
+    }
+    if button(ui, FLIP_VERTICAL_ICON, tl!("Flip vertical")) {
+        i.flip_v = !i.flip_v;
+        out = Some(ImageAction::Update(AddedContent::Image(i.clone())));
+    }
+    if button(ui, "replace", tl!("Replace image")) {
+        out = Some(ImageAction::Replace);
+    }
+    out
+}
+
+/// The crop of an added image, as the share trimmed from each side (Edit image, and the format bar's Crop).
+pub(crate) fn crop_fields(ui: &mut egui::Ui, img: &pdfcraft_engine::AddedImage) -> Option<ImageAction> {
+    let most = (1.0 - pdfcraft_engine::AddedImage::MIN_CROP_KEEP) * 100.0;
+    // Unrounded: a side the user doesn't touch keeps its stored value, also one read from a file.
+    let shown = img.crop.map(|v| v * 100.0);
+    let mut changed = None;
+    let _ = Row::new().show(ui, |ui, _| {
+        for (k, label) in ["L", "B", "R", "T"].into_iter().enumerate() {
+            // Up to what the opposite side leaves.
+            let room = (most - shown.get((k + 2) % 4).copied().unwrap_or(0.0)).max(0.0);
+            let Some(side) = shown.get(k).copied() else { continue };
+            let shown_field = Field::new(label).show(ui, |ui, _| {
+                NumberField::new(label, Bind::given(Some(side))).unit_kind(UnitKind::Percent).unit("%").range(0.0..=room).step(0.5).show(ui).edit
+            });
+            // A typing run or a scrub is one gesture: applied when it commits, one undo step.
+            if let Some(Some(value)) = shown_field.inner.as_ref().and_then(|edit| edit.events.committed()).copied() {
+                changed = Some((k, value));
             }
         }
     });
-    out
+    let (k, value) = changed?;
+    let mut i = img.clone();
+    if let Some(stored) = i.crop.get_mut(k) {
+        *stored = value.clamp(0.0, most) / 100.0;
+    }
+    (i.crop != img.crop).then_some(ImageAction::Update(AddedContent::Image(i)))
 }
 
 /// The editor's layout of added text with character spacing. The page puts the spacing after every
@@ -1718,6 +1745,67 @@ mod tests {
     use egui_kittest::kittest::Queryable;
 
     use super::*;
+
+    /// Retyping kept (its edit was refused) while another view changed the document: the box stays on
+    /// its item when others go, and is new text once the item is gone, so it never overwrites another.
+    #[test]
+    fn kept_retyping_follows_its_item() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        for (text, y) in [("First", 100.0), ("Second", 200.0), ("Third", 300.0)] {
+            let text = AddedText { text: text.into(), rect: [40.0, y, 200.0, y + 20.0], ..default_style() };
+            assert!(app.apply_edit(&ctx, Edit::AddText { page: 0, text }));
+        }
+        let added = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().added().to_vec();
+        let AddedContent::Text(second) = added(&app)[1].content.clone() else { panic!("text") };
+        let draft = TextDraft::new(0, Some(1), second.rect, "Typed".into(), second);
+
+        assert!(app.apply_edit(&ctx, Edit::DeleteContent { page: 0, index: 0 }));
+        assert_eq!(draft.clone().followed(&added(&app)).index, Some(0), "still on Second");
+
+        assert!(app.apply_edit(&ctx, Edit::DeleteContent { page: 0, index: 0 }));
+        let kept = draft.followed(&added(&app));
+        assert_eq!((kept.index, kept.text.as_str()), (None, "Typed"), "new text, not Third");
+        assert!(kept.has_unapplied_typing());
+    }
+
+    /// A size picked in the open box is applied at once, and the engine resizes the item: it is still the box's item.
+    #[test]
+    fn a_box_restyled_while_open_is_still_on_its_item() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        let text = AddedText { text: "First".into(), rect: [40.0, 100.0, 200.0, 120.0], ..default_style() };
+        assert!(app.apply_edit(&ctx, Edit::AddText { page: 0, text }));
+        let added = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().added().to_vec();
+        let AddedContent::Text(first) = added(&app)[0].content.clone() else { panic!("text") };
+        app.views[0].session.content.draft = Some(TextDraft::new(0, Some(0), first.rect, first.text.clone(), first.clone()));
+        app.restyle_draft(&ctx, 0, AddedText { size: first.size * 3.0, ..first });
+        let draft = app.views[0].session.content.draft.clone().expect("the box stays open");
+        assert_eq!(draft.followed(&added(&app)).index, Some(0));
+    }
+
+    /// An item another view restyled is not the one the box was opened on: the kept box is new text, so
+    /// applying it doesn't put the old look back. A style picked in the box itself changes nothing here.
+    #[test]
+    fn kept_retyping_never_undoes_a_restyle_in_another_view() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        let text = AddedText { text: "First".into(), rect: [40.0, 100.0, 200.0, 120.0], ..default_style() };
+        assert!(app.apply_edit(&ctx, Edit::AddText { page: 0, text }));
+        let added = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().added().to_vec();
+        let AddedContent::Text(first) = added(&app)[0].content.clone() else { panic!("text") };
+        let mut draft = TextDraft::new(0, Some(0), first.rect, "Typed".into(), first.clone());
+        draft.style.bold = true;
+        assert_eq!(draft.clone().followed(&added(&app)).index, Some(0), "its own style is still to apply");
+
+        let mut red = first;
+        red.set_color([1.0, 0.0, 0.0]);
+        assert!(app.apply_edit(&ctx, Edit::UpdateContent { page: 0, index: 0, content: AddedContent::Text(red) }));
+        assert_eq!(draft.followed(&added(&app)).index, None, "new text beside the red item");
+    }
 
     // PLAN: these fixtures still build `PdfCraftApp::for_unit_tests()`; moving them onto `with_host` with an
     // `EventClipboard` needs the test host recipe (`AppServices::new` arguments), which no owner set provides yet (pdf-hub-w1).

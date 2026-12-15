@@ -514,6 +514,14 @@ impl LineEditor {
         self.history.restart(self.typed());
     }
 
+    /// The editor after another view changed the document to `doc`: as it was while the text of its page is, so
+    /// its paragraph is the same one; `None` otherwise. Nothing less tells: another paragraph can have the same
+    /// words, or lie over where this one was.
+    pub(crate) fn followed(self, doc: &pdfcraft_engine::Document) -> Option<LineEditor> {
+        let same = self.source.as_ref().is_some_and(|(_, lines)| *lines == doc.text_lines(self.page));
+        same.then_some(self)
+    }
+
     fn current_formatting(&self, sources: &[(String, String)]) -> SelectionFormatting {
         SelectionFormatting {
             font_shown: self.font_shown(sources),
@@ -1389,10 +1397,14 @@ mod tests {
 
     /// Two paragraphs, one above the other, close enough that the reach of their edges overlaps.
     fn two_paragraphs() -> Vec<u8> {
-        let streams = [
+        page_of([
             "/P BMC BT /F1 12 Tf 20 160 Td (Alpha beta gamma delta epsilon zeta eta theta) Tj ET EMC",
             "/P BMC BT /F2 9 Tf 20 143 Td (Iota kappa lambda mu nu xi omicron pi rho) Tj ET EMC",
-        ];
+        ])
+    }
+
+    /// A page with the marked-up paragraphs `streams`.
+    fn page_of(streams: [&str; 2]) -> Vec<u8> {
         let body = streams.join("\n");
         let objs = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
@@ -1714,6 +1726,34 @@ mod tests {
 
         assert!(!app.commit_typing_in(&egui::Context::default(), app.views[0].id));
         assert_eq!(app.views[0].session.line_editor, Some(ed), "the paragraph keeps its unsaved text");
+    }
+
+    /// Typing kept through a change made in another view goes back only to its own paragraph: not to
+    /// another one lying over it, once its own was deleted and the other took its place in the page's list.
+    #[test]
+    fn kept_paragraph_typing_never_moves_to_an_overlapping_paragraph() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let overlapping = ["/P BMC BT /F1 12 Tf 20 160 Td (First label) Tj ET EMC", "/P BMC BT /F2 12 Tf 30 157 Td (Over it) Tj ET EMC"];
+        app.open_bytes(&ctx, "overlapping.pdf", None, page_of(overlapping)).unwrap();
+        let id = app.views[0].id;
+        let (blocks, lines) = app.session.get(id).map(|d| (d.text_blocks(0), d.text_lines(0))).unwrap();
+        assert_eq!(blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["First label", "Over it"], "two paragraphs, one over the other");
+        let (_, ed) = preview_app();
+        let ed = LineEditor {
+            text: "Typed here".into(),
+            original: blocks[0].editor_text.clone(),
+            source_rect: blocks[0].rect.map(|v| v as f32),
+            source: Some((blocks[0].clone(), lines)),
+            ..ed
+        };
+
+        assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        assert_eq!(ed.clone().followed(app.session.get(id).unwrap()).as_ref(), Some(&ed), "the page's text is as it was");
+
+        assert!(app.apply_edit(&ctx, Edit::EditTextBlock { page: 0, block: 0, text: String::new(), style: Default::default() }));
+        assert_eq!(app.session.get(id).unwrap().text_blocks(0).len(), 1, "its own paragraph is gone");
+        assert_eq!(ed.followed(app.session.get(id).unwrap()), None, "the other one is left alone");
     }
 
     #[test]

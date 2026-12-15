@@ -343,7 +343,8 @@ pub struct PdfCraftApp {
     /// closed), given back when its tab is left.
     portfolio_panel: Option<Option<RightPanel>>,
     pub quick_tool: QuickTool,
-    /// Add text or Edit text as last seen up, for [`Self::apply_text_of_put_down_tool`].
+    /// The tool with text open under it as last seen up (Add text, Edit text, or Select while added text is
+    /// retyped), for [`Self::apply_text_of_put_down_tool`].
     text_tool_up: Option<QuickTool>,
     /// The tool before full screen, given back on leaving it (see [`Self::apply_full_screen`]).
     full_screen_tool: Option<QuickTool>,
@@ -364,6 +365,8 @@ pub struct PdfCraftApp {
     pub reading_colors: pdfcraft_render::ReadingColors,
     /// App-wide page decoration only; never part of a PDF edit or render request.
     pub show_page_edge_shadows: bool,
+    /// The format bar's preferences: hidden, and its place.
+    pub(crate) format_bar: canvas::format_bar::FormatBarPrefs,
     /// View ▸ Show/Hide ▸ Rulers: horizontal and vertical rulers around the page area.
     pub show_rulers: bool,
     /// How far a mouse-wheel notch scrolls.

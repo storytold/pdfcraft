@@ -52,6 +52,7 @@ mod find_replace;
 mod folders;
 mod fonts;
 mod form_reminder;
+mod format_bar;
 mod forms;
 mod identity;
 mod javascript;

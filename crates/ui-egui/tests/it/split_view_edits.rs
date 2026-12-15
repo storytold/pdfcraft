@@ -6,8 +6,11 @@ use std::sync::Arc;
 
 use craft::host::{Host, InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
 use pdfcraft_ui_egui::panes::Place;
+
+use crate::support::AppHarness as _;
 
 fn harness() -> Harness<'static, PdfCraftApp> {
     harness_over(crate::support::host_with(Arc::new(InlineJobs), Arc::new(ScriptedFiles::new())))
@@ -124,4 +127,141 @@ fn save_in_the_second_pane_keeps_its_typing() {
     let s = h.state();
     assert!(!s.session.get(s.views[second].id).unwrap().dirty, "and wrote it");
     assert!(files.file(&out).is_some_and(|bytes| !bytes.is_empty()));
+}
+
+/// The texts added to tab `view`'s document.
+fn added(h: &Harness<'static, PdfCraftApp>, view: usize) -> Vec<String> {
+    let s = h.state();
+    let doc = s.session.get(s.views[view].id).unwrap();
+    let text = |a: &pdfcraft_engine::Added| match &a.content {
+        pdfcraft_engine::AddedContent::Text(t) => Some(t.text.clone()),
+        _ => None,
+    };
+    doc.added().iter().filter_map(text).collect()
+}
+
+/// Add text in tab `view`, the active one, with `text` typed in a new box.
+fn type_in_new_box(h: &mut Harness<'static, PdfCraftApp>, view: usize, text: &str) {
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    let page = h.state().views[view].page_screen_rect(0).expect("on screen");
+    click(h, page.min + page.size() * egui::vec2(0.2, 0.8));
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(2);
+    let draft = h.state().views[view].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert_eq!(draft.as_deref(), Some(text), "the box is open");
+}
+
+/// The same document in both panes: the box being typed in one is applied as the other is brought
+/// forward, before an edit there starts the first one's view afresh.
+#[test]
+fn a_box_typed_in_one_pane_survives_an_edit_in_the_other() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live");
+    h.state_mut().activate_place(Place::Second);
+    h.run_steps(1);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(1));
+    assert_eq!(added(&h, 0), ["Live"]);
+}
+
+/// One document in both panes, and another document's tab brought forward: the box stays open for the
+/// way back, and is applied once the document's other view is brought forward.
+#[test]
+fn a_box_stays_open_until_its_documents_other_view_comes_forward() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "other.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    h.run_steps(3);
+    let own = h.state().views[0].id;
+    assert!(h.state().active_ids().is_some_and(|(_, id)| id != own), "another document is in use");
+    assert!(h.state().views[0].session.content.draft.is_some(), "the box is open for the way back");
+    h.state_mut().activate_place(Place::Second);
+    h.run_steps(2);
+    assert!(h.state().active_ids().is_some_and(|(i, id)| i != 0 && id == own), "its document's other view is in use");
+    assert_eq!(added(&h, 0), ["Live"]);
+}
+
+/// Text that can't be applied (the PDF fonts have no shade block, the UI font does) brings its pane back, with the box
+/// open to correct, so nothing is changed through the other view meanwhile. Once it can be applied, the other pane stays.
+#[test]
+fn text_that_cant_be_applied_brings_its_pane_back() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live \u{2593}");
+    h.state_mut().activate_place(Place::Second);
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(0), "back to the box");
+    let notice = crate::support::shown_notice(&h);
+    assert!(notice.as_deref().is_some_and(|n| n.contains("U+2593")), "told why: {notice:?}");
+    assert!(added(&h, 0).is_empty(), "nothing was applied");
+    let draft = h.state_mut().views[0].session.content.draft.as_mut().expect("the box is open");
+    assert_eq!(draft.text, "Live \u{2593}");
+    draft.text = "Live".into();
+    h.run_steps(2);
+    h.state_mut().activate_place(Place::Second);
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(1));
+    assert_eq!(added(&h, 0), ["Live"]);
+}
+
+/// A change the other view queued as it was brought forward doesn't go in under text that can't be applied.
+#[test]
+fn a_change_queued_with_a_refused_switch_is_dropped() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live \u{2593}");
+    let pages = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages.len();
+    let before = pages(&h);
+    h.state_mut().activate_place(Place::Second);
+    h.state_mut().views[1].session.pending_edit = Some(pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 400.0 });
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(0), "back to the box");
+    assert_eq!(pages(&h), before, "its page is still where it was");
+}
+
+/// Using the other view's format bar applies the text being retyped here first. The bar showed the text as it was before
+/// that, so its change is dropped rather than written over what was typed.
+#[test]
+fn a_bar_of_the_other_view_never_writes_back_the_text_from_before_typing() {
+    let mut h = harness();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(4);
+    h.state_mut().activate_place(Place::Main);
+    h.run_steps(2);
+    type_in_new_box(&mut h, 0, "Live");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(4);
+    assert_eq!(added(&h, 0), ["Live"]);
+    h.state_mut().views[1].session.content.selected = Some((0, 0));
+    h.run_steps(3);
+    h.set_option("quick", "select").unwrap();
+    h.run_steps(3);
+    let page = h.state().views[0].page_screen_rect(0).expect("on screen");
+    crate::support::input::double_click(&mut h, page.min + page.size() * egui::vec2(0.2, 0.8) + egui::vec2(8.0, 6.0));
+    h.event(egui::Event::Text(" typed".into()));
+    h.run_steps(2);
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert!(draft.as_ref().is_some_and(|d| d != "Live"), "retyping: {draft:?}");
+    let bold = h.get_all_by_label("Bold").max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    bold.expect("the second pane's bar").click();
+    h.run_steps(4);
+    assert_eq!(added(&h, 0), [draft.unwrap()], "what was typed is kept");
 }

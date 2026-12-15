@@ -83,6 +83,8 @@ pub struct Panes {
     focus: Place,
     /// The tab (by view key) whose context menu is open, and the strip it was opened on.
     pub(crate) tab_menu: Option<(Place, u64)>,
+    /// The tab (by view key) last seen active, to apply the text open in its document's other view when that changes.
+    pub(crate) typing: Option<u64>,
     /// Each open document's edit generation as last seen.
     generations: HashMap<DocId, u64>,
     /// The pane being drawn now (for what belongs to one pane only).
@@ -204,7 +206,7 @@ impl PdfCraftApp {
             let acting = self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).unwrap_or(k);
             for (j, v) in self.views.iter_mut().enumerate() {
                 if j != acting && v.id == id {
-                    v.follow_document(ctx, &doc.info);
+                    v.follow_document(ctx, doc);
                 }
             }
         }

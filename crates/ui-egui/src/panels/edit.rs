@@ -273,89 +273,116 @@ fn centred_text(cx: &craft::ui::primitives::ContentPainterCx<'_>, at: egui::Pos2
     cx.with_draw(|draw| draw.galley(pos, &layout));
 }
 
-/// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
-/// new text gets.
-fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    use crate::format_text_ui::{Target, panel};
-    let page_fonts = |app: &PdfCraftApp, view: usize, page: usize, include_choice_only: bool| -> Vec<(String, String)> {
-        app.views
-            .get(view)
-            .and_then(|v| app.session.get(v.id))
-            .map(|d| d.text_editor_fonts(page))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| include_choice_only || !f.choice_only)
-            .map(|f| (f.resource, f.face))
-            .collect()
+/// What Format text or Edit image formats in a view: the open paragraph, the box being typed, the selected added
+/// text or image, or the style Add text gives the next text. The Edit panel and the format bar both show it.
+pub(crate) enum Formatting {
+    /// Text, with the open paragraph's selection formatting (none for added text), its page's fonts, and whether the
+    /// hint for adding text applies.
+    Text {
+        target: Box<crate::format_text_ui::Target>,
+        fmt: Option<crate::edit_text_ui::SelectionFormatting>,
+        sources: Vec<(String, String)>,
+        hint: bool,
+    },
+    /// The selected added image: its page, its place among the page's added content, and the image.
+    Image { page: usize, index: usize, img: pdfcraft_engine::AddedImage },
+}
+
+/// The style Add text gives the next text, and the page it would go on.
+#[derive(Clone, Copy)]
+pub(crate) struct ArmedText<'a> {
+    style: &'a pdfcraft_engine::AddedText,
+    page: usize,
+    /// The style's document font is `page`'s own; another page's doesn't carry over.
+    owns_font: bool,
+}
+
+impl<'a> ArmedText<'a> {
+    /// `style` for `page` of document `id`, whose document font came from `font_page`.
+    pub(crate) fn new(
+        style: &'a pdfcraft_engine::AddedText,
+        id: pdfcraft_engine::DocId,
+        page: usize,
+        font_page: Option<(pdfcraft_engine::DocId, usize)>,
+    ) -> Self {
+        ArmedText { style, page, owns_font: font_page == Some((id, page)) }
+    }
+}
+
+/// What a view formats (see [`Formatting`]): `session` is the view's, `doc` its document, `tool` the tool in use and
+/// `armed` the style Add text gives the next text.
+pub(crate) fn format_target(
+    session: &crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    tool: crate::QuickTool,
+    armed: ArmedText<'_>,
+) -> Option<Formatting> {
+    use crate::format_text_ui::Target;
+    let page_fonts = |page: usize, include_choice_only: bool| -> Vec<(String, String)> {
+        let fonts = doc.text_editor_fonts(page).into_iter();
+        fonts.filter(|f| include_choice_only || !f.choice_only).map(|f| (f.resource, f.face)).collect()
     };
     // Editing a paragraph of existing text: its formatting, applied as it changes.
-    if let Some((i, _)) = app.active_ids()
-        && let Some(ed) = app.views.get(i).and_then(|v| v.session.line_editor.clone())
-    {
-        let mut ed = ed;
-        let sources = page_fonts(app, i, ed.page, true);
+    if let Some(mut ed) = session.line_editor.clone() {
+        let sources = page_fonts(ed.page, true);
         let fmt = ed.selection_formatting(&sources);
         ed.sync_selection_look(&fmt);
-        panel(app, ui, i, Target::Paragraph(Box::new(ed)), Some(&fmt), &sources);
-        return;
+        return Some(Formatting::Text { target: Box::new(Target::Paragraph(Box::new(ed))), fmt: Some(fmt), sources, hint: false });
     }
     // Typing added text: the box's formatting, and alignment for the lines a selection touches.
-    if let Some(i) = app.active_ids().map(|(i, _)| i)
-        && let Some(draft) = app.views.get(i).and_then(|v| v.session.content.draft.clone())
+    if let Some(draft) = session.content.draft.clone() {
+        let hint = draft.index.is_none() && tool == crate::QuickTool::AddText;
+        let sources = page_fonts(draft.page, false);
+        return Some(Formatting::Text { target: Box::new(Target::Draft(Box::new(draft))), fmt: None, sources, hint });
+    }
+    if let Some((page, index)) = session.content.selected
+        && let Some(item) = doc.added().iter().filter(|a| a.page == page).nth(index)
     {
-        if draft.index.is_none() && app.quick_tool == crate::QuickTool::AddText {
-            crate::content_ui::hint(ui);
+        match &item.content {
+            pdfcraft_engine::AddedContent::Image(img) => return Some(Formatting::Image { page, index, img: img.clone() }),
+            pdfcraft_engine::AddedContent::Text(text) => {
+                let target = Box::new(Target::Added { page, index, text: text.clone() });
+                return Some(Formatting::Text { target, fmt: None, sources: page_fonts(page, false), hint: false });
+            }
         }
-        let sources = page_fonts(app, i, draft.page, false);
-        panel(app, ui, i, Target::Draft(Box::new(draft)), None, &sources);
+    }
+    (tool == crate::QuickTool::AddText).then(|| {
+        let mut style = armed.style.clone();
+        if !armed.owns_font {
+            style.font_resource = None;
+        }
+        Formatting::Text { target: Box::new(Target::Armed(style)), fmt: None, sources: page_fonts(armed.page, false), hint: true }
+    })
+}
+
+/// Edit a PDF ▸ Format text: for the selected added text (one undoable change), or the style
+/// new text gets. Only while the format bar is hidden: it shows them on the page otherwise.
+fn format_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    if !app.format_bar.hidden {
         return;
     }
-    let image = app.active_ids().and_then(|(i, id)| {
-        let (page, index) = app.views.get(i)?.session.content.selected?;
-        let doc = app.session.get(id)?;
-        match &doc.added().iter().filter(|a| a.page == page).nth(index)?.content {
-            pdfcraft_engine::AddedContent::Image(img) => Some((page, index, img.clone())),
-            _ => None,
+    let Some((i, id)) = app.active_ids() else { return };
+    let (Some(view), Some(doc)) = (app.views.get(i), app.session.get(id)) else { return };
+    let armed = ArmedText::new(&app.text_style, id, view.current(), app.text_font_page);
+    let Some(shown) = format_target(&view.session, doc, app.quick_tool, armed) else { return };
+    if clicked(&IconButton::new(IconId::new("float")).label(tl!("Show on page")).show(ui).response) {
+        app.format_bar.hidden = false;
+        return;
+    }
+    match shown {
+        Formatting::Text { target, fmt, sources, hint } => {
+            if hint {
+                crate::content_ui::hint(ui);
+            }
+            crate::format_text_ui::panel(app, ui, i, *target, fmt.as_ref(), &sources);
         }
-    });
-    if let Some((page, index, img)) = image {
-        match crate::content_ui::image_panel(ui, &img) {
+        Formatting::Image { page, index, img } => match crate::content_ui::image_panel(ui, &img) {
             Some(crate::content_ui::ImageAction::Update(content)) => {
                 app.apply_edit(ui.ctx(), pdfcraft_engine::Edit::UpdateContent { page, index, content });
             }
             Some(crate::content_ui::ImageAction::Replace) => app.replace_image_dialog(page, index),
             None => {}
-        }
-        return;
-    }
-    let selected = app.active_ids().and_then(|(i, id)| {
-        let (page, index) = app.views.get(i)?.session.content.selected?;
-        let doc = app.session.get(id)?;
-        let a = doc.added().iter().filter(|a| a.page == page).nth(index)?;
-        match &a.content {
-            pdfcraft_engine::AddedContent::Text(text) => Some((i, page, index, text.clone())),
-            _ => None,
-        }
-    });
-    match selected {
-        Some((i, page, index, text)) => {
-            let sources = page_fonts(app, i, page, false);
-            panel(app, ui, i, Target::Added { page, index, text }, None, &sources);
-        }
-        None if app.quick_tool == crate::QuickTool::AddText => {
-            crate::content_ui::hint(ui);
-            let mut armed = app.text_style.clone();
-            let owner = app.active_ids().map(|(i, id)| (id, app.views[i].current()));
-            if owner != app.text_font_page {
-                armed.font_resource = None;
-            }
-            let (view, sources) = match app.active_ids().and_then(|(i, _)| app.views.get(i).map(|v| (i, v.current()))) {
-                Some((i, page)) => (i, page_fonts(app, i, page, false)),
-                None => (0, Vec::new()),
-            };
-            panel(app, ui, view, Target::Armed(armed), None, &sources);
-        }
-        None => {}
+        },
     }
 }
 
@@ -375,7 +402,8 @@ impl PdfCraftApp {
         // `text` and `rect` stay what the page has; the rest is the new style.
         d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
         d.focus = true;
-        self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
+        let id = view.id;
+        self.text_font_page = d.style.font_resource.as_ref().map(|_| (id, d.page));
         self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
         let (page, item, raw_text, rect, next_style) = (d.page, d.index, d.text.clone(), d.rect, d.style.clone());
         // Text the selected font can't draw stays in the box, unwritten, until it is corrected (#125).
@@ -420,6 +448,11 @@ impl PdfCraftApp {
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());
             d.history.restart(now);
+            // Read back: the engine sets the box to the text's own height.
+            let stored = self.session.get(id).and_then(|doc| doc.added().iter().filter(|a| a.page == page).nth(item));
+            if let Some(pdfcraft_engine::AddedContent::Text(stored)) = stored.map(|a| &a.content) {
+                d.source = stored.clone();
+            }
         }
     }
 

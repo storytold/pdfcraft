@@ -48,11 +48,11 @@ pub(crate) enum FontPick {
 }
 
 /// The standard families, in the order the font row lists them.
-const STANDARD: [FontFamily; 3] = [FontFamily::Helvetica, FontFamily::Times, FontFamily::Courier];
+pub(crate) const STANDARD: [FontFamily; 3] = [FontFamily::Helvetica, FontFamily::Times, FontFamily::Courier];
 
 impl FontPick {
     /// The key the font picker reports when the host row of this pick is run.
-    fn key(&self) -> String {
+    pub(crate) fn key(&self) -> String {
         match self {
             FontPick::KeepSource => "keep".to_string(),
             FontPick::Resource(resource) => format!("res:{resource}"),
@@ -93,9 +93,14 @@ enum Recolour {
     Armed,
 }
 
-/// Applies the colour a picker answered to what it was asked for, as one change.
-fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, view: usize, which: Recolour, color: craft::theme::Srgba) {
+/// Applies the colour a picker answered to what it was asked for, as one change. `tab` is the key of the tab it was
+/// asked in, which comes forward: another may be in use by now, or that one closed.
+fn recolour(ctx: &egui::Context, app: &mut PdfCraftApp, tab: u64, which: Recolour, color: craft::theme::Srgba) {
     let rgb = [color.r, color.g, color.b].map(f64::from);
+    let Some(view) = app.tab_with_key(tab) else { return };
+    if which != Recolour::Armed && !app.bring_tab_forward(ctx, view) {
+        return;
+    }
     match which {
         Recolour::Paragraph => {
             if let Some(mut ed) = app.views.get(view).and_then(|v| v.session.line_editor.clone()) {
@@ -240,7 +245,7 @@ impl Paragraphs<'_> {
     }
 }
 
-const SIZES: [f64; 16] = [4.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0];
+pub(crate) const SIZES: [f64; 16] = [4.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0];
 const LINE_SPACINGS: [f64; 7] = [1.0, 1.15, 1.2, 1.5, 2.0, 2.5, 3.0];
 const SCALES: [f64; 8] = [50.0, 75.0, 90.0, 100.0, 110.0, 125.0, 150.0, 200.0];
 const CHAR_SPACINGS: [f64; 8] = [-1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 5.0];
@@ -458,7 +463,7 @@ pub(crate) fn panel(
     let shown = Section::fixed(tl!("Format text").to_string()).strength(HeaderStrength::Overline).show(ui, |ui, _| {
         #[cfg(not(target_arch = "wasm32"))]
         let installed = app.installed_document_fonts(false);
-        show(
+        controls(
             ui,
             &target,
             fmt,
@@ -469,15 +474,22 @@ pub(crate) fn panel(
     });
     let Some(mut out) = shown.inner else { return };
     if let Some(request) = out.requests.take_color() {
-        let which = target.recolour();
-        app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app, ctx, color| recolour(ctx, app, view, which, color));
+        pick_colour(app, view, &target, request);
     }
     apply(ui.ctx(), app, view, target, &out.edits);
 }
 
+/// Opens the app's colour picker for `target`; the colour it answers is applied to the same target when it comes.
+pub(crate) fn pick_colour(app: &mut PdfCraftApp, view: usize, target: &Target, request: craft::ui::runtime::requests::ColorRequest) {
+    let which = target.recolour();
+    let Some(tab) = app.views.get(view).map(|v| v.pane.key) else { return };
+    app.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app, ctx, color| recolour(ctx, app, tab, which, color));
+}
+
 /// The Format text controls for `target`, shown. On desktop, the font row is the font picker over
 /// the installed families with the page's fonts, the standard three and `Load font…` above them.
-fn show(
+/// The panel's section and the format bar's All text formatting show it.
+pub(crate) fn controls(
     ui: &mut egui::Ui,
     target: &Target,
     fmt: Option<&SelectionFormatting>,
@@ -1055,6 +1067,33 @@ mod tests {
         let armed = app.text_style.clone();
         apply(&ctx, &mut app, 0, Target::Armed(armed), &pick);
         assert_eq!(app.text_style.font_resource.as_deref(), Some(font.resource.as_str()));
+    }
+
+    /// The colour picker answers after another tab came forward, or after its own tab closed: the colour goes to the
+    /// text it was asked for, never to the text at the same place in another document.
+    #[test]
+    fn a_picked_colour_goes_to_the_document_it_was_asked_in() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text();
+        app.open_bytes(&ctx, "b.pdf", None, one_page_pdf()).unwrap();
+        let text = AddedText { rect: [20.0, 200.0, 180.0, 220.0], text: "Other".into(), size: 12.0, ..Default::default() };
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddText { page: 0, text }));
+        let (a, b) = (app.views[0].id, app.views[1].id);
+        let look = |app: &PdfCraftApp, id| match &app.session.get(id).unwrap().added()[0].content {
+            pdfcraft_engine::AddedContent::Text(t) => (t.text.clone(), t.color),
+            _ => panic!("text"),
+        };
+        let red = craft::theme::Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        let (tab, other) = (app.views[0].pane.key, look(&app, b));
+        assert_eq!(app.active, Some(1), "the other document is in use");
+        recolour(&ctx, &mut app, tab, Recolour::Added(0, 0), red);
+        assert_eq!(look(&app, a), ("Proof".to_string(), [1.0, 0.0, 0.0]));
+        assert_eq!(look(&app, b), other);
+
+        app.views.remove(0);
+        app.active = Some(0);
+        recolour(&ctx, &mut app, tab, Recolour::Added(0, 0), red);
+        assert_eq!(look(&app, b), other, "its tab closed: nothing is coloured");
     }
 
     #[test]

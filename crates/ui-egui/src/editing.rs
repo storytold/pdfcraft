@@ -453,8 +453,76 @@ impl PdfCraftApp {
     /// open, it kept showing what the step took away, and wrote from it when it was next applied.
     /// What was typed is then the step Undo takes back. False (nothing is undone, and the box
     /// stays open) while it holds text the standard fonts can't draw, or text that couldn't be
-    /// applied: it is shown, never lost.
+    /// applied: it is shown, never lost. The edits go to tab `i`'s document even while another tab
+    /// is active, which stays active.
     pub(crate) fn close_text_editors(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        let generation = |app: &Self| app.session.get(id).map(|d| d.edit_generation());
+        let before = generation(self);
+        let was = self.active.replace(i);
+        let closed = self.close_text_editors_of(ctx, i, id);
+        self.active = was;
+        if was != Some(i) && generation(self) != before {
+            self.other_views_changed(ctx, i, id);
+        }
+        closed
+    }
+
+    /// A tab was brought forward (a click in the other pane, the tab strip, a key): text being typed in
+    /// another view of its document (split view) is applied, as a click away from it does, before any
+    /// edit through this one. That edit could move what the text belongs to, and the other view starts
+    /// afresh after it (`settle_panes`). Text that can't be applied brings its own tab back, to correct or
+    /// discard, as a refused field value does, and drops what this one's click queued. The text of other
+    /// documents stays open for the way back.
+    fn apply_text_of_other_views(&mut self, ctx: &egui::Context) {
+        let now = self.active_key();
+        if std::mem::replace(&mut self.panes.typing, now) == now {
+            return;
+        }
+        let Some((active, id)) = self.active_ids() else { return };
+        let others: Vec<usize> = (0..self.views.len()).filter(|&i| i != active && self.views.get(i).is_some_and(|v| v.id == id)).collect();
+        for i in others {
+            if !self.close_text_editors(ctx, i, id) {
+                if let Some(view) = self.views.get_mut(active) {
+                    view.session.pending_edit = None;
+                }
+                self.active = Some(i);
+                self.panes.typing = self.active_key();
+                return;
+            }
+        }
+    }
+
+    /// Brings tab `view` forward for a change made in it, as a click in its pane does. False when the change is not to
+    /// be made: text typed in another view of its document can't be applied, and that tab stays forward, or it was
+    /// applied just now, and the change was made for the document as it was before. The user is told either way.
+    pub(crate) fn bring_tab_forward(&mut self, ctx: &egui::Context, view: usize) -> bool {
+        let generation = |app: &Self| app.views.get(view).and_then(|v| app.session.get(v.id)).map(|d| d.edit_generation());
+        let before = generation(self);
+        self.active = Some(view);
+        self.apply_text_of_other_views(ctx);
+        if self.active != Some(view) {
+            return false;
+        }
+        if generation(self) != before {
+            self.notify_tr("The text being typed in the other view was applied first. Try the change again.");
+            return false;
+        }
+        true
+    }
+
+    /// Tab `i` changed document `id` while another tab was active: the document's other tabs catch
+    /// up now, keeping what they hold (this frame's click may have queued an edit or opened a
+    /// field). The next frame replaces only the tab that isn't active, as if this change had come
+    /// through the active one.
+    fn other_views_changed(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) {
+        let Some(doc) = self.session.get(id) else { return };
+        for (_, v) in self.views.iter_mut().enumerate().filter(|(j, v)| *j != i && v.id == id) {
+            v.document_changed(ctx, &doc.info);
+        }
+    }
+
+    /// [`Self::close_text_editors`] with tab `i` active, as [`Self::apply_edit`] edits the active tab.
+    fn close_text_editors_of(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
         let Some(view) = self.views.get_mut(i) else { return true };
         if let Some(c) = view.session.content.blocked() {
             view.session.content.hold_blocked();
@@ -508,6 +576,7 @@ impl PdfCraftApp {
     /// Apply any edit a view queued this frame (organize toolbar, keys).
     /// Returns false when a field refused the typing queued for it (see [`Self::apply_queued_edit`]).
     pub(crate) fn process_pending_edits(&mut self, ctx: &egui::Context) -> bool {
+        self.apply_text_of_other_views(ctx);
         let Some(i) = self.active else { return true };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
@@ -622,17 +691,8 @@ impl PdfCraftApp {
         let applied = self.apply_queued_edit(ctx, k);
         let opened = !modal && self.modal_open();
         self.active = Some(i);
-        // Tab `i` on the same document catches up now, keeping what it holds (this frame's click
-        // may have queued an edit or opened a field): the next frame replaces only the tab that
-        // isn't active, as if this change had come through the active one.
-        if generation(self) != before
-            && let Some(doc) = self.session.get(id)
-        {
-            for (j, v) in self.views.iter_mut().enumerate() {
-                if j != k && v.id == id {
-                    v.document_changed(ctx, &doc.info);
-                }
-            }
+        if generation(self) != before {
+            self.other_views_changed(ctx, k, id);
         }
         (applied, (!applied || opened).then_some(key))
     }
