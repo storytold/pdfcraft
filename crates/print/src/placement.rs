@@ -124,7 +124,7 @@ impl Positions {
     }
 }
 
-/// How far a placed page reaches past each edge of its sheet, in points; never negative.
+/// How far a placed page reaches past each edge of its sheet, in points; never negative, and infinite when the placement overflowed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cropped {
     pub left: f64,
