@@ -85,9 +85,20 @@ impl Session {
             pdfcraft_forms::restore_password_values(&mut editor.cos, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
             if !typed.is_empty() && doc.info.xfa.is_some() {
                 let mut datasets = None;
-                if let Err(e) = xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets) {
-                    // `eprintln!` panics on a broken stderr pipe, which would leave the document half rebased.
-                    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("syncing the XFA datasets after saving failed: {e}\n"));
+                // `eprintln!` panics on a broken stderr pipe, which would leave the document half rebased.
+                match xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets) {
+                    Ok(warnings) if warnings.is_empty() => {}
+                    // The warnings can name form fields, so only their number is printed.
+                    Ok(warnings) => {
+                        let _ = std::io::Write::write_fmt(
+                            &mut std::io::stderr(),
+                            format_args!("syncing the XFA datasets after saving was incomplete: {} warning(s)\n", warnings.len()),
+                        );
+                    }
+                    Err(e) => {
+                        let _ =
+                            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("syncing the XFA datasets after saving failed: {e}\n"));
+                    }
                 }
             }
             editor.saved = bytes;
