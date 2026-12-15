@@ -1652,9 +1652,12 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
         if sets_clip(&ops, graphic.start, graphic.end) {
             return Err(EditError::Invalid("a stroked graphic with a clip of its own can't be resized without changing its line widths".into()));
         }
-        // A clip set immediately before the graphic (in the same saved state) cuts the enlarged
-        // stroke too; the direct rewrite cannot follow it.
-        if graphic.clip != crop {
+        // A fixed clip set before the graphic stays unchanged: allow the rewrite when the
+        // requested result fits inside it, and refuse when the clip would cut it short.
+        let inside = |clip: [f64; 4], rect: [f64; 4]| {
+            rect[0] >= clip[0] - 1e-9 && rect[1] >= clip[1] - 1e-9 && rect[2] <= clip[2] + 1e-9 && rect[3] <= clip[3] + 1e-9
+        };
+        if graphic.clip != crop && !inside(graphic.clip, expected) {
             return Err(EditError::Invalid("a stroked graphic inside a clip can't be resized without changing the clip".into()));
         }
         targets.direct = graphic.runs.clone();

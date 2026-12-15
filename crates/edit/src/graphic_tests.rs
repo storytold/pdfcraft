@@ -642,6 +642,21 @@ fn a_resize_cut_short_by_a_fixed_clip_is_refused() {
     assert!(close(page_graphics(&reopen(&free), 0).unwrap()[0].rect, [10.0, 10.0, 31.0, 20.0]));
 }
 
+/// A stroked graphic may resize inside a fixed clip that still contains the whole result; the
+/// clip stays as it was, and one that would cut the result short still refuses the resize.
+#[test]
+fn a_stroked_graphic_resizes_inside_a_fixed_clip_that_holds_the_result() {
+    let mut clipped = text_page("0 0 90 90 re W n 4 w 20 20 10 10 re S");
+    resize_graphic(&mut clipped, 0, 0, [18.0, 18.0, 42.0, 32.0]).unwrap();
+    let reopened = reopen(&clipped);
+    assert!(close(page_graphics(&reopened, 0).unwrap()[0].rect, [18.0, 18.0, 42.0, 32.0]));
+    assert!(String::from_utf8_lossy(&page_content_bytes(&reopened, 0)).contains("0 0 90 90 re W n"));
+    let mut cut = text_page("0 0 90 90 re W n 4 w 20 20 10 10 re S");
+    let before = bytes(&cut);
+    assert!(resize_graphic(&mut cut, 0, 0, [18.0, 18.0, 95.0, 32.0]).is_err());
+    assert_eq!(bytes(&cut), before);
+}
+
 /// The post-resize check allows for rounding only, and the rewrite does not round: a graphic far
 /// from the origin still gets the requested box.
 #[test]
