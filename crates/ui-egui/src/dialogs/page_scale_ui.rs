@@ -76,6 +76,7 @@ fn request_of(fields: &DialogFields) -> Result<ScaleRequest, String> {
         height,
         mode: if fields.text("mode") == Some("fill") { ScaleMode::Fill } else { ScaleMode::Fit },
         orientation: if fields.bool("match").unwrap_or(true) { ScaleOrientation::Match } else { ScaleOrientation::Exact },
+        shared: Default::default(),
     };
     request.check().map(|()| request).map_err(|e| e.to_string())
 }
@@ -138,6 +139,12 @@ impl PdfCraftApp {
         let (Ok(request), Some(range)) = (request_of(&result.fields), PageRangeOptions::value(&result.fields, "range")) else { return };
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let pages = range.pages(count, self.views[i].current(), &self.views[i].target_pages());
+        // A measuring scale pages left as they are also use: ask what the scaled pages use.
+        let shared = self.session.get(id).and_then(|d| d.shared_scales(&pages, &request).ok()).unwrap_or_default();
+        if !shared.is_empty() {
+            self.open_page_scale_shared(ctx, crate::dialogs::page_scale_shared_ui::Pending { doc: id, pages, request, shared });
+            return;
+        }
         self.apply_edit(ctx, Edit::ScalePages { pages, request });
     }
 }

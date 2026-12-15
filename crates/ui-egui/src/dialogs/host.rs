@@ -76,6 +76,7 @@ fn results(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.fix_hairlines_pass(ctx);
     app.page_boxes_pass(ctx);
     app.page_scale_pass(ctx);
+    app.page_scale_shared_pass(ctx);
     app.protect_pass(ctx);
     app.pdfa_pass(ctx);
     app.word_count_pass(ctx);

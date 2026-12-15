@@ -37,7 +37,7 @@ fn letter(extra: &str) -> Document {
 }
 
 fn request(width: f64, height: f64) -> ScaleRequest {
-    ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match }
+    ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() }
 }
 
 fn page(doc: &Document, i: usize) -> Dict {
@@ -609,4 +609,208 @@ fn a_no_zoom_measurement_keeps_its_scale_and_its_origin_moves_with_it() {
     // The origin keeps its place against the line's start.
     let o: Vec<f64> = m.get(b"O").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
     assert!(close(o[0] - l[0], 10.0) && close(o[1] - l[1], -10.0), "{o:?} against {l:?}");
+}
+
+/// Three 300×600 pages: the first two share scale 6 (1 pt = 1 ft); the third uses scales 7 to 11.
+/// Halving the first page needs 1 pt = 2 ft there: 7 reads so, 8 near enough at its precision,
+/// 9 not near enough, 10 in other units and 11 as a geospatial scale.
+fn shared_scale_doc() -> Document {
+    let page = |vp: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 12 0 R /VP [{vp}] >>");
+    let vp = |m: u32| format!("<< /BBox [0 0 100 100] /Measure {m} 0 R >>");
+    let rl = |c: &str, u: &str| {
+        format!(
+            "<< /Type /Measure /Subtype /RL /R (1 pt = {c} {u}) /X [<< /U ({u}) /C {c} /D 100 >>] /D [<< /U ({u}) /C 1 >>] /A [<< /U (sq {u}) /C 1 >>] >>"
+        )
+    };
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &page(&vp(6)),
+        &page(&vp(6)),
+        &page(&[7, 8, 9, 10, 11].map(vp).join(" ")),
+        &rl("1", "ft"),
+        &rl("2", "ft"),
+        &rl("2.000001", "ft"),
+        &rl("2.0004", "ft"),
+        &rl("2", "m"),
+        "<< /Type /Measure /Subtype /GEO >>",
+        CONTENT,
+    ])
+}
+
+fn obj(n: u32) -> ObjRef {
+    ObjRef::new(n, 0)
+}
+
+/// The scale the first viewport on page `i` uses.
+fn viewport_measure(doc: &Document, i: usize) -> Object {
+    let vp = doc.resolve(page(doc, i).get(b"VP").unwrap()).as_array().unwrap()[0].clone();
+    doc.resolve(&vp).as_dict().unwrap().get(b"Measure").unwrap().clone()
+}
+
+#[test]
+fn a_scale_shared_with_a_page_left_alone_is_listed_with_the_scales_that_match() {
+    let doc = shared_scale_doc();
+    let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [s] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
+    assert_eq!((s.measure, s.scaled_pages.as_slice(), s.kept_pages.as_slice(), s.scale), (obj(6), &[0][..], &[1][..], Some(0.5)));
+    assert_eq!(s.ratio.as_deref(), Some("1 pt = 1 ft"));
+    let matches: Vec<ObjRef> = s.matches.iter().map(|m| m.measure).collect();
+    assert_eq!(matches, vec![obj(7), obj(8)], "the same factor and units, to the format's precision");
+    assert_eq!(s.matches[0].pages, vec![2]);
+}
+
+#[test]
+fn a_scale_every_page_uses_asks_nothing_when_every_page_is_scaled() {
+    let doc = shared_scale_doc();
+    assert_eq!(shared_measures(&doc, &[0, 1, 2], &request(150.0, 300.0)).unwrap(), vec![]);
+}
+
+/// The shared-scale document with its second page twice the size, so fitting the first two to
+/// 150×300 halves one and quarters the other, and its third page also using obj 6.
+fn mixed_doc() -> Document {
+    let mut doc = shared_scale_doc();
+    let mut second = page(&doc, 1);
+    second.set(b"MediaBox".to_vec(), Object::Array([0, 0, 600, 1200].map(Object::Int).to_vec()));
+    doc.update_dict(pages(&doc).unwrap()[1].obj, |d| *d = second).unwrap();
+    let mut third = page(&doc, 2);
+    let mut vp = Dict::new();
+    vp.set(b"BBox".to_vec(), Object::Array([0, 0, 100, 100].map(Object::Int).to_vec()));
+    vp.set(b"Measure".to_vec(), Object::Ref(obj(6)));
+    third.set(b"VP".to_vec(), Object::Array(vec![Object::Dict(vp)]));
+    doc.update_dict(pages(&doc).unwrap()[2].obj, |d| *d = third).unwrap();
+    doc
+}
+
+#[test]
+fn pages_scaled_by_different_amounts_have_no_scale_to_share() {
+    let doc = mixed_doc();
+    let shared = shared_measures(&doc, &[0, 1], &request(150.0, 300.0)).unwrap();
+    let [s] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
+    assert_eq!((s.scale, s.matches.len()), (None, 0));
+}
+
+#[test]
+fn split_gives_the_scaled_pages_their_own_scale_and_leaves_the_shared_one() {
+    let mut doc = shared_scale_doc();
+    scale_pages(&mut doc, &[0], request(150.0, 300.0)).unwrap();
+    let mine = viewport_measure(&doc, 0).as_ref().unwrap();
+    assert!(![6, 7, 8].map(obj).contains(&mine), "a new scale: {mine:?}");
+    assert_eq!(viewport_measure(&doc, 1), Object::Ref(obj(6)));
+    assert_eq!(doc.resolve(&doc.get(obj(6)).as_dict().unwrap().get(b"R").cloned().unwrap()).as_string().unwrap().to_text(), "1 pt = 1 ft");
+}
+
+#[test]
+fn reuse_points_the_scaled_pages_at_the_matching_scale() {
+    let mut doc = shared_scale_doc();
+    let before = [6, 7].map(|n| doc.get(obj(n)).clone());
+    let report =
+        scale_pages(&mut doc, &[0], ScaleRequest { shared: SharedMeasures::Reuse(vec![(obj(6), obj(7))]), ..request(150.0, 300.0) }).unwrap();
+    assert_eq!(viewport_measure(&doc, 0), Object::Ref(obj(7)));
+    assert_eq!(viewport_measure(&doc, 1), Object::Ref(obj(6)), "the page left alone keeps its scale");
+    assert_eq!([6, 7].map(|n| doc.get(obj(n)).clone()), before, "neither scale changes");
+    assert_eq!((report.measures_reused, report.measures), (1, 0));
+}
+
+#[test]
+fn reuse_of_a_scale_that_does_not_match_is_refused_and_nothing_changes() {
+    for (from, to) in [(6, 9), (6, 10), (6, 11), (7, 6), (6, 6)] {
+        let mut doc = shared_scale_doc();
+        let before = page(&doc, 0);
+        let choice = SharedMeasures::Reuse(vec![(obj(from), obj(to))]);
+        let refused = scale_pages(&mut doc, &[0], ScaleRequest { shared: choice, ..request(150.0, 300.0) });
+        assert!(matches!(refused, Err(OrganizeError::Invalid(_))), "{from} → {to}: {refused:?}");
+        assert_eq!(page(&doc, 0), before, "{from} → {to}");
+    }
+}
+
+/// Pages 1 and 2 share `shared` (obj 6); page 3 uses `candidate` (obj 7). Scaling page 1 by a
+/// half doubles the first `/X` factor of its copy.
+fn pair_doc(shared: &str, candidate: &str) -> Document {
+    let page =
+        |m: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 8 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>");
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &page(6),
+        &page(6),
+        &page(7),
+        &format!("<< /Type /Measure /Subtype /RL /R (shared) {shared} >>"),
+        &format!("<< /Type /Measure /Subtype /RL /R (candidate) {candidate} >>"),
+        CONTENT,
+    ])
+}
+
+fn pair_matches(shared: &str, candidate: &str) -> bool {
+    let doc = pair_doc(shared, candidate);
+    let listed = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [s] = listed.as_slice() else { panic!("one shared scale: {listed:?}") };
+    let listed = s.matches.iter().any(|m| m.measure == obj(7));
+    let mut doc = pair_doc(shared, candidate);
+    let reused = scale_pages(&mut doc, &[0], ScaleRequest { shared: SharedMeasures::Reuse(vec![(obj(6), obj(7))]), ..request(150.0, 300.0) });
+    assert_eq!(listed, reused.is_ok(), "the list and a reuse request agree: {reused:?}");
+    listed
+}
+
+const FEET_INCHES: &str = "/X [<< /U (ft) /C 1 /D 1 >> << /U (in) /C 12 /D 8 >>]";
+
+#[test]
+fn a_chain_matches_only_when_every_format_reads_the_same() {
+    let chain = |first: &str, inches: &str| format!("/X [<< /U (ft) /C {first} /D 1 >> << /U (in) /C {inches} /D 8 >>]");
+    assert!(pair_matches(FEET_INCHES, &chain("2", "12")), "the same chain");
+    assert!(!pair_matches(FEET_INCHES, &chain("2", "13")), "a later factor differs");
+}
+
+#[test]
+fn a_chain_is_matched_to_the_precision_of_its_last_format() {
+    let chain = |first: &str| format!("/X [<< /U (ft) /C {first} /D 1 >> << /U (in) /C 12 /D 8 >>]");
+    // 1000 pt reads 24000 in on the rescaled scale: an eighth of an inch is 5.2e-6 of the
+    // first factor, far finer than the whole feet the first format alone would show.
+    assert!(pair_matches(FEET_INCHES, &chain("2.000004")));
+    assert!(!pair_matches(FEET_INCHES, &chain("2.0001")));
+}
+
+#[test]
+fn scales_differing_only_in_origin_angles_slopes_or_axis_ratio_do_not_match() {
+    let x = |c: &str| format!("/X [<< /U (ft) /C {c} >>]");
+    assert!(pair_matches(&x("1"), &x("2")), "the control: these match");
+    for (shared, candidate) in [
+        ("", "/O [5 5]"),
+        ("/T [<< /U (deg) /C 1 >>]", "/T [<< /U (deg) /C 2 >>]"),
+        ("/T [<< /U (deg) /C 1 >>]", ""),
+        ("/S [<< /U (%) /C 100 >>]", "/S [<< /U (in/ft) /C 12 >>]"),
+        ("/CYX 2", "/CYX 3"),
+        ("/CYX 2", ""),
+    ] {
+        assert!(!pair_matches(&format!("{} {shared}", x("1")), &format!("{} {candidate}", x("2"))), "{shared} vs {candidate}");
+    }
+}
+
+#[test]
+fn reuse_is_refused_when_the_pages_are_scaled_by_different_amounts() {
+    let mut doc = mixed_doc();
+    // On the third page, obj 7 reads as the first page's rescaled copy and a new scale as the
+    // second page's.
+    let mut quarter = doc.get(obj(7)).as_dict().unwrap().clone();
+    let mut x = quarter.get(b"X").unwrap().as_array().unwrap()[0].as_dict().unwrap().clone();
+    x.set(b"C".to_vec(), Object::Int(4));
+    quarter.set(b"X".to_vec(), Object::Array(vec![Object::Dict(x)]));
+    let quarter = doc.add(Object::Dict(quarter));
+    let mut third = page(&doc, 2);
+    let mut vps = doc.resolve(third.get(b"VP").unwrap()).as_array().unwrap().to_vec();
+    for m in [obj(7), quarter] {
+        let mut vp = Dict::new();
+        vp.set(b"BBox".to_vec(), Object::Array([0, 0, 100, 100].map(Object::Int).to_vec()));
+        vp.set(b"Measure".to_vec(), Object::Ref(m));
+        vps.push(Object::Dict(vp));
+    }
+    third.set(b"VP".to_vec(), Object::Array(vps));
+    doc.update_dict(pages(&doc).unwrap()[2].obj, |d| *d = third).unwrap();
+    let before = page(&doc, 0);
+    for to in [obj(7), quarter] {
+        let choice = SharedMeasures::Reuse(vec![(obj(6), to)]);
+        let refused = scale_pages(&mut doc, &[0, 1], ScaleRequest { shared: choice, ..request(150.0, 300.0) });
+        assert!(matches!(refused, Err(OrganizeError::Invalid(_))), "{to:?}: {refused:?}");
+        assert_eq!(page(&doc, 0), before);
+    }
 }

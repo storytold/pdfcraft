@@ -772,7 +772,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                         .into(),
                 ));
             }
-            scale_pages(doc, pages, *request)?
+            scale_pages(doc, pages, request.clone())?
         }
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {

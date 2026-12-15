@@ -4605,7 +4605,7 @@ fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
 fn the_pages_on_glass_replace_backdrops_on_a_page_with_a_scaled_background() {
     let mut s = Session::new();
     let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
-    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
     s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
     let page = s.get(id).unwrap().pages_on_glass(None, true).unwrap().render_page(0, 1.0).unwrap();
     let i = (((page.height - 1 - 5) * page.width + 5) * 4) as usize;
@@ -15712,7 +15712,8 @@ fn a_batch_that_applies_redactions_and_scales_a_page_is_refused() {
     let page = one_line_page_with("/Font << /F1 4 0 R >>", "", "BT /F1 16 Tf 20 150 Td (Public words then SECRET42) Tj ET");
     let id = s.open("batch.pdf", None, Arc::new(page), None).unwrap();
     mark_shown_text(&mut s, id, "SECRET42");
-    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
     let edits = vec![Edit::ApplyRedactions { pages: None }, Edit::ScalePages { pages: vec![0], request }];
     let refused = s.apply(id, Edit::Batch { label: "x".into(), edits });
     assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("scale pages")), "{refused:?}");
@@ -15724,7 +15725,8 @@ fn a_batch_that_applies_redactions_and_scales_a_page_is_refused() {
 /// while still allowing them; its undo label counts the pages scaled, not the entries asked for.
 #[test]
 fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
-    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
     let scale = Edit::ScalePages { pages: vec![0, 0], request };
     let pages_only = pdfcraft_cos::Permissions { bits: 1 << 10, owner: false, revision: 3 };
     assert_eq!(check_permission(&scale, &pages_only), Err(EditError::NotPermitted("changes to the document")));
@@ -15736,7 +15738,8 @@ fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
 /// as well as the content one, and the command is offered only when both are allowed.
 #[test]
 fn scaling_pages_needs_the_comments_permission_too() {
-    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
     let scale = Edit::ScalePages { pages: vec![0], request };
     let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
     assert_eq!(check_permission(&scale, &modify_only), Err(EditError::NotPermitted("comments")));
@@ -15762,7 +15765,8 @@ endstream".to_string(),
     ];
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
-    let request = |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    let request =
+        |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
     let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request: request(306.0, 150.0) });
     assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
     assert_eq!(s.get(id).unwrap().info.pages[0].width, 612.0, "nothing changed");
@@ -15790,7 +15794,8 @@ endstream"
     let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
     let doc = s.get(id).unwrap();
     let (width, generation) = (doc.info.pages[0].width, doc.edit_generation());
-    let request = ScaleRequest { width: 100.0, height: 100.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    let request =
+        ScaleRequest { width: 100.0, height: 100.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
     let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request });
     assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
     let doc = s.get(id).unwrap();
@@ -15807,7 +15812,8 @@ fn scaling_a_page_makes_its_added_items_page_content() {
         let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
         s.apply(id, Edit::AddText { page, text }).unwrap();
     }
-    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
     s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
     let d = s.get(id).unwrap();
     assert_eq!(d.added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "only the unscaled page's item is still listed");
@@ -15832,7 +15838,8 @@ fn scaling_a_page_keeps_an_added_item_it_shares_with_an_unscaled_page() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("shared.pdf", None, Arc::new(bytes), None).unwrap();
     assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![0, 1], "both pages draw the item");
-    let request = ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match };
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
     s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
     assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "the unscaled page keeps its item");
     assert!(page_texts(&s, id)[0].contains("Added note"), "the scaled page still shows it");

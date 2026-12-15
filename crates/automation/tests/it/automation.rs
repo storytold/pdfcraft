@@ -17149,3 +17149,68 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
+
+/// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
+/// scale and the existing one that matches; reusing it points the scaled page there, a scale that
+/// doesn't match is refused, and one undo restores both pages.
+#[test]
+fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-shared");
+    let mut d = Document::open(Arc::new(fixture(2))).unwrap();
+    let measure = |d: &mut Document, c: f64| {
+        let format = |u: &str, c: f64| {
+            let mut f = Dict::default();
+            f.set(b"U".to_vec(), pdfcraft_cos::PdfString::text(u));
+            f.set(b"C".to_vec(), Object::Real(c));
+            Object::Array(vec![Object::Dict(f)])
+        };
+        let mut m = Dict::default();
+        m.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+        m.set(b"Subtype".to_vec(), Object::Name(b"RL".to_vec()));
+        m.set(b"X".to_vec(), format("ft", c));
+        m.set(b"D".to_vec(), format("ft", 1.0));
+        m.set(b"A".to_vec(), format("sq ft", 1.0));
+        d.add(Object::Dict(m))
+    };
+    let (shared, half, third) = (measure(&mut d, 1.0), measure(&mut d, 2.0), measure(&mut d, 3.0));
+    let vp = |m| {
+        let mut v = Dict::default();
+        v.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+        v.set(b"Measure".to_vec(), Object::Ref(m));
+        Object::Dict(v)
+    };
+    let (p1, p2) = (pdfcraft_model::page_at(&d, 0).unwrap().obj, pdfcraft_model::page_at(&d, 1).unwrap().obj);
+    d.update_dict(p1, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared)]))).unwrap();
+    d.update_dict(p2, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared), vp(half), vp(third)]))).unwrap();
+    std::fs::write(dir.join("shared.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "shared.pdf" }))["doc"].as_u64().unwrap();
+    // The fixture's pages are 200×300: halving the first.
+    let size = json!({ "doc": doc, "pages": [1], "width": 100, "height": 150 });
+    let listed = ok(&mut a, "page_scale_shared_measures", size.clone());
+    // Saving numbers the objects afresh, so the references are the ones the query gives.
+    assert_eq!(listed["count"], 1, "{listed}");
+    let found = &listed["shared"][0];
+    let (shared, half) = (found["measure"].clone(), found["matches"][0]["measure"].clone());
+    assert_eq!((&found["scaled_pages"], &found["kept_pages"], &found["scale"]), (&json!([1]), &json!([2]), &json!(0.5)));
+    assert_eq!(found["matches"].as_array().map(Vec::len), Some(1), "only the 1 pt = 2 ft scale matches: {listed}");
+    assert_eq!(found["matches"][0]["pages"], json!([2]));
+    let mut wrong = size.clone();
+    wrong["shared_measures"] = json!([{ "measure": shared, "use": shared }]);
+    assert!(a.call("page_scale", &wrong).is_err(), "a scale that doesn't match is refused");
+    for bad in [json!("copy"), json!([{ "measure": shared }]), json!([{ "measure": [1], "use": half }])] {
+        let mut call = size.clone();
+        call["shared_measures"] = bad.clone();
+        assert!(matches!(a.call("page_scale", &call), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    let mut reuse = size.clone();
+    reuse["shared_measures"] = json!([{ "measure": shared, "use": half }]);
+    ok(&mut a, "page_scale", reuse);
+    let after = ok(&mut a, "page_scale_shared_measures", json!({ "doc": doc, "pages": [1], "width": 50, "height": 75 }));
+    assert_eq!(after["shared"][0]["measure"], half, "the scaled page now uses the matching scale: {after}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    let undone = ok(&mut a, "page_scale_shared_measures", size);
+    assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
+}

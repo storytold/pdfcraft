@@ -67,6 +67,7 @@ mod open_action;
 mod optimize;
 mod organize_drag;
 mod page_scale;
+mod page_scale_shared;
 mod page_view;
 mod pageboxes;
 mod pages_panel_drop;

@@ -15,9 +15,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::{OrganizeError, check, resolved_rotation, walk};
+
+#[path = "scale_measure.rs"]
+mod measure;
+#[cfg(test)]
+use measure::rescaled_ratio;
+pub use measure::{MATCH_SPAN, MAX_MATCHES, ScaleMatch, SharedMeasures, SharedScale, shared_measures};
 
 /// How content meets a page size whose proportions differ from the page's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,12 +47,14 @@ pub enum ScaleOrientation {
 }
 
 /// A new page size, as the page is shown (after `/Rotate`), in points.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScaleRequest {
     pub width: f64,
     pub height: f64,
     pub mode: ScaleMode,
     pub orientation: ScaleOrientation,
+    /// What scaled pages use for a measuring scale that pages left as they are also use.
+    pub shared: SharedMeasures,
 }
 
 impl ScaleRequest {
@@ -80,6 +88,8 @@ pub struct ScaleReport {
     /// fall outside the range of a PDF real. They keep their old factor, which no longer reads
     /// true on the scaled page, so a caller that keeps measurements true refuses the edit.
     pub measures_unscalable: usize,
+    /// Uses of a shared measuring scale pointed at an existing one ([`SharedMeasures::Reuse`]).
+    pub measures_reused: usize,
 }
 
 /// Where one page's content lands, in its unrotated user space.
@@ -325,83 +335,6 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
     changed.then_some(out)
 }
 
-/// What became of a `/Measure` dictionary.
-enum Measured {
-    Geo,
-    Unscalable,
-    Same,
-    Changed(Dict),
-}
-
-/// Rescale a rectilinear `/Measure` (§12.9): only the first number format of `/X` and `/Y`
-/// converts from user space, so its `/C` is divided by the scale; `/D` and `/A` convert from
-/// `/X`'s units and stay, as do angles and slopes. An explicit origin `/O` is a point in user
-/// space and moves with the content. The ratio `/R` follows `/X` when it reads "a U = b V".
-fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
-    if measure.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"GEO")) {
-        return Measured::Geo;
-    }
-    let mut out = measure.clone();
-    let mut changed = false;
-    let origin = measure.get(b"O").filter(|o| doc.resolve(o).as_array().is_some_and(|a| a.len() == 2));
-    if let Some(o) = origin.and_then(|o| pairs(doc, o, p)) {
-        out.set(b"O".to_vec(), o);
-        changed = true;
-    }
-    // At its own size (a NoZoom annotation) the conversion factors stay.
-    let keys: &[&[u8]] = if p.scale == 1.0 { &[] } else { &[b"X", b"Y"] };
-    for &key in keys {
-        let factor = p.scale;
-        let Some(arr) = measure.get(key).map(|o| doc.resolve(o)) else { continue };
-        let Some(items) = arr.as_array() else { continue };
-        let Some(first) = items.first().map(|o| doc.resolve(o)) else { continue };
-        let Some(format) = first.as_dict() else { continue };
-        let Some(c) = format.get(b"C").and_then(|o| number(doc, o)) else { continue };
-        let c = c / factor;
-        if !real(&c) {
-            return Measured::Unscalable;
-        }
-        let mut format = format.clone();
-        format.set(b"C".to_vec(), Object::Real(c));
-        let mut items = items.clone();
-        if let Some(slot) = items.first_mut() {
-            *slot = Object::Dict(format);
-        }
-        out.set(key.to_vec(), Object::Array(items));
-        changed = true;
-        if key == b"X"
-            && let Some(r) = measure.get(b"R").and_then(|r| doc.resolve(r).as_string().map(|t| t.to_text()))
-            && let Some(r) = rescaled_ratio(&r, factor)
-        {
-            out.set(b"R".to_vec(), PdfString::text(&r));
-        }
-    }
-    if changed { Measured::Changed(out) } else { Measured::Same }
-}
-
-/// A scale ratio written "a U = b V" with its real side `b` divided by `scale`, so that it says
-/// what a length on the scaled page stands for; `None` when it isn't written that way.
-fn rescaled_ratio(ratio: &str, scale: f64) -> Option<String> {
-    let (page, world) = ratio.split_once('=')?;
-    ratio_length(page)?;
-    let (b, unit) = ratio_length(world)?;
-    let b = Some(b / scale).filter(|b| real(b) && *b > 0.0)?;
-    Some(format!("{} = {} {unit}", page.trim_end(), significant(b)))
-}
-
-/// One side of a scale ratio: a positive number and a unit, nothing else.
-fn ratio_length(side: &str) -> Option<(f64, &str)> {
-    let mut words = side.split_whitespace();
-    let n = words.next()?.parse::<f64>().ok().filter(|n| real(n) && *n > 0.0)?;
-    let unit = words.next()?;
-    words.next().is_none().then_some((n, unit))
-}
-
-/// `v` to six significant digits, in plain decimal: small values keep their precision.
-fn significant(v: f64) -> String {
-    format!("{v:.5e}").parse::<f64>().map_or_else(|_| num(v), num)
-}
-
 /// How [`Scaling::move_list`] treats an indirect item that other pages may share.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shared {
@@ -417,48 +350,12 @@ struct Scaling {
     seen: HashSet<ObjRef>,
     /// Placed copies of shared patterns, measures and viewports, by original and placement.
     copies: HashMap<(ObjRef, [u64; 3]), ObjRef>,
+    /// Shared measuring scales the scaled pages use another scale for, by the shared one.
+    reuse: HashMap<ObjRef, ObjRef>,
     report: ScaleReport,
 }
 
 impl Scaling {
-    /// Rescale the `/Measure` held in `holder`. A direct one is replaced in `holder`; an indirect
-    /// one is left for the pages that still use it, and `holder` gets a copy per placement.
-    fn measure(&mut self, doc: &mut Document, holder: &mut Dict, p: &Placement) {
-        let Some(m) = holder.get(b"Measure").cloned() else { return };
-        let key = m.as_ref().map(|r| (r, p.key()));
-        if let Some(copy) = key.and_then(|k| self.copies.get(&k)) {
-            holder.set(b"Measure".to_vec(), Object::Ref(*copy));
-            return;
-        }
-        let resolved = doc.resolve(&m);
-        let Object::Dict(md) = &*resolved else { return };
-        match rescale_measure(doc, md, p) {
-            Measured::Geo => {
-                if m.as_ref().is_none_or(|r| self.seen.insert(r)) {
-                    self.report.geo_measures_unchanged += 1;
-                }
-            }
-            Measured::Unscalable => {
-                if m.as_ref().is_none_or(|r| self.seen.insert(r)) {
-                    self.report.measures_unscalable += 1;
-                }
-            }
-            Measured::Same => {}
-            Measured::Changed(new) => {
-                self.report.measures += 1;
-                let new = match key {
-                    Some(k) => {
-                        let copy = doc.add(Object::Dict(new));
-                        self.copies.insert(k, copy);
-                        Object::Ref(copy)
-                    }
-                    None => Object::Dict(new),
-                };
-                holder.set(b"Measure".to_vec(), new);
-            }
-        }
-    }
-
     /// Move each dictionary in the array at `page[key]` with `f`. An indirect item is moved in
     /// place or copied, as `shared` says; a changed direct item or a copy goes into the array,
     /// and a changed array onto this page alone.
@@ -694,6 +591,38 @@ impl DestScan<'_> {
 /// the page has or inherits one. Sizes are in points as the page is shown, so a turned page and
 /// a `/UserUnit` page get the size asked for. Everything is checked before anything is written.
 pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -> Result<ScaleReport, OrganizeError> {
+    let (all, plans) = plans(doc, pages, &request)?;
+    check_shared(doc, &all, &plans.iter().map(|p| (p.page, p.placement)).collect())?;
+    let reuse = measure::reuse_map(doc, &all, &plans, &request.shared)?;
+    let mut s = Scaling { seen: HashSet::new(), copies: HashMap::new(), reuse, report: ScaleReport::default() };
+    let mut placed = HashMap::new();
+    for plan in &plans {
+        let p = plan.placement;
+        scale_page(doc, plan, &mut s)?;
+        placed.insert(plan.page, p);
+        s.report.pages.push((plan.index, p.scale));
+    }
+    let order: Vec<ObjRef> = all.iter().map(|(r, _)| *r).collect();
+    s.report.destinations = rewrite_destinations(doc, &placed, &order)?;
+    Ok(s.report)
+}
+
+/// Every page of the document, in order, with what it inherits.
+type Pages = Vec<(ObjRef, Dict)>;
+
+/// One page to scale: where it is, what it inherits, the area placed and where it lands.
+struct Plan {
+    index: usize,
+    page: ObjRef,
+    cropped: bool,
+    resources: Option<Object>,
+    source: [f64; 4],
+    placement: Placement,
+}
+
+/// Every page of the document, and the plan for each of `pages`, refusing what [`scale_pages`]
+/// refuses before writing.
+fn plans(doc: &Document, pages: &[usize], request: &ScaleRequest) -> Result<(Pages, Vec<Plan>), OrganizeError> {
     request.check()?;
     if pages.is_empty() {
         return Err(OrganizeError::Invalid("choose at least one page to scale".into()));
@@ -711,23 +640,19 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
         let source = reader.crop(doc);
         // The unit a reader applies (§14.11.2): it isn't always the one written.
         let unit = reader.user_unit(doc);
-        let placement = plan(source, resolved_rotation(doc, inherited), request.width / unit, request.height / unit, &request)
+        let placement = plan(source, resolved_rotation(doc, inherited), request.width / unit, request.height / unit, request)
             .filter(|p| read_as_planned(doc, reader, p))
             .ok_or_else(|| OrganizeError::InvalidBox(format!("page {} can't be scaled to that size", i + 1)))?;
-        plans.push((i, *page, inherited.contains(b"CropBox"), inherited.get(b"Resources").cloned(), source, placement));
+        plans.push(Plan {
+            index: i,
+            page: *page,
+            cropped: inherited.contains(b"CropBox"),
+            resources: inherited.get(b"Resources").cloned(),
+            source,
+            placement,
+        });
     }
-    check_shared(doc, &all, &plans.iter().map(|p| (p.1, p.5)).collect())?;
-    let mut s = Scaling { seen: HashSet::new(), copies: HashMap::new(), report: ScaleReport::default() };
-    let mut placed = HashMap::new();
-    for (i, page, cropped, resources, source, p) in &plans {
-        let (i, page, p) = (*i, *page, *p);
-        scale_page(doc, page, *cropped, resources.as_ref(), *source, &p, &mut s)?;
-        placed.insert(page, p);
-        s.report.pages.push((i, p.scale));
-    }
-    let order: Vec<ObjRef> = all.iter().map(|(r, _)| *r).collect();
-    s.report.destinations = rewrite_destinations(doc, &placed, &order)?;
-    Ok(s.report)
+    Ok((all, plans))
 }
 
 /// The page as a reader reads it: its own entries, with the boxes it inherits.
@@ -778,15 +703,8 @@ fn check_shared(doc: &Document, all: &[(ObjRef, Dict)], placed: &HashMap<ObjRef,
 }
 
 /// Write one planned page: its boxes, patterns, annotations, viewports and beads, and its contents.
-fn scale_page(
-    doc: &mut Document,
-    page: ObjRef,
-    cropped: bool,
-    inherited: Option<&Object>,
-    source: [f64; 4],
-    p: &Placement,
-    s: &mut Scaling,
-) -> Result<(), OrganizeError> {
+fn scale_page(doc: &mut Document, plan: &Plan, s: &mut Scaling) -> Result<(), OrganizeError> {
+    let (page, cropped, inherited, source, p) = (plan.page, plan.cropped, plan.resources.as_ref(), plan.source, &plan.placement);
     let Some(mut d) = doc.get(page).as_dict().cloned() else { return Ok(()) };
     if let Some(res) = d.get(b"Resources").or(inherited).cloned()
         && let Some(placed) = placed_resources(doc, &res, p, s)
