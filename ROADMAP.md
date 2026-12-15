@@ -273,6 +273,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 ## Progress log
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
+- **2026-11-05 (M7, letter-spaced small caps):** Edit text reads the word space between letter-spaced small caps. TeX sets `\textsc` under a wide `Tc` that TJ adjustments take back between letters, so the only gap between two words of one string is the `Tc` after the first: "1. A section" listed as "1. Asection", and editing that heading wrote "Asubsection". `Tc` now counts as the gap it opens, and `Tc` that spaces every letter alike stays tracking. Of 987 corpus files, Edit text's page 1 listing changes in two: this heading, and a formula whose letters sit an em apart.
+
 - **2026-11-25 (M7, #7190):** Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker. The synthetic tool and Edit double-click regressions cover the same two rows. Estimates unchanged.
 - **2026-10-28 (M14, #4002 partial):** Native macOS keeps the outlines of bundled Inter and JetBrains Mono UI glyphs instead of vertically fitting them beyond their design bounds at small physical sizes.
   Font bytes, logical layout and fallback policy are preserved; native AppKit menus and the reporter's exact Auto/display configuration remain unqualified.
