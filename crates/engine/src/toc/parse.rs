@@ -238,6 +238,8 @@ pub(crate) fn numbering(title: &str) -> Option<Numbering> {
 
 /// Text cleaned of control characters, with runs of whitespace as one space.
 pub(crate) fn clean(text: &str) -> String {
+    // TeX's accents drawn as glyphs of their own ("Poincar´e") go back on their letters.
+    let text = pidf_render::text::accents::compose_spacing_accents(text);
     let mut out = String::with_capacity(text.len());
     let mut space = false;
     for c in text.chars() {
@@ -341,6 +343,8 @@ pub(crate) fn index_numbers(line: &str) -> usize {
 /// Lower-case letters and digits only, every other character dropped: what titles are matched
 /// on, so hyphenation, spacing, punctuation and letter-spaced headings don't matter.
 pub(crate) fn compact(text: &str) -> String {
+    // Accents composed as titles are (`clean`), so "Poincar´e" on a page matches "Poincaré".
+    let text = pidf_render::text::accents::compose_spacing_accents(text);
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_alphanumeric() {
