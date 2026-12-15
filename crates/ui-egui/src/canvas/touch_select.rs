@@ -56,6 +56,8 @@ enum Gesture {
     /// A long press: the Select tool has the gesture, as a press of `clicks` (a double press: the word), which its drag
     /// and release carry too, so the release doesn't read as a lone click that clears the word.
     Selecting { clicks: u32 },
+    /// A long press the Select tool did not take (no text under it): the rest of the gesture does nothing.
+    Spent,
 }
 
 /// The finger's gesture and glide, kept in the page session.
@@ -133,8 +135,8 @@ impl CanvasTool for TouchSelect<'_> {
             // Held long enough: the press selects the word under it, as a double press does, and a drag extends it.
             Some(Gesture::Held { press }) if cx.time - press.time >= LONG_PRESS => {
                 let clicks = press.clicks.max(2);
-                self.touch.gesture = Some(Gesture::Selecting { clicks });
-                self.inner.press(&press.clicks(clicks), cx);
+                let taken = self.inner.press(&press.clicks(clicks), cx) == ToolAction::Claimed;
+                self.touch.gesture = Some(if taken { Gesture::Selecting { clicks } } else { Gesture::Spent });
             }
             // A finger resting on the page: the passes keep coming until the long press is due.
             Some(Gesture::Held { .. }) => cx.request_repaint(),
@@ -176,7 +178,7 @@ impl CanvasTool for TouchSelect<'_> {
                     cx.request_repaint();
                 }
             }
-            Some(Gesture::Held { .. }) => {}
+            Some(Gesture::Held { .. } | Gesture::Spent) => {}
             Some(Gesture::Selecting { clicks }) => {
                 let clicks = *clicks;
                 self.inner.drag(&pointer.clicks(clicks), cx);
@@ -208,6 +210,7 @@ impl CanvasTool for TouchSelect<'_> {
                 }
             }
             Some(Gesture::Selecting { clicks }) => self.inner.release(&pointer.clicks(clicks), cx),
+            Some(Gesture::Spent) => {}
             None => self.inner.release(pointer, cx),
         }
     }
@@ -219,7 +222,7 @@ impl CanvasTool for TouchSelect<'_> {
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         self.touch.stop_glide();
         match self.touch.gesture.take() {
-            Some(Gesture::Held { .. }) => {}
+            Some(Gesture::Held { .. } | Gesture::Spent) => {}
             // Escape during the scroll puts the page back, as it does for a Hand drag.
             Some(Gesture::Scrolling { view, .. }) => cx.set_view(view),
             Some(Gesture::Selecting { .. }) | None => self.inner.cancel(reason, cx),
@@ -251,9 +254,9 @@ impl CanvasTool for TouchSelect<'_> {
         self.inner.takes(button, mods)
     }
 
-    /// A finger scrolling the page never autoscrolls it as well; a selection does.
+    /// A finger scrolling the page, or a long press with nothing to select, never autoscrolls it; a selection does.
     fn autoscrolls(&self) -> bool {
-        !matches!(self.touch.gesture, Some(Gesture::Held { .. } | Gesture::Scrolling { .. })) && self.inner.autoscrolls()
+        !matches!(self.touch.gesture, Some(Gesture::Held { .. } | Gesture::Scrolling { .. } | Gesture::Spent)) && self.inner.autoscrolls()
     }
 
     fn autoscrolls_on_hover(&self) -> bool {

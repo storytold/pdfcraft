@@ -277,3 +277,21 @@ fn a_second_finger_tapping_during_a_scroll_stops_the_glide() {
     let drift = moved_over(&mut h, 20);
     assert!(drift.abs() < 0.5, "no glide after a second finger: drifted {drift}");
 }
+
+/// A finger held across a change of tool is the other tool's: back under the Select tool, it selects nothing.
+#[test]
+fn a_press_held_across_a_tool_change_selects_nothing_later() {
+    use pdfcraft_ui_egui::QuickTool;
+    let mut h = harness("on");
+    let at = on_text(&h);
+    finger_down(&mut h, at);
+    h.run_steps(2);
+    h.state_mut().quick_tool = QuickTool::Hand;
+    h.run_steps(2);
+    finger_up(&mut h, at);
+    h.run_steps(2);
+    h.state_mut().quick_tool = QuickTool::Select;
+    // Past the long press's half second.
+    h.run_steps(40);
+    assert_eq!(h.state().views[0].selected_text(), None, "an old press selects nothing");
+}
