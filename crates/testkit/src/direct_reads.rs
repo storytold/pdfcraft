@@ -112,8 +112,17 @@ fn test_module_files(path: &Path, source: &str) -> Vec<PathBuf> {
         if line != "#[cfg(test)]" {
             continue;
         }
-        let Some(item) = lines.by_ref().find(|l| !l.starts_with("#[")) else { break };
-        if let Some(name) = declared_module(item).and_then(|rest| rest.strip_suffix(';')) {
+        // The item is the first line of code past the attributes; it declares a file when its code
+        // ends in `;`.
+        let mut braces = Braces::default();
+        let Some(item) = lines.by_ref().find(|l| {
+            braces.count(l);
+            braces.code && !l.starts_with("#[")
+        }) else {
+            break;
+        };
+        let name = declared_module(item).map(|rest| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default());
+        if let Some(name) = name.filter(|name| braces.delimited && !name.is_empty()) {
             found.push(dir.join(format!("{name}.rs")));
             found.push(dir.join(name).join("mod.rs"));
         }
@@ -164,10 +173,11 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     while let Some((n, line)) = lines.next() {
         let trimmed = line.trim();
         if trimmed == "#[cfg(test)]" {
-            // The test item, and only it: up to a `;` or `,` (a statement, a field, a variant, an
-            // arm) before any brace opens, or to the line that closes every brace it opened. A `}`
-            // that would close more than the item opened belongs to the code around it, and is
-            // left to it.
+            // The test item, and only it: up to a line whose code ends in `;` or `,` (a statement, a
+            // field, a variant, an arm) before any brace opens, or to the line that closes every
+            // brace it opened. A `}` that would close more than the item opened belongs to the code
+            // around it, and is left to it. Only code counts ([`Braces`]): a comment never ends an
+            // item, and a line with only a comment never does.
             let mut braces = Braces::default();
             while let Some(&(_, l)) = lines.peek() {
                 let l = l.trim();
@@ -181,7 +191,7 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
                     continue;
                 }
                 braces = next;
-                if braces.closed() || (!braces.opened && braces.at_rest() && (l.ends_with(';') || l.ends_with(','))) {
+                if braces.closed() || (!braces.opened && braces.delimited) {
                     break;
                 }
             }
@@ -205,8 +215,9 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
     kept
 }
 
-/// The braces an item opens and closes, read line by line: strings, character literals and
-/// comments left out.
+/// The braces an item opens and closes, and how each line's code ends, read line by line: line and
+/// block comments (they nest), strings, raw strings and character literals left out. This is the
+/// one place that knows what in a line is code.
 #[derive(Clone, Default)]
 struct Braces {
     depth: usize,
@@ -220,10 +231,17 @@ struct Braces {
     comment: usize,
     /// Whether a `}` closed more than the item opened.
     closes_outside: bool,
+    /// Whether the line counted last has code, not only comments and space.
+    code: bool,
+    /// Whether the code of the line counted last ends in a `;` or `,` outside parentheses and
+    /// brackets.
+    delimited: bool,
 }
 
 impl Braces {
     fn count(&mut self, line: &str) {
+        self.code = false;
+        self.delimited = false;
         let mut chars = line.chars().peekable();
         while let Some(c) = chars.next() {
             if self.comment > 0 {
@@ -279,7 +297,10 @@ impl Braces {
                     }
                 }
                 '/' if chars.peek() == Some(&'/') => break,
-                '/' if chars.next_if_eq(&'*').is_some() => self.comment += 1,
+                '/' if chars.next_if_eq(&'*').is_some() => {
+                    self.comment += 1;
+                    continue;
+                }
                 '{' => {
                     self.depth += 1;
                     self.opened = true;
@@ -290,17 +311,17 @@ impl Braces {
                 ')' | ']' => self.nested = self.nested.saturating_sub(1),
                 _ => {}
             }
+            if !c.is_whitespace() {
+                self.code = true;
+                self.delimited = matches!(c, ';' | ',') && self.nested == 0;
+            }
         }
     }
 
-    /// Whether every brace opened has closed.
+    /// Whether every brace opened has closed, outside any string, parenthesis or bracket. A block
+    /// comment still open after it is no part of the item.
     fn closed(&self) -> bool {
-        self.opened && self.depth == 0 && self.at_rest()
-    }
-
-    /// Outside any string, comment, parenthesis or bracket.
-    fn at_rest(&self) -> bool {
-        self.string.is_none() && self.comment == 0 && self.nested == 0
+        self.opened && self.depth == 0 && self.string.is_none() && self.nested == 0
     }
 }
 
@@ -449,7 +470,8 @@ pub fn problems(found: &[DirectRead], allowed: &[Allowed], list: &str) -> Vec<St
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_reads_in, problems};
+    use super::{direct_reads_in, problems, test_module_files};
+    use std::path::Path;
 
     const SOURCE: &str = r#"
 fn reads(doc: &Document, d: &Dict) {
@@ -649,6 +671,87 @@ fn sixth(d: &Dict) {
 "#,
         );
         assert_eq!(found, ["First", "Second", "Third", "Fourth", "Fifth", "Sixth"]);
+    }
+
+    #[test]
+    fn only_code_ends_a_test_item() {
+        // Each test item has a comment that ends in, or holds, what would end it as code, or none of
+        // it where code would; the production read after it is found, and the test read is not.
+        let cases = [
+            (
+                "a test arm with a trailing comment",
+                r#"
+fn f(d: &Dict, x: u8) {
+    match x {
+        #[cfg(test)]
+        0 => d.name(b"TestOnly"), // test arm
+        _ => d.name(b"Production"),
+    }
+}
+"#,
+            ),
+            (
+                "a trailing comment with `,` and `}`",
+                r#"
+fn f(d: &Dict, x: u8) {
+    match x {
+        #[cfg(test)]
+        0 => d.name(b"TestOnly"), // probes, until }
+        _ => d.name(b"Production"),
+    }
+}
+"#,
+            ),
+            (
+                "a trailing nested block comment",
+                r#"
+fn f(d: &Dict, x: u8) {
+    match x {
+        #[cfg(test)]
+        0 => d.name(b"TestOnly"), /* a /* nested */ } */
+        _ => d.name(b"Production"),
+    }
+}
+"#,
+            ),
+            (
+                "a comment-only line ending in `,` before the item",
+                r#"
+fn f(d: &Dict, x: u8) {
+    match x {
+        #[cfg(test)]
+        // The probe arm, only in tests,
+        0 => d.name(b"TestOnly"),
+        _ => d.name(b"Production"),
+    }
+}
+"#,
+            ),
+            (
+                "a test field with a trailing comment",
+                r#"
+fn f(d: &Dict) -> S {
+    S {
+        #[cfg(test)]
+        probes: 0, // counted in tests
+        kind: d.name(b"Production"),
+    }
+}
+"#,
+            ),
+        ];
+        let wrong: Vec<(&str, Vec<String>)> =
+            cases.iter().map(|(case, source)| (*case, keys(source))).filter(|(_, found)| found != &["Production"]).collect();
+        assert!(wrong.is_empty(), "the production read alone should be found: {wrong:?}");
+    }
+
+    #[test]
+    fn a_test_module_file_is_found_past_comments() {
+        let source = "#[cfg(test)]\nmod tests; // unit tests\n\n#[cfg(test)]\n// More tests, in their own file.\nmod more_tests;\n";
+        let found = test_module_files(Path::new("src/lib.rs"), source);
+        for name in ["tests", "more_tests"] {
+            assert!(found.contains(&Path::new("src").join(format!("{name}.rs"))), "{name} not found in {found:?}");
+        }
     }
 
     #[test]
