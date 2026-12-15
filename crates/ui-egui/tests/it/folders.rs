@@ -131,6 +131,22 @@ fn new_scans_appear_without_reopening_home() {
 }
 
 #[test]
+fn an_unfocused_window_schedules_no_rescan() {
+    let dir = TempFolder::new("unfocused");
+    dir.file("first.pdf", FIXTURE, Duration::from_secs(600));
+    let pin = dir.path();
+    let mut h = harness(move |app| {
+        app.restore(&serde_json::json!({ "pinned_folders": [pin] }).to_string());
+    });
+    h.run();
+    h.input_mut().focused = false;
+    h.step();
+    h.step();
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay >= Duration::from_secs(3600), "an unfocused Home must not wake to rescan: {delay:?}");
+}
+
+#[test]
 fn unpinning_removes_the_folder_but_not_its_files() {
     let dir = TempFolder::new("unpin");
     let path = dir.file("keep.pdf", FIXTURE, Duration::from_secs(10));

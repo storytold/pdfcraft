@@ -340,8 +340,11 @@ pub(crate) fn section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let now = ui.input(|i| i.time);
     app.refresh_pinned(now);
     // A running scan requests its own repaint on completion. Otherwise, wake idle Home
-    // at the next scan deadline so new files appear even without window input.
+    // at the next scan deadline so new files appear even without window input. An unfocused
+    // window schedules no wake-up, so it never keeps a sleeping disk or synced folder busy;
+    // regaining focus repaints and lists again when due.
     if !app.pinned.folders.is_empty()
+        && ui.input(|i| i.focused)
         && app.pinned.scan.is_none()
         && let Some(last) = app.pinned.last_scan
         && let Ok(delay) = std::time::Duration::try_from_secs_f64((RESCAN_SECS - (now - last)).max(0.0))
