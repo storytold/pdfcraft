@@ -1964,7 +1964,7 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
     let dict = "/Type /XObject /Subtype /Image /Width 16 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /JBIG2Decode";
     let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, coded)]);
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0));
+    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0), &mut |_| Ok(()));
     assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
     let mut doc = one_page(
         b"q 160 0 0 20 0 0 cm /Im Do Q",
@@ -1972,7 +1972,7 @@ fn a_jbig2_image_past_the_runs_allowance_stops_the_run() {
         vec![stream(dict, pdfcraft_filters::encode_jbig2_generic(&[0xFF; 4], 16, 2).unwrap())],
     );
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).is_ok());
+    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX), &mut |_| Ok(())).is_ok());
 }
 
 /// A Flate image past the run's allowance stops the run as a JBIG2 image does: removed whole, it
@@ -1984,16 +1984,16 @@ fn a_flate_image_past_the_runs_allowance_stops_the_run() {
     let page = || one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, pdfcraft_filters::encode_flate(&[9; 4]))]);
     let mut doc = page();
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0));
+    let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0), &mut |_| Ok(()));
     assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
     let mut doc = page();
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX)).is_ok());
+    assert!(crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(u64::MAX), &mut |_| Ok(())).is_ok());
 
     let dict = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /DCTDecode";
     let mut doc = one_page(b"q 160 0 0 20 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(dict, b"not read")]);
     mark(&mut doc, 0, &[[0.0, 12.0, 75.0, 18.0]], "");
-    let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0)).unwrap();
+    let report = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0), &mut |_| Ok(())).unwrap();
     assert_eq!(report.images_removed, 1);
 }
 

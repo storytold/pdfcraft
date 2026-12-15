@@ -191,9 +191,12 @@ form's `/Fields` and `/CO` and a page's `/Annots` lose them too (a widget or fie
 with no kids goes with them, whether or not the form lists it as a field, as an ancestor left
 without kids does (one that names no `/Parent` too, though its own parent still lists it), and so
 do the structure tree's object references to it; a field that still lists a surviving kid in
-`/Kids` stays. Any other reference that would still keep a removed annotation or field in a full
-save makes `apply` fail with `RedactError::StillReferred`, which names an object that holds it and
-is not removed itself.
+`/Kids` stays. That includes a field the form's own deletion left without kids: deleting a field
+that names no `/Parent` takes it out of the `/Kids` that list it but leaves the field above. Any
+other reference that would still keep a removed annotation or field in a full save makes `apply`
+fail with `RedactError::StillReferred`, which names an object that holds it and is not removed
+itself. `apply_with` runs a caller's cleanup just before that check, for references the caller's
+own records hold to removed annotations (the engine drops its measurement-group entries there).
 
 Replacement descriptions (`/Alt`, `/ActualText`, `/E`) are removed from marked-content spans
 changed by cleanup, from every structure element above them (found through both `/P` and `/K`),

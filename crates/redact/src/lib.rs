@@ -578,8 +578,26 @@ fn localize_resources(doc: &mut Document, selected: &[usize]) -> Result<(), pdfc
 /// On any error `doc` is left as it was: the redaction runs on a copy (cheap: unchanged objects
 /// are shared) that replaces `doc` only on success.
 pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
+    apply_with(doc, pages, |_| Ok(()))
+}
+
+/// [`apply`], running `cleanup` once the marked annotations and form fields are off the pages and
+/// out of the form, before the check that nothing else a full save would write still refers to
+/// them ([`RedactError::StillReferred`]). A caller drops there the references its own records hold
+/// to annotations no page lists any more, which redaction doesn't know about (the engine's
+/// measurement groups); what still refers to a removed object after it refuses the redaction.
+///
+/// # Errors
+///
+/// As [`apply`]; an error from `cleanup` refuses the redaction too. On any error `doc` is left as
+/// it was.
+pub fn apply_with(
+    doc: &mut Document,
+    pages: Option<&[usize]>,
+    mut cleanup: impl FnMut(&mut Document) -> Result<(), RedactError>,
+) -> Result<Report, RedactError> {
     let mut work = doc.clone();
-    let report = apply_to(&mut work, pages)?;
+    let report = apply_to(&mut work, pages, &mut cleanup)?;
     *doc = work;
     Ok(report)
 }
@@ -617,13 +635,21 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
 }
 
 /// [`apply`] without the copy: an error can leave `doc` part redacted.
-fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
+fn apply_to(doc: &mut Document, pages: Option<&[usize]>, cleanup: &mut Cleanup<'_>) -> Result<Report, RedactError> {
     let images = pdfcraft_cos::ImageBudget::new(doc);
-    apply_within(doc, pages, images)
+    apply_within(doc, pages, images, cleanup)
 }
 
+/// The caller's cleanup [`apply_with`] runs before the references check.
+type Cleanup<'a> = dyn FnMut(&mut Document) -> Result<(), RedactError> + 'a;
+
 /// [`apply_to`], its images decoded within `images`.
-fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
+fn apply_within(
+    doc: &mut Document,
+    pages: Option<&[usize]>,
+    images: pdfcraft_cos::ImageBudget,
+    cleanup: &mut Cleanup<'_>,
+) -> Result<Report, RedactError> {
     let (all_marks, unreadable) = marks_checked(doc);
     // A mark with no readable area is not applied, and applying the others would look complete:
     // refuse before anything changes. Only the pages being applied count.
@@ -796,6 +822,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // and can hold the value the field inherited.
     let mut deleted_fields: HashSet<ObjRef> = HashSet::new();
     let mut deleted_own: HashSet<ObjRef> = HashSet::new();
+    // What lists these fields and the ancestors that may go with them, read before the form
+    // deletes them: a field above one that names no `/Parent` can be left without kids (#7885).
+    let chains: HashSet<ObjRef> = doomed_fields.iter().flat_map(|f| field_and_ancestors(doc, *f)).collect();
+    let owners = reachable::listing_owners(doc, &chains)?;
     for field in &doomed_fields {
         if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == *field) {
             deleted_fields.extend(field_and_ancestors(doc, *field));
@@ -858,8 +888,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // and a field's `/Kids` can list a removed widget that names no `/Parent` (#7885): those
     // references go, and any other reference that would keep a removed annotation or field in a
     // full save refuses the redaction. Images and forms aren't checked here: one another page
-    // still draws stays on purpose.
-    let dropped = reachable::drop_references(doc, &removed)?;
+    // still draws stays on purpose. The caller's own records of removed annotations go first.
+    cleanup(doc)?;
+    let emptied = reachable::emptied_owners(doc, &owners, &removed);
+    let dropped = reachable::drop_references(doc, &removed, emptied)?;
     report.tags += dropped.tags;
     report.fields += dropped.fields;
 

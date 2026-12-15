@@ -41,13 +41,15 @@ const OBJECT_SIZE: usize = 32;
 /// objects is deleted too, as the form deletes an ancestor left without kids: it would keep the
 /// value of the field the redaction removed, and the structure tree's references to it go as
 /// they went for the rest. A form's `/Fields` and `/CO` and a page's `/Annots` lose them too.
-/// Costs one walk of the reachable objects when nothing refers to them, and a few more when
-/// something does.
-pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Dropped, RedactError> {
-    if removed.is_empty() {
+/// `emptied` are fields whose `/Kids` the form's own deletion already emptied (see
+/// [`emptied_owners`]): they go the same way. Costs one walk of the reachable objects when nothing
+/// refers to them, and a few more when something does.
+pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>, emptied: Vec<ObjRef>) -> Result<Dropped, RedactError> {
+    if removed.is_empty() && emptied.is_empty() {
         return Ok(Dropped::default());
     }
     let mut removed = removed.clone();
+    let mut seeds = emptied;
     // The fields deleted here, after the structure tree was cleaned of the rest.
     let mut emptied_fields = HashSet::new();
     let mut fields = 0;
@@ -55,12 +57,25 @@ pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>) -> 
     let budget = Budget::default();
     // Each round deletes the fields the one before left without kids, one level further up.
     for _ in 0..=MAX_DEPTH {
-        let childless = drop_once(doc, &removed, &budget)?;
+        let mut childless = drop_once(doc, &removed, &budget)?;
+        for seed in std::mem::take(&mut seeds) {
+            if !removed.contains(&seed) && !childless.contains(&seed) {
+                childless.push(seed);
+            }
+        }
+        let listed: HashSet<ObjRef> = {
+            let form = pdfcraft_forms::fields(doc);
+            childless.iter().copied().filter(|c| form.iter().any(|f| f.obj == *c)).collect()
+        };
+        // The form takes a deleted field that names no `/Parent` out of the `/Kids` that list it,
+        // which can leave a field above it without kids that no pass here empties.
+        let chains: HashSet<ObjRef> = listed.iter().flat_map(|f| crate::field_and_ancestors(doc, *f)).collect();
+        let owners = listing_owners(doc, &chains)?;
         let mut deleted = Vec::new();
         let mut own = HashSet::new();
         for field in childless {
             own.insert(field);
-            if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == field) {
+            if listed.contains(&field) && pdfcraft_forms::fields(doc).iter().any(|f| f.obj == field) {
                 deleted.extend(crate::field_and_ancestors(doc, field));
                 pdfcraft_forms::delete_field_object(doc, field)?;
                 fields += 1;
@@ -81,7 +96,11 @@ pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>) -> 
             removed.insert(f);
             emptied_fields.insert(f);
         }
+        seeds = emptied_owners(doc, &owners, &removed);
     }
+    // Fields still left without kids past the deepest round stay in the form: the check below
+    // refuses the redaction while anything reaches them.
+    removed.extend(seeds);
     // A tagged field (a widget the field is merged with) keeps its `/OBJR` until this.
     let tags = crate::tags::drop_object_refs(doc, &emptied_fields)?;
     refuse_kept(doc, &removed)?;
@@ -146,6 +165,36 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>, budget: &Budget) -> 
         doc.set_existing(r, object)?;
     }
     Ok(childless)
+}
+
+/// The objects a full save would write whose `/Kids` list one of `fields` (under any generation),
+/// by field: before the form deletes `fields`, what [`emptied_owners`] checks after.
+pub(crate) fn listing_owners(doc: &Document, fields: &HashSet<ObjRef>) -> Result<HashMap<u32, Vec<ObjRef>>, RedactError> {
+    let mut owners: HashMap<u32, Vec<ObjRef>> = HashMap::new();
+    if fields.is_empty() {
+        return Ok(owners);
+    }
+    let nums: HashSet<u32> = fields.iter().map(|r| r.num).collect();
+    for num in pdfcraft_cos::reachable_objects(doc)? {
+        let r = ObjRef::new(num, doc.generation(num));
+        let object = doc.get(r);
+        let Some(kids) = object.as_dict().and_then(|d| d.get(b"Kids")).map(|k| doc.resolve(k)) else { continue };
+        for kid in kids.as_array().into_iter().flatten().filter_map(Object::as_ref).filter(|k| nums.contains(&k.num)) {
+            owners.entry(kid.num).or_default().push(r);
+        }
+    }
+    Ok(owners)
+}
+
+/// The fields of `owners` (from [`listing_owners`]) that listed kids and list none now, other than
+/// those `removed` already holds: the form's deletion of a kid that names no `/Parent` takes it
+/// out of every `/Kids` that lists it, but leaves the field above it, and the value its kids
+/// inherited, in the form. In object-number order.
+pub(crate) fn emptied_owners(doc: &Document, owners: &HashMap<u32, Vec<ObjRef>>, removed: &HashSet<ObjRef>) -> Vec<ObjRef> {
+    let found: HashSet<ObjRef> = owners.values().flatten().copied().filter(|o| !removed.contains(o) && crate::left_without_kids(doc, *o)).collect();
+    let mut emptied: Vec<ObjRef> = found.into_iter().collect();
+    emptied.sort_unstable_by_key(|o| o.num);
+    emptied
 }
 
 /// How many kids a field (or page tree node) `o` lists.

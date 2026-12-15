@@ -1616,6 +1616,30 @@ fn an_emptied_group_the_form_does_not_list_leaves_the_saved_file() {
     assert!(!full_save_holds(&doc, b"EMPTIEDSECRETV"), "the emptied group kept its value");
 }
 
+/// Two groups nest, each listing in `/Kids` a field that names no `/Parent`: the outer one holds a
+/// value, the inner one is a field of its own whose only kid lies under the mark (#7885). The form
+/// takes each deleted field out of the `/Kids` that list it without deleting the field above, so
+/// the inner group, then the outer one, is left without kids: both go, and the outer value too.
+#[test]
+fn nested_groups_emptied_through_kids_that_name_no_parent_leave_the_saved_file() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R] >>",
+        "",
+        "/Annots [9 0 R]",
+        vec![
+            b"<< /T (outer) /V (NESTEDSECRETV) /Kids [8 0 R] >>".to_vec(),
+            b"<< /FT /Tx /T (inner) /TU (NESTEDSECRETTIP) /Kids [9 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (w) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    apply(&mut doc, None).unwrap();
+    for secret in [b"NESTEDSECRETV".as_slice(), b"NESTEDSECRETTIP"] {
+        assert!(!full_save_holds(&doc, secret), "{} stayed in the saved file", String::from_utf8_lossy(secret));
+    }
+}
+
 /// A group holds two fields; the one under the mark names the group as `/Parent`, the one the
 /// mark misses doesn't (#7885). The group keeps that field in its `/Kids`, so it stays, and the
 /// redaction succeeds.
