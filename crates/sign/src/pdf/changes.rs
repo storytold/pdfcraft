@@ -828,9 +828,15 @@ pub(crate) fn only_grew(doc: &Document, old: &Document, before: &Object, now: &O
 /// existing one is judged on its own.
 fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
     let signed: HashSet<u32> = dss_walk(old).into_iter().map(|(r, _)| r.num).collect();
-    // The store as signed: an entry it held stays validation data when listed again unchanged.
+    // The store as signed: an extension entry it held stays validation data when listed again
+    // unchanged, if it was a list of data streams, as an extension's lists are (PBAD's
+    // `/PolicyArtifacts`). Any other entry (a name, a `/Parent`, a field's `/Kids`) says the
+    // signed `/DSS` was another object, a field node say, that must not gain entries as a store.
     let signed_store = old.root().and_then(|r| old.get(r).as_dict().and_then(|c| c.get(b"DSS").map(|d| (*old.resolve(d)).clone())));
-    let kept = |k: &[u8], v: &Object| signed_store.as_ref().and_then(Object::as_dict).and_then(|d| d.get(k)).is_some_and(|was| same_object(was, v));
+    let data_list = |o: &Object| matches!(&*old.resolve(o), Object::Array(a) if a.iter().all(|e| matches!(e, Object::Ref(_)) && matches!(&*old.resolve(e), Object::Stream(_))));
+    let kept = |k: &[u8], v: &Object| {
+        signed_store.as_ref().and_then(Object::as_dict).and_then(|d| d.get(k)).is_some_and(|was| data_list(was) && same_object(was, v))
+    };
     let is_stream = |o: &Object| matches!(&*doc.resolve(o), Object::Stream(_));
     let mut parts = HashSet::new();
     for (r, role) in dss_walk(doc) {
@@ -839,9 +845,9 @@ fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
             // `/Filter`, a name, is what PdfCraft's own store carries beside the standard keys;
             // it names the handler and reaches no object. Any other key may hold an empty array:
             // an extension's lists with nothing in them (PBAD declares `/PolicyArtifacts`,
-            // `/LpaArtifacts` and `/LpaSignatures`) carry nothing to read or draw. One the signed
-            // store held, listed again as it was, is what was signed (a refresh keeps it). One
-            // that holds anything else is not validation data.
+            // `/LpaArtifacts` and `/LpaSignatures`) carry nothing to read or draw. A list of data
+            // streams the signed store held, listed again as it was, is what was signed (a refresh
+            // keeps it). One that holds anything else is not validation data.
             (DssRole::Dss, Object::Dict(d)) => d.iter().all(|(k, v)| match k.as_slice() {
                 b"Type" | b"Certs" | b"CRLs" | b"OCSPs" | b"VRI" => true,
                 b"Filter" => matches!(v, Object::Name(_)),

@@ -326,6 +326,32 @@ fn add_store_with_artifact(doc: &mut Document) {
     add_store(doc, vec![(b"PolicyArtifacts".as_slice(), Object::Array(vec![Object::Ref(artifact)]))]);
 }
 
+/// Field "Total" (7) split under a new node K with the given entries besides `/Kids`, which holds
+/// Total's two widgets, inheriting Total's value; with `/Parent`, K sits under Total, else it is
+/// a field of the form's own. The catalog's `/DSS` points at K, as a prepared file may.
+fn store_is_a_field_node(doc: &mut Document, entries: &[(&[u8], Object)], parent: bool) {
+    let mut d = Dict::from_iter(entries.iter().map(|(k, v)| (k.to_vec(), v.clone())));
+    if parent {
+        d.set(b"Parent".to_vec(), Object::Ref(r(TOTAL)));
+    }
+    d.set(b"Kids".to_vec(), Object::Array(TOTAL_WIDGETS.iter().map(|n| Object::Ref(r(*n))).collect()));
+    let k = doc.add(Object::Dict(d));
+    for w in TOTAL_WIDGETS {
+        doc.update_dict(r(w), |w| w.set(b"Parent".to_vec(), Object::Ref(k))).unwrap();
+    }
+    if parent {
+        doc.update_dict(r(TOTAL), |t| t.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(k)]))).unwrap();
+    } else {
+        edit_form(doc, |form| {
+            if let Some(Object::Array(fields)) = form.get_mut(b"Fields") {
+                fields.push(Object::Ref(k));
+            }
+        });
+    }
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Ref(k))).unwrap();
+}
+
 /// The store refreshed by PdfCraft with the signer's certificate.
 fn refresh_store(bytes: &[u8]) -> Vec<u8> {
     dss::embed(&open(bytes), &dss::Evidence { certs: vec![id().certificate.raw.clone()], ..dss::Evidence::default() }).unwrap()
@@ -601,6 +627,46 @@ const ATTACKS: &[Case] = &[
                 let root = doc.root().unwrap();
                 let store = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").and_then(Object::as_ref)).unwrap();
                 doc.update_dict(store, |s| s.set(b"PolicyArtifacts".to_vec(), Object::Array(vec![Object::Ref(other)]))).unwrap();
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification whose /DSS is a field node, then /V [] added",
+        file: || {
+            let certified = sign_edited(&form(), Some(1), None, |doc| {
+                store_is_a_field_node(doc, &[(b"T".as_slice(), Object::String(PdfString::text("Part")))], true)
+            });
+            edit_after(&certified, |doc| {
+                let root = doc.root().unwrap();
+                let k = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").and_then(Object::as_ref)).unwrap();
+                doc.update_dict(k, |k| k.set(b"V".to_vec(), Object::Array(Vec::new()))).unwrap();
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification whose /DSS is a field node of nothing but /Kids, then /V [] added",
+        file: || {
+            let certified = sign_edited(&form(), Some(1), None, |doc| store_is_a_field_node(doc, &[], false));
+            edit_after(&certified, |doc| {
+                let root = doc.root().unwrap();
+                let k = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").and_then(Object::as_ref)).unwrap();
+                doc.update_dict(k, |k| k.set(b"V".to_vec(), Object::Array(Vec::new()))).unwrap();
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification over a store whose extension key holds data, then that data rewritten",
+        file: || {
+            edit_after(&sign_edited(&form(), Some(1), None, add_store_with_artifact), |doc| {
+                let root = doc.root().unwrap();
+                let store = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").map(|d| (*doc.resolve(d)).clone())).unwrap();
+                let artifact = store.as_dict().and_then(|s| s.get(b"PolicyArtifacts")).and_then(|a| a.as_array()?.first()?.as_ref()).unwrap();
+                let mut d = Dict::new();
+                d.set(b"Length".to_vec(), Object::Int(5));
+                doc.set(artifact, Object::Stream(Stream::from_raw(d, b"other".to_vec())));
             })
         },
         rows: &[("Signature1", NotValid)],
