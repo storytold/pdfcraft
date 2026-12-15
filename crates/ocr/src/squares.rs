@@ -63,12 +63,13 @@
 //! to corner, and that box is left as it is.
 //! A typed X over the frame, the bold serif X a form filler types into the box (the
 //! synthesized IRS forms of NIST Special Database 2 at 300 dpi), overlaps it: its serifs stand
-//! flush under the top stroke and over the bottom one, or past them, and past a side by up to
-//! a fifth of a word height; its arms are as thick as two strokes; and it fills half the
-//! inside. Such a box is a checkbox still. A probe of the top's thickness that runs to its cap
-//! is on an arm or the serif joined to it, not on the stroke, and is left out; a side that
-//! reads thicker than a stroke on the middle row, where the X's arm or crossing joins it, is a
-//! stroke of its own where its median reading over the rows between the strokes is one. A
+//! flush under the top stroke and over the bottom one, or past them, and past a side on the
+//! rows between the strokes, by up to a fifth of a word height; its arms are as thick as two
+//! strokes; and it fills half the inside. Such a box is a checkbox still. A probe of the top's
+//! thickness that runs to its cap is on an arm or the serif joined to it, not on the stroke,
+//! and is left out; a side that reads thicker than a stroke on the middle row, where the X's
+//! arm or crossing joins it, is a stroke of its own where its median reading over the rows
+//! between the strokes is one. A
 //! cross is told by two runs of ink, one down each diagonal, each spanning the inside and each
 //! still a diagonal stroke a quarter of the way out from the crossing, at least two steps and
 //! more than the ragged margin in pixels ([`Page::crossed`]),
@@ -82,7 +83,15 @@
 //! run. A glyph flush against
 //! a crossed square's side over the middle rows is a neighbour at no spacing still, and
 //! leaves both as they are; ink no wider than the reach flush against the side on the
-//! serifs' rows (a serif, or a mark the size of one) goes with the frame.
+//! serifs' rows (a serif, or a mark the size of one) goes with the frame. A serif past a side
+//! on the top stroke's own rows widens the top run by that much (the bottom's rows are not
+//! tested, and a serif past a side there goes with the frame within the margin): within the
+//! ragged margin the side's edge is still found and the serif goes with the frame; wider than
+//! that but narrower than the side probe's band (the stroke plus the ragged margin) the edge
+//! defaults to the run's end, as it has since #9600, and the bottom's cover decides (the
+//! square, if found, is reported that much too wide); wider still, the side reads short and
+//! the box is left whole, X and all. How many of SD2's boxes stand so is unmeasured: the 40
+//! box tokens the 200-page sample still reads after this change were not traced by cause.
 //! Only the models' copy changes: the page, the word boxes and the editing cover see the
 //! squares as they are.
 
@@ -629,14 +638,20 @@ impl Page<'_> {
     /// past them), and each arm is still a diagonal stroke inside the rim (longer along its
     /// slope than along the row or the column) a quarter of that span out from the pixel both
     /// ways, at least two steps and more than [`RAGGED`] pixels out, so that a probe landing on
-    /// the frame's own stroke, on a stem flush with it, in a filled area or in the crossing's
-    /// own blob counts for no arm, and a slope whose quarter span is shorter is no cross. Then
+    /// the frame's own stroke, on a stem flush with it, or in the crossing's own blob counts
+    /// for no arm, and a slope whose quarter span is shorter is no cross. Then
     /// the inside's ink must be drawn in diagonal strokes, no more than [`UPRIGHT_CROSS_MAX`] of
     /// it on upright runs: the arm probes pass on the review's bold K, whose 10 px stem one probe
-    /// lands in (the slope through the stem runs on into an arm), and no local run near a
-    /// crossing tells that stem from the blob a bold typed X makes in a small box (on SD2 a
-    /// column through the crossing runs 15 to 20 px of 18 to 28 rows), where the whole inside
-    /// does (35 to 66 % upright against 82 %). A glyph with
+    /// lands in (the slope through the stem runs on into an arm), and on a bold sans I of odd
+    /// height flush with the strokes, through which a 1:2 run weighs a pixel more than the
+    /// column run (38 against 37 through a 37 px frame), and no local run near a crossing
+    /// tells that stem from the blob a bold typed X makes in a small box (on SD2 a column
+    /// through the crossing runs 15 to 20 px of 18 to 28 rows), where the whole inside
+    /// does (35 to 66 % upright against 82 %). A shadowed box's deep side, where it reaches
+    /// past the rim into the inside, counts as upright ink in that share, so a bold X in a
+    /// shadowed box may read over the limit and the box be kept whole, as before this change,
+    /// a miss and not a wrong erasure: SD2's forms hold no shadowed box, and whether the #9600
+    /// scan's shadowed boxes hold a bold X is unmeasured. A glyph with
     /// one diagonal (an N, a Z, a 4, a 7) has such a run down one slope only; a V's, an A's or
     /// an M's strokes meet at the top or the bottom, not in the middle; a Y's legs meet above
     /// its stem, so the run on through either is the stem's width; a K's legs meet at its stem,
@@ -660,11 +675,16 @@ impl Page<'_> {
         // A pixel on a diagonal stroke inside the rim: the ink runs farther through it along
         // the slope (in steps, each a column or a row or more) than along the row or the column.
         // A pixel on the frame's own stroke, or on a stem flush with it, runs as far along its
-        // column as the frame is tall and is no arm; nor is one in a filled area, through which
-        // no slope runs farther than the area's longer side (a bold sans I filling a tight
-        // frame). The arms of a serif X run 30 to 36 px against serifs 10 to 14 px wide and a
-        // crossing up to 24 px tall, so the test is the plain one, not [`DIAGONAL_RUN`]'s 3:2,
-        // which lost three of the SD2 boxes at their serifs.
+        // column as the frame is tall and is no arm. A filled area (a bold sans I filling a
+        // tight frame) is not kept by this test: the 1:1 slope through it runs no farther than
+        // its longer side, but a 1:2 or 2:1 run through an area H rows tall (the strokes it
+        // is flush with counted in) is (H + 1) / 2 pixels on odd H, which the test weighs by
+        // the two rows a step, H + 1, past the column run, so the probes read it diagonal; the
+        // upright share of the inside's ink keeps it ([`UPRIGHT_CROSS_MAX`], from the fourth
+        // review). The arms of a serif X run 30 to
+        // 36 px against serifs 10 to 14 px wide and a crossing up to 24 px tall, so the test
+        // is the plain one, not [`DIAGONAL_RUN`]'s 3:2, which lost three of the SD2 boxes at
+        // their serifs.
         let diagonal = |x: usize, y: usize, dx: isize, dy: isize| {
             square.inner(x, y, rim)
                 && self.run_through(x, y, dx, dy, cap) * dx.unsigned_abs().max(dy.unsigned_abs())
@@ -959,7 +979,14 @@ impl Page<'_> {
         // margin are (measured from the top run's ends, on a scanned frame whose top row fell
         // short of a side by a ragged corner the guard stood two columns in, and a serif ending
         // the reach past the edge, within the margin and the paper test beside, read as a
-        // neighbour the box is glued to; from the fourth review); beside, the paper is counted
+        // neighbour the box is glued to; from the fourth review). The ink on those rows is
+        // counted over the same columns, the sides' span: on the one SD2 box this moved (a
+        // Schedule F's typed X three rows above a rule, read as a lone `2` before), the bottom
+        // stroke's ragged fringe runs two rows, four specks on the second, a tenth of the span's
+        // 40 columns and more than a tenth of the run's 36, so the fringe is now the overhang
+        // and ends before the rule, where before the walk went on into the rule and refused the
+        // box; the frame and the X go, and the rule, whose ink leads out of the margin, stays
+        // whole. Beside, the paper is counted
         // over the rows between, a reach in from each stroke, where a neighbour at letter
         // spacing still stands, and on the serifs' rows from a reach out, so that the ink
         // admitted there is no wider than a serif.
@@ -1014,7 +1041,11 @@ impl Page<'_> {
     /// the margin, to a tick drawn well out of the square, which keeps every pixel of its own
     /// outside the square: the part inside goes with the frame, since the frame is painted
     /// out whatever hangs from it, and a stub of the tick left inside would be a stray slash
-    /// (CodeRabbit on #9805).
+    /// (CodeRabbit on #9805). The margin is the stroke's thickness plus the ragged margin, or
+    /// over a crossed square the cross's reach plus it ([`CROSS_REACH`]: 8 px at a 30 px word
+    /// height against 5 or 6), so a text line 7 or 8 px above or below a crossed box has the
+    /// anti-aliased fringe of its letters, the grey that is not ink, flattened to paper before
+    /// recognition; no ink goes with it (accepted, from the fourth review).
     /// Ink inside the square that does not touch the outline is kept when it stands upright
     /// ([`UPRIGHT_SHARE`]): a letter boxed as a drawing's datum symbol, or a form's keyed
     /// option, is read on its own once its frame is gone; a tick or a typed X that stops short
@@ -1793,10 +1824,10 @@ mod tests {
     fn a_typed_x_reaching_past_the_frame_goes_with_it() {
         let mut img = page(120, 100, 255);
         hollow(&mut img, 20, 30, 36, 3);
-        // The X, 26 × 30 with 7 px arms, two rows high and three columns left of centre, so
-        // its top serifs stand 3 rows above the top stroke and its bottom-left serif ends
-        // 2 rows above the bottom's lower edge; its top-left serif runs 6 columns past the
-        // left side; its bottom-right serif hangs 6 rows below the bottom.
+        // The X, 26 × 30 with 7 px arms, seven rows above and three columns left of the flush
+        // fixture's, so its top serifs stand 3 rows above the top stroke and its bottom
+        // serifs end 6 rows above the bottom stroke; its top-left serif runs 6 columns past
+        // the left side; its bottom-right serif hangs 6 rows below the bottom.
         typed_x(&mut img, 22, 27, 26, 30, 7, (8, 3));
         fill(&mut img, 14, 33, 8, 4, 0);
         fill(&mut img, 44, 66, 8, 6, 0);
@@ -1835,9 +1866,10 @@ mod tests {
     /// faint through the stroke), a serif hanging below the bottom and ending five columns
     /// past the right edge, one short of the reach, stands within the margin and the paper
     /// test beside, and goes with the frame. At e55e3f676 the guard stood at the run's end
-    /// plus the reach, two columns into the serif, and read it as a neighbour the box is glued
-    /// to, so the box was kept whole, where the same serif at the left side, whose edge the
-    /// run met, went with the frame (from the fourth review).
+    /// plus the reach, on the serif's last column, two columns nearer the frame than the
+    /// edge's guard, and read the serif as a neighbour the box is glued to, so the box was
+    /// kept whole, where the same serif at the left side, whose edge the run met, went with
+    /// the frame (from the fourth review).
     #[test]
     fn a_serif_past_a_side_the_top_run_falls_short_of_goes_with_the_frame() {
         let mut img = page(120, 100, 255);
@@ -2006,9 +2038,10 @@ mod tests {
     /// is its stem, upright. The same K with its stem flush with the left side (from the
     /// review: the probe lands on the side, which runs as far along its slope as the frame is
     /// tall), a bold K whose 10 px stem is what the probe lands in (its inside mostly upright
-    /// ink), and a bold sans I filling 64 % of a tight frame (through a filled area no slope
-    /// runs farther than the longer side), are no crosses either. All are kept as glyphs, as
-    /// at d37af3b8b.
+    /// ink), are no crosses either, nor is a bold sans I filling 62 % of a tight frame (its
+    /// arm probes pass: a 1:2 run through a bar of odd height flush with the strokes weighs a
+    /// pixel more than the column run through them; its inside is all upright ink; the next
+    /// test). All are kept as glyphs, as at d37af3b8b.
     #[test]
     fn a_glyph_with_diagonals_in_its_tight_frame_is_kept() {
         // The N in a 44 px box with a 3 px stroke: 5 px stems at x 25 and 54, the diagonal
@@ -2056,10 +2089,22 @@ mod tests {
             fill(&mut img, 35 + 3 * j, 51 + 2 * j, 4, 2, 0);
         }
         assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "the framed bold K is a glyph");
-        // A bold sans I: an 18 px bar between the top and bottom strokes of a 36 px frame.
+    }
+
+    /// A bold sans I: an 18 × 31 px bar between the top and bottom strokes of a 37 px frame,
+    /// 62 % of the inside, flush with both strokes, so the runs through it go on through them.
+    /// Its height is odd so that the arm probes pass: a 1:2 run through the bar and the
+    /// strokes is 19 pixels on the bar's even rows, 38 weighed by the two rows a step, against
+    /// the column run of 37 through the strokes (17 and 34 on the odd rows); through the
+    /// 18 × 30 bar of the earlier 36 px fixture the run was 18 pixels, 36 against 36, and the
+    /// probes failed by that equality, never reaching the share. The upright share of the
+    /// inside is what keeps it: at [`UPRIGHT_CROSS_MAX`] 100 the bar goes as a cross, as the
+    /// bold K above does (from the fourth review).
+    #[test]
+    fn a_bold_sans_i_filling_its_tight_frame_is_kept() {
         let mut img = page(120, 100, 255);
-        hollow(&mut img, 20, 30, 36, 3);
-        fill(&mut img, 29, 33, 18, 30, 0);
+        hollow(&mut img, 20, 30, 37, 3);
+        fill(&mut img, 29, 33, 18, 31, 0);
         assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "the framed bar is a glyph");
     }
 }

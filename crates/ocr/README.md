@@ -98,8 +98,9 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   that starts below the top corner or right of the left one, as the classic glyph draws its
   offset shadow, is no band from corner to corner, and that box is left as it is. A typed X over
   the frame (the bold serif X a form filler types into the box, as on the synthesized IRS forms of
-  NIST Special Database 2), its serifs on the strokes or past them by up to a fifth of a word
-  height and its arms as thick as two strokes, is a cross still, told by two runs of ink spanning
+  NIST Special Database 2), its serifs on the strokes or past them above and below, and past a
+  side on the rows between the strokes, by up to a fifth of a word height, and its arms as thick
+  as two strokes, is a cross still, told by two runs of ink spanning
   the inside, one down each diagonal, each a diagonal stroke still a quarter of the way out from
   the crossing, at least two steps and more than the ragged margin in pixels (the curves of a 9 pt
   digit in a tight frame of 14 to 21 px have no quarter that far), and the inside drawn in
@@ -111,7 +112,12 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   than that fifth beside the serifs' rows and an inside up to 65 % ink are allowed, the erasure
   reaching that far and the ragged margin past it; a glyph flush against a crossed square over its
   middle rows still leaves both (a mark no wider than that fifth, flush on the serifs' rows, goes
-  with the frame). The page
+  with the frame). A serif past a side on the top stroke's own rows widens the run the stroke is
+  found by: within the ragged margin the side's edge is still found and the serif goes with the
+  frame; wider than that but narrower than the side probe's band the edge defaults to the run's
+  end and the bottom's cover decides, the square reported that much too wide if found; wider
+  still, the side reads short and the box is left whole, X and all (the bottom's rows are not
+  tested; unmeasured on SD2). The page
   itself is untouched; the square's state (empty or ticked) is not yet reported.
 - **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
   normalization to 300 (only when one of the steps below is on, since they are calibrated for
