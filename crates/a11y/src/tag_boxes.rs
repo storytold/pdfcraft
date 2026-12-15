@@ -53,7 +53,7 @@ enum Item {
 /// entries or 512 levels.
 pub fn tag_boxes(doc: &Document, object: ObjRef) -> Result<Vec<TagBox>, TagError> {
     // Only what the tag listing lists: a tag type that is a name.
-    let Some(element) = alt::elements(doc).into_iter().find(|e| e.object == object && tag_type_name(doc, &e.dict).is_some()) else {
+    let Some(element) = alt::elements(doc).list.into_iter().find(|e| e.object == object && tag_type_name(doc, &e.dict).is_some()) else {
         return Err(TagError::NotATag(object));
     };
     let items = subtree_items(doc, object, &element.dict, element.page)?;
