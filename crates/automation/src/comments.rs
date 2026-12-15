@@ -1,4 +1,4 @@
-//! Comment tools: list, add, reply, set status, edit and delete (execution plan M5, AGENTS.md §3).
+//! Comment tools: list, add, reply, set status, edit and delete (execution plan M5, app-agents.md rule 14).
 //!
 //! Geometry follows the automation convention: points from the top-left of the displayed page,
 //! y down. It is converted to PDF user space (crop box, `/Rotate`) here.
@@ -131,7 +131,11 @@ impl Automation {
         let [w, h] = preview.image.size();
         let layer = a.opt_str("layer")?.unwrap_or("background");
         let image = match layer {
-            "image" => Content::Png { data: preview.image.bytes().as_ref().clone(), width: w as u32, height: h as u32 },
+            "image" => {
+                // The signature's artwork on its own is an image taken out of the document.
+                doc.check_copying().map_err(failed)?;
+                Content::Png { data: preview.image.bytes().as_ref().clone(), width: w as u32, height: h as u32 }
+            }
             "background" => {
                 let out = preview.render_background((dpi / 72.0) as f32).map_err(failed)?;
                 Content::Png { data: encode_png(out.width, out.height, &out.rgba)?, width: out.width, height: out.height }
@@ -179,7 +183,21 @@ impl Automation {
         let doc = self.doc(a)?;
         let only = a.opt_int("page")?.map(|p| (p.max(1) - 1) as usize);
         let all = self.comments(a)?;
+        // A group (`/RT /Group`, ISO 32000-2 §12.5.6.2) lists as its primary, with the primary's
+        // attributes: the subordinates are neither comments nor replies, only its `group`.
+        let mut members: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
+        for (m, p) in all.iter().zip(pdfcraft_render::group_primaries(&all)) {
+            if let Some(p) = p.and_then(|p| all.get(p)) {
+                members.entry((p.page, p.index)).or_default().push(m);
+            }
+        }
         let view = |c: &Annotation| -> Value {
+            let group: Vec<Value> = members
+                .get(&(c.page, c.index))
+                .into_iter()
+                .flatten()
+                .map(|m| json!({ "id": m.name, "page": m.page + 1, "index": m.index + 1, "type": m.subtype }))
+                .collect();
             let mut v = json!({
                 "id": c.name,
                 "page": c.page + 1,
@@ -191,6 +209,9 @@ impl Automation {
                 "modified": c.modified,
                 "rect": crate::view_rect(&doc.info, c.page, c.shown_rect(doc.info.pages.get(c.page).map_or(0, |p| p.rotation))),
                 "color": c.color.map(hex),
+                "group": group,
+                // Unchanged on a page the viewer could not read, as `rect` is.
+                "popup": c.popup.map(|w| json!({ "rect": crate::view_rect(&doc.info, c.page, w.rect), "open": w.open })),
             });
             // A text box's or typed text's oval or circle (a rectangle is not reported).
             if c.subtype == "FreeText"
@@ -211,8 +232,8 @@ impl Automation {
                     v["text_opacity"] = json!(t);
                 }
             }
-            // A line's ends, or the corners of connected lines, a polygon or a cloud, as
-            // comment_edit's `points` takes them.
+            // A line's ends, the corners of connected lines, a polygon or a cloud, or a callout's
+            // arrow point and knee, as comment_edit's `points` takes them.
             // Unchanged on a page the viewer could not read, as `rect` is.
             if !c.points.is_empty() {
                 let round = |v: f32| (v * 100.0).round() / 100.0;
@@ -220,28 +241,36 @@ impl Automation {
                 v["points"] =
                     json!(c.points.iter().map(|q| page.map_or([q[0], q[1]], |p| p.user_to_view(q[0], q[1])).map(round)).collect::<Vec<_>>());
             }
+            // A callout's text box, as comment_edit's `rect` takes it (`rect` also holds the line).
+            if let Some(tb) = c.text_box {
+                v["text_box"] = json!(crate::view_rect(&doc.info, c.page, tb));
+            }
             v
         };
         // Every reply under the comment its thread starts from, at any depth, in document order:
         // a reply to a reply keeps its `/IRT` on the direct parent, so following one level would
-        // drop it. Parents are found by reference, as `/NM` need not be unique. A status or
-        // checkmark belongs to the annotation its `/IRT` names (ISO 32000-2 §12.5.6.2), as in the
-        // Comments panel: one set on a reply is not the comment's.
+        // drop it. Parents are found by reference, as `/NM` need not be unique. Status and
+        // checkmark replies are read through `review` instead. A group subordinate is in no
+        // thread, and a reply to one is the group's, its primary's.
         let tops = pdfcraft_render::thread_tops(&all);
         let mut threads: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
-        for r in &all {
+        for r in all.iter().filter(|r| r.state.is_none() && !r.is_group_member()) {
             let Some(&top) = tops.get(&(r.page, r.index)) else { continue };
-            let key = match r.parent {
-                Some(parent) if r.state.is_some() => parent,
-                _ => top,
-            };
-            threads.entry(key).or_default().push(r);
+            threads.entry(top).or_default().push(r);
         }
-        // An annotation's review status and checkmark: the latest of each set on it.
+        // An annotation's review states. A state reply's `/IRT` refers to the annotation whose
+        // state it sets, and a reviewer's later change replies to their previous one (ISO 32000-2
+        // §12.5.6.3), so a status on a reply is that reply's, as in the Comments panel. `status`
+        // is the latest set by anyone; `statuses` has each reviewer's latest (a state is "for the
+        // specified user"). Checkmarks are each reviewer's own too: `marked_by` names who has one
+        // on, and `marked` whether anyone has.
+        let review = pdfcraft_render::ReviewStates::new(&all);
         let states = |c: &Annotation, v: &mut Value| {
-            let set = threads.get(&(c.page, c.index)).map(Vec::as_slice).unwrap_or(&[]);
-            v["status"] = json!(set.iter().rev().filter(|r| !r.is_mark()).find_map(|r| r.state.clone()));
-            v["marked"] = json!(set.iter().rev().find(|r| r.is_mark()).is_some_and(|r| r.state.as_deref() == Some("Marked")));
+            v["status"] = json!(review.latest_status(c));
+            v["statuses"] = json!(review.statuses(c).iter().map(|(who, state)| json!({ "author": who, "status": state })).collect::<Vec<_>>());
+            let marked_by = review.marked(c);
+            v["marked"] = json!(!marked_by.is_empty());
+            v["marked_by"] = json!(marked_by);
         };
         let roots: Vec<Value> = all
             .iter()
@@ -253,7 +282,6 @@ impl Automation {
                 let thread = threads.get(&(c.page, c.index)).map(Vec::as_slice).unwrap_or(&[]);
                 v["replies"] = thread
                     .iter()
-                    .filter(|r| r.state.is_none())
                     .map(|r| {
                         let mut reply = view(r);
                         states(r, &mut reply);
@@ -264,6 +292,44 @@ impl Automation {
             })
             .collect();
         Ok(json!({ "count": roots.len(), "comments": roots }))
+    }
+
+    /// The text area `find` (the first hit on the page, every one with `all`) or `quads` (page
+    /// coordinates) names, as quadrilaterals in user space; `None` when neither is given.
+    fn text_area(&mut self, a: &Args, page: usize, info: &PageInfo) -> Result<Option<Vec<[f64; 8]>>> {
+        let quads = match (a.opt_str("find")?, a.get("quads")) {
+            (Some(needle), _) => {
+                let id = self.doc(a)?.id;
+                let text = self.page_texts(id, &[page])?.remove(0);
+                let mut hits = text.find(needle);
+                if hits.is_empty() {
+                    return Err(failed(format!("{needle:?} was not found on page {}", page + 1)));
+                }
+                if !a.opt_bool("all")?.unwrap_or(false) {
+                    hits.truncate(1);
+                }
+                hits.into_iter().flat_map(|r| text.line_rects(r)).map(|r| info.view_rect_to_quad(r)).collect()
+            }
+            (None, Some(q)) => {
+                let wrong = || ToolError::InvalidArgs("quads must be arrays of 8 numbers".into());
+                let quads = q.as_array().ok_or_else(wrong)?;
+                quads
+                    .iter()
+                    .map(|q| {
+                        let v: Vec<f64> = q.as_array().ok_or_else(wrong)?.iter().map(|x| x.as_f64()).collect::<Option<_>>().ok_or_else(wrong)?;
+                        let v: [f64; 8] = v.try_into().map_err(|_| wrong())?;
+                        let mut out = [0.0; 8];
+                        for i in 0..4 {
+                            let [x, y] = to_user(info, v[2 * i], v[2 * i + 1]);
+                            (out[2 * i], out[2 * i + 1]) = (x, y);
+                        }
+                        Ok(out)
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            }
+            (None, None) => return Ok(None),
+        };
+        Ok(Some(quads))
     }
 
     pub(crate) fn comment_add(&mut self, a: &Args) -> Result<Value> {
@@ -288,37 +354,8 @@ impl Automation {
             _ => None,
         };
         let shape = if let Some(markup) = markup {
-            let quads = match (a.opt_str("find")?, a.get("quads")) {
-                (Some(needle), _) => {
-                    let id = self.doc(a)?.id;
-                    let text = self.page_texts(id, &[page])?.remove(0);
-                    let mut hits = text.find(needle);
-                    if hits.is_empty() {
-                        return Err(failed(format!("{needle:?} was not found on page {}", page + 1)));
-                    }
-                    if !a.opt_bool("all")?.unwrap_or(false) {
-                        hits.truncate(1);
-                    }
-                    hits.into_iter().flat_map(|r| text.line_rects(r)).map(|r| info.view_rect_to_quad(r)).collect()
-                }
-                (None, Some(q)) => {
-                    let wrong = || ToolError::InvalidArgs("quads must be arrays of 8 numbers".into());
-                    let quads = q.as_array().ok_or_else(wrong)?;
-                    quads
-                        .iter()
-                        .map(|q| {
-                            let v: Vec<f64> = q.as_array().ok_or_else(wrong)?.iter().map(|x| x.as_f64()).collect::<Option<_>>().ok_or_else(wrong)?;
-                            let v: [f64; 8] = v.try_into().map_err(|_| wrong())?;
-                            let mut out = [0.0; 8];
-                            for i in 0..4 {
-                                let [x, y] = to_user(&info, v[2 * i], v[2 * i + 1]);
-                                (out[2 * i], out[2 * i + 1]) = (x, y);
-                            }
-                            Ok(out)
-                        })
-                        .collect::<Result<Vec<_>>>()?
-                }
-                (None, None) => return Err(ToolError::InvalidArgs(format!("{kind} needs `find` (text to mark) or `quads`"))),
+            let Some(quads) = self.text_area(a, page, &info)? else {
+                return Err(ToolError::InvalidArgs(format!("{kind} needs `find` (text to mark) or `quads`")));
             };
             Shape::TextMarkup { kind: markup, quads }
         } else {
@@ -406,18 +443,8 @@ impl Automation {
                     let point = to_user(&info, t[0], t[1]);
                     let knee = match a.nums::<2>("knee")? {
                         Some(k) => to_user(&info, k[0], k[1]),
-                        // Halfway between the point and the box, level with the box's middle.
-                        None => {
-                            let mid = (rect[1] + rect[3]) / 2.0;
-                            let side = if point[0] < rect[0] {
-                                rect[0]
-                            } else if point[0] > rect[2] {
-                                rect[2]
-                            } else {
-                                (rect[0] + rect[2]) / 2.0
-                            };
-                            [(point[0] + side) / 2.0, mid]
-                        }
+                        // Acrobat's: 12 pt out from the middle of the side facing the point.
+                        None => pdfcraft_engine::callout_knee(rect, point),
                     };
                     Shape::Callout {
                         rect,
@@ -456,7 +483,10 @@ impl Automation {
         }
         style.fill = a.color("fill")?;
         if let Some(o) = a.opt_num("opacity")? {
-            style.opacity = o.clamp(0.0, 1.0);
+            if !(0.0..=1.0).contains(&o) {
+                return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));
+            }
+            style.opacity = o;
         }
         // The fill's and a text box's text's own opacities (the line keeps `opacity`).
         let (fill_opacity, text_opacity) = (a.opt_num("fill_opacity")?, a.opt_num("text_opacity")?);
@@ -490,8 +520,12 @@ impl Automation {
             if contents.trim().is_empty() {
                 return Err(ToolError::InvalidArgs("replace needs `contents`: the replacement text".into()));
             }
+            // `/C` is a group attribute, taken from the primary (ISO 32000-2 §12.5.6.2), so the
+            // caret carries the colour too. Only the colour: opacity and the rest are the
+            // caret's own.
+            let mut caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
+            caret.color = style.color;
             let strike = style;
-            let caret = Style::default_for(&Shape::Caret { rect: [0.0; 4] });
             let mut out = self.apply(a, Edit::ReplaceText { page, quads, text: contents, author, strike, caret })?;
             out["comment"] = json!({ "page": page + 1, "type": "replace" });
             return Ok(out);
@@ -694,6 +728,17 @@ impl Automation {
         self.apply(a, Edit::MarkAnnotation { page, index, marked, author })
     }
 
+    pub(crate) fn comment_popup(&mut self, a: &Args) -> Result<Value> {
+        let (page, index) = self.comment_target(a)?;
+        let info = self.doc(a)?.info.pages[page].clone();
+        let open = a.opt_bool("open")?;
+        let rect = a.nums::<4>("rect")?.map(|r| rect_to_user(&info, r));
+        if open.is_none() && rect.is_none() {
+            return Err(ToolError::InvalidArgs("nothing to change: pass open and/or rect".into()));
+        }
+        self.apply(a, Edit::SetAnnotationPopup { page, index, rect, open })
+    }
+
     pub(crate) fn comment_lock(&mut self, a: &Args) -> Result<Value> {
         let (page, index) = self.comment_target(a)?;
         let locked = a.opt_bool("locked")?.unwrap_or(true);
@@ -729,6 +774,9 @@ impl Automation {
             edits.push(Edit::SetAnnotationContents { page, index, text: text.to_string() });
         }
         let (color, opacity, width) = (a.color("color")?, a.opt_num("opacity")?, a.opt_num("width")?);
+        if let Some(o) = opacity.filter(|&o| !(0.0..=1.0).contains(&o)) {
+            return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));
+        }
         if color.is_some() || opacity.is_some() || width.is_some() {
             edits.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings: None });
         }
@@ -769,6 +817,9 @@ impl Automation {
             let (o, d) = (to_user(&info, 0.0, 0.0), to_user(&info, dx, dy));
             edits.push(Edit::MoveAnnotation { page, index, dx: d[0] - o[0], dy: d[1] - o[1] });
         }
+        if let Some(quads) = self.text_area(a, page, &info)? {
+            edits.push(Edit::SetMarkupRange { page, index, quads });
+        }
         if let Some(pts) = a.get("points") {
             let wrong = || ToolError::InvalidArgs("points must be an array of [x, y] points (a line's two ends, or every corner)".into());
             let points = pts
@@ -784,7 +835,7 @@ impl Automation {
         }
         if edits.is_empty() {
             return Err(ToolError::InvalidArgs(
-                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, border_color, border_shape, font_size, rect, move or points".into(),
+                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, border_color, border_shape, font_size, rect, move, points, find or quads".into(),
             ));
         }
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Edit comment".into(), edits } };
@@ -867,6 +918,7 @@ impl Automation {
         let bytes = crate::read_input(&path)?;
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = a.opt_str("name")?.map(str::to_owned).unwrap_or_else(|| file.rsplit_once('.').map_or(file.clone(), |(s, _)| s.to_owned()));
+        let author = a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string();
         let edit = Edit::AddCustomStamp {
             page,
             rect,
@@ -876,7 +928,16 @@ impl Automation {
                 bytes: std::sync::Arc::new(bytes),
                 page: a.opt_int("file_page")?.unwrap_or(1).max(1) as usize - 1,
             },
-            author: a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string(),
+            line: None,
+            author: author.clone(),
+        };
+        // A dynamic line (#1741): `{name}`, `{date}` and `{time}` filled in now.
+        let edit = match (edit, a.opt_str("line")?) {
+            (Edit::AddCustomStamp { page, rect, name, file, author, .. }, Some(t)) if !t.trim().is_empty() => {
+                let line = Some(self.session().stamp_line(t, &author));
+                Edit::AddCustomStamp { page, rect, name, file, author, line }
+            }
+            (edit, _) => edit,
         };
         self.apply(a, edit)
     }

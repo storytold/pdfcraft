@@ -248,6 +248,9 @@ fn sign_inner(
             if f.signature(&doc).is_some() {
                 return Err(SignError::Pdf(format!("the field {:?} is already signed", f.name)));
             }
+            if f.read_only() {
+                return Err(SignError::Pdf(format!("the field {:?} is read-only", f.name)));
+            }
             if f.has_foreign_value(&doc) {
                 return Err(SignError::Pdf(format!("the value of the field {:?} is not a signature", f.name)));
             }
@@ -489,6 +492,11 @@ pub fn display_date(pdf: &str) -> String {
         None => String::new(),
     };
     format!("{}.{}.{} {}:{}:{}{tz}", g(0..4), g(4..6), g(6..8), g(8..10), g(10..12), g(12..14))
+}
+
+/// [`display_date`] of a PDF date, or `None` when the date is not a real one (month 13, hour 25...).
+pub fn display_date_checked(pdf: &str) -> Option<String> {
+    crate::der::time_from_pdf(pdf).map(|_| display_date(pdf))
 }
 
 type ClusterKey = (String, Vec<(u32, [u64; 2])>, u64);

@@ -33,6 +33,12 @@ impl Automation {
             Some(Value::Object(params)) => params.clone(),
             Some(_) => return Err(ToolError::InvalidArgs("params must be an object".into())),
         };
+        // Without it the tool would do something else: add a header and footer, not update one.
+        if let Some(arg) = tools::command_needs(id)
+            && params.get(arg).is_none_or(Value::is_null)
+        {
+            return Err(ToolError::InvalidArgs(format!("{id} needs params.{arg} (see {tool})")));
+        }
         let props = def.input_schema.get("properties").and_then(Value::as_object).ok_or_else(|| failed("tool has no parameter schema"))?;
         let accepted = props.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
         let mut warnings = Vec::new();
@@ -103,9 +109,9 @@ impl Automation {
 
     pub(crate) fn doc_inspect(&self, args: &Args) -> Result<Value> {
         if args.opt_int("doc")?.is_some() {
-            return Ok(info(self.doc(args)?));
+            return Ok(info(self.doc(args)?, &Default::default()));
         }
-        Ok(json!({"documents":self.session.docs().iter().map(info).collect::<Vec<_>>()}))
+        Ok(json!({"documents":self.session.docs().iter().map(|d| info(d, &Default::default())).collect::<Vec<_>>()}))
     }
 
     /// A bounded PNG of the page, with its render warnings after it as `page_render` gives them.
