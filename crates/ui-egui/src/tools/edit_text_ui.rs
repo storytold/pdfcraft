@@ -682,6 +682,13 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[pdfcraft_engine::Text
             painter.rect_stroke(*b, CornerRadius::same(2), Stroke::new(0.75, ACCENT.gamma_multiply(0.35)), egui::StrokeKind::Outside);
         }
     }
+    // Paragraphs drawn as a clipping path get no box to click, but a grey outline and a tooltip
+    // say why they can't be edited, so a page of masks doesn't look as if it had no text (#4786).
+    let masks: Vec<Rect> = lines.iter().filter(|l| l.clips).map(|l| xf.user_rect(info, page, l.rect.map(|v| v as f32)).expand(2.0)).collect();
+    let mask_stroke = Stroke::new(0.75, ui.visuals().weak_text_color().gamma_multiply(0.6));
+    for m in masks.iter().filter(|m| m.is_positive()) {
+        painter.rect_stroke(*m, CornerRadius::same(2), mask_stroke, egui::StrokeKind::Outside);
+    }
     // A box a switching click asked for opens now, once the edit queued with that click has
     // applied and `lines`/`boxes` are the document's new inventory (#2022).
     if allow_interaction
@@ -774,7 +781,12 @@ pub(crate) fn page_input(cx: PageToolContext<'_>, lines: &[pdfcraft_engine::Text
     }
     let Some(p) = ptr.within(xf.rect) else { return false };
     // The paragraph under the pointer: outlined, with its width handles when closed.
-    let Some((hovered, _)) = grab_at(&boxes, p, upright) else { return false };
+    let Some((hovered, _)) = grab_at(&boxes, p, upright) else {
+        if masks.iter().any(|m| m.contains(p)) {
+            resp.clone().on_hover_text_at_pointer(tl!("This text is drawn as a clipping mask for the artwork behind it, so it can't be edited."));
+        }
+        return false;
+    };
     if active != Some(hovered) {
         painter.rect_stroke(boxes[hovered], CornerRadius::same(2), Stroke::new(1.5, ACCENT), egui::StrokeKind::Outside);
     }
