@@ -203,7 +203,9 @@ pub(crate) fn pdf_date(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     let field = |from: usize, len: usize, default: u32| -> Option<u32> {
         if digits >= from + len { s.get(from..from + len)?.parse().ok() } else { Some(default) }
     };
-    if digits < 4 {
+    // A field is two digits: one digit left over (`D:20262`) is a field cut short, not a field
+    // left out, so it reads as no date rather than as the start of the year.
+    if digits < 4 || (digits < 14 && digits % 2 == 1) {
         return None;
     }
     let year: i32 = s.get(0..4)?.parse().ok()?;
