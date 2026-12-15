@@ -1,9 +1,9 @@
 use super::ast::Expr;
-use super::dates::{MAX_DAYS, civil_from_days, days_from_civil, format_date, parse_date};
+use super::dates::{MAX_DAYS, civil_from_days, days_from_civil, format_date, parse_date, parse_iso_date};
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
-use super::words::word_num;
-use super::{Interp, MAX_STRING, R, STRING_TOO_LONG, XfaKind, is_limit};
+use super::words::{decode_entities, word_num};
+use super::{EVAL_TOO_LONG, Interp, MAX_STRING, R, STRING_TOO_LONG, XfaKind, is_limit};
 
 impl Interp<'_> {
     /// A built-in function: its result is never a string past [`MAX_STRING`], and work on
@@ -200,7 +200,8 @@ impl Interp<'_> {
                 let kind = if args.len() > 1 { self.arg_str(args, 1)?.to_ascii_lowercase() } else { "url".into() };
                 Val::Str(match (lower.as_str(), kind.as_str()) {
                     ("encode", "html" | "xml") => s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
-                    ("decode", "html" | "xml") => s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&"),
+                    ("decode", "xml") => decode_entities(&s, false),
+                    ("decode", "html") => decode_entities(&s, true),
                     ("encode", _) => s
                         .bytes()
                         .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
@@ -286,6 +287,13 @@ impl Interp<'_> {
             }
             "eval" => {
                 let src = self.arg_str(args, 0)?;
+                // Its syntax tree, many times the size of its source, is held while it runs and
+                // kept for good if it declares a function: a run reads no more source through
+                // Eval than one script may hold.
+                self.evaluated = self.evaluated.saturating_add(src.len());
+                if self.evaluated > crate::MAX_SCRIPT_BYTES {
+                    return Err(EVAL_TOO_LONG.into());
+                }
                 self.charge((src.len() / 16) as u64)?;
                 let body = parse(&src)?;
                 let (_, v) = self.block(&body)?;
@@ -324,6 +332,8 @@ impl Interp<'_> {
                 let s = self.arg_str(args, 0)?;
                 let pic = if lower == "isodate2num" || args.len() < 2 { "YYYY-MM-DD".to_string() } else { self.arg_str(args, 1)? };
                 let parsed = parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"));
+                // IsoDate2Num also reads a year alone or a year and month (`1900`, `1900-01`).
+                let parsed = if lower == "isodate2num" { parsed.or_else(|| parse_iso_date(&s)) } else { parsed };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
@@ -419,13 +429,27 @@ impl Interp<'_> {
                 Val::Num(flows.iter().enumerate().map(|(i, v)| self.to_num(v) / (1.0 + r).powi(i as i32 + 1)).sum())
             }
             "ipmt" | "ppmt" => {
-                let (pv, r, pmt, first, count) = (
+                let (pv, annual, pmt, first, count) = (
                     self.arg_num(args, 0)?,
                     self.arg_num(args, 1)?,
                     self.arg_num(args, 2)?,
                     self.arg_num(args, 3)?.max(1.0),
                     self.arg_num(args, 4)?.max(1.0),
                 );
+                // The rate is annual and the payments monthly (FormCalc specification, IPmt and PPmt).
+                let r = annual / 12.0;
+                // A payment below the first month's interest repays nothing, and both answer 0.
+                // The margin covers rounding only: the three inputs, `annual / 12.0` and `pv * r`
+                // each round by at most half an epsilon, so four epsilons of the interest absorb
+                // them. `IPmt(35, 0.12, 0.35, 1, 12)` has `pv * r` = 0.35000000000000003, and its
+                // payment still covers the interest. The epsilons multiply first, so an interest
+                // near `f64::MAX` keeps a finite margin. An infinite or NaN product keeps a zero
+                // margin, so it compares as before.
+                let first_interest = pv * r;
+                let margin = if first_interest.is_finite() { first_interest.abs() * (4.0 * f64::EPSILON) } else { 0.0 };
+                if pmt < first_interest - margin {
+                    return Ok(Some(Val::Num(0.0)));
+                }
                 let (mut balance, mut interest, mut principal) = (pv, 0.0, 0.0);
                 for period in 1..=((first + count - 1.0).min(10_000.0) as u32) {
                     self.step()?;

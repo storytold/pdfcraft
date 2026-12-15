@@ -15,23 +15,39 @@
 //!   that use only palette entries 0 and 1, packed to one bit) above a threshold are averaged down to a
 //!   target resolution when grey, image masks or indexed, halftones and dithers aside (see the README), and
 //!   are stored as CCITT Group 4 or lossless JBIG2, or 1-bit
-//!   Flate once resampled or packed, when that is smaller.
+//!   Flate once resampled or packed, when that is smaller. So are pictures' stencil and one-bit soft
+//!   masks, at their size.
 //! - **Discard objects:** page thumbnails, alternate images, document tags (structure tree),
-//!   print settings.
+//!   print settings, form submission, import and reset actions.
 //! - **Clean up:** drop images and forms that pages list but never draw (such as a deleted
 //!   image); Flate-compress streams that have no filter; remove a redundant outer ASCII85 or
 //!   ASCIIHex layer from streams that have one; store LZW-compressed streams with Flate instead.
+//! - **PNG prediction** (off by default, [`Settings::flate_predictor`]): image samples stored with
+//!   Flate are PNG-predicted first, always or only when that is smaller.
+//! - **Discard embedded search index** (off by default): the search indexes stored in the
+//!   catalog's `/PieceInfo` (see [`Settings::discard_search_index`]).
 //!
 //! Metadata, attachments, comments, scripts, private data, hidden layers, bookmarks and form
 //! fields are discarded by `pdfcraft-redact`'s Remove Hidden Information, which the engine
-//! runs alongside.
+//! runs alongside. Links that open another document, and bookmark actions that do, are discarded
+//! here (Discard User Data ▸ Discard external cross-references, see
+//! [`Settings::discard_external_refs`]).
+//!
+//! Apart from optimizing, [`tile_large_images`] redraws large pictures as tiles in the copy of a
+//! document printed on Windows, whose PDF renderer shrinks any image over 2²² pixels.
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod audit;
+mod external_refs;
+mod form_actions;
 pub mod fragments;
 mod images;
 mod links;
+mod pool;
+mod predict;
+mod samples;
+mod tiles;
 mod unused;
 
 pub use audit::{SpaceCategory, SpaceUse, audit_space};
@@ -39,16 +55,24 @@ pub use audit::{SpaceCategory, SpaceUse, audit_space};
 use pdfcraft_cos::{Dict, Document, ImageBudget, MAX_PAGE_DECODED, ObjRef, Object, Stream, serialize};
 use pdfcraft_filters::{Filter, Params};
 
-pub use images::effective_resolutions;
+pub use images::{ImageMeasurement, ImageTarget, effective_resolutions, image_measurements, recolour_image};
+pub use pool::give_way_to_other_programs;
+pub use predict::FlatePredictor;
+pub use samples::{NotDecoded, Samples, decode_samples, encode_samples};
+pub use tiles::{DOWNSAMPLED_ABOVE, TileReport, tile_large_images};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OptimizeError {
     #[error("the document has no page tree")]
     NoPages,
+    #[error("object {0} nests or chains its form actions too deeply, or the document holds too many actions, to discard them")]
+    ActionLimit(ObjRef),
     #[error("the document's encryption requires PDF {required} or later (chosen: PDF {chosen})")]
     IncompatibleEncryption { required: &'static str, chosen: &'static str },
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
+    #[error("object {0} holds too many actions or bookmarks to take out its links to other documents")]
+    ExternalRefLimit(ObjRef),
     #[error("the optimization was cancelled")]
     Cancelled,
 }
@@ -104,6 +128,8 @@ impl Compatibility {
 /// Where an optimization is, reported to [`optimize_with_progress`]'s callback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    /// Reading what pages draw: `done` of `total` read, none yet while looking for fragments.
+    Reading { done: usize, total: usize },
     /// About to process image `done` (0-based) of `total`; `done == total` once all are done.
     Images { done: usize, total: usize },
     /// Merging the fragments of a page picture into one image (only when a page has some).
@@ -138,7 +164,8 @@ pub enum MonoCompression {
 
 /// How black-and-white images (1-bit, CCITT fax among them; and eight-bit grey and RGB of only black
 /// and white, and indexed images that use only palette entries 0 and 1, packed to one bit), and
-/// image masks, are resampled and stored.
+/// image masks, are resampled and stored. Pictures' stencil and one-bit soft masks are stored the
+/// same way, at their size.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MonoSettings {
     /// Average images whose effective resolution is above `above_ppi` down to `target_ppi`.
@@ -179,16 +206,33 @@ impl ImageSettings {
 pub struct Settings {
     /// Target PDF version (`Retain` by default).
     pub compatibility: Compatibility,
+    /// Threads for pictures: `None` picks from the machine. The result is the same with any number.
+    pub workers: Option<usize>,
     /// Put page pictures drawn as many stacked fragments back together first ([`fragments`]).
     pub merge_fragments: bool,
     pub color: ImageSettings,
     pub gray: ImageSettings,
-    /// Black-and-white images, and image masks.
+    /// Black-and-white images, image masks, and pictures' one-bit masks.
     pub mono: MonoSettings,
+    /// PNG prediction for the image samples the optimizer stores with Flate: colour and grey
+    /// images, the soft mask of any colour or grey image it resamples (JPEG ones included),
+    /// 1-bit Flate images, and unfiltered images Clean Up compresses (`Off` by default, so
+    /// existing output is unchanged). With anything but `Off`, an 8-bit colour or grey image the
+    /// optimizer can recompress and that is set to Flate is also stored again at its size (a JPEG
+    /// one is converted to Flate in any case), kept only if smaller; other already-filtered
+    /// images keep their stream.
+    pub flate_predictor: FlatePredictor,
     pub discard_thumbnails: bool,
     pub discard_alternate_images: bool,
     pub discard_tags: bool,
+    /// Remove the entries of the catalog's `/PieceInfo` (data an application keeps for the whole
+    /// document, ISO 32000-2 §14.5) whose application name contains "index" in any letter case,
+    /// and `/PieceInfo` itself when nothing else is left in it. Objects that only those entries
+    /// refer to are left out of the saved file.
+    pub discard_search_index: bool,
     pub discard_print_settings: bool,
+    /// Remove form submission, import and reset actions; the fields and links that ran them stay.
+    pub discard_form_actions: bool,
     /// Flate-compress streams stored without a filter, and strip a redundant outer ASCII85 or
     /// ASCIIHex layer from streams that have one.
     pub flate_unencoded: bool,
@@ -201,6 +245,10 @@ pub struct Settings {
     pub remove_invalid_links: bool,
     /// Clean Up: remove named destinations nothing refers to.
     pub remove_unreferenced_dests: bool,
+    /// Discard User Data: take `GoToR`, `GoToE`, `Launch` and `ImportData` actions, and `Thread`
+    /// actions with an `/F`, out of links and bookmarks; a link left with nothing to do is
+    /// removed. Links within the document and web links stay.
+    pub discard_external_refs: bool,
 }
 
 impl Settings {
@@ -215,20 +263,25 @@ impl Default for Settings {
     /// Acrobat's Reduce File Size choices.
     fn default() -> Self {
         Self {
+            workers: None,
             compatibility: Compatibility::Retain,
             merge_fragments: true,
             color: ImageSettings::REDUCE,
             gray: ImageSettings::REDUCE,
             mono: MonoSettings::REDUCE,
+            flate_predictor: FlatePredictor::Off,
             discard_thumbnails: true,
             discard_alternate_images: true,
             discard_tags: false,
+            discard_search_index: false,
             discard_print_settings: false,
+            discard_form_actions: false,
             flate_unencoded: true,
             object_streams: true,
             lzw_to_flate: true,
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
+            discard_external_refs: false,
         }
     }
 }
@@ -276,6 +329,7 @@ pub struct Report {
     /// Images merged from fragments, and how many fragments went into them.
     pub merged_images: usize,
     pub fragments_merged: usize,
+    /// Images the image step read: those the pages draw, and their pictures' one-bit masks.
     pub images: usize,
     pub images_resampled: usize,
     pub images_recompressed: usize,
@@ -284,10 +338,17 @@ pub struct Report {
     /// Encoded image bytes before and after (images that changed).
     pub image_bytes_before: usize,
     pub image_bytes_after: usize,
+    /// Images (soft masks included) stored with Flate under a PNG predictor, by the image step or
+    /// by Clean Up.
+    pub images_predicted: usize,
     pub thumbnails: usize,
     pub alternate_images: usize,
     pub tags_removed: bool,
+    /// Search index entries removed from the catalog's `/PieceInfo`.
+    pub search_indexes: usize,
     pub print_settings: usize,
+    /// Form submission, import and reset actions removed.
+    pub form_actions: usize,
     pub streams_compressed: usize,
     /// Streams whose LZW compression was replaced with Flate (Clean Up).
     pub lzw_streams: usize,
@@ -295,6 +356,10 @@ pub struct Report {
     pub invalid_links: usize,
     pub invalid_bookmarks: usize,
     pub unreferenced_dests: usize,
+    /// Links removed (or kept for their other actions) and bookmarks whose action was changed or
+    /// cleared, because they opened another document (Discard external cross-references).
+    pub external_links: usize,
+    pub external_bookmarks: usize,
     /// Images and forms the pages listed but never drew, dropped (Clean Up).
     pub unused_xobjects: usize,
 }
@@ -393,34 +458,28 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         }
         report.tags_removed = true;
     }
+    if settings.discard_search_index
+        && let Some(root) = root
+    {
+        report.search_indexes = discard_search_index(doc, root)?;
+    }
     if settings.discard_print_settings
         && let Some(root) = root
     {
-        const PRINT: [&[u8]; 7] = [b"PrintScaling", b"Duplex", b"PickTrayByPDFSize", b"PrintPageRange", b"NumCopies", b"PrintArea", b"PrintClip"];
-        let vp = doc.get(root).as_dict().and_then(|c| c.get(b"ViewerPreferences").cloned());
-        let edit = |d: &mut pdfcraft_cos::Dict| PRINT.iter().filter(|k| d.remove(k).is_some()).count();
-        match vp {
-            Some(Object::Ref(r)) => {
-                let mut n = 0;
-                doc.update_dict(r, |d| n = edit(d))?;
-                report.print_settings += n;
-            }
-            Some(Object::Dict(_)) => {
-                let mut n = 0;
-                doc.update_dict(root, |c| {
-                    if let Some(Object::Dict(d)) = c.get_mut(b"ViewerPreferences") {
-                        n = edit(d);
-                    }
-                })?;
-                report.print_settings += n;
-            }
-            _ => {}
-        }
+        report.print_settings += discard_print_settings(doc, root)?;
+    }
+    if settings.discard_form_actions {
+        report.form_actions = form_actions::discard(doc)?;
     }
     if settings.remove_invalid_links {
         let (l, b) = links::remove_invalid(doc, &pages)?;
         report.invalid_links = l;
         report.invalid_bookmarks = b;
+    }
+    if settings.discard_external_refs {
+        let (l, b) = external_refs::discard(doc, &pages)?;
+        report.external_links = l;
+        report.external_bookmarks = b;
     }
     if settings.remove_unreferenced_dests {
         report.unreferenced_dests = links::remove_unreferenced_dests(doc)?;
@@ -443,29 +502,39 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         }
     }
     if settings.flate_unencoded {
-        for num in doc.object_numbers() {
-            let r = ObjRef { num, generation: doc.generation(num) };
-            let obj = doc.get(r);
-            let Object::Stream(s) = &*obj else { continue };
-            // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
-            if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
-                continue;
-            }
-            let replacement = if s.dict.contains(b"Filter") {
-                strip_ascii_wrapper(s)
-            } else {
-                let mut d = s.dict.clone();
-                d.remove(b"Length");
-                let packed = Stream::flate(d, &s.raw);
-                (packed.raw.len() < s.raw.len()).then_some(packed)
-            };
-            if let Some(replacement) = replacement {
-                doc.set(r, Object::Stream(replacement));
-                report.streams_compressed += 1;
-            }
-        }
+        flate_unencoded(doc, settings.flate_predictor, &mut report);
     }
     Ok(report)
+}
+
+/// Clean Up's pass over streams with no filter: each is stored with Flate (an image predicted as
+/// `predictor` says), and one with an outer ASCII layer loses it, where that is smaller as stored.
+fn flate_unencoded(doc: &mut Document, predictor: FlatePredictor, report: &mut Report) {
+    for num in doc.object_numbers() {
+        let r = ObjRef { num, generation: doc.generation(num) };
+        let obj = doc.get(r);
+        let Object::Stream(s) = &*obj else { continue };
+        // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
+        if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
+            continue;
+        }
+        let replacement = if s.dict.contains(b"Filter") { strip_ascii_wrapper(s) } else { flate_unfiltered(doc, s, predictor) };
+        if let Some(replacement) = replacement {
+            report.images_predicted += usize::from(predict::is_predicted(&replacement));
+            doc.set(r, Object::Stream(replacement));
+            report.streams_compressed += 1;
+        }
+    }
+}
+
+/// Unfiltered `s` stored with Flate, if smaller as stored: predicted as `predictor` says, or
+/// plain when under `png` the predicted copy isn't smaller.
+fn flate_unfiltered(doc: &Document, s: &Stream, predictor: FlatePredictor) -> Option<Stream> {
+    let mut d = s.dict.clone();
+    d.remove(b"Length");
+    let before = stored_len(s)?;
+    let packed = predict::flate_unfiltered(doc, d, &s.raw, predictor, Some(before));
+    (stored_len(&packed)? < before).then_some(packed)
 }
 
 /// Largest decoded LZW stream converted, as for a page's content: the data and its check are
@@ -598,6 +667,66 @@ pub(crate) fn stored_len(s: &Stream) -> Option<usize> {
     let mut out = Vec::new();
     serialize(&Object::Dict(dict), &mut out);
     out.len().checked_add(s.raw.len())
+}
+
+/// Removes the print entries from the catalog's /ViewerPreferences, returning how many went.
+fn discard_print_settings(doc: &mut Document, root: ObjRef) -> Result<usize, OptimizeError> {
+    const PRINT: [&[u8]; 7] = [b"PrintScaling", b"Duplex", b"PickTrayByPDFSize", b"PrintPageRange", b"NumCopies", b"PrintArea", b"PrintClip"];
+    let vp = doc.get(root).as_dict().and_then(|c| c.get(b"ViewerPreferences").cloned());
+    let edit = |d: &mut pdfcraft_cos::Dict| PRINT.iter().filter(|k| d.remove(k).is_some()).count();
+    let mut n = 0;
+    match vp {
+        Some(Object::Ref(r)) => doc.update_dict(r, |d| n = edit(d))?,
+        Some(Object::Dict(_)) => doc.update_dict(root, |c| {
+            if let Some(Object::Dict(d)) = c.get_mut(b"ViewerPreferences") {
+                n = edit(d);
+            }
+        })?,
+        _ => {}
+    }
+    Ok(n)
+}
+
+/// Remove the search index entries of the catalog's `/PieceInfo` ([`Settings::discard_search_index`])
+/// and return how many there were. An indirect `/PieceInfo` is not edited: the catalog gets an
+/// indirect copy without those entries, so other objects that refer to it keep theirs. The objects
+/// the removed entries held are dropped by the full save, which writes only what the trailer
+/// reaches.
+fn discard_search_index(doc: &mut Document, root: ObjRef) -> Result<usize, OptimizeError> {
+    let Some(info) = doc.get(root).as_dict().and_then(|c| c.get(b"PieceInfo").cloned()) else {
+        return Ok(0);
+    };
+    let indirect = matches!(info, Object::Ref(_));
+    let (info, removed) = match &*doc.resolve(&info) {
+        Object::Dict(d) => {
+            let kept: pdfcraft_cos::Dict = d.iter().filter(|(k, _)| !is_search_index(k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+            let removed = d.len().saturating_sub(kept.len());
+            (kept, removed)
+        }
+        _ => return Ok(0),
+    };
+    if removed == 0 {
+        return Ok(0);
+    }
+    let replacement = if info.is_empty() {
+        None
+    } else {
+        let copy = Object::Dict(info);
+        Some(if indirect { Object::Ref(doc.add(copy)) } else { copy })
+    };
+    doc.update_dict(root, |c| match replacement {
+        Some(info) => c.set(b"PieceInfo".to_vec(), info),
+        None => {
+            c.remove(b"PieceInfo");
+        }
+    })?;
+    Ok(removed)
+}
+
+/// Whether a `/PieceInfo` application name names a search index: it contains "index" in any
+/// letter case (such as `IBM-ODIndexes`).
+fn is_search_index(name: &[u8]) -> bool {
+    name.windows(5).any(|w| w.eq_ignore_ascii_case(b"index"))
 }
 
 #[cfg(test)]
