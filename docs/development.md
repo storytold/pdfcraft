@@ -157,6 +157,13 @@ The opt-in UI control channel uses `ui.set` with `key=form-reminder`, `value=on|
 option is available as `pdfcraft --form-reminder off`. `ui.state.show_form_field_reminder`
 reports the persistent choice even with no document open.
 
+Preferences ▸ **Hidden prompts** lists the secured-document notice, the ordinary form reminder,
+and the question about locking an editable signature on save. Restore one dismissal or all
+three. Restored document notices apply when the next applicable document opens. The signature
+question applies on the next eligible save, with the existing flatten-on-save choice.
+The control channel exposes the same action through `ui.set` with `key=restore-prompt` and
+`value=secured|form|signature|all`. In `ui.state.hidden_prompts`, a true value means hidden.
+
 ## Environment variables
 
 | Variable | Effect |
