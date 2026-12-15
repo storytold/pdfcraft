@@ -3,8 +3,9 @@
 //! its Alternate), CalRGB and CalGray as their device kin, Lab through CIE XYZ with the
 //! dictionary's white point, Indexed through its table, Separation and DeviceN through a Type 2
 //! (exponential) tint transform into the alternate space. A sampled, stitching or PostScript tint
-//! function has no transform here, so Convert colours leaves such a colour as it is, as it does a
-//! pattern: its real colour is unknown, and a guess would make a light ink read as black.
+//! function has no transform here: its colour is a gray of the strongest tint's darkness, which
+//! reads a light ink as black, so Convert colours can be told to leave such a colour as it is
+//! (`keep_unknown_spots`), as it does a pattern.
 
 use pdfcraft_cos::{Dict, Document, Object};
 

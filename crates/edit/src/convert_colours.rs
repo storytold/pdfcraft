@@ -11,7 +11,9 @@
 //!
 //! Spot colours are converted, not kept: Separation and DeviceN through a Type 2 tint transform
 //! into their alternate space, any other tint transform as a gray of the strongest tint's
-//! darkness (the hue is lost). `/All` converts like any other; `/None` paints nothing and stays.
+//! darkness (the hue is lost), unless [`ConvertColours::keep_unknown_spots`] asks for those to
+//! stay as they are (off by default; the print path sets it, so a light ink is not printed
+//! black). `/All` converts like any other; `/None` paints nothing and stays.
 //! Patterns, shadings, inline images and transparency group spaces stay as they are.
 //!
 //! Soft masks are not touched: a picture keeps the one it has. The helper leaves a picture alone
@@ -43,11 +45,16 @@ pub struct ConvertColours {
     pub images: bool,
     /// The appearance streams of the pages' comments and form fields too.
     pub annotations: bool,
+    /// Leave a Separation or DeviceN colour whose tint function is not an exponential (Type 2)
+    /// one as it is, like a pattern, instead of converting it to a gray of its darkness. For a
+    /// caller that hands the result to a driver which can still make the spot colour grey: the
+    /// darkness guess would print a light ink black. Off by default: every colour is converted.
+    pub keep_unknown_spots: bool,
 }
 
 impl Default for ConvertColours {
     fn default() -> Self {
-        Self { target: ColourTarget::Gray, preserve_black: true, images: true, annotations: false }
+        Self { target: ColourTarget::Gray, preserve_black: true, images: true, annotations: false, keep_unknown_spots: false }
     }
 }
 
@@ -142,6 +149,11 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
     let convert = |c: [f64; 3], is_stroke: bool| -> Op {
         Op::new(op_for(settings.target, is_stroke), components(settings.target, c, settings.preserve_black).into_iter().map(r3).collect())
     };
+    let keeps = |space: &Space| match space {
+        Space::Pattern => true,
+        Space::Tint { exp: None, .. } => settings.keep_unknown_spots,
+        _ => false,
+    };
     for op in ops.drain(..) {
         match op.op.as_slice() {
             b"q" => {
@@ -161,10 +173,10 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
             b"cs" | b"CS" => {
                 let is_stroke = op.op.as_slice() == b"CS";
                 let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
-                // A pattern, or a Separation or DeviceN colour whose tint function is not an
-                // exponential one (sampled, stitching or PostScript: no transform here), has no
-                // colour to convert to: it stays what it is, and the driver deals with it.
-                let pattern = matches!(space, Space::Pattern | Space::Tint { exp: None, .. });
+                // A pattern stays what it is; so does, when asked, a Separation or DeviceN colour
+                // whose tint function is not an exponential one (sampled, stitching or
+                // PostScript: no transform here): the driver deals with it.
+                let pattern = keeps(&space);
                 if is_stroke {
                     *stroke = Some(space);
                 } else {
@@ -214,9 +226,8 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
                 let is_stroke = op.op[0].is_ascii_uppercase();
                 let space = if is_stroke { stroke.clone() } else { fill.clone() };
                 match space {
-                    Some(Space::Pattern | Space::Tint { exp: None, .. }) | None if op.operands.iter().any(|o| matches!(o, Object::Name(_))) => {
-                        out.push(op)
-                    }
+                    Some(space) if keeps(&space) => out.push(op),
+                    None | Some(Space::Pattern) if op.operands.iter().any(|o| matches!(o, Object::Name(_))) => out.push(op),
                     None => {
                         // sc after g/rg/k: the device space those set; read the numbers by count.
                         let n = numbers(&op);
@@ -228,7 +239,7 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
                         out.push(convert(rgb(&space, &n), is_stroke));
                         count += 1;
                     }
-                    Some(Space::Pattern | Space::Tint { exp: None, .. }) => out.push(op),
+                    Some(Space::Pattern) => out.push(op),
                     Some(space) => {
                         out.push(convert(rgb(&space, &numbers(&op)), is_stroke));
                         count += 1;

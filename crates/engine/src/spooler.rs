@@ -83,8 +83,13 @@ pub fn greyed(bytes: Arc<Vec<u8>>) -> Option<Option<Vec<u8>>> {
     guard(|| {
         let mut doc = pdfcraft_cos::Document::open(bytes).ok()?;
         let pages: Vec<usize> = (0..pdfcraft_model::pages(&doc).len()).collect();
-        let settings =
-            pdfcraft_edit::ConvertColours { target: pdfcraft_edit::ColourTarget::Gray, preserve_black: true, images: true, annotations: true };
+        let settings = pdfcraft_edit::ConvertColours {
+            target: pdfcraft_edit::ColourTarget::Gray,
+            preserve_black: true,
+            images: true,
+            annotations: true,
+            keep_unknown_spots: true,
+        };
         let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, _: pdfcraft_edit::ColourTarget| {
             pdfcraft_optimize::recolour_image(doc, s, pdfcraft_optimize::ImageTarget::Gray)
         };
