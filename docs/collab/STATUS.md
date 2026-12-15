@@ -7575,34 +7575,30 @@ reloads; a duplicated tab shares the lease token).
 
 ## Drift `origin/main` `11a8239ef` and follow-up `d06d5f769` merged (2026-12-15)
 
-`origin/main` moved 39 commits ahead of the truth head `09ab70963` (merge base `e56494bf4`,
-29 files +983/−59): XFA non-interactive fields draw their data and refresh on script change
-(`crates/xfa`), text paragraphs do not join across different clipping paths and a heading stays
-apart from smaller body (`crates/edit`), DER UTCTime/GeneralizedTime rejects non-digits and
-`Tlv::time` accepts fractional seconds, the Windows Friendly Name is trimmed once and shown in
-the Digital ID picker and appearance preview (`crates/sign`, `crates/ui-egui/src/tools/sign_ui.rs`),
-start-up and update-failure notices in the app (`apps/pdfcraft`), parity/gaps docs. Merged
-`--no-ff` as `47821f767` (truth `collab/integration`) and `274bab286`
-(`feat/collab-adapter-projection`). `Cargo.lock` takes upstream's one line (`schannel`, windows
-dependency of `crates/sign`); `metadata --locked` passes.
+`origin/main` moved 39 commits ahead of truth `09ab70963` (merge base `e56494bf4`, 29 files
++983/−59): XFA non-interactive fields draw their data and refresh on script change (`crates/xfa`),
+text paragraphs do not join across different clipping paths and a heading stays apart from
+smaller body (`crates/edit`), DER UTCTime/GeneralizedTime rejects non-digits and `Tlv::time`
+accepts fractional seconds, the Windows Friendly Name is trimmed once and shown in the Digital ID
+picker and appearance preview (`crates/sign`, `crates/ui-egui/src/tools/sign_ui.rs`), start-up and
+update-failure notices in the app (`apps/pdfcraft`), parity/gaps docs. Merged `--no-ff` as
+`47821f767` (truth) and `274bab286` (`feat/collab-adapter-projection`). `Cargo.lock` takes
+upstream's one line (`schannel`, windows dependency of `crates/sign`); `metadata --locked` passes.
 
 While the gate ran, `origin/main` moved 26 more commits (`4c05bfe64`..`d06d5f769`, 16 files
-+905/−62: separate conversion never writes through a dangling link and keeps names in
-automation; Indic vowel modifiers and colour/rewrite limits in edit; adopted widgets, owner
-inheritance and Delete Field cleanup in forms; spooler in engine; FreeBSD runtime deps; parity).
-Merged `--no-ff` as `d2857c74d` (truth) and `7d0f0d3cd` (upstream-ready), 0 behind; `.github`
-(fork base) and the `craft-live` pin `83724dbd` untouched.
++905/−62: automation conversion names/links; edit Indic modifiers and colour/rewrite limits;
+forms adopted widgets, owner inheritance and Delete Field cleanup; engine spooler; FreeBSD
+runtime deps; parity). Merged `--no-ff` as `d2857c74d` (truth) and `7d0f0d3cd` (upstream-ready),
+0 behind; `.github` (fork base) and the `craft-live` pin `83724dbd` untouched.
 
-Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
-`CARGO_BUILD_JOBS=4`, umask 022) on the merged trees: fmt and `metadata --locked` clean;
-`cargo xtask layers` 41 crates OK; xfa/sign/edit/engine/pdfcraft app tests and clippy
-`--all-targets --no-deps -D warnings` clean; ui-egui `--features collab` lib 523 (1 ignored) + 1,
-`it` 1804/1804 (9 ignored), flatpak/page_shadows/perf/play passed, clippy clean; adapter 138/138
-and clippy clean; follow-up drift automation/edit/forms/engine tests (forms 378, engine
-966+9+60) and clippy clean. `cargo xtask ci`: 9/11 steps, 10511 tests 10510 passed; known reds:
-upstream `crates/render` clippy (stable 1.99.1) and a wall-clock sign bounded-time test (passed
-isolated, 5/5).
+Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, umask 022): fmt and
+`metadata --locked` clean; `cargo xtask layers` 41; xfa/sign/edit/engine/pdfcraft app tests and
+clippy `-D warnings` clean; ui-egui `--features collab` lib 523 (1 ignored) + 1, `it` 1804/1804
+(9 ignored), clippy clean; adapter 138/138 and clippy clean; follow-up drift
+automation/edit/forms/engine tests (forms 378, engine 966+9+60) and clippy clean. `cargo xtask
+ci`: 9/11 steps, 10511 tests 10510 passed; known reds: upstream `crates/render` clippy (stable
+1.99.1) and a wall-clock sign bounded-time test (passed isolated, 5/5).
 
-Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
-local slice is the page-room limits of 1.37–1.41 (a reader more than one compaction behind
-reloads; a duplicated tab shares the lease token).
+Next: pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); local
+slice — page-room limits 1.37–1.41 (reader more than one compaction behind reloads; duplicated
+tab shares the lease token).
