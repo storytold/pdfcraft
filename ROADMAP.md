@@ -5,6 +5,8 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap
 
+> **Last reviewed:** 2026-11-05 | **Last updated:** 2026-11-05 | **Change:** patch (M9: Arabic signature review fixes mixed-script fallback, bidi ordering, logical wrapping, line breaks and hidden-name shaping; estimates unchanged)
+> **Last reviewed:** 2026-11-03 | **Last updated:** 2026-11-03 | **Change:** patch (M5 #5850 review: indirect typewriter intent and composer edits preserve outer whitespace; movement regression commits by outside click; estimates unchanged)
 > **Last reviewed:** 2026-11-04 | **Last updated:** 2026-11-04 | **Change:** minor (M7: paragraph boundaries respect row typography and page-wide filled panels; estimates unchanged)
 
 > **Last reviewed:** 2026-11-16 | **Last updated:** 2026-11-16 | **Change:** patch (M5 #3741: Ctrl+M opens Comments on Windows/Linux without toggling it closed; macOS leaves Command+M for Minimize; platform-specific shortcut surfaces and regressions retained; estimates unchanged)
@@ -267,6 +269,21 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+
+- **2026-11-08 (M9, PR #6264 layout review):** Arabic visible signatures refuse text that cannot fit at 6 pt, including over-wide graphemes and RTL lines. Arabic labels select the Arabic renderer; tabs and breakable Unicode whitespace wrap, and both columns have inner padding. Bounded per-appearance shaping/advance/coverage caches and sequential Type 3 drawing codes avoid repeated work; unwrapped fitting is analytic and wrapped fitting uses five refinements. Missing-font guidance is user-facing. Reconciled current main's imports, M9 progress and revision history without dropping upstream updates. Cross-viewer visual qualification, font-enabled CI flag wiring and milestone estimates remain unchanged.
+- **2026-10-13 (M8, redact by regex):** `redact_mark` takes `regex` (caller expression, linear-time engine, length/size/nesting caps, empty-matching refused) with optional `validate` (luhn, mod97, iban). Headless only; issue #1886.
+
+- **2026-11-06 (M9, PR #6264 test review):** Arabic appearance tests decode the actual drawn Type 3 codes and compare exact visual-order cluster text. Three font-dependent tests fail on a missing Arabic face when `PDFCRAFT_TEST_ARABIC_REQUIRED` is set; ordinary no-font builds still skip them. CI flag wiring remains a separate shared-workflow task under the repository's CI policy. No behavior or estimate changes.
+
+- **2026-11-05 (M9, PR #6264 Markdown review):** Removed unquoted blank separators introduced between the M9 roadmap blockquotes. Previously added Rust docstrings remain intact; CodeRabbit's current hosted review is still in progress. No behavior or estimate changes.
+
+- **2026-11-05 (M9, PR #6264 documentation review):** Documented the signature font, coverage, rendering and regression helpers introduced by this PR, including unbounded measurement semantics. No behavior, parity claims or estimates changed; hosted docstring coverage must be rechecked after publication.
+
+- **2026-11-05 (M9, PR #6264 performance review):** The unbounded signature-name measurement shapes each paragraph once, preserving leading-space removal, internal/trailing spaces and explicit breaks. A call-count regression covers empty paragraphs and a near-limit name; finite-width candidate measurements are unchanged. Estimates unchanged.
+
+- **2026-11-05 (M9, PR #6264 review):** Signature wrapping measures each complete word/grapheme candidate with the same bidi shaping as drawing. Tight mixed-script lines no longer overflow from independently measured spaces, and joined Arabic letters no longer wrap unnecessarily. Both regressions failed before the fix; estimates unchanged.
+
+- **2026-11-05 (M9, Arabic signature review):** Visible signatures use directional runs with Inter/Helvetica fallback beside Arabic outlines, wrap logical paragraphs before bidi shaping, preserve CR/LF and vowel-mark groups, and skip hidden signer-name shaping. Type 3 ToUnicode CMaps now declare their name and system information. Added regression coverage; 152 signing tests pass with craft-fonts, and the no-font refusal test passes separately. Scoped Clippy, formatting, assets, layering and parity checks pass. Cross-viewer visual fidelity is not qualified; estimates unchanged.
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
 - **2026-10-28 (M14, #4002 partial):** Native macOS keeps the outlines of bundled Inter and JetBrains Mono UI glyphs instead of vertically fitting them beyond their design bounds at small physical sizes.
