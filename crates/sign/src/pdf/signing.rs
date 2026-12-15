@@ -99,8 +99,7 @@ fn check_certification(doc: &Document) -> Result<(), SignError> {
     let cache = DigestCache::default();
     let fields = sig_fields(doc);
     let ends = doc.revision_ends();
-    let mut historical_scan = None;
-    let certified = fields.iter().filter_map(|field| field.signature(doc).map(|signature| (field, signature))).any(|(field, signature)| {
+    let certified_now = fields.iter().filter_map(|field| field.signature(doc).map(|signature| (field, signature))).any(|(field, signature)| {
         let range = nums(doc, &signature, b"ByteRange").filter(|b| b.len() == 4 && b.iter().all(|x| x.is_finite() && *x >= 0.0));
         let signed = range.as_ref().and_then(|b| {
             let covered = b[2] + b[3];
@@ -119,29 +118,28 @@ fn check_certification(doc: &Document) -> Result<(), SignError> {
                 matches_revision.then(|| super::validate::docmdp(&old, &old_signature))
             })
         });
-        // A signature whose signed revision is unreadable keeps the level it states now.
-        if let Some(level) = signed {
-            return level == Some(1);
+        // A signature whose signed revision is readable has the level that revision states; one
+        // whose revision is unreadable keeps the level it states now.
+        match signed {
+            Some(level) => level == Some(1),
+            None => super::validate::docmdp(doc, &signature) == Some(1),
         }
-        if super::validate::docmdp(doc, &signature) == Some(1) {
-            return true;
-        }
-        // A rewritten range or removed field can hide the signature in the current file.
-        // Scan earlier revisions once, and reuse the result for every signature field.
-        *historical_scan.get_or_insert_with(|| {
-            ends.iter().copied().any(|end| {
-                if end > bytes.len() {
-                    return false;
-                }
-                let Some(old) = cache.revision(doc, bytes, end) else { return false };
-                sig_fields(&old).iter().filter_map(|f| f.signature(&old)).any(|s| {
-                    nums(&old, &s, b"ByteRange")
-                        .is_some_and(|r| r.len() == 4 && r.iter().all(|n| n.is_finite() && *n >= 0.0) && r[2] + r[3] == end as f64)
-                        && super::validate::docmdp(&old, &s) == Some(1)
-                })
-            })
-        })
     });
+    // A rewritten range, a changed level or a removed field or signature can hide the
+    // certification in the current file, whether or not any signature field remains, so
+    // scan the earlier revisions too.
+    let certified = certified_now
+        || ends.iter().copied().any(|end| {
+            if end > bytes.len() {
+                return false;
+            }
+            let Some(old) = cache.revision(doc, bytes, end) else { return false };
+            sig_fields(&old).iter().filter_map(|f| f.signature(&old)).any(|s| {
+                nums(&old, &s, b"ByteRange")
+                    .is_some_and(|r| r.len() == 4 && r.iter().all(|n| n.is_finite() && *n >= 0.0) && r[2] + r[3] == end as f64)
+                    && super::validate::docmdp(&old, &s) == Some(1)
+            })
+        });
     if certified {
         return Err(SignError::Pdf(
             "the document was certified with no changes allowed, so it can't be signed again; ask its author for an uncertified copy".into(),

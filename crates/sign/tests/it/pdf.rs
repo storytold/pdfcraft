@@ -419,6 +419,74 @@ fn a_no_changes_certification_refuses_another_signature() {
     });
     let e = again(&reranged).unwrap_err().to_string();
     assert!(e.contains("certified with no changes allowed"), "reranged: {e}");
+    // A later revision that removes the signature field, or only its /V, leaves no field to
+    // read the level from, and the earlier revisions still say P 1.
+    let unfielded = edit_after(&certified, |doc| {
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let form = doc.resolve(catalog.get(b"AcroForm").unwrap()).as_dict().cloned().unwrap();
+        let fields = doc.resolve(form.get(b"Fields").unwrap()).as_array().cloned().unwrap();
+        for field in fields.iter().filter_map(Object::as_ref) {
+            doc.update_dict(field, |f| {
+                f.remove(b"V");
+            })
+            .unwrap();
+        }
+    });
+    let e = again(&unfielded).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "unfielded: {e}");
+    let fieldless = edit_after(&certified, |doc| {
+        let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+        let mut form = doc.resolve(catalog.get(b"AcroForm").unwrap()).as_dict().cloned().unwrap();
+        form.set(b"Fields".to_vec(), Object::Array(Vec::new()));
+        match catalog.get(b"AcroForm").and_then(Object::as_ref) {
+            Some(form_ref) => doc.update_dict(form_ref, |f| *f = form).unwrap(),
+            None => doc
+                .update_dict(doc.root().unwrap(), |c| {
+                    c.set(b"AcroForm".to_vec(), Object::Dict(form));
+                })
+                .unwrap(),
+        }
+    });
+    let e = again(&fieldless).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "fieldless: {e}");
+    // A /ByteRange rewritten to end exactly at a later revision that relaxes /P to 3 reads that
+    // revision's level, but the P 1 revision before it still counts.
+    let ends_here = |target: usize| {
+        edit_after(&certified, |doc| {
+            let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+            let sig = doc.resolve(catalog.get(b"Perms").unwrap()).as_dict().and_then(|p| p.get(b"DocMDP").and_then(Object::as_ref)).unwrap();
+            doc.update_dict(sig, |v| {
+                if let Some(Object::Array(range)) = v.get_mut(b"ByteRange") {
+                    let start = match range.get(2) {
+                        Some(Object::Int(n)) => *n,
+                        _ => 0,
+                    };
+                    if let Some(n) = range.get_mut(3) {
+                        *n = Object::Int(target as i64 - start);
+                    }
+                }
+                if let Some(Object::Array(r)) = v.get_mut(b"Reference")
+                    && let Some(Object::Dict(sr)) = r.first_mut()
+                    && let Some(Object::Dict(tp)) = sr.get_mut(b"TransformParams")
+                {
+                    tp.set(b"P".to_vec(), Object::Int(3));
+                }
+            })
+            .unwrap();
+        })
+    };
+    let mut target = certified.len() + 200;
+    let mut rerange_to_end = ends_here(target);
+    for _ in 0..8 {
+        if rerange_to_end.len() == target {
+            break;
+        }
+        target = rerange_to_end.len();
+        rerange_to_end = ends_here(target);
+    }
+    assert_eq!(rerange_to_end.len(), target, "the rewritten range should end at its own revision");
+    let e = again(&rerange_to_end).unwrap_err().to_string();
+    assert!(e.contains("certified with no changes allowed"), "rerange_to_end: {e}");
     // P 2 and P 3 permit signing, and an approval signature never forbids it.
     for level in [2, 3] {
         let c = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { certify: Some(level), ..opts() }).unwrap();
