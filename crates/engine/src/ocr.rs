@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use pdfcraft_render::text::TextFilter;
 use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, RequestKind};
 
-pub use pdfcraft_ocr::addon_manifest;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,10 +22,12 @@ pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, find_models, is_suspect, lines_from_json, low_confidence, model_search_dirs,
 };
+pub use pdfcraft_ocr::{addon_manifest, languages};
 
 use crate::{DocId, Edit, EditError, Session};
 
 pub mod dictionary;
+pub mod engines;
 pub(crate) mod layer;
 
 /// Bound recognition/review inputs before cloning or planning glyphs.
@@ -158,6 +159,10 @@ pub struct OcrSettings {
     /// file; an invalid configuration makes the engine unavailable rather than silently
     /// searching the PATH. `None` means the PATH search decides.
     pub tesseract_path: Option<String>,
+    /// The OCR add-on to read with, by name ([`engines::engine_list`]); `None` reads with
+    /// `engine`'s built-in models. A named add-on that is missing or cannot run is an error,
+    /// never replaced. With [`EngineChoice::Auto`] it is the first engine and Tesseract the second.
+    pub model: Option<String>,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -214,6 +219,7 @@ impl Default for OcrSettings {
             region: None,
             low_confidence_threshold: 60.0,
             tesseract_path: None,
+            model: None,
         }
     }
 }
@@ -678,9 +684,60 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 }
 
 /// The engine selector: builds each engine once and hands out the pair `settings.engine`
-/// asks for. "Automatic" is an ensemble when both engines are available; a named engine that
-/// cannot start fails with its cause named.
+/// asks for, or the add-on `settings.model` names. "Automatic" is an ensemble when both engines
+/// are available; a named engine or add-on that cannot start fails with its cause named, and a
+/// language set (`en+fr`) the engine does not read in full is refused.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
+    recognizers_within(settings, None, &|_| true)
+}
+
+/// [`recognizers`], reading add-ons under `roots` (the default roots when `None`) and only in
+/// folders `allowed` accepts.
+pub fn recognizers_within(
+    settings: &OcrSettings,
+    roots: Option<&[std::path::PathBuf]>,
+    allowed: &dyn Fn(&std::path::Path) -> bool,
+) -> Result<Recognizers, String> {
+    let Some(name) = settings.model.as_deref() else {
+        engines::check_language_set(settings, None)?;
+        return built_in_recognizers(settings);
+    };
+    let primary = engines::addon_recognizer(settings, roots, name, allowed)?;
+    // A second engine never stands in for the add-on's language: Tesseract joins only when it
+    // reads every requested code as named, not as English.
+    let secondary = if second_engine_joins(settings) { tesseract_engine(configured_tesseract(settings).as_deref()) } else { None };
+    Ok(Recognizers { primary, secondary })
+}
+
+/// Whether Tesseract is attached beside a named add-on: only on "automatic", and only when it
+/// reads every requested language as named.
+fn second_engine_joins(settings: &OcrSettings) -> bool {
+    settings.engine == EngineChoice::Auto && tesseract_reads(&settings.language)
+}
+
+/// Whether Tesseract reads `language` as named (the web build has no Tesseract).
+#[cfg(not(target_arch = "wasm32"))]
+fn tesseract_reads(language: &str) -> bool {
+    let Ok(codes) = pdfcraft_ocr::languages::parse_set(language) else { return false };
+    codes.iter().all(|c| pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().any(|(k, _)| *k == c))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn tesseract_reads(_language: &str) -> bool {
+    false
+}
+
+fn load_cached_ocrs() -> Option<Arc<dyn Recognizer>> {
+    let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
+    if cache.ocrs.is_none() {
+        // Cheap to re-attempt while the models are missing; expensive work is cached forever.
+        cache.ocrs = find_models().and_then(|m| pdfcraft_ocr::OcrsRecognizer::load(&m).ok()).map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+    }
+    cache.ocrs.clone()
+}
+
+fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
@@ -688,47 +745,43 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     let configured = configured_tesseract(settings);
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
-    let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
-    if cache.ocrs.is_none() {
-        // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = find_models().and_then(|m| pdfcraft_ocr::OcrsRecognizer::load(&m).ok()).map(|r| Arc::new(r) as Arc<dyn Recognizer>);
-    }
-    let ocrs = cache.ocrs.clone();
-    let os_rec: Option<Arc<dyn Recognizer>> =
-        if matches!(settings.engine, EngineChoice::Auto) { pdfcraft_ocr::os_recognizer().filter(|r| r.available()).map(Arc::from) } else { None };
+    let lang = {
+        let trimmed = settings.language.trim().to_ascii_lowercase();
+        if trimmed.is_empty() { "en".to_string() } else { trimmed }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let tess_supports_lang = |r: &Arc<dyn Recognizer>| tesseract_iso_languages(r.as_ref()).iter().any(|(c, _)| c == &lang);
+    #[cfg(target_arch = "wasm32")]
+    let tess_supports_lang = |_r: &Arc<dyn Recognizer>| false;
     match settings.engine {
         EngineChoice::Ocrs => {
-            let lang = settings.language.trim().to_ascii_lowercase();
-            if !lang.is_empty() && lang != "en" {
+            if lang != "en" {
                 return Err(format!("the built-in engine supports only English (en), not '{lang}'"));
             }
-            Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None })
+            Ok(Recognizers { primary: load_cached_ocrs().ok_or_else(models_missing)?, secondary: None })
         }
-        EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
+        EngineChoice::Tesseract => {
+            let primary = tesseract.ok_or_else(tesseract_unavailable)?;
+            if !tess_supports_lang(&primary) {
+                return Err(format!("Tesseract does not support language '{lang}'"));
+            }
+            Ok(Recognizers { primary, secondary: None })
+        }
         EngineChoice::Auto => {
-            let lang = settings.language.trim().to_ascii_lowercase();
-            let lang = if lang.is_empty() { "en".to_string() } else { lang };
+            let os_rec: Option<Arc<dyn Recognizer>> = pdfcraft_ocr::os_recognizer().filter(|r| r.available()).map(Arc::from);
             let os_supports_lang = |r: &Arc<dyn Recognizer>| r.languages().iter().any(|(c, _)| c.eq_ignore_ascii_case(&lang));
-            #[cfg(not(target_arch = "wasm32"))]
-            let tess_supports_lang = |r: &Arc<dyn Recognizer>| tesseract_iso_languages(r.as_ref()).iter().any(|(c, _)| c == &lang);
-            #[cfg(target_arch = "wasm32")]
-            let tess_supports_lang = |_r: &Arc<dyn Recognizer>| false;
+            let tess_ok = tesseract.as_ref().filter(|r| tess_supports_lang(r)).cloned();
+            let os_ok = os_rec.as_ref().filter(|r| os_supports_lang(r)).cloned();
             if lang != "en" {
                 // `ocrs` only reads English/unaccented Latin, so route non-English languages to
                 // Tesseract or OS-native OCR when available.
-                let tess_ok = tesseract.as_ref().filter(|r| tess_supports_lang(r)).cloned();
-                let os_ok = os_rec.as_ref().filter(|r| os_supports_lang(r)).cloned();
-                match (tess_ok, os_ok) {
-                    (Some(p), s) => return Ok(Recognizers { primary: p, secondary: s }),
-                    (None, Some(p)) => return Ok(Recognizers { primary: p, secondary: None }),
-                    (None, None) => {
-                        return Err(format!("no available OCR engine supports language '{lang}'"));
-                    }
-                }
+                return match (tess_ok, os_ok) {
+                    (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
+                    (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
+                    (None, None) => Err(format!("no available OCR engine supports language '{lang}'")),
+                };
             }
-            let tess_ok = tesseract.as_ref().filter(|r| tess_supports_lang(r)).cloned();
-            let os_ok = os_rec.as_ref().filter(|r| os_supports_lang(r)).cloned();
+            let ocrs = load_cached_ocrs();
             match (ocrs, tess_ok) {
                 (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
                 (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
@@ -889,11 +942,20 @@ impl OcrJob {
     pub fn render_scale(&self, page: usize) -> f32 {
         let wanted = self.settings.dpi.clamp(72.0, 600.0) / 72.0;
         let Some(native) = self.native.get(page).copied().flatten() else { return wanted };
-        // A scan whose page is larger than a sheet (often a box given in pixels, one point per
-        // pixel, #1848) is measured as if shrunk to one: otherwise 1 px/pt is already its full
-        // image, and no "Downsample to" choice could ask for less.
-        let fit = self.infos.get(page).map_or(1.0, |i| (SHEET / i.width.max(i.height).max(1e-3)).min(1.0));
+        let fit = self.sheet_fit(page);
         native.clamp(fit, wanted * fit)
+    }
+
+    /// How much [`Self::render_scale`] shrinks `page` to measure it: a scan whose page is larger
+    /// than a sheet (often a box given in pixels, one point per pixel, #1848) is measured as if
+    /// shrunk to one, since otherwise 1 px/pt is already its full image, and no "Downsample to"
+    /// choice could ask for less. `1.0` for a page of a sheet or smaller, and for a page without
+    /// a scan (rendered at the chosen dpi).
+    fn sheet_fit(&self, page: usize) -> f32 {
+        if self.native.get(page).copied().flatten().is_none() {
+            return 1.0;
+        }
+        self.infos.get(page).map_or(1.0, |i| (SHEET / i.width.max(i.height).max(1e-3)).min(1.0))
     }
 
     /// Whether any of the job's pages already has text (at least one non-blank run): the
@@ -1008,10 +1070,12 @@ impl OcrSteps {
         // Preprocessing sits between the page raster and recognition; its word boxes come
         // back in processed coordinates and are mapped to the ORIGINAL raster's before
         // placement. The render dpi is the real one (pixels per point × 72), never a
-        // fixed value.
+        // fixed value, and a scan page larger than a sheet is measured on a sheet, as
+        // `render_scale` measures it. Measured on its own page, a scan given one point per
+        // pixel counted as 72 dpi and was enlarged past `MAX_SIDE`, so the page was skipped.
         let pre = pdfcraft_ocr::preprocess::preprocess(
             image,
-            scale * 72.0,
+            scale * 72.0 / self.job.sheet_fit(page),
             &pdfcraft_ocr::preprocess::PreprocessOptions {
                 auto_rotate: settings.auto_rotate,
                 deskew: settings.deskew,
@@ -1320,7 +1384,9 @@ impl Session {
         self.write_new(&created).map_err(|e| e.to_string())
     }
 
-    /// Recognise text on `pages` and add it, in one call (the CLI and agents use this).
+    /// Recognise text on `pages` and add it, in one call. The engines come from [`recognizers`],
+    /// which may read an add-on in any model folder; a caller that limits the folders builds them
+    /// with [`recognizers_within`] and calls [`Self::recognize_text_with`].
     pub fn recognize_text(&mut self, id: DocId, pages: &[usize], settings: OcrSettings) -> Result<Vec<OcrPage>, String> {
         let job = self.ocr_job(id, pages, settings).ok_or("no such document")?;
         if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
@@ -1328,6 +1394,24 @@ impl Session {
         }
         let recognizers = recognizers(&job.settings)?;
         let found = job.run(&recognizers, |_, _| true);
+        self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
+        Ok(found)
+    }
+
+    /// [`Self::recognize_text`] reading with `recognizers`, built by the caller (for example with
+    /// [`recognizers_within`]); no engine is built here.
+    pub fn recognize_text_with(
+        &mut self,
+        id: DocId,
+        pages: &[usize],
+        settings: OcrSettings,
+        recognizers: &Recognizers,
+    ) -> Result<Vec<OcrPage>, String> {
+        let job = self.ocr_job(id, pages, settings).ok_or("no such document")?;
+        if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
+            return Err(why);
+        }
+        let found = job.run(recognizers, |_, _| true);
         self.apply_ocr(id, &found).map_err(|e| e.to_string())?;
         Ok(found)
     }
@@ -1913,6 +1997,20 @@ mod tests {
         assert!(marker.exists(), "a tesseract job probes its program");
     }
 
+    /// Beside a named add-on, "automatic" brings Tesseract along only for a language it reads as
+    /// named: a code it does not list (`xx`, `deu`, `pt-br`), alone or in a set, would be read as
+    /// English and mixed into the add-on's text.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tesseract_joins_an_addon_only_for_languages_it_reads_as_named() {
+        let with = |engine, language: &str| second_engine_joins(&OcrSettings { engine, language: language.into(), ..Default::default() });
+        assert!(with(EngineChoice::Auto, "en") && with(EngineChoice::Auto, "en+fr"));
+        for unread in ["xx", "deu", "pt-br", "xx+en", "en+deu"] {
+            assert!(!with(EngineChoice::Auto, unread), "{unread}");
+        }
+        assert!(!with(EngineChoice::Ocrs, "en"), "a named engine never takes a second");
+    }
+
     /// A fake engine for the batch skip logic: reads one confident word from anything, counts
     /// its calls, and never touches the filesystem.
     struct Fake {
@@ -1947,6 +2045,19 @@ mod tests {
     fn fake_recognizers() -> (Recognizers, Arc<Fake>) {
         let fake = Arc::new(Fake::new());
         (Recognizers { primary: fake.clone(), secondary: None }, fake)
+    }
+
+    /// Recognising text in a document reads with the engines handed in, and builds none of its
+    /// own (the caller's choice of add-on and folders is the one that reads).
+    #[test]
+    fn recognize_text_with_reads_with_the_engines_it_is_given() {
+        let mut s = Session::new();
+        let bytes = s.create_from_text("t", "Already typed here").unwrap();
+        let id = s.open("t.pdf", None, bytes, None).unwrap();
+        let (r, fake) = fake_recognizers();
+        let unbuildable = OcrSettings { force_ocr: true, model: Some("no-such-addon".into()), ..Default::default() };
+        s.recognize_text_with(id, &[], unbuildable, &r).unwrap();
+        assert!(fake.calls() > 0, "the engine handed in read the page");
     }
 
     /// Skip-files: a file that already has text is passed over entirely — the engine never
@@ -2484,6 +2595,32 @@ mod tests {
             selected.render_scale(0),
             all.render_scale(0)
         );
+    }
+
+    /// Scans whose page box is their pixel size (one point per pixel, #1848) are read with
+    /// `auto_rotate` or `deskew` on. Preprocessing counted them at 72 dpi and enlarged them
+    /// 4.17 times, past `MAX_SIDE`, so the page was skipped. Measured on a sheet, as
+    /// `render_scale` measures them, an A4 scan at 300 dpi is left as it is and one at 216 dpi
+    /// is enlarged to 300 dpi on a sheet.
+    #[test]
+    fn preprocessing_measures_a_page_box_given_in_pixels_on_a_sheet() {
+        let mut s = Session::new();
+        let page = |w: u32, h: u32| export::encode_png(w, h, &vec![255; (w * h * 4) as usize]).unwrap();
+        let bytes = s.create_from_images(&[("300.png".into(), page(2480, 3508)), ("216.png".into(), page(1785, 2526))]).unwrap();
+        let id = s.open("scan.pdf", None, bytes, None).unwrap();
+        for settings in [OcrSettings { auto_rotate: true, ..Default::default() }, OcrSettings { deskew: true, ..Default::default() }] {
+            let mut steps = s.ocr_job(id, &[], settings).unwrap().steps();
+            for want in [[2480, 3508], [2480, 3509]] {
+                let shot = match steps.next_page() {
+                    Some(Ok(shot)) => shot,
+                    Some(Err(skipped)) => panic!("page {} skipped: {:?}", skipped.page, skipped.skipped),
+                    None => panic!("no page"),
+                };
+                let image = shot.image.as_ref().unwrap();
+                let near = |got: u32, want: u32| got.abs_diff(want) <= 1;
+                assert!(near(image.width(), want[0]) && near(image.height(), want[1]), "page {}: {}x{}", shot.page, image.width(), image.height());
+            }
+        }
     }
 
     /// A job requested with the same page twice carries each page once: a duplicate would

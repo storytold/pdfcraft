@@ -24,6 +24,21 @@ fn real_distance(a: &Args) -> Result<(Option<f64>, String)> {
     }
 }
 
+/// A fitted circle in the page coordinates the caller's points are in (top-left origin, y down,
+/// as displayed), like the points `measure_list` returns (#9393): the fit runs in PDF user space,
+/// where y points up and the crop box, `/Rotate` and `/UserUnit` are not applied. The page's
+/// transform is a turn and a uniform scale, so the radius and residual scale by its length factor.
+fn circle_to_view(doc: &pdfcraft_engine::Document, page: usize, circle: &mut Option<measure::circle::Circle>) -> Result<()> {
+    let Some(c) = circle.as_mut() else { return Ok(()) };
+    let origin = doc.measurement_to_view(page, [0.0, 0.0]).map_err(failed)?;
+    let unit = doc.measurement_to_view(page, [1.0, 0.0]).map_err(failed)?;
+    let factor = measure::distance(origin, unit);
+    c.center = doc.measurement_to_view(page, c.center).map_err(failed)?;
+    c.radius *= factor;
+    c.residual *= factor;
+    Ok(())
+}
+
 impl Automation {
     fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
         let page = self.page(a)?;
@@ -64,7 +79,8 @@ impl Automation {
             .ok_or_else(|| failed("type must be distance, perimeter, area, angle, radius or diameter"))?;
         let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
         let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
-        let reading = measure::reading(kind, &points, &scale).map_err(failed)?;
+        let mut reading = measure::reading(kind, &points, &scale).map_err(failed)?;
+        circle_to_view(self.doc(a)?, page, &mut reading.circle)?;
         Ok(json!({"reading":reading,"scale":scale}))
     }
     pub(crate) fn measurement_list(&self, a: &Args) -> Result<Value> {
@@ -86,7 +102,10 @@ impl Automation {
             .iter()
             .filter(|m| only.is_none_or(|p| m.page == p))
             .map(|m| -> Result<Value> {
+                let mut reading = m.reading.clone();
+                circle_to_view(doc, m.page, &mut reading.circle)?;
                 let mut v = json!(m);
+                v["reading"] = json!(reading);
                 v["page"] = json!(m.page + 1);
                 v["index"] = json!(m.index + 1);
                 let points = m.points.iter().map(|p| doc.measurement_to_view(m.page, *p).map_err(failed)).collect::<Result<Vec<_>>>()?;

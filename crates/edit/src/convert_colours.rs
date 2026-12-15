@@ -11,7 +11,9 @@
 //!
 //! Spot colours are converted, not kept: Separation and DeviceN through a Type 2 tint transform
 //! into their alternate space, any other tint transform as a gray of the strongest tint's
-//! darkness (the hue is lost). `/All` converts like any other; `/None` paints nothing and stays.
+//! darkness (the hue is lost), unless [`ConvertColours::keep_unknown_spots`] asks for those to
+//! stay as they are (off by default; the print path sets it, so a light ink is not printed
+//! black). `/All` converts like any other; `/None` paints nothing and stays.
 //! Patterns, shadings, inline images and transparency group spaces stay as they are.
 //!
 //! Soft masks are not touched: a picture keeps the one it has. The helper leaves a picture alone
@@ -43,11 +45,16 @@ pub struct ConvertColours {
     pub images: bool,
     /// The appearance streams of the pages' comments and form fields too.
     pub annotations: bool,
+    /// Leave a Separation or DeviceN colour whose tint function is not an exponential (Type 2)
+    /// one as it is, like a pattern, instead of converting it to a gray of its darkness. For a
+    /// caller that hands the result to a driver which can still make the spot colour grey: the
+    /// darkness guess would print a light ink black. Off by default: every colour is converted.
+    pub keep_unknown_spots: bool,
 }
 
 impl Default for ConvertColours {
     fn default() -> Self {
-        Self { target: ColourTarget::Gray, preserve_black: true, images: true, annotations: false }
+        Self { target: ColourTarget::Gray, preserve_black: true, images: true, annotations: false, keep_unknown_spots: false }
     }
 }
 
@@ -105,15 +112,22 @@ fn op_for(target: ColourTarget, stroke: bool) -> &'static str {
 /// Whether a `cs` operand names DeviceCMYK itself (directly or through a `/ColorSpace`
 /// resource), whose initial colour is black, unlike an ICC CMYK space's all-zero white.
 fn device_cmyk(doc: &Document, operand: &Object, cs_res: &Dict) -> bool {
-    let is_device = |o: &Object| match &*doc.resolve(o) {
-        Object::Name(n) => matches!(n.as_slice(), b"DeviceCMYK" | b"CMYK"),
-        Object::Array(a) => a.len() == 1 && a.first().and_then(Object::as_name).is_some_and(|n| matches!(n, b"DeviceCMYK" | b"CMYK")),
-        _ => false,
-    };
-    match operand.as_name() {
-        Some(n) => is_device(operand) || cs_res.get(n).is_some_and(is_device),
-        None => is_device(operand),
+    let mut current = operand.clone();
+    for _ in 0..=8 {
+        match &*doc.resolve(&current) {
+            Object::Name(n) if matches!(n.as_slice(), b"DeviceCMYK" | b"CMYK") => return true,
+            Object::Name(n) => match cs_res.get(n) {
+                Some(next) => current = next.clone(),
+                None => return false,
+            },
+            Object::Array(a) if a.len() == 1 => match a.first() {
+                Some(inner) => current = inner.clone(),
+                None => return false,
+            },
+            _ => return false,
+        }
     }
+    false
 }
 
 fn r3(v: f64) -> Object {
@@ -142,6 +156,11 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
     let convert = |c: [f64; 3], is_stroke: bool| -> Op {
         Op::new(op_for(settings.target, is_stroke), components(settings.target, c, settings.preserve_black).into_iter().map(r3).collect())
     };
+    let keeps = |space: &Space| match space {
+        Space::Pattern => true,
+        Space::Tint { exp: None, .. } => settings.keep_unknown_spots,
+        _ => false,
+    };
     for op in ops.drain(..) {
         match op.op.as_slice() {
             b"q" => {
@@ -161,7 +180,10 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
             b"cs" | b"CS" => {
                 let is_stroke = op.op.as_slice() == b"CS";
                 let space = op.operands.first().map(|o| space_of(doc, o, cs_res, 0)).unwrap_or(Space::Gray);
-                let pattern = space == Space::Pattern;
+                // A pattern stays what it is; so does, when asked, a Separation or DeviceN colour
+                // whose tint function is not an exponential one (sampled, stitching or
+                // PostScript: no transform here): the driver deals with it.
+                let pattern = keeps(&space);
                 if is_stroke {
                     *stroke = Some(space);
                 } else {
@@ -211,7 +233,8 @@ fn rewrite(data: &[u8], state: &mut State, doc: &Document, cs_res: &Dict, settin
                 let is_stroke = op.op[0].is_ascii_uppercase();
                 let space = if is_stroke { stroke.clone() } else { fill.clone() };
                 match space {
-                    Some(Space::Pattern) | None if op.operands.iter().any(|o| matches!(o, Object::Name(_))) => out.push(op),
+                    Some(space) if keeps(&space) => out.push(op),
+                    None | Some(Space::Pattern) if op.operands.iter().any(|o| matches!(o, Object::Name(_))) => out.push(op),
                     None => {
                         // sc after g/rg/k: the device space those set; read the numbers by count.
                         let n = numbers(&op);
@@ -489,4 +512,37 @@ pub fn convert_colours(
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+
+    use super::{ColourTarget, ConvertColours, State, device_cmyk, rewrite};
+
+    #[test]
+    fn nested_device_cmyk_resource_chain_keeps_black_initial_colour() {
+        let mut doc = Document::new_empty();
+        let mut icc_dict = Dict::new();
+        icc_dict.set(b"N".to_vec(), Object::Int(4));
+        let icc_ref = doc.add(Object::Stream(Stream::from_raw(icc_dict, Vec::new())));
+
+        let mut cs_res = Dict::new();
+        cs_res.set(b"A".to_vec(), Object::name("B"));
+        cs_res.set(b"B".to_vec(), Object::name("DeviceCMYK"));
+        cs_res.set(b"C1".to_vec(), Object::name("C2"));
+        cs_res.set(b"C2".to_vec(), Object::name("C1"));
+        cs_res.set(b"Icc".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc_ref)]));
+
+        assert!(device_cmyk(&doc, &Object::name("A"), &cs_res));
+        assert!(!device_cmyk(&doc, &Object::name("C1"), &cs_res));
+        assert!(!device_cmyk(&doc, &Object::name("Icc"), &cs_res));
+
+        let settings = ConvertColours { target: ColourTarget::Gray, preserve_black: false, ..ConvertColours::default() };
+        let mut state = State::default();
+        let (rewritten, count) = rewrite(b"/A cs 0 0 10 10 re f", &mut state, &doc, &cs_res, &settings);
+        assert_eq!(count, 1);
+        let text = String::from_utf8_lossy(rewritten.as_deref().unwrap_or_default());
+        assert!(text.contains("0 g"), "expected black (0 g) initial colour for chained DeviceCMYK: {text}");
+    }
 }

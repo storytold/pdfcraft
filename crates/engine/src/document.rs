@@ -8,8 +8,8 @@ use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 use crate::history::Editor;
 use crate::{
     CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, SecuritySummary,
-    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, guard, js, measure, optimize, renderer_password,
-    signatures_of, unrestricted,
+    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password, signatures_of,
+    unrestricted,
 };
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
@@ -332,6 +332,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
@@ -388,6 +393,11 @@ impl Document {
     pub fn measurements(&self) -> Result<measure::Listing, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
+    }
+    /// The document's measurement groups and the measurements in each.
+    pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::groups::groups(&e.cos))
     }
     pub fn measurement_scale(&self, page: usize, at: measure::Point) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
@@ -484,6 +494,17 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::tag_content(&e.cos, object)).unwrap_or_else(|| Ok(Vec::new()))
     }
 
+    /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page),
+    /// refused the same way the edit is: `ReadOnly` when the document can't be edited and
+    /// `NotPermitted` when its permissions forbid the edit.
+    pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&Edit::MarkUntaggedArtifact { pages: Vec::new() }, &p)?;
+        }
+        a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
+    }
+
     /// The edit that fixes `rule`, for the rules with an automatic fix: the document language
     /// (`value` is the language), the title (`value` replaces it; else the current title or the
     /// file name) and the tab order.
@@ -514,6 +535,23 @@ impl Document {
 
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
+    }
+
+    /// Refuses when the pages shown are not the pages the editor's page-tree walk finds
+    /// (`pdfcraft_model::pages`): a damaged page tree that the viewer reads one way and the
+    /// object model another. A page edit, Extract or Split names pages as they are shown and acts
+    /// on the tree the editor walks, so it would rotate, delete or copy another page than the one
+    /// picked, or save a document with pages missing. Nothing is changed.
+    pub(crate) fn check_page_tree(&self) -> Result<(), EditError> {
+        let Some(editor) = self.editor.as_ref() else { return Ok(()) };
+        let shown = self.info.pages.len();
+        let walked = pdfcraft_model::pages(&editor.cos).len();
+        if shown == walked {
+            return Ok(());
+        }
+        Err(EditError::Invalid(format!(
+            "this document's page tree is damaged: it shows {shown} page(s), but its page tree leads to {walked}, so this change could act on another page than the one picked or leave pages out (nothing was changed)"
+        )))
     }
 
     /// Signed: at least one signature field holds a signature.
@@ -977,7 +1015,7 @@ pub(crate) fn info_fields<'a>(info: &'a mut DocInfo, cos: &pdfcraft_cos::Documen
 /// and independent viewers. It never changes the source document: a file with nothing to draw, an
 /// unparseable file, a write failure or a parser panic gives back the original bytes.
 pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("drawing the display copy", || {
         let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).ok()?;
         let mut signatures = signatures_of(&cos, &bytes, &TrustStore::default(), &pdfcraft_sign::DigestCache::default());
         let layered = pdfcraft_sign::has_status_layers(&cos, &signatures);
@@ -993,7 +1031,6 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
         }
         write_incremental(&display, &SaveOptions::default()).ok().map(Arc::new)
     })
-    .ok()
     .flatten()
     .unwrap_or(bytes)
 }
@@ -1006,8 +1043,10 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
 /// it, so the renderer reports the same error it always did.
 pub fn render_password_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<String> {
     let password = password?;
-    let recovered =
-        guard(|| pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))).ok().flatten();
+    let recovered = crate::doc_state::guard_logged("recovering the render password", || {
+        pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))
+    })
+    .flatten();
     Some(recovered.unwrap_or_else(|| password.to_owned()))
 }
 

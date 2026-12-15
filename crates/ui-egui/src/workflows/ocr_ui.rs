@@ -388,7 +388,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         all_langs.iter().map(|(code, name)| (code.clone(), crate::i18n::tr(lang_ui, name).to_owned().into())).collect();
     let selected_missing = !selected_lang.is_empty() && !all_langs.iter().any(|(c, _)| c == &selected_lang);
     if selected_missing {
-        languages.push((selected_lang.clone(), format!("{selected_lang} ({})", tl!("unavailable")).into()));
+        languages.push((selected_lang.clone(), crate::i18n::fmt(tl!("{code} (unavailable)"), &[("code", &selected_lang)]).into()));
     }
     let mut language_row = Param::new("language", tl!("Document language"), ParamKind::choice(languages, None));
     for (code, _) in &all_langs {
@@ -575,10 +575,20 @@ impl PdfCraftApp {
         }
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
-        draft_from(&mut self.ocr_draft, &confirmed.fields, count);
+        self.apply_ocr_dialog_fields(&confirmed.fields, count);
         let answer = self.start_ocr(ctx);
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
             dialog.answer_ok(answer.map_err(Into::into));
+        }
+    }
+
+    /// Apply confirmed Recognize Text dialog fields and release any scans set aside for an
+    /// unavailable engine or language when the engine or language changes.
+    fn apply_ocr_dialog_fields(&mut self, fields: &DialogFields, count: usize) {
+        let previous = (self.ocr_draft.engine, self.ocr_draft.language.clone());
+        draft_from(&mut self.ocr_draft, fields, count);
+        if (self.ocr_draft.engine, &self.ocr_draft.language) != (previous.0, &previous.1) {
+            self.ocr_models_loaded();
         }
     }
 
@@ -612,18 +622,22 @@ impl PdfCraftApp {
     /// boxes over it do not count as text, but real page text does, and such a page (a flyer with a
     /// background picture) is left alone, and is judged again only when the document changes. It
     /// is one undoable step, "Recognize text", and is not run again for that page after Undo.
-    /// Without an engine the page waits for one (see [`Self::await_ocr_models`]).
+    /// Without an engine or language support, the page waits for one (see [`Self::await_ocr_models`]).
     pub(crate) fn auto_ocr_scanned_page(&mut self, ctx: &egui::Context) {
         let Some(scan) = self.scan_to_read() else { return };
         // the engine this run will use, not always the built-in one
         let mut settings = self.ocr_draft.settings();
         if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
-            self.await_ocr_models(&scan);
+            if !pdfcraft_engine::ocr::engine_probe_running() {
+                self.await_ocr_models(&scan);
+            }
             return;
         }
         let supported = languages_for_engine_cached(settings.engine);
         if !supported.is_empty() && !supported.iter().any(|(c, _)| c == &settings.language) {
-            self.await_ocr_models(&scan);
+            if !pdfcraft_engine::ocr::engine_probe_running() {
+                self.await_ocr_models(&scan);
+            }
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
@@ -635,10 +649,10 @@ impl PdfCraftApp {
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 
-    /// Edit found a scan but no engine can read it. The page is set aside until one can (rather
-    /// than judged again every frame), and the web build starts downloading the models, as
-    /// Recognize Text does. After a failed download it doesn't try again by itself: Recognize
-    /// Text does, and the page is read once the models are in.
+    /// Edit found a scan but no available engine can read its language. The page is set aside
+    /// until one can (rather than judged again every frame), and the web build starts downloading
+    /// the models, as Recognize Text does. After a failed download it doesn't try again by itself:
+    /// Recognize Text does, and the page is read once the models are in.
     fn await_ocr_models(&mut self, scan: &ScanToRead) {
         self.views[scan.view].auto_ocr_awaiting_models.insert(scan.page, scan.generation);
         #[cfg(target_arch = "wasm32")]
@@ -648,9 +662,7 @@ impl PdfCraftApp {
         }
     }
 
-    /// The OCR models have just loaded: the scans Edit set aside for want of them may be read.
-    /// Only the web build loads them while running.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    /// The OCR models, engine, or language changed: the scans Edit set aside may be read again.
     pub(crate) fn ocr_models_loaded(&mut self) {
         for view in &mut self.views {
             view.auto_ocr_awaiting_models.clear();
@@ -1695,5 +1707,28 @@ mod tests {
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
+    }
+
+    #[test]
+    fn changing_ocr_engine_or_language_releases_awaiting_scans() {
+        let mut app = app_with(scan());
+        let (vi, doc) = app.active_ids().unwrap();
+        let generation = app.session.get(doc).unwrap().edit_generation();
+        app.views[vi].auto_ocr_awaiting_models.insert(0, generation);
+
+        let mut same = DialogFields::default();
+        same.set("engine", app.ocr_draft.engine.name().to_string());
+        same.set("language", app.ocr_draft.language.clone());
+        app.apply_ocr_dialog_fields(&same, 1);
+        assert!(app.views[vi].auto_ocr_awaiting_models.contains_key(&0), "unchanged engine and language keep waiting");
+
+        let mut changed = DialogFields::default();
+        changed.set("engine", EngineChoice::Ocrs.name().to_string());
+        changed.set("language", "en".to_string());
+        if app.ocr_draft.engine == EngineChoice::Ocrs && app.ocr_draft.language == "en" {
+            changed.set("engine", EngineChoice::Tesseract.name().to_string());
+        }
+        app.apply_ocr_dialog_fields(&changed, 1);
+        assert!(app.views[vi].auto_ocr_awaiting_models.is_empty(), "changing engine or language releases awaiting scans");
     }
 }
