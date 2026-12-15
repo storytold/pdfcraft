@@ -527,7 +527,7 @@ impl PrintDraft {
             raster: self.raster(),
             crops: self.crops.clone(),
             area: None,
-            positions: if self.handling == Handling::Size { self.positions.clone() } else { Default::default() },
+            positions: if self.handling == Handling::Size && self.which != Which::Area { self.positions.clone() } else { Default::default() },
         })
     }
 
