@@ -434,6 +434,10 @@ struct Walker<'a> {
     /// ([`MAX_INDEXED_TABLE`]), or `None` when the stream cannot be decoded. A `cs` repeated
     /// thousands of times must not decode or copy the same stream each time.
     lookups: HashMap<ObjRef, Option<Rc<[u8]>>>,
+    /// Set when something opaque was painted that is not a rectangle this walk records: a filled
+    /// path of curves or other shapes, an image, a shading. Page audits do not read it; an
+    /// appearance check does, as such a shape may hide text all the same.
+    other_paint: bool,
 }
 
 /// Most bytes an Indexed lookup table uses: 256 entries of a four-component base.
@@ -485,12 +489,13 @@ impl<'a> Walker<'a> {
             self.push_cover(path.stroked_rect(gs), gs, true, pos);
         }
         if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
-            let (even_odd, skewed) = (operator.ends_with(b"*"), path.skewed);
+            let (even_odd, skewed, has_shape) = (operator.ends_with(b"*"), path.skewed, !path.is_empty());
             let rects = path.finish()?;
             // A skewed rectangle's box overstates any hole it cuts: count every rectangle as
             // painted, as past `MAX_EXACT_SUBPATHS`.
             let painted = if skewed { rects.into_iter().map(|(r, _)| r).collect() } else { painted(rects, even_odd, &mut self.path_work)? };
             let painted = join_touching(painted);
+            self.other_paint |= has_shape && painted.is_empty() && !matches!(gs.clip, Clip::Empty);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
             }
@@ -670,6 +675,8 @@ impl<'a> Walker<'a> {
                 }
                 b"BMC" if hidden_depth > 0 => hidden_depth += 1,
                 b"EMC" => hidden_depth = hidden_depth.saturating_sub(1),
+                // An image or a shading paints what no rectangle here stands for.
+                b"sh" | b"BI" => self.other_paint |= hidden_depth == 0 && gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty),
                 b"Do" => {
                     if let Some(name) = op.last_name().filter(|_| hidden_depth == 0) {
                         if depth >= MAX_DEPTH {
@@ -706,6 +713,7 @@ impl<'a> Walker<'a> {
         let Object::Stream(stream) = &*resolved else { return Ok(()) };
         let dict = &stream.dict;
         if crate::subtype(self.doc, dict)?.as_deref() != Some(b"Form") {
+            self.other_paint |= gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty);
             return Ok(());
         }
         if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
@@ -1081,6 +1089,7 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
         off_layers: off_layers(doc),
         blank_clips,
         lookups: HashMap::new(),
+        other_paint: false,
     };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
@@ -1103,7 +1112,8 @@ impl AppearanceCheck {
     }
 
     /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a
-    /// fill, or a stroke wide enough to be one), with the opacity its own graphics state gives:
+    /// fill, or a stroke wide enough to be one) or any other opaque shape (a filled curve such as
+    /// a cloudy border, an image, a shading), with the opacity its own graphics state gives:
     /// the annotation's `/ca` and `/CA` do not apply to what an appearance stream paints. An
     /// appearance that cannot be read counts as opaque: it might be, and the audit says so.
     pub(crate) fn paints_opaque(&mut self, doc: &Document, annot: &Dict) -> bool {
@@ -1146,12 +1156,13 @@ impl AppearanceCheck {
             off_layers: std::mem::take(&mut self.off_layers),
             blank_clips: &blank_clips,
             lookups: HashMap::new(),
+            other_paint: false,
         };
         let walked = w.budget.decode_strict(doc, stream).map_err(AuditError::from).and_then(|data| {
             let mut gs = Gs::default();
             w.walk_ops(ops(&data), &mut gs, &mut Vec::new(), resources, 1, Some((0, 0)))
         });
-        let opaque = walked.is_err() || !w.out.is_empty();
+        let opaque = walked.is_err() || !w.out.is_empty() || w.other_paint;
         self.budget = w.budget;
         self.off_layers = w.off_layers;
         opaque

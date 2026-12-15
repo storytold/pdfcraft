@@ -1393,6 +1393,8 @@ fn square_cover_follows_what_its_appearance_paints() {
         b.add(annot);
         if let Some((content, resources)) = appearance {
             b.add_stream_with(content.as_bytes(), &format!("/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << {resources} >>"));
+            // Object 8, for an appearance that draws an image.
+            b.add_stream_with(&[0], "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8");
         }
         audit_redactions(&open(b.build())).expect("audit must run")
     };
@@ -1407,6 +1409,21 @@ fn square_cover_follows_what_its_appearance_paints() {
     let findings =
         audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.3 /ca 0.3 /AP << /N 7 0 R >> >>", Some(opaque));
     assert_eq!(findings.len(), 1, "{findings:?}");
+    // Opaque shapes the audit does not model as rectangles still hide the text: a cloudy border's
+    // curved interior, an image, a shading. Translucent ones do not.
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 /AP << /N 7 0 R >> >>";
+    for (content, resources) in [
+        ("0 g 10 0 m 50 -5 90 5 100 20 c 90 35 50 45 10 40 c 0 20 l h f\n", ""),
+        ("100 0 0 40 0 0 cm /Im Do\n", "/XObject << /Im 8 0 R >>"),
+        ("/Sh0 sh\n", "/Shading << >>"),
+    ] {
+        let findings = audit_square(annot, Some((content, resources)));
+        assert_eq!(findings.len(), 1, "{content}: {findings:?}");
+        let translucent = format!("/GS0 gs {content}");
+        let resources = format!("{resources} /ExtGState << /GS0 << /ca 0.3 >> >>");
+        let findings = audit_square(annot, Some((&translucent, &resources)));
+        assert!(findings.is_empty(), "translucent {content}: {findings:?}");
+    }
     // No appearance: an opaque fill with a translucent border covers; a translucent fill does not.
     let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 /ca 1 >>", None);
     assert_eq!(findings.len(), 1, "{findings:?}");
