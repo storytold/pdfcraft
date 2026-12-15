@@ -378,6 +378,8 @@ impl PdfCraftApp {
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
+        // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
+        let xfa = pending.run.is_xfa();
         let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
@@ -385,13 +387,21 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page);
+            && (xfa || self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page));
         if !current {
             self.close_script_prompt(ctx, &pending);
             self.session.discard_javascript(&pending.run);
+            // The user clicked an XFA button and saw nothing happen: say why.
+            if xfa {
+                self.notify("The document changed while the form's script ran; what it did was not kept");
+            }
             return;
         }
-        if (pending.dialog.is_none() && pending.started.elapsed() > Duration::from_secs(10))
+        // An XFA click is bounded by its own limits (the engine's start, the click's and the
+        // calculations' budgets, laying the form out again), which can add up past 10 s: this
+        // is only a backstop.
+        let limit = Duration::from_secs(if xfa { 60 } else { 10 });
+        if (pending.dialog.is_none() && pending.started.elapsed() > limit)
             || (pending.dialog.is_some() && pending.started.elapsed() > Duration::from_secs(300))
         {
             self.close_script_prompt(ctx, &pending);
@@ -506,6 +516,8 @@ mod review13_ui_tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    const CREATED_AT: i64 = 1_700_000_000;
+
     /// Create a native app over `files` with a visible synthetic blank document and no renderer.
     fn app_over(ctx: &egui::Context, files: Arc<ScriptedFiles>) -> (PdfCraftApp, DocId) {
         let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
@@ -513,6 +525,7 @@ mod review13_ui_tests {
         let clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
         let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
         let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT);
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         let bytes = app.session.create_blank(200.0, 300.0, 2).unwrap();
         app.open_bytes(ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
@@ -554,7 +567,7 @@ mod review13_ui_tests {
             }
         }
     }
-    /// Comparison completion preserves globals and sends Save As/Print to its source document.
+    /// Script completion keeps globals in the source realm. Its Save As and Print requests target the source document.
     #[test]
     fn non_active_comparison_document_completes_native_script() {
         let ctx = &egui::Context::default();
@@ -572,6 +585,9 @@ mod review13_ui_tests {
             app.run_compare(&egui::Context::default());
             assert!(app.compare.as_ref().unwrap().side_by_side);
             app.printer_source = Some(std::sync::Arc::new(Vec::new));
+            let source_before = app.session.get(old).unwrap().saved_bytes();
+            // Make Save As write a different /ModDate even when the test finishes within one second.
+            app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT + 1);
             app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None);
             let ctx = egui::Context::default();
             let deadline = Instant::now() + Duration::from_secs(12);
@@ -580,16 +596,22 @@ mod review13_ui_tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             assert!(app.script_pending.is_none());
-            // The Save As the script asked for takes the queued answer on this pass.
+            assert_eq!(
+                app.session.run_javascript(old, "comparisonKept", None).unwrap().result.as_deref(),
+                Some("42"),
+                "script completion for {request:?} keeps the source's global"
+            );
+            // The Save As answer triggers a full rewrite, which may reset the document's script realm.
             app.save_flow_pass(&ctx);
-            assert_eq!(app.session.run_javascript(old, "comparisonKept", None).unwrap().result.as_deref(), Some("42"));
             assert_eq!(app.session.save_bytes(new).unwrap(), new_before);
             assert!(app.session.get(new).unwrap().path.is_none());
             if request.contains("SaveAs") {
                 assert_eq!(app.active_ids().unwrap().1, new, "Save As need not change the comparison tab");
                 assert_eq!(app.session.get(old).unwrap().path.as_deref(), saved.to_str());
+                let written = files.file(&saved).unwrap();
+                assert!(!written.starts_with(source_before.as_slice()), "Save As replaces the original byte prefix");
                 let mut reopened = pdfcraft_engine::Session::new();
-                let id = reopened.open("saved.pdf", None, std::sync::Arc::new(files.file(&saved).unwrap()), None).unwrap();
+                let id = reopened.open("saved.pdf", None, std::sync::Arc::new(written), None).unwrap();
                 assert_eq!(reopened.get(id).unwrap().info.pages.len(), 2, "the saved file is the two-page source, not the one-page active file");
             } else if request == "print();" {
                 assert_eq!(app.active_ids().unwrap().1, old, "Print must retain its source as the active document");

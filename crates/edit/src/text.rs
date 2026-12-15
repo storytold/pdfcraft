@@ -69,7 +69,7 @@ pub(crate) use lines::{
     ContentStream, FormBudget, Read, content_streams, content_streams_within, dict_in_place, drawn_before_damage, dropped_advances,
     dropped_side_effects, first_op_after_damage, form_call, joined, reopen_text_object, resource_dict, rewritten_contents, splice,
 };
-pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, text_lines};
+pub use lines::{MAX_FORM_DEPTH, MAX_FORM_VISITS, glyph_text_lines, glyph_text_lines_with_blank_clips, text_lines};
 use lines::{page_dict, word_lines};
 pub use rewrite::{LineEdit, replace_line, rewrite_block};
 use rewrite::{coincident_ops, rewrite_block_from};
@@ -94,6 +94,9 @@ pub struct TextLine {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font's name or italic angle, not the descriptor's flag alone
+    /// ([`pdfcraft_fonts::pdf::Metrics::slanted`]): what reading counts as an italic face.
+    slanted: bool,
     /// The current fill colour as RGB.
     pub color: [f64; 3],
     /// Whether new text in this font can only be shown by substituting another font (no
@@ -132,9 +135,11 @@ pub struct TextLine {
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
     /// The runs the line joins, in content order: each one's text, the end of its words in
-    /// `ink`, and whether joining put a space before it. Empty when the line's text was put
-    /// into another order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool)>,
+    /// `ink`, whether joining put a space before it, and its font resource (a line may join
+    /// several resources of one font, #3661). The resource is for the edit's width calibration
+    /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
+    /// order (see [`TextLine::runs`]).
+    runs: Vec<(String, usize, bool, String)>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).

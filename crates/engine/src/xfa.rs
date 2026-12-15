@@ -67,6 +67,8 @@ struct Clock {
     #[cfg(not(target_arch = "wasm32"))]
     started: std::time::Instant,
     budget_ms: u64,
+    /// Time the scripts spent waiting for the user: not counted.
+    waited: std::time::Duration,
 }
 
 impl Clock {
@@ -75,17 +77,23 @@ impl Clock {
             #[cfg(not(target_arch = "wasm32"))]
             started: std::time::Instant::now(),
             budget_ms,
+            waited: std::time::Duration::ZERO,
         }
+    }
+
+    /// Leave `waited` out of the time spent: the time the scripts waited for the user isn't theirs.
+    fn extend(&mut self, waited: std::time::Duration) {
+        self.waited = self.waited.saturating_add(waited);
     }
 
     fn spent(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.started.elapsed() >= std::time::Duration::from_millis(self.budget_ms)
+            self.started.elapsed().saturating_sub(self.waited) >= std::time::Duration::from_millis(self.budget_ms)
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = self.budget_ms;
+            let _ = (self.budget_ms, self.waited);
             false
         }
     }
@@ -135,9 +143,31 @@ pub(crate) struct XfaRun<'a> {
     /// start and each script's own): 1, unless the session was given another
     /// ([`crate::Session::with_xfa_time_scale`]).
     pub time_scale: u32,
+    /// The answers to the event's message boxes.
+    pub answers: XfaAnswers,
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
     /// must rebuild the document's page and field lists, not only refresh their values.
     pub relaid: bool,
+}
+
+/// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
+/// `app.alert`): its click script and the calculations after it take them in order, each
+/// script starting after the ones the scripts before it took. Past them, a message box asks the
+/// user when `prompts` is set (an app's button click, run on a worker:
+/// [`crate::Session::start_javascript_target`]), and otherwise gets its buttons' safe default.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct XfaAnswers {
+    /// The answers, in order (`None`: closed without picking a button).
+    pub given: Vec<Option<String>>,
+    /// Message boxes the event's scripts have shown so far.
+    pub used: usize,
+    /// Where the scripts' questions go, for the viewer to ask.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub prompts: Option<std::sync::mpsc::Sender<crate::js::InteractiveEvent>>,
+    /// Questions the event has asked, across the script sessions it uses
+    /// ([`XfaSession::with_prompts`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub asked: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The script engine's copies of a form's property trees, by the address of the tree each was
@@ -567,7 +597,17 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn session(&mut self) -> &mut XfaSession {
         let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
         let scale = self.run.time_scale;
-        self.session.get_or_insert_with(|| XfaSession::new(doc_info).with_time_scale(scale))
+        #[cfg(not(target_arch = "wasm32"))]
+        let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
+        self.session.get_or_insert_with(|| {
+            let session = XfaSession::new(doc_info).with_time_scale(scale);
+            #[cfg(not(target_arch = "wasm32"))]
+            let session = match prompts {
+                Some(p) => session.with_prompts(p, asked),
+                None => session,
+            };
+            session
+        })
     }
 
     /// Give the object at `som` the value `text` in the data and in the live form (refreshed
@@ -595,7 +635,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             if live.truncated && !self.truncated_warned {
                 self.truncated_warned = true;
                 self.error(format!(
-                    "The form has more than {} objects or 20000 scripted events; its scripts see only the first ones",
+                    "The form exceeded a limit on its objects ({}), scripted events (20000), or stored values and event text (64 MiB); scripts may see incomplete data",
                     pdfcraft_xfa::MAX_FORM_NODES
                 ));
             }
@@ -682,7 +722,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+        // A bound non-interactive field draws its data as text, with no widget to update: a new
+        // value there is drawn only by laying the form out again.
+        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -882,7 +924,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -1015,7 +1057,14 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.runs += 1;
         #[cfg(test)]
         self.check_live();
-        let event = XfaEvent { activity: ev.activity.clone(), target: ev.som.clone(), new_text: new_text.to_string(), prev_text: String::new() };
+        let used = self.run.answers.used;
+        let event = XfaEvent {
+            activity: ev.activity.clone(),
+            target: ev.som.clone(),
+            new_text: new_text.to_string(),
+            prev_text: String::new(),
+            answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
+        };
         let tpl = self.tpl;
         let root = match &self.js_root {
             Some(r) => Arc::clone(r),
@@ -1039,6 +1088,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             // The thread is left to the runaway script: nothing more is sent to it.
             self.session = None;
         }
+        self.clock.extend(o.waited);
+        self.run.answers.used = used.saturating_add(o.messages);
         self.console(o.console.iter().cloned());
         for n in &o.notes {
             self.error(format!("{} ({}): {n}", ev.som, ev.activity));
@@ -1221,8 +1272,8 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
 }
 
 /// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list or check box is embedded in rich text (a floating field, whose value that text
-/// shows). The datasets must
+/// choice list, check box or radio group is embedded in rich text (a floating field, whose value
+/// that text shows) or shares its data with a field drawn as text. The datasets must
 /// already hold the final values, including calculation results. Fixed-height fields keep
 /// their existing geometry; forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
@@ -1239,7 +1290,7 @@ pub(crate) fn relayout_changed_text(
         .iter()
         .filter(|f| {
             use pdfcraft_forms::FieldKind as K;
-            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox)
+            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio)
         })
         .filter_map(|f| {
             let object = current.get(f.obj);
@@ -1257,7 +1308,11 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
-    let reflow = changed.any(|som| pdfcraft_xfa::field_grows_with_text(&template, &som) || pdfcraft_xfa::field_is_embedded(&template, &som));
+    let reflow = changed.any(|som| {
+        pdfcraft_xfa::field_grows_with_text(&template, &som)
+            || pdfcraft_xfa::field_is_embedded(&template, &som)
+            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+    });
     drop(changed);
     if !reflow {
         return Ok(None);
