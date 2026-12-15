@@ -39,6 +39,9 @@ const SLOT_USER: SlotId = 100;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Hotbar {
+    /// The width offered by the dock for laying out the toolbar on the last pass.
+    #[serde(skip)]
+    pub(crate) layout_width: Option<f32>,
     /// The commands the user put on the toolbar, in order.
     pub tools: Vec<String>,
     /// The tool each slot showed last.
@@ -325,6 +328,7 @@ fn selected_fill_text(app: &PdfCraftApp) -> Option<(usize, usize)> {
 fn footer_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
     match app.quick_tool {
         QuickTool::Fill(FillTool::Text | FillTool::Date) => fill_text_controls(ui, app),
+        QuickTool::AddText => comments::pin_button(ui, &mut app.comment_prefs),
         QuickTool::Comment(tool) => comment_controls(ui, app, tool),
         _ => {}
     }

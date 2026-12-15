@@ -125,6 +125,8 @@ impl RenderReports {
 /// One document's pages as a [`PageSource`] and the source of print previews. It owns what a render job reads, so
 /// jobs outlive the pass that made them.
 pub struct DocPages<'a> {
+    id: DocId,
+    generation: u64,
     info: Option<&'a DocInfo>,
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
@@ -138,6 +140,8 @@ impl<'a> DocPages<'a> {
     pub fn new(session: &'a Session, doc: DocId) -> Self {
         let document = session.get(doc);
         Self {
+            id: doc,
+            generation: document.map_or(0, |doc| doc.edit_generation()),
             info: document.map(|d| &d.info),
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
@@ -169,9 +173,9 @@ impl<'a> DocPages<'a> {
     }
 
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
-        let generation = self.revisions.map_or((0, 0), |r| r.of(page));
+        let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(generation, request.side, region, self.rotation, print))
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -341,6 +345,20 @@ mod tests {
             }
         }
         panic!("the pictures never settled");
+    }
+
+    #[test]
+    fn organize_thumbnails_change_revision_on_rotation_and_document_switch() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 300.0, 2).expect("two blank pages");
+        let first = session.open_new("first.pdf", blank.clone()).expect("first document");
+        let second = session.open_new("second.pdf", blank).expect("second document");
+        let request = ThumbRequest::for_cell(96.0, 1.0);
+        let revision = |session: &Session, id| DocPages::new(session, id).revision(&0usize, &request);
+        let initial = revision(&session, first);
+        assert_ne!(initial, revision(&session, second));
+        session.apply(first, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }).expect("rotate first page");
+        assert_ne!(initial, revision(&session, first));
     }
 
     /// A page edit must queue a render for that page only and a document change one for every page: a wrong bump

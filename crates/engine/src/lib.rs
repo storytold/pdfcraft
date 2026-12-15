@@ -14,6 +14,8 @@
 
 pub mod actions;
 pub mod autotag;
+mod bates_files;
+pub use bates_files::{BATES_AFFIX_CHARS, BATES_MAX_BYTES, BATES_MAX_DIGITS, BATES_MAX_FILES, BatesError, BatesFormat, BatesSpan};
 mod bookmarks;
 pub mod build_info;
 pub mod camera;
@@ -39,6 +41,7 @@ pub mod js;
 mod layers;
 pub mod links;
 mod live_scripts;
+mod mark_picture;
 pub mod model3d;
 mod object_clip;
 pub mod ocr;
@@ -79,6 +82,7 @@ pub use links::{
     MAX_REMOTE_DOCUMENT_BYTES, RemoteDocumentPathError, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
 };
 pub use live_scripts::{MAX_TIMER_RUNS, ScriptRun};
+pub use mark_picture::{MAX_MARK_PICTURE_SIDE, MarkPicture, mark_picture};
 pub use pdfcraft_edit::strip_subset_tag;
 pub use rich_copy::RichCopy;
 pub use signature_image::{ImageSignaturePreview, SignatureImage};
@@ -107,7 +111,8 @@ pub use pdfcraft_edit::added::{
 pub use pdfcraft_edit::paragraph_align;
 pub use pdfcraft_edit::{
     Added, AddedImage, AddedText, Align as TextAlign, Background, ColourTarget, ColoursConverted, Content as AddedContent, ConvertColours,
-    Family as FontFamily, Hairlines, HairlinesFixed, HeaderFooter, HeaderFooterMark, Ink as TextInk, MarkKind, PrinterMarks, Watermark,
+    Family as FontFamily, Hairlines, HairlinesFixed, HeaderFooter, HeaderFooterMark, Ink as TextInk, InkRenamed, MarkKind, PrinterMarks, SpotRefusal,
+    SpotsConverted, Watermark, ink_rename_refusal, spot_selection_refusal,
 };
 pub use pdfcraft_forms::{
     BorderStyle, CalculatedField, CalculationIssue, CalculationOrder, CheckStyle, Field as FormField, FieldAction, FieldChange, FieldFont,
@@ -151,7 +156,7 @@ pub use pdfcraft_redact::{Claim as RedactionClaim, Identification as RedactionId
 pub use pdfcraft_sign as sign;
 pub use pdfcraft_sign::{SignOptions, SignatureInfo, Status as SignatureStatus, StatusCaptions, TrustStore};
 pub use pdfcraft_xfdf::Format as DataFormat;
-pub use pdfcraft_xfdf::{Outline as CommentOutline, comment_count, comment_outlines, comments_bounds, is_xfdf_comments};
+pub use pdfcraft_xfdf::{Outline as CommentOutline, comment_count, comment_outlines, comment_pages, comments_bounds, is_xfdf_comments};
 
 use bookmarks::outline_rows;
 pub use bookmarks::{BookmarkPage, BookmarkRow};
@@ -174,7 +179,7 @@ use protection::unrestricted;
 pub use protection::{Changes, Printing, Protection, SecuritySummary};
 pub use rename::{RenameError, new_file_name, rename_target};
 pub use session::Session;
-pub use sources::{CombineSource, Combined, combine_source_check, office_to_pdf, source_page_count};
+pub use sources::{CombineSource, Combined, combine_source_check, mark_source_check, office_to_pdf, source_page_count};
 use sources::{open_source, open_source_with};
 #[cfg(test)]
 use test_hooks::{
@@ -210,5 +215,7 @@ pub const MAX_STAMP_LINE: usize = 200;
 mod document_actions_tests;
 #[cfg(test)]
 mod link_javascript_tests;
+#[cfg(test)]
+mod measurement_group_tests;
 #[cfg(test)]
 mod tests;
