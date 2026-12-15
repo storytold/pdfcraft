@@ -9351,6 +9351,33 @@ fn xfa_data_no_field_binds_to_survives_an_edit_and_save() {
     assert!(doc.xfa_warnings.iter().any(|w| w.contains("structured content")));
 }
 
+/// Rich text in XFA data is one value, its character data: a field bound to it shows that text,
+/// a new value is saved as plain text in its place, and an edit elsewhere leaves its markup.
+#[test]
+fn xfa_rich_text_data_reads_as_its_text_and_takes_a_new_value() {
+    let rich = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p style=\"margin:0pt\">Ada <b>Lovelace</b></p></body>";
+    let shell = || Arc::new(pdfcraft_xfa::fixtures::static_shell(&format!("<form1><page1><name>{rich}</name><agree>0</agree></page1></form1>")));
+    let name = pdfcraft_xfa::som_to_path("form1[0].page1[0].name[0]");
+    let saved_xdp = |s: &Session, id| {
+        let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp
+    };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("rich.pdf", None, shell(), None).expect("opens");
+    let shown = s.get(id).unwrap().form.iter().find(|f| f.name == "form1[0].page1[0].name[0]").unwrap().value.clone();
+    assert_eq!(shown, ["Ada Lovelace"]);
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].name[0]".into(), value: FieldValue::Text("Grace".into()) }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(!doc.xfa_warnings.iter().any(|w| w.contains("structured content")), "{:?}", doc.xfa_warnings);
+    let xdp = saved_xdp(&s, id);
+    assert_eq!(pdfcraft_xfa::parse_datasets(&xdp).unwrap().text_at(&name), Some("Grace"), "{xdp}");
+    // Untouched, the rich text keeps its markup through a save.
+    let id = s.open("kept.pdf", None, shell(), None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].agree[0]".into(), value: FieldValue::Check(true) }).unwrap();
+    let xdp = saved_xdp(&s, id);
+    assert!(xdp.contains(rich), "{xdp}");
+}
+
 /// An XFA form's choice lists, signature and picture fields open as their kinds of field, take
 /// values that scripts read, and are saved into the datasets.
 #[test]

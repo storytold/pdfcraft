@@ -1,7 +1,28 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
+/// The namespace rich text in data is written in.
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+
+/// Whether the data element `n` holds rich text: element content that is in the XHTML namespace,
+/// or that the element marks `xfa:contentType="text/html"` (XFA 3.3 pp. 217-218).
+pub(super) fn is_rich_text(n: crate::xml::Node) -> bool {
+    let mut elements = n.children().filter(|c| c.is_element()).peekable();
+    elements.peek().is_some()
+        && (n.attribute((XFA_DATA_NS, "contentType")) == Some("text/html") || elements.all(|c| c.tag_name().namespace() == Some(XHTML_NS)))
+}
+
+/// The data value of rich text: its character data in document order, tags and attributes left
+/// out (XFA 3.3 pp. 218-219), without the white space the markup is laid out with around it.
+pub(super) fn rich_text_value(n: crate::xml::Node) -> String {
+    n.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>().trim().to_string()
+}
+
 fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
+    // Rich text is one data value, not a group of the elements that style it.
+    if is_rich_text(n) {
+        return DataNode { name, text: rich_text_value(n), ..Default::default() };
+    }
     let children: Vec<DataNode> =
         if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
     // The text of a leaf is its value (its text nodes: a comment is not part of it); a
