@@ -76,6 +76,10 @@ pub struct ScaleReport {
     /// Fill patterns left unplaced on a scaled page (an unreadable `/Matrix`, or past the
     /// per-page cap), so they no longer line up with the content.
     pub patterns_unplaced: usize,
+    /// Rectilinear `/Measure` dictionaries whose factor can't be rescaled: the new `/C` would
+    /// fall outside the range of a PDF real. They keep their old factor, which no longer reads
+    /// true on the scaled page, so a caller that keeps measurements true refuses the edit.
+    pub measures_unscalable: usize,
 }
 
 /// Where one page's content lands, in its unrotated user space.
@@ -324,6 +328,7 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
 /// What became of a `/Measure` dictionary.
 enum Measured {
     Geo,
+    Unscalable,
     Same,
     Changed(Dict),
 }
@@ -351,7 +356,11 @@ fn rescale_measure(doc: &Document, measure: &Dict, p: &Placement) -> Measured {
         let Some(items) = arr.as_array() else { continue };
         let Some(first) = items.first().map(|o| doc.resolve(o)) else { continue };
         let Some(format) = first.as_dict() else { continue };
-        let Some(c) = format.get(b"C").and_then(|o| number(doc, o)).map(|c| c / factor).filter(real) else { continue };
+        let Some(c) = format.get(b"C").and_then(|o| number(doc, o)) else { continue };
+        let c = c / factor;
+        if !real(&c) {
+            return Measured::Unscalable;
+        }
         let mut format = format.clone();
         format.set(b"C".to_vec(), Object::Real(c));
         let mut items = items.clone();
@@ -427,6 +436,11 @@ impl Scaling {
             Measured::Geo => {
                 if m.as_ref().is_none_or(|r| self.seen.insert(r)) {
                     self.report.geo_measures_unchanged += 1;
+                }
+            }
+            Measured::Unscalable => {
+                if m.as_ref().is_none_or(|r| self.seen.insert(r)) {
+                    self.report.measures_unscalable += 1;
                 }
             }
             Measured::Same => {}

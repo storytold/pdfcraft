@@ -237,7 +237,8 @@ fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf
 fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], request: crate::ScaleRequest) -> Result<(), EditError> {
     let before = measures_read(doc, pages);
     let report = pdfcraft_organize::scale_pages(doc, pages, request)?;
-    if before.iter().zip(measures_read(doc, pages)).any(|(was, is)| *was && !is) {
+    let unreadable = before.iter().zip(measures_read(doc, pages)).any(|(was, is)| *was && !is);
+    if unreadable || report.measures_unscalable > 0 {
         return Err(EditError::Invalid(
             "scaling these pages would put a measuring scale's factors outside the range a scale can hold; the document was not changed".into(),
         ));

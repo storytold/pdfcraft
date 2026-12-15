@@ -15769,6 +15769,35 @@ endstream".to_string(),
     s.apply(id, Edit::ScalePages { pages: vec![0], request: request(1224.0, 600.0) }).unwrap();
 }
 
+/// A scaling that would carry a measuring scale's factor past the range of a PDF real is refused
+/// whole, rather than leaving the old factor in place on the scaled page.
+#[test]
+fn scaling_that_cannot_rescale_a_measuring_factor_is_refused() {
+    let big = "1000000000000000000000000000000";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {big} {big}] >>"),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 {big} {big}] /Measure << /Type /Measure /Subtype /RL /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+        ),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream"
+            .to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let (width, generation) = (doc.info.pages[0].width, doc.edit_generation());
+    let request = ScaleRequest { width: 100.0, height: 100.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages[0].width, width, "the page keeps its size");
+    assert!(!doc.dirty && doc.undo_depth() == 0 && doc.edit_generation() == generation, "no edit was recorded");
+}
+
 /// An added item on a scaled page becomes page content, drawn where the page now puts it, rather
 /// than staying listed at its old place; the repair log says so. Other pages keep theirs.
 #[test]

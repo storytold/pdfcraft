@@ -235,6 +235,42 @@ fn measurements_still_read_true_and_geospatial_ones_are_reported() {
 }
 
 #[test]
+fn a_factor_the_scale_would_carry_past_a_real_is_reported_not_kept_silently() {
+    // A page of 1e30 points shrunk to 100: `/X`'s factor 1e12 would become 1e40.
+    let big = "1000000000000000000000000000000";
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {big} {big}] /Contents 4 0 R \
+             /VP [<< /BBox [0 0 {big} {big}] /Measure << /Type /Measure /Subtype /RL /X [<< /U (mi) /C 1000000000000 >>] >> >>] >>"
+        ),
+        CONTENT,
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(100.0, 100.0)).unwrap();
+    assert_eq!(report.measures_unscalable, 1, "the measure that can't be rescaled is counted");
+    assert_eq!(report.measures, 0, "and not counted as rescaled");
+}
+
+#[test]
+fn an_unscalable_y_factor_or_a_shared_measure_is_reported_once() {
+    // `/X` rescales but `/Y` would pass the real range; the measure is shared by two pages.
+    let big = "1000000000000000000000000000000";
+    let page =
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {big} {big}] /Contents 5 0 R /VP [<< /BBox [0 0 {big} {big}] /Measure 6 0 R >>] >>");
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        &page,
+        &page,
+        CONTENT,
+        "<< /Type /Measure /Subtype /RL /X [<< /U (mi) /C 1 >>] /Y [<< /U (mi) /C 1000000000000 >>] >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0, 1], request(100.0, 100.0)).unwrap();
+    assert_eq!((report.measures_unscalable, report.measures), (1, 0), "{report:?}");
+}
+
+#[test]
 fn a_ratio_written_as_two_lengths_says_what_the_scaled_page_stands_for() {
     assert_eq!(rescaled_ratio("1 in = 1 ft", 0.5).as_deref(), Some("1 in = 2 ft"));
     assert_eq!(rescaled_ratio("1 cm = 1 m", 4.0).as_deref(), Some("1 cm = 0.25 m"));
