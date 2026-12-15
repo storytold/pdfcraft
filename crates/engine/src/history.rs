@@ -70,6 +70,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::ReplaceText { .. }
         | Edit::EraseInk { .. }
         | Edit::MoveAnnotation { .. }
+        | Edit::MoveAnnotationToPage { .. }
         | Edit::ReshapeAnnotation { .. }
         | Edit::SetAnnotationPopup { .. }
         | Edit::SetMarkupRange { .. }

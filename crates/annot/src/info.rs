@@ -72,7 +72,7 @@ pub struct PopupInfo {
 /// comment, isn't. ISO 32000-2:2020 §12.5.6.14, Table 186: `/Parent` is "(Optional; shall be
 /// an indirect reference)".
 pub(crate) fn own_popup(doc: &Document, own: Option<ObjRef>, annot: &Dict) -> Option<ObjRef> {
-    let pr = annot.reference(b"Popup")?;
+    let pr = final_ref(doc, annot.reference(b"Popup")?);
     let is_own = doc.get(pr).as_dict().is_some_and(|pd| {
         pd.name(b"Subtype") == Some(b"Popup")
             && pd

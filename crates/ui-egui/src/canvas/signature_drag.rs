@@ -103,6 +103,15 @@ struct StampLayer {
     stored: Option<DragKey>,
 }
 
+/// What a drag's layers paint from: the canvas's draw and the rect it shows (not the comment's page, so a comment
+/// dragged onto another page shows over it), and the page's coordinates.
+pub(crate) struct DragPaint<'a, 'p, 'b> {
+    draw: &'a Draw<'b>,
+    cx: &'a PageCx<'p>,
+    map: &'a PageMap<'p>,
+    clip: Rect,
+}
+
 impl SignatureDrag {
     pub fn prepare(&mut self, ctx: &egui::Context, doc: &Document, selected: Option<(usize, usize)>, scale: f32) {
         self.forget_retired(ctx);
@@ -266,7 +275,8 @@ impl SignatureDrag {
 
     /// The comment being dragged, drawn from its layers under `tool`, the quick tool the page sees: only Select and the
     /// Fill & Sign tools move comments.
-    pub fn paint(&self, draw: &Draw<'_>, cx: &PageCx<'_>, map: &PageMap<'_>, tool: QuickTool, cv: &CommentView, pending: Option<&Edit>) {
+    pub fn paint(&self, p: &DragPaint<'_, '_, '_>, tool: QuickTool, cv: &CommentView, pending: Option<&Edit>) {
+        let (draw, cx, map, clip) = (p.draw, p.cx, p.map, p.clip);
         let (Some((_, page, index)), Some(layers)) = (self.key, &self.layers) else { return };
         if page != cx.page || !matches!(tool, QuickTool::Select | QuickTool::Fill(_)) || cx.hidden {
             return;
@@ -284,7 +294,7 @@ impl SignatureDrag {
             return;
         }
         let rect = cx.adjusted_rect(map, a, in_flight, pending);
-        draw.clipped(cx.xf.rect, |draw| {
+        draw.clipped(clip, |draw| {
             paint_quad(draw, page_corners(cx.xf), background.id);
             match &layers.front {
                 Front::Image { texture, opacity, turn } => {
@@ -357,8 +367,10 @@ impl SignatureDrag {
         }
     }
 
-    /// The comment being moved, drawn where it goes (as far as its frame has gone).
-    pub fn paint_move(&self, draw: &Draw<'_>, cx: &PageCx<'_>, map: &PageMap<'_>, cv: &CommentView, pending: Option<&Edit>) {
+    /// The comment being moved, drawn where it goes (as far as its frame has gone), over whichever page the pointer is
+    /// on: it is clipped to the canvas, not to its own page.
+    pub fn paint_move(&self, p: &DragPaint<'_, '_, '_>, cv: &CommentView, pending: Option<&Edit>) {
+        let (draw, cx, map) = (p.draw, p.cx, p.map);
         let Some(((_, page, index), m)) = &self.moving else { return };
         if *page != cx.page || cx.hidden {
             return;
@@ -368,7 +380,7 @@ impl SignatureDrag {
         // already where it went).
         let rect = cx.adjusted_rect(map, a, cv.tool.in_flight(), pending);
         let from = cx.xf.user_rect(cx.info, *page, m.layer.from);
-        draw.clipped(cx.xf.rect, |draw| m.layer.paint(draw, cx, *page, from.translate(rect.min - from.min)));
+        draw.clipped(p.clip, |draw| m.layer.paint(draw, cx, *page, from.translate(rect.min - from.min)));
     }
 }
 
@@ -432,10 +444,11 @@ impl Component for DragLayer<'_> {
         Sense::empty()
     }
 
-    fn paint(&mut self, ui: &mut PaintUi<'_>, _: &Cx<'_, Self>) {
+    fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
         let draw = ui.draw();
-        self.drag.paint(&draw, self.cx, self.map, self.tool, self.cv, self.pending);
-        self.drag.paint_move(&draw, self.cx, self.map, self.cv, self.pending);
+        let paint = DragPaint { draw: &draw, cx: self.cx, map: self.map, clip: cx.visible };
+        self.drag.paint(&paint, self.tool, self.cv, self.pending);
+        self.drag.paint_move(&paint, self.cv, self.pending);
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {

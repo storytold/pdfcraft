@@ -472,7 +472,14 @@ pub(crate) fn part_pressed(view: &mut CommentView, press: &PagePress, cx: &PageC
 /// committed `EditEvent` is one engine edit, so a drag is one undo step. A drawn shape that is kept on screen until
 /// its page is drawn again is remembered (`CommentView::settle`). The new comment is selected by the app once the
 /// edit is applied (a pen stroke stays unselected, `editing.rs`).
-pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocInfo, prefs: &CommentPrefs, now: f64) -> Option<Edit> {
+pub(crate) fn take_edits(
+    view: &mut CommentView,
+    map: &PageMap<'_>,
+    info: &DocInfo,
+    prefs: &CommentPrefs,
+    now: f64,
+    drop: Option<usize>,
+) -> Option<Edit> {
     let mut edits = Vec::new();
     for event in view.tool.take_edits() {
         let (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = event else { continue };
@@ -481,7 +488,7 @@ pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocIn
         {
             view.settle(now, a.page, tool, &settled_points(a, map));
         }
-        edits.extend(bridge::edit(after, map, view, info, prefs));
+        edits.extend(bridge::edit(after, map, view, info, prefs, drop));
     }
     match edits.len() {
         0 => None,
