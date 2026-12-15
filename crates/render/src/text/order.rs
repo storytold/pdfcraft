@@ -41,6 +41,8 @@ pub(super) struct Seg {
 #[derive(Default)]
 struct SegExtra {
     more: Vec<Run>,
+    /// The runs of `more` that were attached as superscripts or subscripts, with the scripts attached to them.
+    scripts: Vec<Run>,
 }
 
 /// The right edge of `g`'s ink, for [`Seg::ink`]: negative infinity for a blank glyph.
@@ -112,14 +114,48 @@ impl Seg {
         self.h = self.h.max(h);
     }
 
+    /// The x-overlap of each glyph of `self` with `x0..x1`, summed over the glyphs. Overlapping glyphs are counted
+    /// each time, so this is not the covered width and can exceed `x1 - x0`; callers only compare it against a
+    /// fraction of the width. A sub- or superscript sits beside its host's glyphs, not across them, so its sum is
+    /// near zero. Blank glyphs and runs attached as scripts ([`Seg::attach`]) are left out: a script at the same x as
+    /// another script, or over a run of spaces, is not drawn across the host's text. `glyphs` is the list the
+    /// segment's runs index into. Scans every glyph of `self`.
+    pub(super) fn covered(&self, glyphs: &[&TextGlyph], x0: f32, x1: f32) -> f32 {
+        let scripts = self.extra.as_deref().map_or(&[][..], |e| &e.scripts);
+        self.runs()
+            .filter(|r| !scripts.contains(r))
+            .filter_map(|r| glyphs.get(r.range()))
+            .flatten()
+            .filter(|g| !g.text.trim().is_empty())
+            .map(|g| (g.rect[2].min(x1) - g.rect[0].max(x0)).max(0.0))
+            .sum()
+    }
+
+    /// Join `other`, a segment on the same baseline.
     pub(super) fn merge(&mut self, other: Seg) {
+        self.join(other, false);
+    }
+
+    /// Join `other` as a superscript or subscript of `self`: its runs, and the scripts already attached to it, no longer
+    /// count as the host's own glyphs in [`Seg::covered`].
+    pub(super) fn attach(&mut self, other: Seg) {
+        self.join(other, true);
+    }
+
+    fn join(&mut self, other: Seg, script: bool) {
         self.extend_box(&other.bbox, other.h);
         self.ink = self.ink.max(other.ink);
         let extra = self.extra.get_or_insert_with(Default::default);
-        extra.more.push(other.first);
-        if let Some(o) = other.extra {
-            extra.more.extend(o.more);
+        let first = other.first;
+        let (more, scripts) = other.extra.map_or_else(Default::default, |o| (o.more, o.scripts));
+        if script {
+            extra.scripts.push(first);
+            extra.scripts.extend(more.iter().copied());
+        } else {
+            extra.scripts.extend(scripts);
         }
+        extra.more.push(first);
+        extra.more.extend(more);
     }
 }
 
