@@ -308,6 +308,9 @@ pub(crate) struct EditCtx {
     /// Fields the edit renamed to keep imported names separate (old → new), for the repair
     /// log and the undo label.
     pub(crate) renamed_fields: Vec<(String, String)>,
+    /// The actions that run code or reach outside the document which the edit's inserted pages
+    /// brought with them, for the repair log and the edit's notices.
+    pub(crate) actions_carried: pdfcraft_organize::CarriedActions,
     /// The overlay streams the edit's applied redactions added, which alone the renderer's check
     /// leaves out.
     pub(crate) redaction_overlays: Vec<pdfcraft_cos::ObjRef>,
@@ -374,6 +377,7 @@ impl EditCtx {
             count: 0,
             rng: getrandom::fill,
             renamed_fields: Vec::new(),
+            actions_carried: Default::default(),
             redaction_overlays: Vec::new(),
             redaction_marks: Vec::new(),
             redaction_elsewhere: None,
@@ -641,6 +645,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let title = std::path::Path::new(name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().into_owned());
             let outcome = pdfcraft_organize::insert_file_pages(doc, &src, &title, &pages, *at, *field_conflicts)?;
             cx.renamed_fields = outcome.renamed_fields;
+            // A batch may insert more than once: each insert's actions count.
+            cx.actions_carried.add(&outcome.actions_carried);
             invalidate_form_script_snapshot(cx);
         }
         Edit::AddBookmark { parent, index, title, page, left, top } => {

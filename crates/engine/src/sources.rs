@@ -7,12 +7,14 @@ use crate::{EditError, SourceProblem};
 /// A file to combine: its name (the bookmark title), bytes, and page range (`None`: all).
 pub type CombineSource = (String, Arc<Vec<u8>>, Option<String>);
 
-/// What a combine produced: the new PDF bytes, and the fields renamed to keep colliding names
-/// separate (old fully-qualified name → new one), in order across the sources.
+/// What a combine produced: the new PDF bytes, the fields renamed to keep colliding names
+/// separate (old fully-qualified name → new one), in order across the sources, and each source
+/// (by title) whose pages brought actions that run code or reach outside the document.
 #[derive(Debug)]
 pub struct Combined {
     pub bytes: Arc<Vec<u8>>,
     pub renamed_fields: Vec<(String, String)>,
+    pub actions_carried: Vec<(String, pdfcraft_organize::CarriedActions)>,
 }
 
 /// Convert the Office document `bytes` named `name` (Word, Excel, PowerPoint, OpenDocument,

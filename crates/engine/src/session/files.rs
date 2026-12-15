@@ -503,7 +503,7 @@ impl Session {
             sources.iter().zip(docs.iter()).zip(&pages).map(|(((n, _, _), d), p)| (n.as_str(), d, p.as_deref())).collect();
         let out = pdfcraft_organize::combine_selected_with(&named, field_conflicts)?;
         let bytes = self.write_new(&out.doc)?;
-        Ok(Combined { bytes, renamed_fields: out.renamed_fields })
+        Ok(Combined { bytes, renamed_fields: out.renamed_fields, actions_carried: out.actions_carried })
     }
 
     /// [`Self::combine_unlocked`] where sources with the same `groups` key (by position) are one
@@ -559,7 +559,7 @@ impl Session {
         }
         let out = pdfcraft_organize::combine_grouped_with(&runs, field_conflicts)?;
         let bytes = self.write_new(&out.doc)?;
-        Ok(Combined { bytes, renamed_fields: out.renamed_fields })
+        Ok(Combined { bytes, renamed_fields: out.renamed_fields, actions_carried: out.actions_carried })
     }
 
     /// New PDF bytes containing copies of `pages` of the document (Extract Pages).

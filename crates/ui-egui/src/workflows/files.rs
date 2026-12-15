@@ -779,6 +779,28 @@ impl PdfCraftApp {
     }
 }
 
+/// What copied pages brought that can run a script, open another file or send form data: `one` or
+/// `many` (each holding `{types}`, and `many` `{n}`), with the count, the actions' PDF types
+/// ("JavaScript 3, Launch 1") and `more` filled in. Inserting and combining keep the actions, and
+/// say so (#9785).
+pub(crate) fn carried_actions_phrase(carried: &pdfcraft_engine::CarriedActions, one: &str, many: &str, more: &[(&str, &str)]) -> String {
+    let types: Vec<String> = carried.by_type().iter().map(|(name, n)| format!("{name} {n}")).collect();
+    let (n, types) = (carried.total().to_string(), types.join(", "));
+    let mut args = vec![("n", n.as_str()), ("types", types.as_str())];
+    args.extend_from_slice(more);
+    crate::i18n::fmt(if carried.total() == 1 { one } else { many }, &args)
+}
+
+/// The notice after Insert Pages or Paste when the pages brought actions of their own.
+pub(crate) fn carried_actions_message(carried: &pdfcraft_engine::CarriedActions) -> String {
+    carried_actions_phrase(
+        carried,
+        tl!("The inserted pages brought 1 action that can run a script, open another file or send form data ({types}). It stays with the pages."),
+        tl!("The inserted pages brought {n} actions that can run a script, open another file or send form data ({types}). They stay with the pages."),
+        &[],
+    )
+}
+
 pub(crate) fn strip_pdf(name: &str) -> &str {
     name.strip_suffix(".pdf").or_else(|| name.strip_suffix(".PDF")).unwrap_or(name)
 }

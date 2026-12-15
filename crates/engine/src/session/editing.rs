@@ -280,6 +280,7 @@ impl Session {
             cx.js = Some(runner);
         }
         cx.renamed_fields.clear();
+        cx.actions_carried = Default::default();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
         Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
@@ -347,6 +348,12 @@ impl Session {
         };
         if let Some(note) = renamed_note(&cx.renamed_fields) {
             next.note_repair(note);
+        }
+        // So are the scripts and launch actions the inserted pages brought: kept, as they belong
+        // to the pages, but said, in the repair log and as a notice (#9785).
+        let carried = (!cx.actions_carried.is_empty()).then_some(EditNotice::ActionsCarried(cx.actions_carried));
+        if let Some(notice) = &carried {
+            next.note_repair(notice.to_string());
         }
         // Only Insert from File renames fields; its label says so in a wording the interface
         // translates (the count lives in the repair note).
@@ -479,6 +486,7 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
+        notices.extend(carried);
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
