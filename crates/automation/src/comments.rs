@@ -95,7 +95,20 @@ fn icon_anchor(p: &PageInfo, x: f64, y: f64) -> [f64; 2] {
 pub(crate) fn rect_to_view(p: &PageInfo, r: [f32; 4]) -> [f32; 4] {
     let (a, b) = (p.user_to_view(r[0], r[1]), p.user_to_view(r[2], r[3]));
     let round = |v: f32| (v * 100.0).round() / 100.0;
-    [round(a[0].min(b[0])), round(a[1].min(b[1])), round(a[0].max(b[0])), round(a[1].max(b[1]))]
+    // Even an edge that fits in user space can overflow after /UserUnit or rounding (#9975).
+    // Fall back to that side of the displayed page, without crossing a finite off-page edge.
+    let span = |a: f32, b: f32, end: f32| {
+        let (lo, hi) = (round(a.min(b)), round(a.max(b)));
+        match (lo.is_finite(), hi.is_finite()) {
+            (true, true) => (lo, hi),
+            (false, true) => (0.0_f32.min(hi), hi),
+            (true, false) => (lo, end.max(lo)),
+            (false, false) => (0.0, end),
+        }
+    };
+    let (left, right) = span(a[0], b[0], p.width);
+    let (top, bottom) = span(a[1], b[1], p.height);
+    [left, top, right, bottom]
 }
 
 impl Args<'_> {
