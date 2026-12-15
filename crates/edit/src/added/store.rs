@@ -333,7 +333,9 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         }
     };
     // A stream the page wrapper already placed is drawn through that wrapper again when it is
-    // regenerated, so the stream's leading `cm` cancels it: one placement, not two.
+    // regenerated, so the stream's leading `cm` cancels it: one placement, not two. The basis
+    // recorded below stays the page's own view, so a later edit cancels the same matrix once.
+    let basis_view = view;
     let view = match already.and_then(crate::transform::inverted) {
         Some(inverse) => crate::transform::followed(view, inverse),
         None => view,
@@ -368,7 +370,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
     }
     // The view it is drawn for, so a later list reads it here instead of inflating the stream.
-    added.set(b"DrawBasis".to_vec(), Object::Array(view.map(Object::Real).to_vec()));
+    added.set(b"DrawBasis".to_vec(), Object::Array(basis_view.map(Object::Real).to_vec()));
     // The wrapper is still there, so a later edit has to cancel the same matrix again.
     if let Some(placement) = already {
         added.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
