@@ -24,6 +24,9 @@ pub struct TextFilter {
     pub code: bool,
     /// Exclude Figure-marked text and invisible text layers, including OCR.
     pub images: bool,
+    /// Exclude invisible text (rendering mode 3, as in a recognition layer over a scan), however
+    /// it is tagged: what is left is the text that shows.
+    pub invisible: bool,
     /// Exclude `/ActualText` that marks no glyph, whose words are drawn as outlines or pictures:
     /// a page's own text, for deciding whether it still needs reading from its pixels.
     pub painted: bool,
