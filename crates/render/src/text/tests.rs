@@ -666,6 +666,48 @@ fn a_filled_and_stroked_redraw_of_a_filled_and_stroked_span_reads_once() {
     assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
 }
 
+/// The same with each glyph its own filled and stroked show: the redraw's fills and strokes take
+/// turns, and its fills still take the replacement.
+#[test]
+fn a_redraw_filled_and_stroked_glyph_by_glyph_reads_once() {
+    let body = "BT /F1 10 Tf 2 Tr 30 200 Td (a) Tj (b) Tj (c) Tj ET";
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (X)>> BDC {body} EMC {body}")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
+}
+
+/// Every way to draw an /ActualText span against every way to draw its unmarked redraw: filled,
+/// stroked, filled and stroked (modes 2 and 6) in one show or glyph by glyph, and as a `TJ` array.
+/// The page reads as the replacement once, and with the redraw alone, as its own text once.
+#[test]
+fn every_way_to_draw_a_span_and_its_redraw_reads_once() {
+    let ways = [
+        "0 Tr (abc) Tj",
+        "1 Tr (abc) Tj",
+        "2 Tr (abc) Tj",
+        "6 Tr (abc) Tj",
+        "2 Tr (a) Tj (b) Tj (c) Tj",
+        "6 Tr (a) Tj (b) Tj (c) Tj",
+        "2 Tr [(a) (bc)] TJ",
+        "0 Tr (a) Tj 2 Tr (bc) Tj",
+    ];
+    let body = |way: &str| format!("BT /F1 10 Tf 30 200 Td {way} ET");
+    let mut pages = Vec::new();
+    for span in ways {
+        for redraw in ways {
+            pages.push(format!("/Span <</ActualText (X)>> BDC {} EMC {}", body(span), body(redraw)));
+        }
+    }
+    for way in ways {
+        pages.push(body(way));
+    }
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let n = ways.len() * ways.len();
+    for (page, content) in pages.iter().enumerate() {
+        let expected = if page < n { "X" } else { "abc" };
+        assert_eq!(marked_text(&pdf, page).plain_text(), expected, "{content}");
+    }
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {
