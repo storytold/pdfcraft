@@ -406,14 +406,14 @@ fn side_icon(panel: RightPanel) -> &'static str {
 pub(crate) struct DockSpecs {
     /// The side panels' labels, in [`SIDE`]'s order.
     side_labels: Vec<String>,
+    /// The layer entries presented by the document's default configuration.
+    listed_layers: Option<usize>,
     /// The Comments panel's comment count, with a document open.
     comments: Option<usize>,
     /// Document totals shown alongside their inspector titles.
     pages: Option<usize>,
     attachments: Option<usize>,
     signed: Option<usize>,
-    /// The Comments panel's reply count caption, when the document has replies.
-    replies: Option<String>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
     tools_title: String,
     /// Whether the Tools panel shows its footer bar.
@@ -433,7 +433,6 @@ impl DockSpecs {
     fn of(app: &PdfCraftApp) -> Self {
         let doc = app.active_ids().and_then(|(_, id)| app.session.get(id));
         let info = doc.map(|doc| &doc.info);
-        let replies = info.map(crate::comments_panel::reply_count).filter(|replies| *replies > 0);
         let calc_order = app.left == LeftPanel::CalculationOrder;
         let tools_title = if calc_order {
             crate::i18n::t("Calculation order")
@@ -446,11 +445,11 @@ impl DockSpecs {
         };
         DockSpecs {
             side_labels: SIDE.into_iter().filter_map(PanelId::side).map(side_label).collect(),
+            listed_layers: info.map(|info| info.layer_order.iter().filter(|row| matches!(row.item, pdfcraft_render::LayerItem::Layer(_))).count()),
             comments: info.map(crate::comments_panel::count),
             pages: info.map(|info| info.pages.len()),
             attachments: info.map(|info| info.attachments.len()),
             signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
-            replies: replies.map(|replies| crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies")),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
             toolbar_title: tl!("Toolbar").to_string(),
@@ -483,6 +482,7 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
                 let count = match side {
                     PanelId::Comments => self.comments,
+                    PanelId::Layers => self.listed_layers,
                     PanelId::Pages => self.pages,
                     PanelId::Attachments => self.attachments,
                     PanelId::Signatures => self.signed,
@@ -490,11 +490,6 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 };
                 if let Some(count) = count {
                     spec = spec.count(count);
-                }
-                if *side == PanelId::Comments
-                    && let Some(replies) = &self.replies
-                {
-                    spec = spec.caption(replies.clone());
                 }
                 spec
             }
@@ -783,7 +778,7 @@ fn keep_rail_icons(action: Action<PanelId>) -> Option<Action<PanelId>> {
 pub fn state(app: &PdfCraftApp) -> Value {
     let side = open_side(&app.dock);
     json!({
-        "tools_side": edge_name(edge_of(&app.dock, PanelId::Tools)),
+        "tools_side": edge_name(tools_edge(&app.dock)),
         "tools_open": app.dock.layout().contains(&PanelId::Tools),
         "rail_side": edge_name(Some(rail_edge(app.rail_side))),
         "rail_controls": if app.rail_controls_top { "top" } else { "rail" },
@@ -865,17 +860,41 @@ pub(crate) fn set_rail_side(app: &mut PdfCraftApp, side: DockSide) -> Result<(),
     Ok(())
 }
 
-/// Whether the tools panel is docked at the end edge; `false` at the start edge and while it is closed.
-pub(crate) fn tools_on_right(app: &PdfCraftApp) -> bool {
-    edge_of(&app.dock, PanelId::Tools) == Some(DockEdge::End)
+/// The edge the tools panel is docked at, or for a closed one the edge it opens at; `None` when it floats.
+fn tools_edge(workspace: &Workspace<PanelId>) -> Option<DockEdge> {
+    if workspace.layout().contains(&PanelId::Tools) {
+        return edge_of(workspace, PanelId::Tools);
+    }
+    let mut opened = workspace.clone();
+    set_shown(&mut opened, PanelId::Tools, true).ok()?;
+    edge_of(&opened, PanelId::Tools)
 }
 
-/// Docks the tools panel at the end (`on_right`) or the start edge. A closed panel has no edge to move: it stays closed.
+/// Whether the tools panel is docked at the end edge, or a closed one opens there; `false` at the start edge.
+pub(crate) fn tools_on_right(app: &PdfCraftApp) -> bool {
+    tools_edge(&app.dock) == Some(DockEdge::End)
+}
+
+/// Docks the tools panel at the end (`on_right`) or the start edge. A closed panel stays closed and opens at that edge
+/// (#9451): it is opened, moved and closed again, so the dock records the new place.
 pub(crate) fn set_tools_on_right(app: &mut PdfCraftApp, on_right: bool) -> Result<(), String> {
-    if !app.dock.layout().contains(&PanelId::Tools) {
+    let edge = if on_right { DockEdge::End } else { DockEdge::Start };
+    if app.dock.layout().contains(&PanelId::Tools) {
+        return move_to_edge(app, PanelId::Tools, edge);
+    }
+    // A closed pane that floats has no edge and reads as the start edge: leave it alone unless the side changes.
+    if tools_on_right(app) == on_right {
         return Ok(());
     }
-    move_to_edge(app, PanelId::Tools, if on_right { DockEdge::End } else { DockEdge::Start })
+    let move_closed = |workspace: &mut Workspace<PanelId>| -> Result<(), DockError> {
+        set_shown(workspace, PanelId::Tools, true)?;
+        let to = edge_target(workspace, edge);
+        workspace.apply(Action::move_column(PanelId::Tools, to), false, permissions)?;
+        set_shown(workspace, PanelId::Tools, false)
+    };
+    // Tried on a copy first, so a refused step leaves the dock as it was.
+    move_closed(&mut (*app.dock).clone()).map_err(|_| refused())?;
+    move_closed(Arc::make_mut(&mut app.dock)).map_err(|_| refused())
 }
 
 fn edge_param(value: &str, key: &str) -> Result<DockEdge, String> {
