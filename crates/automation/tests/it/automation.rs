@@ -14564,6 +14564,11 @@ fn doc_print_puts_a_footer_on_the_paper_only() {
     let texts = page_text(&mut a, printed);
     assert!(texts[0].contains("Proof 1 of 3") && texts[1].contains("Proof 2 of 3") && texts[0].contains("Café"), "{texts:?}");
     assert_eq!(page_text(&mut a, doc), before, "the document is unchanged");
+    let numbered = json!({ "footer_center": "Proof <<1>>", "start_number": 10 });
+    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2-3", "header_footer": numbered, "path": "numbered.pdf" }));
+    let numbered = ok(&mut a, "doc_open", json!({ "path": "numbered.pdf" }))["doc"].as_u64().unwrap();
+    let texts = page_text(&mut a, numbered);
+    assert!(texts[0].contains("Proof 10") && texts[1].contains("Proof 11"), "start_number counts on: {texts:?}");
     // A footer with no text prints nothing, so it doesn't stop a print as pictures.
     let empty = json!({ "doc": doc, "pages": "1", "as_image": true, "dpi": 72, "header_footer": { "footer_left": "" }, "path": "empty.pdf" });
     ok(&mut a, "doc_print", empty);

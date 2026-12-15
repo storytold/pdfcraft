@@ -39,3 +39,19 @@ fn a_footer_is_refused_for_a_print_as_pictures_unless_it_has_no_text() {
     assert!(matches!(s.print_pdf_with(id, &settings, None, Some(&footer("Proof"))), Err(EditError::Print(m)) if m.contains("as_image")));
     assert!(s.print_pdf_with(id, &settings, None, Some(&footer("  "))).is_ok(), "a footer with no text prints nothing");
 }
+
+/// Under Form fields only the page content is left out, but the footer prints with the fields
+/// and the printer marks.
+#[test]
+fn a_footer_prints_with_form_fields_only_and_printer_marks() {
+    let mut s = Session::new();
+    let id = s.open("fields.pdf", None, Arc::new(print_content_pdf()), None).unwrap();
+    let marks = PrinterMarks { label: "fields.pdf".into(), color_bars: false, registration: false, ..PrinterMarks::default() };
+    let settings = print::Settings { paper: (300.0, 600.0), content: print::Content::FormFieldsOnly, ..actual(vec![0]) };
+    let bytes = s.print_pdf_with(id, &settings, Some(&marks), Some(&footer("Proof copy"))).unwrap();
+    assert!(sheet_texts(bytes.clone())[0].contains("Proof copy"), "the footer prints");
+    let (_, _, rgba) = printed_pixels(bytes);
+    let count = |c: [u8; 3]| rgba.as_chunks::<4>().0.iter().filter(|p| p[..3].iter().zip(c).all(|(&a, b)| a.abs_diff(b) < 40)).count();
+    assert!(count([0, 255, 0]) > 5000, "the field prints");
+    assert_eq!(count([0, 0, 255]), 0, "no page content");
+}

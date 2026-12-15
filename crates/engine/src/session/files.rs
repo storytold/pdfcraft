@@ -392,27 +392,38 @@ impl Session {
         if doc.signatures.iter().any(|s| s.verdict_shown) {
             let _ = pdfcraft_sign::show_status_layers(&mut cos, &mut doc.signatures.to_vec(), &doc.captions);
         }
-        let marked;
-        let mut settings = settings;
-        if marks.is_some() || running.is_some() {
-            // Form fields only prints no page content, so the page content goes before the
-            // text and marks are added, and they then print as the page content does.
-            if settings.content == print::Content::FormFieldsOnly {
-                pdfcraft_print::keep_printed(&mut cos, print::Content::FormFieldsOnly);
-                marked = print::Settings { content: print::Content::Document, ..settings.clone() };
-                settings = &marked;
-            }
-            let mut pages = settings.pages.clone();
-            pages.sort_unstable();
-            pages.dedup();
-            if let Some(running) = running {
-                pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &pdfcraft_edit::Context { date: self.today() })?;
-            }
-            if let Some(marks) = marks {
-                pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
-            }
+        let marked = self.stamp_print_copy(&mut cos, settings, marks, running)?;
+        pdfcraft_print::impose(&cos, marked.as_ref().unwrap_or(settings)).map_err(|e| EditError::Print(e.to_string()))
+    }
+
+    /// Draws `running` and then `marks` on the printed pages of the print copy `cos`. Under Form
+    /// fields only, the page content goes first and the returned settings print the rest as
+    /// page content, so the text and marks still print; `None` keeps `settings`.
+    fn stamp_print_copy(
+        &self,
+        cos: &mut pdfcraft_cos::Document,
+        settings: &print::Settings,
+        marks: Option<&crate::PrinterMarks>,
+        running: Option<&crate::HeaderFooter>,
+    ) -> Result<Option<print::Settings>, EditError> {
+        if marks.is_none() && running.is_none() {
+            return Ok(None);
         }
-        pdfcraft_print::impose(&cos, settings).map_err(|e| EditError::Print(e.to_string()))
+        let mut swapped = None;
+        if settings.content == print::Content::FormFieldsOnly {
+            pdfcraft_print::keep_printed(cos, print::Content::FormFieldsOnly);
+            swapped = Some(print::Settings { content: print::Content::Document, ..settings.clone() });
+        }
+        let mut pages = settings.pages.clone();
+        pages.sort_unstable();
+        pages.dedup();
+        if let Some(running) = running {
+            pdfcraft_edit::add_header_footer(cos, &pages, running, false, &pdfcraft_edit::Context { date: self.today() })?;
+        }
+        if let Some(marks) = marks {
+            pdfcraft_edit::add_printer_marks(cos, &pages, marks, true)?;
+        }
+        Ok(swapped)
     }
 
     /// For each page, whether its text mostly runs bottom-to-top ([`pdfcraft_print::text_reads_up`]);
