@@ -78,33 +78,18 @@ pub(crate) fn message_box_message(args: &[JsValue], ctx: &mut Context) -> JsResu
 }
 
 /// `app.alert(cMsg, nIcon, nType, cTitle)`: records the message with its title, icon and buttons,
-/// given in that order or as one object with those keys, and returns 1 (the OK button).
+/// given in that order or as one object with those keys, and returns the button picked (1 OK,
+/// 2 Cancel, 3 No, 4 Yes). Where nobody can be asked (the web build, a script run outside a
+/// document's session), that is the buttons' safe default, as when the dialog is closed.
 fn alert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let m = alert_message(args, ctx)?;
     host(ctx)?.borrow_mut().alert(m.clone());
     if !crate::interaction::has_host() {
-        return Ok(JsValue::from(1));
+        return Ok(JsValue::from(i32::from(m.buttons.safe_default())));
     }
     let answer = crate::interaction::ask(crate::interaction::Prompt::Alert(m.clone()))?;
-    let fallback = match m.buttons {
-        MessageButtons::Ok => "1",
-        MessageButtons::YesNo => "3",
-        _ => "2",
-    };
-    let answer = answer.as_deref().unwrap_or(fallback);
-    let accepted = match m.buttons {
-        MessageButtons::Ok => ["1"].as_slice(),
-        MessageButtons::OkCancel => ["1", "2"].as_slice(),
-        MessageButtons::YesNo => ["3", "4"].as_slice(),
-        MessageButtons::YesNoCancel => ["2", "3", "4"].as_slice(),
-    };
-    if answer == "1" && !accepted.contains(&"1") {
-        return Ok(JsValue::from(2));
-    }
-    if !accepted.contains(&answer) {
-        return Err(error("invalid alert response"));
-    }
-    Ok(JsValue::from(answer.parse::<i32>().unwrap_or(2)))
+    let reply = m.buttons.reply(answer.as_deref()).ok_or_else(|| error("invalid alert response"))?;
+    Ok(JsValue::from(i32::from(reply)))
 }
 
 /// `app.beep()`: queues a request to beep.
@@ -298,18 +283,18 @@ fn console_clear(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 /// Recalculate fields in the document's `/CO` order against the writes already made by this
-/// script. A small depth cap stops calculate scripts from recursing forever.
+/// script. A call made while that pass is running (a calculate script that calls
+/// `calculateNow()`, which forms made in Acrobat do) does nothing: the pass already under way
+/// computes every field, and starting another would only recurse.
 fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    const MAX_CALCULATE_DEPTH: usize = 8;
     let calculations = {
         let shared = host(ctx)?;
         let mut h = shared.borrow_mut();
         if h.calculation_limit_exceeded {
             return Err(error("script calculation work limit exceeded"));
         }
-        if h.calculate_depth >= MAX_CALCULATE_DEPTH {
-            h.calculation_limit_exceeded = true;
-            return Err(error("calculateNow recursion limit exceeded"));
+        if h.calculate_depth > 0 {
+            return Ok(JsValue::undefined());
         }
         h.calculate_depth += 1;
         h.calculations.clone()
@@ -365,13 +350,15 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                 let step = (|| -> JsResult<Option<String>> {
                     ctx.eval(Source::from_bytes(&script))?;
                     super::jobs::run_pending_jobs(ctx)?;
-                    let mut rc_slot = super::host::prop_slot(&object, &js_string!("rc"));
+                    let before_rc = super::host::prop_slot(&object, &js_string!("rc"));
                     let mut rc = object.get(js_string!("rc"), ctx)?.to_boolean();
+                    let mut rc_state = super::jobs::RcState::default();
+                    rc_state.record_read(before_rc, ctx);
                     // Drain any microtasks queued by an `event.rc` getter before inspecting `value`,
                     // while leaving unhandled rejection checks until after `value` conversion so
                     // `value.toString()` may still attach a handler.
                     super::jobs::run_pending_jobs(ctx)?;
-                    super::jobs::sync_rc_slot(ctx, &object, &mut rc_slot, &mut rc, true, true)?;
+                    super::jobs::sync_rc_slot(ctx, &object, &mut rc_state, &mut rc, true, true)?;
                     if !rc || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
                         super::jobs::drain_jobs(ctx)?;
                         return Ok(None);
@@ -379,7 +366,7 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                     let mut value_cache = super::jobs::SettledProp::default();
                     let mut value = value_cache.settle(ctx, &object, js_string!("value"), Some(&value_store))?;
                     for refresh in 0..=super::jobs::MAX_VALUE_REFRESHES {
-                        super::jobs::sync_rc_slot(ctx, &object, &mut rc_slot, &mut rc, true, true)?;
+                        super::jobs::sync_rc_slot(ctx, &object, &mut rc_state, &mut rc, true, true)?;
                         if !rc || !value_store.get(js_string!("set"), ctx)?.to_boolean() {
                             super::jobs::drain_jobs(ctx)?;
                             return Ok(None);
@@ -744,16 +731,18 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .build();
     let value_get = function(ctx, NativeFunction::from_copy_closure_with_captures(get, store.clone()));
     let value_set = function(ctx, NativeFunction::from_copy_closure_with_captures(set, store.clone()));
-    // A link action's target is the document (#2081); other events without a field have none.
-    let link_document = e.target.is_none() && e.kind == "Link";
+    // Document, page and link events target the Doc; field events keep their Field target.
+    // Console input keeps none: the reference names no target for its console event.
+    let console = e.kind == "Doc" && e.name == "Console";
+    let document_target = e.target.is_none() && !console && matches!(e.kind.as_str(), "Doc" | "Page" | "Link");
     let target = match e.target.as_ref() {
         Some(t) if e.target_id.is_some() => crate::document::field_object_by_id(ctx, t, e.target_id).into(),
         Some(t) => crate::document::field_object(ctx, t).into(),
-        None if link_document => ctx.global_object().into(),
+        None if document_target => ctx.global_object().into(),
         None => JsValue::null(),
     };
     // Not enumerable there, so `JSON.stringify(event)` doesn't walk back into the document.
-    let target_attributes = if link_document { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
+    let target_attributes = if document_target { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
     let event = ObjectInitializer::new(ctx)
         .property(js_string!("name"), s(&e.name), Attribute::all())
         .property(js_string!("type"), s(&e.kind), Attribute::all())

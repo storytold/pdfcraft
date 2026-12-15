@@ -68,6 +68,27 @@ pub(crate) fn chord_label(ctx: &egui::Context, id: &str) -> Option<String> {
     Some(shortcut_text(shortcut, mac))
 }
 
+/// The English label of a command id: the registry's, the menu extras' or the catalog-only
+/// commands'. The source of truth for a control bound to the command.
+pub(crate) fn english_label(id: &str) -> Option<&'static str> {
+    if let Some(spec) = commands::command(id) {
+        return Some(spec.label);
+    }
+    crate::menus::EXTRA
+        .iter()
+        .find(|(i, ..)| *i == id)
+        .map(|(_, label, _)| *label)
+        .or_else(|| catalog::CATALOG_ONLY.iter().find(|(i, ..)| *i == id).map(|(_, label, _)| *label))
+}
+
+/// The label of a control bound to `id`, in the current interface language: the command's `@id`
+/// entry if it keeps the English label's shape, otherwise the English label (the way the menus
+/// name the same command).
+pub(crate) fn control_label(id: &str) -> String {
+    let english = english_label(id).unwrap_or(id);
+    crate::i18n::menu_label(id, english)
+}
+
 impl PdfCraftApp {
     /// Runs a command the runtime fired from a key, a menu row, the palette, a component or
     /// automation. The catalog's app-side handlers come first; every other id is a registered
@@ -91,13 +112,39 @@ impl PdfCraftApp {
         if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
             return;
         }
+        if let Some(panel) = crate::menus::panel(&fired.command) {
+            self.choose_right_panel(Some(panel));
+            return;
+        }
         if self.run_catalog_command(ctx, fired) {
+            return;
+        }
+        // The find bar's up and down arrows fire its Find Next / Find Previous commands from a click, and the click's
+        // command reaches the app rather than the bar, which only takes its keys (F3, Enter): step the active view's
+        // search here, or the arrows do nothing (#9529).
+        if matches!(id, "find.next" | "find.previous") {
+            // The pane whose bar was clicked (split view shows two), else the active one. A tab in the background keeps
+            // its bar's rect from when it last showed, so only the bars drawn in the latest pass count.
+            let at = ctx.input(|i| i.pointer.interact_pos());
+            let bars = || self.views.iter().filter_map(|v| v.find.as_ref().filter(|f| f.bar_rect.is_some()));
+            let latest = bars().map(|f| f.bar_pass).max();
+            let clicked = at.and_then(|p| {
+                self.views
+                    .iter()
+                    .position(|v| v.find.as_ref().is_some_and(|f| Some(f.bar_pass) == latest && f.bar_rect.is_some_and(|r| r.contains(p))))
+            });
+            if let Some(view) = clicked.or(self.active).and_then(|i| self.views.get_mut(i)) {
+                view.find_step(id == "find.next");
+            }
             return;
         }
         // In Organize the clipboard rows and keys are the picked pages' (the catalog enables them as
         // `page.copy`, `page.cut` and `page.paste`); the registry's text Copy itself stays off there.
         let organize = self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.organize);
-        if !organize
+        // Copied pages are on PdfCraft's own page clipboard, not the system's: in Organize, Paste
+        // asks the system only for a focused text field, and otherwise pastes the pages whatever
+        // the system clipboard holds (#5406).
+        if (!organize || ctx.text_edit_focused())
             && !self.is_preparing()
             && id == crate::menus::PASTE
             && fired.pasted.is_none()
@@ -113,7 +160,7 @@ impl PdfCraftApp {
             crate::menus::PASTE => Some("page.paste"),
             _ => None,
         };
-        if !organize && !self.is_preparing() && id == crate::menus::PASTE && fired.pasted.is_some() {
+        if !organize && id == crate::menus::PASTE && fired.pasted.is_some() {
             if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
                 self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
             }
@@ -133,6 +180,19 @@ impl PdfCraftApp {
         if let Some(spec) = commands::command(id) {
             let why = self.disabled_reason(spec);
             self.notify(why);
+        }
+    }
+
+    fn move_rail_controls(&mut self, ctx: &egui::Context, active: Option<usize>, top: bool) {
+        if top != self.rail_controls_top {
+            self.set_live_rail_controls_top(top);
+            if let Some(view) = active.and_then(|i| self.views.get(i)) {
+                ctx.data_mut(|data| data.insert_temp(view.page_input_id().with("rail-placement-focus"), true));
+            }
+            let message = if top { tl!("Page navigation controls moved to the top bar") } else { tl!("Page navigation controls moved to the rail") };
+            use craft::ui::runtime::access::{Politeness, announce};
+            announce(ctx, message.to_string(), Politeness::Polite);
+            ctx.request_repaint();
         }
     }
 
@@ -193,6 +253,7 @@ impl PdfCraftApp {
                     self.notify(e);
                 }
             }
+            "view.rail.top" | "view.rail.in_rail" => self.move_rail_controls(ctx, active, id == "view.rail.top"),
             "home.unpin_tool" => {
                 // PLAN: assumed params `{ "tool": <group id> }` and `PdfCraftApp::unpin_tool(&mut self, &str)` (pdf-chrome-w9).
                 if let Some(tool) = fired.command.params.get("tool").and_then(|t| t.as_str()) {
@@ -244,7 +305,6 @@ impl PdfCraftApp {
                     }
                 }
             }
-            crate::menus::PANEL => self.choose_right_panel(crate::menus::panel(&fired.command)),
             crate::menus::DOCUMENT => {
                 if let Some(i) = crate::menus::param_index(&fired.command).filter(|&i| i < self.views.len()) {
                     self.active = Some(i);
@@ -295,7 +355,8 @@ impl PdfCraftApp {
                 || self.active.and_then(|i| self.views.get(i)).is_some_and(|v| {
                     // Selected text, or a picked picture, which Copy takes in its original format.
                     !v.organize
-                        && (v.session.all_text
+                        && (self.is_preparing() && v.session.prepare.selected.is_some()
+                            || v.session.all_text
                             || v.selection_waits_for_text().is_some()
                             || v.selected_text().is_some_and(|t| !t.is_empty())
                             || v.session.picked_image.is_some()
@@ -369,6 +430,9 @@ impl PdfCraftApp {
             commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            // Documents are open, but Home or the Combine files tab is in front: the command needs
+            // one of the document tabs, not another file (#8918).
+            _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
@@ -461,6 +525,7 @@ impl PdfCraftApp {
             "protect.remove_hidden" => self.open_remove_hidden(),
             "print.dialog" => self.open_print(),
             "optimize.advanced" => crate::optimize_ui::open_optimizer(self, ctx),
+            "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
             "standards.pdfa" => self.open_pdfa(),
             "actions.wizard" => crate::actions_ui::open_wizard(self, ctx, None),
@@ -591,7 +656,9 @@ impl PdfCraftApp {
                 let on = !self.full_screen();
                 self.set_full_screen(on);
             }
+            "view.full_screen_with_menu_bar" => self.toggle_full_screen_with_menu_bar(),
             "view.read_mode" => self.switch_mode(ctx, if self.mode == Mode::Read { Mode::AllTools } else { Mode::Read }, false),
+            "view.rulers" => self.show_rulers = !self.show_rulers,
             "view.split" => self.toggle_split(ctx),
             crate::viewer_prefs::TOGGLE => self.toggle_interface(),
             "view.previous_view" | "view.next_view" => {
@@ -673,6 +740,11 @@ impl PdfCraftApp {
             "page.copy" => self.copy_pages(ctx, false),
             "page.cut" => self.copy_pages(ctx, true),
             "page.paste" => self.paste_pages(ctx),
+            "page.duplicate_before" => {
+                if let Some(at) = targets.iter().copied().min() {
+                    self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: Some(at) });
+                }
+            }
             "page.duplicate" => {
                 self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: None });
             }
@@ -705,7 +777,7 @@ impl PdfCraftApp {
             "edit.redo" => self.redo(ctx),
             "edit.find" => {
                 if let Some(i) = active {
-                    self.views[i].open_find();
+                    self.views[i].open_find_for_selection();
                 }
             }
             "comment.list" => self.choose_right_panel(Some(RightPanel::Comments)),
@@ -769,6 +841,7 @@ impl PdfCraftApp {
                 self.marks_draft.focused_box = 5;
                 self.open_marks(ctx, pdfcraft_engine::MarkKind::HeaderFooter, false);
             }
+            "edit.bates_files" => self.open_bates_files(ctx),
             "prepress.marks" => self.open_printer_marks(ctx),
             "edit.header_footer.remove" | "edit.watermark.remove" | "edit.background.remove" | "prepress.marks.remove" => {
                 use pdfcraft_engine::MarkKind as K;
@@ -1089,5 +1162,17 @@ mod tests {
         assert_eq!(tab_after(Some(7), 3, true), Some(0), "a stale index starts over");
         assert_eq!(tab_after(None, 0, true), None);
         assert_eq!(tab_after(Some(0), 0, false), None);
+    }
+
+    /// A control bound to a command names it by the command's `@id` row, the way the menus do:
+    /// the row shows if it keeps the English label's shape, and the English label shows otherwise.
+    #[test]
+    fn control_label_uses_the_command_id_as_the_key() {
+        let fx = crate::i18n::fixture_lang("x-ctrl", "@id\ttools.expand\tExpand-FX\n");
+        crate::i18n::set_current(fx);
+        assert_eq!(control_label("tools.expand"), "Expand-FX", "the @id row of the command's own id is used");
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(control_label("tools.expand"), "Expand all tools", "without a row the English label shows");
+        assert_eq!(control_label("file.open"), "Open…", "a registry command's English label");
     }
 }

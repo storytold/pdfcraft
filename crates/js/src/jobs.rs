@@ -373,13 +373,35 @@ fn has_pending_jobs(ctx: &Context) -> bool {
     ctx.get_data::<JobState>().is_some_and(|state| state.queue.has_pending())
 }
 
-/// Synchronize `rc` from `object.rc`, invoking a replacement accessor (bounded by
-/// `MAX_VALUE_REFRESHES`) when the `rc` slot changed since `decided_slot` without calling an
-/// unchanged getter twice.
+/// Tracks the last observed `event.rc` descriptor and job count so [`sync_rc_slot`] keeps a single
+/// getter read when no jobs ran, while re-reading an accessor if queued jobs may have changed it.
+pub(crate) struct RcState {
+    slot: crate::host::PropSlot,
+    executed_at_read: usize,
+    read: bool,
+}
+
+impl Default for RcState {
+    fn default() -> Self {
+        Self { slot: crate::host::PropSlot::Data(JsValue::undefined()), executed_at_read: 0, read: false }
+    }
+}
+
+impl RcState {
+    pub(crate) fn record_read(&mut self, slot: crate::host::PropSlot, ctx: &Context) {
+        self.slot = slot;
+        self.executed_at_read = executed_count(ctx);
+        self.read = true;
+    }
+}
+
+/// Synchronize `rc` from `object.rc`, re-reading an accessor (bounded by `MAX_VALUE_REFRESHES`)
+/// when its descriptor changed or queued microtasks ran since the previous read, while keeping a
+/// single getter read when no job ran.
 pub(crate) fn sync_rc_slot(
     ctx: &mut Context,
     object: &JsObject,
-    decided_slot: &mut crate::host::PropSlot,
+    state: &mut RcState,
     rc: &mut bool,
     allow_accessor: bool,
     propagate: bool,
@@ -390,26 +412,41 @@ pub(crate) fn sync_rc_slot(
         match &cur {
             crate::host::PropSlot::Data(v) => {
                 *rc = v.to_boolean();
-                *decided_slot = cur;
+                state.record_read(cur, ctx);
                 return Ok(());
             }
             crate::host::PropSlot::Absent => {
                 *rc = false;
-                *decided_slot = cur;
+                state.record_read(cur, ctx);
                 return Ok(());
             }
             crate::host::PropSlot::Getter(_) | crate::host::PropSlot::Unknown => {
-                if !allow_accessor || crate::host::prop_slot_same(decided_slot, &cur) {
+                let jobs_ran_since_read = !state.read || executed_count(ctx) != state.executed_at_read;
+                if !allow_accessor || (crate::host::prop_slot_same(&state.slot, &cur) && !jobs_ran_since_read) {
                     return Ok(());
                 }
+                let prev_rc = state.read.then_some(*rc);
+                let prev_slot_same = crate::host::prop_slot_same(&state.slot, &cur);
                 match object.get(key.clone(), ctx) {
                     Ok(val) => {
-                        *rc = val.to_boolean();
-                        *decided_slot = cur;
+                        let next_rc = val.to_boolean();
+                        *rc = next_rc;
+                        state.record_read(cur, ctx);
                         if !propagate {
                             return Ok(());
                         }
+                        let before_drain = executed_count(ctx);
                         run_pending_jobs(ctx)?;
+                        let after_drain = executed_count(ctx);
+                        let after_slot = crate::host::prop_slot(object, &key);
+                        let slot_unchanged = crate::host::prop_slot_same(&state.slot, &after_slot);
+                        if after_drain == before_drain && slot_unchanged {
+                            return Ok(());
+                        }
+                        if prev_slot_same && slot_unchanged && prev_rc == Some(next_rc) {
+                            state.executed_at_read = after_drain;
+                            return Ok(());
+                        }
                     }
                     Err(e) if propagate => return Err(e),
                     Err(_) => return Ok(()),
