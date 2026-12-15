@@ -6,7 +6,7 @@ use boa_engine::builtins::promise::{OperationType, Promise, PromiseState};
 use boa_engine::context::HostHooks;
 use boa_engine::context::intrinsics::Intrinsics;
 use boa_engine::job::{Job, JobCallback, JobExecutor};
-use boa_engine::object::builtins::{JsFunction, JsPromise};
+use boa_engine::object::builtins::{JsFunction, JsPromise, JsWeakMap};
 use boa_engine::realm::Realm;
 use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsString, JsValue};
 
@@ -111,75 +111,127 @@ impl JobExecutor for BoundedJobQueue {
     }
 }
 
+struct SavedRejectionScope {
+    id: u64,
+    unhandled: Vec<JsObject<Promise>>,
+    overflow: usize,
+}
+
 /// Tracks unhandled promise rejections across bounded nested scopes.
 #[derive(Default)]
 struct RejectionTracker {
+    next_scope_id: Cell<u64>,
+    current_scope_id: Cell<u64>,
     unhandled: RefCell<Vec<JsObject<Promise>>>,
     unhandled_overflow: Cell<usize>,
-    scopes: RefCell<Vec<(Vec<JsObject<Promise>>, usize)>>,
+    scopes: RefCell<Vec<SavedRejectionScope>>,
+    /// Weakly maps overflowed rejected promises to the scope ID in which they rejected so handling
+    /// a promise from an earlier run or different scope never consumes another scope's overflow.
+    overflow_map: RefCell<Option<JsWeakMap>>,
 }
 
 impl RejectionTracker {
+    fn alloc_scope_id(&self) -> u64 {
+        let id = self.next_scope_id.get().saturating_add(1);
+        self.next_scope_id.set(id);
+        id
+    }
+
     fn reset(&self) {
         self.unhandled.borrow_mut().clear();
         self.unhandled_overflow.set(0);
         self.scopes.borrow_mut().clear();
+        self.overflow_map.borrow_mut().take();
+        let id = self.alloc_scope_id();
+        self.current_scope_id.set(id);
     }
 
     fn push_scope(&self) {
-        let outer = std::mem::take(&mut *self.unhandled.borrow_mut());
-        let overflow = self.unhandled_overflow.replace(0);
-        self.scopes.borrow_mut().push((outer, overflow));
+        let outer = SavedRejectionScope {
+            id: self.current_scope_id.get(),
+            unhandled: std::mem::take(&mut *self.unhandled.borrow_mut()),
+            overflow: self.unhandled_overflow.replace(0),
+        };
+        self.scopes.borrow_mut().push(outer);
+        let id = self.alloc_scope_id();
+        self.current_scope_id.set(id);
     }
 
     fn pop_scope(&self) {
         self.unhandled.borrow_mut().clear();
         self.unhandled_overflow.set(0);
-        if let Some((outer, overflow)) = self.scopes.borrow_mut().pop() {
-            *self.unhandled.borrow_mut() = outer;
-            self.unhandled_overflow.set(overflow);
+        if let Some(outer) = self.scopes.borrow_mut().pop() {
+            self.current_scope_id.set(outer.id);
+            *self.unhandled.borrow_mut() = outer.unhandled;
+            self.unhandled_overflow.set(outer.overflow);
         }
     }
 
-    fn track(&self, promise: &JsObject<Promise>, operation: OperationType) {
+    fn track(&self, promise: &JsObject<Promise>, operation: OperationType, context: &mut Context) {
         match operation {
             OperationType::Reject => {
-                let mut list = self.unhandled.borrow_mut();
-                if list.iter().any(|existing| JsObject::equals(existing, promise)) {
+                {
+                    let mut list = self.unhandled.borrow_mut();
+                    if list.iter().any(|existing| JsObject::equals(existing, promise)) {
+                        return;
+                    }
+                    if list.len() < MAX_UNHANDLED_REJECTIONS {
+                        list.push(promise.clone());
+                        return;
+                    }
+                }
+                let map = {
+                    let mut slot = self.overflow_map.borrow_mut();
+                    slot.get_or_insert_with(|| JsWeakMap::new(context)).clone()
+                };
+                let key = promise.clone().upcast();
+                let scope_id = self.current_scope_id.get();
+                if map.get(&key, context).ok().and_then(|v| v.as_number()).is_some_and(|n| n as u64 == scope_id) {
                     return;
                 }
-                if list.len() < MAX_UNHANDLED_REJECTIONS {
-                    list.push(promise.clone());
-                } else {
+                if map.set(&key, JsValue::from(scope_id as f64), context).is_ok() {
                     self.unhandled_overflow.set(self.unhandled_overflow.get().saturating_add(1));
                 }
             }
             OperationType::Handle => {
-                let mut removed = {
+                let removed = {
                     let mut list = self.unhandled.borrow_mut();
                     let before = list.len();
                     list.retain(|existing| !JsObject::equals(existing, promise));
                     list.len() < before
                 };
-                if !removed {
-                    // Removing from saved outer scopes prevents `pop_scope()` from restoring a rejection
-                    // that an inner step caught.
+                if removed {
+                    return;
+                }
+                // Removing from saved outer scopes prevents `pop_scope()` from restoring a rejection
+                // that an inner step caught.
+                let removed_outer = {
                     let mut scopes = self.scopes.borrow_mut();
-                    for (outer, _) in scopes.iter_mut().rev() {
-                        let before = outer.len();
-                        outer.retain(|existing| !JsObject::equals(existing, promise));
-                        if outer.len() < before {
-                            removed = true;
+                    let mut found = false;
+                    for scope in scopes.iter_mut().rev() {
+                        let before = scope.unhandled.len();
+                        scope.unhandled.retain(|existing| !JsObject::equals(existing, promise));
+                        if scope.unhandled.len() < before {
+                            found = true;
                             break;
                         }
                     }
-                    if !removed {
-                        let current_overflow = self.unhandled_overflow.get();
-                        if current_overflow > 0 {
-                            self.unhandled_overflow.set(current_overflow - 1);
-                        } else if let Some((_, outer_overflow)) = scopes.iter_mut().rev().find(|(_, count)| *count > 0) {
-                            *outer_overflow -= 1;
-                        }
+                    found
+                };
+                if removed_outer {
+                    return;
+                }
+                let Some(map) = self.overflow_map.borrow().clone() else {
+                    return;
+                };
+                let key = promise.clone().upcast();
+                let recorded_id = map.get(&key, context).ok().and_then(|v| v.as_number()).map(|n| n as u64);
+                if let Some(recorded_id) = recorded_id {
+                    let _ = map.delete(&key, context);
+                    if recorded_id == self.current_scope_id.get() {
+                        self.unhandled_overflow.set(self.unhandled_overflow.get().saturating_sub(1));
+                    } else if let Some(outer) = self.scopes.borrow_mut().iter_mut().rev().find(|scope| scope.id == recorded_id) {
+                        outer.overflow = outer.overflow.saturating_sub(1);
                     }
                 }
             }
@@ -223,7 +275,7 @@ impl HostHooks for ScriptHostHooks {
     }
 
     fn promise_rejection_tracker(&self, promise: &JsObject<Promise>, operation: OperationType, context: &mut Context) {
-        self.tracker.track(promise, operation);
+        self.tracker.track(promise, operation, context);
         self.inner.promise_rejection_tracker(promise, operation, context);
     }
 
@@ -408,6 +460,7 @@ impl SettledProp {
     /// past `MAX_VALUE_REFRESHES`.
     pub(crate) fn settle(&mut self, ctx: &mut Context, object: &JsObject, key: JsString, write_store: Option<&JsObject>) -> JsResult<String> {
         let mut candidate: Option<JsValue> = None;
+        let mut prev_conv_text: Option<String> = None;
         for refreshes in 0..=MAX_VALUE_REFRESHES {
             let before_slot = crate::host::prop_slot(object, &key);
             let before_writes = crate::host::prop_writes(write_store, ctx)?;
@@ -475,17 +528,27 @@ impl SettledProp {
             let after_conv_writes = crate::host::prop_writes(write_store, ctx)?;
             let conv_ran_jobs = executed_count(ctx) != before_conv;
             let custom_getter = write_store.is_none() && matches!(after_conv_slot, crate::host::PropSlot::Getter(_) | crate::host::PropSlot::Unknown);
-            let conv_world_unchanged = !conv_ran_jobs || {
-                let after_conv_world = Some(crate::host::world_fingerprint(ctx, object, &key, &self.raw, write_store));
-                crate::host::world_same(&before_conv_world, &after_conv_world)
-            };
+            let after_conv_world = conv_ran_jobs.then(|| crate::host::world_fingerprint(ctx, object, &key, &self.raw, write_store));
+            let conv_world_unchanged = !conv_ran_jobs || crate::host::world_same(&before_conv_world, &after_conv_world);
+            let slot_and_writes_same = after_conv_writes == self.writes && crate::host::prop_slot_same(&after_conv_slot, &self.slot);
             self.has_value = conv_world_unchanged;
-            if conv_world_unchanged
-                && !(conv_ran_jobs && custom_getter)
-                && after_conv_writes == self.writes
-                && crate::host::prop_slot_same(&after_conv_slot, &self.slot)
-            {
+            if conv_world_unchanged && !(conv_ran_jobs && custom_getter) && slot_and_writes_same {
                 return Ok(self.text.clone());
+            }
+            if conv_ran_jobs && slot_and_writes_same && crate::host::world_truncated_and_covered_same(&before_conv_world, &after_conv_world) {
+                let after_obj_graph = crate::host::object_fingerprint(ctx, &self.raw);
+                let obj_unchanged = crate::host::fingerprint_same(&self.obj_graph, &after_obj_graph);
+                if obj_unchanged {
+                    if prev_conv_text.as_deref() == Some(self.text.as_str()) {
+                        self.has_value = true;
+                        return Ok(self.text.clone());
+                    }
+                    prev_conv_text = Some(self.text.clone());
+                } else {
+                    prev_conv_text = None;
+                }
+            } else {
+                prev_conv_text = None;
             }
         }
         Err(JsNativeError::range().with_message("event value conversion did not settle").into())

@@ -3112,6 +3112,65 @@ fn unhandled_promise_rejection_tracking_overflow_reports_an_error() {
     let overflow =
         go("var ps = []; for (var i = 0; i < 65; i++) ps.push(Promise.reject(i)); for (var i = 0; i < 64; i++) ps[i].catch(function () {});", &event);
     assert!(overflow.error.as_deref().is_some_and(|e| e.contains("rejection tracking limit")), "{overflow:?}");
+
+    // Handling a stale rejected promise from an earlier run must not consume a later run's
+    // overflow count.
+    let mut session = crate::session::ScriptSession::default();
+    let make_job = |script: &str| crate::session::Job {
+        script: script.into(),
+        event: event.clone(),
+        doc: doc(),
+        fields: Arc::new(fields()),
+        doc_scripts: Vec::new(),
+        calculations: Vec::new(),
+        timer: None,
+    };
+    let first = session.run(make_job("globalThis.old = Promise.reject('old');"), &[]);
+    assert!(first.error.as_deref().is_some_and(|e| e.contains("unhandled promise rejection")), "{first:?}");
+    let second = session.run(
+        make_job(
+            "var ps = []; for (var i = 0; i < 65; i++) ps.push(Promise.reject(i)); old.catch(function () {}); for (var i = 0; i < 64; i++) ps[i].catch(function () {});",
+        ),
+        &[],
+    );
+    assert!(second.error.as_deref().is_some_and(|e| e.contains("rejection tracking limit")), "{second:?}");
+}
+
+/// When the global object graph exceeds the fingerprint cap, a stable `event.value` whose
+/// `toString()` queues a no-op microtask still settles instead of hitting the refresh limit, while
+/// a conversion that keeps returning different values still reports an error.
+#[test]
+fn unavailable_world_fingerprint_settles_stable_values_and_rejects_changing_ones() {
+    let event = Event::field("Format", "total", "0");
+    let stable = go(
+        "for (var i = 0; i < 130; i++) globalThis['extra' + i] = {}; \
+         event.value = { toString: function () { Promise.resolve().then(function () {}); return 'ok'; } };",
+        &event,
+    );
+    assert_eq!(stable.error, None, "{stable:?}");
+    assert_eq!(stable.value, "ok");
+
+    let unstable = go(
+        "var n = 0; for (var i = 0; i < 130; i++) globalThis['extra' + i] = {}; \
+         event.value = { toString: function () { Promise.resolve().then(function () {}); return String(++n); } };",
+        &event,
+    );
+    assert!(unstable.error.as_deref().is_some_and(|e| e.contains("did not settle")), "{unstable:?}");
+
+    let oversized_raw = go(
+        "var v = { n: 0, toString: function () { Promise.resolve().then(function () { v.n++; }); return String(Math.floor(this.n / 2)); } }; \
+         for (var i = 0; i < 130; i++) v['c' + i] = {}; \
+         event.value = v;",
+        &event,
+    );
+    assert!(oversized_raw.error.as_deref().is_some_and(|e| e.contains("did not settle")), "{oversized_raw:?}");
+
+    let mutated_global_under_truncation = go(
+        "globalThis.n = 0; globalThis.arr = []; for (var i = 0; i < 129; i++) globalThis.arr.push({}); \
+         event.value = { toString: function () { Promise.resolve().then(function () { globalThis.n++; }); return String(Math.floor(globalThis.n / 2)); } };",
+        &event,
+    );
+    assert!(mutated_global_under_truncation.error.as_deref().is_some_and(|e| e.contains("did not settle")), "{mutated_global_under_truncation:?}");
 }
 
 /// Nested `calculateNow()` drains its own microtasks with its own calculation event, discards

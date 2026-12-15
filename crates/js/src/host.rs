@@ -106,21 +106,26 @@ struct FingerprintNode {
 #[derive(Clone, Debug)]
 pub(crate) struct ObjectFingerprint {
     nodes: Vec<FingerprintNode>,
+    truncated: bool,
+}
+
+fn fingerprint_nodes_same(a: &[FingerprintNode], b: &[FingerprintNode]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).all(|(na, nb)| {
+        na.obj == nb.obj
+            && na.proto == nb.proto
+            && na.props.len() == nb.props.len()
+            && na.props.iter().zip(&nb.props).all(|((k1, s1), (k2, s2))| k1 == k2 && prop_slot_same(s1, s2))
+    })
 }
 
 pub(crate) fn fingerprint_same(a: &Option<ObjectFingerprint>, b: &Option<ObjectFingerprint>) -> bool {
     let (Some(a), Some(b)) = (a, b) else {
         return false;
     };
-    if a.nodes.len() != b.nodes.len() {
-        return false;
-    }
-    a.nodes.iter().zip(&b.nodes).all(|(na, nb)| {
-        na.obj == nb.obj
-            && na.proto == nb.proto
-            && na.props.len() == nb.props.len()
-            && na.props.iter().zip(&nb.props).all(|((k1, s1), (k2, s2))| k1 == k2 && prop_slot_same(s1, s2))
-    })
+    !a.truncated && !b.truncated && fingerprint_nodes_same(&a.nodes, &b.nodes)
 }
 
 fn push_unique_obj(queue: &mut Vec<super::JsObject>, seen: &mut Vec<super::JsObject>, obj: super::JsObject) -> bool {
@@ -137,10 +142,10 @@ fn push_unique_obj(queue: &mut Vec<super::JsObject>, seen: &mut Vec<super::JsObj
 
 pub(crate) fn object_fingerprint(ctx: &mut Context, val: &JsValue) -> Option<ObjectFingerprint> {
     let Some(root) = val.as_object() else {
-        return Some(ObjectFingerprint { nodes: Vec::new() });
+        return Some(ObjectFingerprint { nodes: Vec::new(), truncated: false });
     };
     if root.is_callable() {
-        return Some(ObjectFingerprint { nodes: Vec::new() });
+        return Some(ObjectFingerprint { nodes: Vec::new(), truncated: false });
     }
     fingerprint_roots(ctx, std::slice::from_ref(&root))
 }
@@ -148,9 +153,10 @@ pub(crate) fn object_fingerprint(ctx: &mut Context, val: &JsValue) -> Option<Obj
 fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject]) -> Option<ObjectFingerprint> {
     let mut queue = Vec::new();
     let mut seen = Vec::new();
+    let mut truncated = false;
     for r in roots {
         if !push_unique_obj(&mut queue, &mut seen, r.clone()) {
-            return None;
+            truncated = true;
         }
     }
     let mut nodes = Vec::new();
@@ -190,16 +196,16 @@ fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject]) -> Option<Obj
         if let Some(p) = proto.clone()
             && !push_unique_obj(&mut queue, &mut seen, p)
         {
-            return None;
+            truncated = true;
         }
         for child in children {
             if !push_unique_obj(&mut queue, &mut seen, child) {
-                return None;
+                truncated = true;
             }
         }
         nodes.push(FingerprintNode { obj, proto, props });
     }
-    Some(ObjectFingerprint { nodes })
+    Some(ObjectFingerprint { nodes, truncated })
 }
 
 #[derive(Clone)]
@@ -261,10 +267,7 @@ pub(crate) fn world_fingerprint(
     WorldFingerprint { objects, key_slot, store_values, fields_ptr, changed, formatted, requests_len, request_bytes, layers, retained }
 }
 
-pub(crate) fn world_same(a: &Option<WorldFingerprint>, b: &Option<WorldFingerprint>) -> bool {
-    let (Some(a), Some(b)) = (a, b) else {
-        return false;
-    };
+fn world_meta_same_ref(a: &WorldFingerprint, b: &WorldFingerprint) -> bool {
     prop_slot_same(&a.key_slot, &b.key_slot)
         && a.store_values.len() == b.store_values.len()
         && a.store_values.iter().zip(&b.store_values).all(|((va, sa), (vb, sb))| sa == sb && JsValue::same_value(va, vb))
@@ -275,7 +278,23 @@ pub(crate) fn world_same(a: &Option<WorldFingerprint>, b: &Option<WorldFingerpri
         && a.request_bytes == b.request_bytes
         && a.layers == b.layers
         && a.retained == b.retained
-        && fingerprint_same(&a.objects, &b.objects)
+}
+
+pub(crate) fn world_truncated_and_covered_same(a: &Option<WorldFingerprint>, b: &Option<WorldFingerprint>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    let (Some(oa), Some(ob)) = (&a.objects, &b.objects) else {
+        return false;
+    };
+    (oa.truncated || ob.truncated) && world_meta_same_ref(a, b) && fingerprint_nodes_same(&oa.nodes, &ob.nodes)
+}
+
+pub(crate) fn world_same(a: &Option<WorldFingerprint>, b: &Option<WorldFingerprint>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        return false;
+    };
+    world_meta_same_ref(a, b) && fingerprint_same(&a.objects, &b.objects)
 }
 
 struct PropSnapshot {
