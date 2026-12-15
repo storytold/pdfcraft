@@ -29,7 +29,7 @@ pub(crate) fn left_window(ctx: &egui::Context) -> bool {
 /// The document's part is shortened to keep the name within `limit` UTF-16 units; `None` when
 /// not even one character of it fits.
 pub(crate) fn file_name(document: &str, pages: &[usize], limit: usize) -> Option<String> {
-    let stem = super::files::file_stem_from_user(document);
+    let stem = craft::docpath::names::safe_file_stem(document, "pdf");
     let mut stem = if stem.is_empty() { "Pages".to_string() } else { stem };
     let what = match pages {
         [page] => format!("page {}", page.saturating_add(1)),
@@ -166,6 +166,18 @@ fn start_system_drag(window: &eframe::Frame, path: PathBuf) -> Result<bool, Stri
     Ok(dropped.load(Ordering::Relaxed))
 }
 
+/// Adds the primary button's release, kept from egui by the system's drag loop, to `raw`, unless
+/// it brings one.
+#[cfg(windows)]
+pub(crate) fn release_after(pending: &mut Option<egui::Pos2>, raw: &mut egui::RawInput) {
+    let Some(pos) = pending.take() else { return };
+    let released = raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Primary, pressed: false, .. }));
+    if !released {
+        raw.events
+            .insert(0, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    }
+}
+
 #[cfg(windows)]
 impl crate::PdfCraftApp {
     /// A page drag that has left the window becomes a drag of the dragged pages as a file. The
@@ -173,19 +185,21 @@ impl crate::PdfCraftApp {
     pub(crate) fn drag_pages_out(&mut self, ctx: &egui::Context, window: &eframe::Frame) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(view) = self.views.get_mut(i) else { return };
-        let Some(mut pages) = view.panel_drag.clone().or_else(|| view.org_drag.clone()) else { return };
+        let Some(mut pages) = view.dragged_pages(ctx) else { return };
         if !left_window(ctx) {
             return;
         }
-        view.panel_drag = None;
-        view.org_drag = None;
+        // The grid's drag ends here, without a drop: nothing moves in the document.
+        view.page_drag_override = None;
+        view.cancel_page_drags(ctx);
         // The system's drag loop keeps the button's release from egui.
-        crate::platform::window_controls::release_after_system_drag(ctx);
+        self.release_after_drag_out = Some(ctx.input(|i| i.pointer.latest_pos()).unwrap_or_default());
+        ctx.request_repaint();
         // What's typed in a form field is part of the document, as for Extract Pages (#166).
         // Typing the field won't take offers nothing.
         let page_count = |app: &Self| app.session.get(id).map(|d| d.info.pages.len());
         let before = page_count(self);
-        if !self.commit_form_typing() {
+        if !self.commit_form_typing(ctx) {
             return;
         }
         // An XFA field that grows lays the form out again, so the dragged numbers may now name
