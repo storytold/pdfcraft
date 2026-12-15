@@ -41,6 +41,13 @@ fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn set_selection_footer_percent(&mut self, percent: u8) {
+        self.selection_footer_percent = percent.min(100);
+        for view in &mut self.views {
+            view.session.selection_footer_percent = self.selection_footer_percent;
+        }
+    }
+
     /// The canvas's navigation choices: the scroll speed, the middle-button direction and whether zooms and wheel
     /// notches ease. The rest keep the framework's defaults.
     pub(crate) fn navigation_options(&self) -> craft::ui::canvas::NavigationOptions {
@@ -140,8 +147,11 @@ impl PdfCraftApp {
             system_title_bar: Some(self.title_bar_choice == TitleBarPref::System),
             reload_changed_files: Some(self.reload_changed_files),
             update_check_at_start: Some(self.update_check_at_start),
+            last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
+            show_signature_badges: Some(self.show_signature_badges),
             text_links: Some(self.text_links),
+            selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
             pinned_tools: Some(self.pinned_tools.clone()),
@@ -172,6 +182,7 @@ impl PdfCraftApp {
             comments_forms: Some(print_names::content(d.content).to_string()),
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
+            black_only: Some(d.black_only),
             dpi: Some(d.dpi),
         };
         let behavior = settings::Behavior {
@@ -352,11 +363,18 @@ impl PdfCraftApp {
         if let Some(on) = s.reload_changed_files {
             self.reload_changed_files = on;
         }
+        self.last_update_prompt_day = s.last_update_prompt_day;
         if let Some(on) = s.update_check_at_start {
             self.update_check_at_start = on;
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
+        }
+        if let Some(on) = s.show_signature_badges {
+            self.show_signature_badges = on;
+        }
+        if let Some(percent) = s.selection_footer_percent {
+            self.set_selection_footer_percent(percent);
         }
         if let Some(on) = s.text_links {
             self.text_links = on;
@@ -464,6 +482,9 @@ impl PdfCraftApp {
         if let Some(on) = p.as_image {
             draft.as_image = on;
         }
+        if let Some(on) = p.black_only {
+            draft.black_only = on;
+        }
         if let Some(dpi) = p.dpi.filter(|d| print_ui::IMAGE_DPI.contains(d)) {
             draft.dpi = dpi;
         }
@@ -560,10 +581,11 @@ impl PdfCraftApp {
         if let Some(l) = v.date_language.as_deref() {
             let _ = self.session.set_date_language(Some(l));
         }
-        // An empty or missing name keeps the login-name default; settings are untrusted, so the
-        // name is cut to a sane length.
-        if let Some(author) = v.author.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-            self.comment_prefs.author = author.chars().take(MAX_AUTHOR_CHARS).collect();
+        // A saved name replaces the login-name default, an empty one too: a reader may sign new
+        // comments with no name at all (#8497). Only a missing one keeps the default. Settings are
+        // untrusted, so the name is trimmed and cut to a sane length.
+        if let Some(author) = v.author.as_deref() {
+            self.comment_prefs.author = author.trim().chars().take(MAX_AUTHOR_CHARS).collect();
         }
         if let Some(hide) = v.hide_empty_highlight_hover {
             self.comment_prefs.hide_empty_highlight_hover = hide;

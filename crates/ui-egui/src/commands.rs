@@ -112,13 +112,39 @@ impl PdfCraftApp {
         if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
             return;
         }
+        if let Some(panel) = crate::menus::panel(&fired.command) {
+            self.choose_right_panel(Some(panel));
+            return;
+        }
         if self.run_catalog_command(ctx, fired) {
+            return;
+        }
+        // The find bar's up and down arrows fire its Find Next / Find Previous commands from a click, and the click's
+        // command reaches the app rather than the bar, which only takes its keys (F3, Enter): step the active view's
+        // search here, or the arrows do nothing (#9529).
+        if matches!(id, "find.next" | "find.previous") {
+            // The pane whose bar was clicked (split view shows two), else the active one. A tab in the background keeps
+            // its bar's rect from when it last showed, so only the bars drawn in the latest pass count.
+            let at = ctx.input(|i| i.pointer.interact_pos());
+            let bars = || self.views.iter().filter_map(|v| v.find.as_ref().filter(|f| f.bar_rect.is_some()));
+            let latest = bars().map(|f| f.bar_pass).max();
+            let clicked = at.and_then(|p| {
+                self.views
+                    .iter()
+                    .position(|v| v.find.as_ref().is_some_and(|f| Some(f.bar_pass) == latest && f.bar_rect.is_some_and(|r| r.contains(p))))
+            });
+            if let Some(view) = clicked.or(self.active).and_then(|i| self.views.get_mut(i)) {
+                view.find_step(id == "find.next");
+            }
             return;
         }
         // In Organize the clipboard rows and keys are the picked pages' (the catalog enables them as
         // `page.copy`, `page.cut` and `page.paste`); the registry's text Copy itself stays off there.
         let organize = self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.organize);
-        if !organize
+        // Copied pages are on PdfCraft's own page clipboard, not the system's: in Organize, Paste
+        // asks the system only for a focused text field, and otherwise pastes the pages whatever
+        // the system clipboard holds (#5406).
+        if (!organize || ctx.text_edit_focused())
             && !self.is_preparing()
             && id == crate::menus::PASTE
             && fired.pasted.is_none()
@@ -279,7 +305,6 @@ impl PdfCraftApp {
                     }
                 }
             }
-            crate::menus::PANEL => self.choose_right_panel(crate::menus::panel(&fired.command)),
             crate::menus::DOCUMENT => {
                 if let Some(i) = crate::menus::param_index(&fired.command).filter(|&i| i < self.views.len()) {
                     self.active = Some(i);
@@ -402,9 +427,29 @@ impl PdfCraftApp {
             {
                 tl!("The document's security settings don't allow this change").to_string()
             }
-            commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
+            // A document that allows copying disables Copy only while nothing is selected (#8557):
+            // its security is not why.
+            commands::Needs::Copying if self.active.is_some() => match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                // Preparing a form keeps Copy off a selected comment (#7123): something is selected.
+                Some(d)
+                    if d.allows_copying()
+                        && spec.id == "edit.copy"
+                        && self.is_preparing()
+                        && self
+                            .active
+                            .and_then(|i| self.views.get(i))
+                            .is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
+                {
+                    tl!("Copying isn't available while preparing a form").to_string()
+                }
+                Some(d) if d.allows_copying() => tl!("Select text, a picture or a comment to copy").to_string(),
+                _ => crate::copy_refused().to_string(),
+            },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            // Documents are open, but Home or the Combine files tab is in front: the command needs
+            // one of the document tabs, not another file (#8918).
+            _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
@@ -712,6 +757,11 @@ impl PdfCraftApp {
             "page.copy" => self.copy_pages(ctx, false),
             "page.cut" => self.copy_pages(ctx, true),
             "page.paste" => self.paste_pages(ctx),
+            "page.duplicate_before" => {
+                if let Some(at) = targets.iter().copied().min() {
+                    self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: Some(at) });
+                }
+            }
             "page.duplicate" => {
                 self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: None });
             }
@@ -744,7 +794,7 @@ impl PdfCraftApp {
             "edit.redo" => self.redo(ctx),
             "edit.find" => {
                 if let Some(i) = active {
-                    self.views[i].open_find();
+                    self.views[i].open_find_for_selection();
                 }
             }
             "comment.list" => self.choose_right_panel(Some(RightPanel::Comments)),

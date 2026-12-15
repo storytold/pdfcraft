@@ -10,9 +10,12 @@ use std::time::UNIX_EPOCH;
 use craft::behavior::IconId;
 use craft::review::ui::comments::{CommentEdit, CommentsHeader, CommentsPanel, comments_filter_menu, comments_more_menu};
 use craft::review::{CommentAnchor, CommentThread, PageOrder, ReviewStatus, ReviewerStatus, ThreadId};
+use craft::theme::{ControlSize, TypeRole};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Entry, Props as _, SelectMode, Show as _};
+use craft::ui::display::{Shade, Text};
 use craft::ui::primitives::{IconSpec, SubmitKey};
+use craft::ui::runtime::env::Env;
 use pdfcraft_engine::{Edit, NoteIcon, ReviewState, Shape};
 use pdfcraft_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
 
@@ -297,6 +300,12 @@ pub(crate) fn show(
             message.deletable = map.key(lead, index).is_some_and(|(page, at)| doc.annotation_deletable(page, at));
         }
     }
+    // The dock title has one line. Lay out its subtitle before the composer so both get their own space.
+    let replies = reply_count(info);
+    if replies > 0 {
+        let caption = crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies");
+        Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+    }
     let output = CommentsPanel::new(tl!("Comments"), &list, &mut view.session.comments.panel)
         .header(CommentsHeader::Hosted)
         .page_order(PageOrder::Document)
@@ -416,7 +425,7 @@ pub(crate) fn show(
     }
 }
 
-/// The Comments panel header's filter and "…" buttons, with their menus. Returns the command of
+/// The Comments panel header's search toggle and its filter and options menus. Returns the command of
 /// the "…" menu row picked, for the caller to run.
 pub(crate) fn header(
     ui: &mut egui::Ui,
@@ -426,7 +435,32 @@ pub(crate) fn header(
     enabled: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
     let (list, _) = threads(doc, prefs);
-    let more = IconButton::new(IconSpec::svg(IconId::new("more"))).label(tl!("More options").to_string()).show(ui);
+    let env = Env::of(ui);
+    // The dock supplies the small Close button immediately after these three actions.
+    let action_width = 4.0 * env.tokens.size.control.sm + 3.0 * env.tokens.space.gap.item;
+    let room = ui.available_width();
+    if room.is_finite() && !ui.is_sizing_pass() && room > action_width {
+        ui.add_space(room - action_width);
+    }
+    let state = &mut view.session.comments.panel;
+    let search = IconButton::new(IconSpec::svg(IconId::new("search")))
+        .label(tl!("Search comments").to_string())
+        .size(ControlSize::Sm)
+        .selected(state.search_open)
+        .show(ui);
+    if craft::ui::contract::clicked(&search) {
+        state.search_open = !state.search_open;
+        if !state.search_open {
+            state.search.clear();
+        }
+    }
+    let filter = IconButton::new(IconSpec::svg(IconId::new("funnel")))
+        .size(ControlSize::Sm)
+        .label(tl!("Filter comments").to_string())
+        .selected(state.filter.is_active())
+        .show(ui);
+    comments_filter_menu(ui, &filter, &list, state);
+    let more = IconButton::new(IconSpec::svg(IconId::new("more"))).size(ControlSize::Sm).label(tl!("More options").to_string()).show(ui);
     let hide_all = if doc.comments_hidden() { tl!("Show all comments") } else { tl!("Hide all comments") };
     let rows = [
         Entry::new("comment.hide_all", hide_all.to_string()).enabled(enabled("comment.hide_all")),
@@ -437,13 +471,7 @@ pub(crate) fn header(
         Entry::separator(),
         Entry::new("comment.flatten", tl!("Flatten comments").to_string()).enabled(enabled("comment.flatten")),
     ];
-    let command = comments_more_menu(ui, &more, &list, &mut view.session.comments.panel, &rows);
-    let filter = IconButton::new(IconSpec::svg(IconId::new("funnel")))
-        .label(tl!("Filter comments").to_string())
-        .selected(view.session.comments.panel.filter.is_active())
-        .show(ui);
-    comments_filter_menu(ui, &filter, &list, &mut view.session.comments.panel);
-    command
+    comments_more_menu(ui, &more, &list, state, &rows)
 }
 
 #[cfg(test)]

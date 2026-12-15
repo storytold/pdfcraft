@@ -70,3 +70,16 @@ mod human_size_tests {
         assert_eq!(human_size(1_048_576), "1.0 MB");
     }
 }
+
+#[cfg(test)]
+mod availability_chip_tests {
+    use super::{Availability, tools::availability_chip};
+
+    #[test]
+    fn only_tools_not_ready_get_a_chip() {
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(availability_chip(Availability::Ready), None);
+        assert_eq!(availability_chip(Availability::Planned("M10")).as_deref(), Some("Coming soon"));
+        assert_eq!(availability_chip(Availability::Provider).as_deref(), Some("AI"));
+    }
+}

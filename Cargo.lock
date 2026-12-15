@@ -6351,6 +6351,7 @@ dependencies = [
 name = "pdfcraft-edit"
 version = "0.23.1"
 dependencies = [
+ "craft-pdf",
  "hayro-syntax",
  "icu_segmenter",
  "kurbo 0.13.1",
@@ -6685,6 +6686,7 @@ dependencies = [
  "ripemd",
  "rsa",
  "rustls-cng",
+ "schannel",
  "security-framework",
  "sha1 0.11.0",
  "sha2 0.11.1",
