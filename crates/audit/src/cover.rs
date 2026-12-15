@@ -695,14 +695,7 @@ impl<'a> Walker<'a> {
             gs.image.observe(op);
             image_path.observe(op, gs.ctm, &mut gs.image);
             match op.op.as_slice() {
-                b"q" => {
-                    stack.push(gs.clone());
-                    // The path walk still follows this scope. Image analysis treats an overly
-                    // deep scope as unknown until its saved graphics state is restored.
-                    if stack.len() > 4096 {
-                        gs.image.clip(None);
-                    }
-                }
+                b"q" => gs.save(stack),
                 b"Q" => {
                     // The current path is not graphics state (ISO 32000-2 §8.4.1): `re Q f` still
                     // fills the rectangle, whose corners are already in user space.
@@ -1272,6 +1265,15 @@ fn user_point(gs: &Gs, op: &Op) -> Option<[f64; 2]> {
 }
 
 impl Gs {
+    /// Save the current state. Path checks still follow deeper scopes; image coverage in
+    /// those scopes is unknown until a restore returns to a supported depth.
+    fn save(&mut self, stack: &mut Vec<Gs>) {
+        stack.push(self.clone());
+        if stack.len() > 4096 {
+            self.image.clip(None);
+        }
+    }
+
     /// The stroking or the non-stroking color.
     fn color(&mut self, stroking: bool) -> &mut [f64; 3] {
         if stroking { &mut self.stroke } else { &mut self.fill }

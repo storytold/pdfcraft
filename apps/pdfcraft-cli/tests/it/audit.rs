@@ -135,6 +135,7 @@ fn audit_partial_findings_match_the_tool() {
         let cli = Command::new(BIN).arg("audit").arg(&path).output().unwrap();
         let tool = Command::new(BIN).arg("run").arg("--script").arg(&script).arg("--root").arg(&dir).output().unwrap();
         assert!(!cli.status.success() && !tool.status.success());
+        assert_eq!(cli.status.code(), tool.status.code());
         let cli_error = String::from_utf8_lossy(&cli.stderr);
         let tool_error = String::from_utf8_lossy(&tool.stderr);
         let (_, cli_status) = cli_error.split_once("image audit incomplete: ").expect(&cli_error);
