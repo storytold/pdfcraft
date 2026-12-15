@@ -134,8 +134,8 @@ pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     // Traditional Chinese in the vocabulary used in Taiwan; `zh-TW`, `zh-HK`, `zh-MO` and `zh-Hant-*`
     // locales all resolve here (see `candidates`).
     LangInfo { code: "zh-hant", rtl: false },
-    LangInfo { code: "cs", rtl: false },
     LangInfo { code: "sk", rtl: false },
+    LangInfo { code: "cs", rtl: false },
     // Brazilian Portuguese; `pt`, `pt-BR` and `pt-PT` locales all resolve here (see `candidates`).
     LangInfo { code: "pt-br", rtl: false },
     // German (informal "du"); every `de-*` locale (`de-DE`, `de-AT`, `de-CH` ...) resolves here.
