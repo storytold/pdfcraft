@@ -514,6 +514,7 @@ impl Session {
             runtime.sync_field_ids(doc.form.iter().map(|f| crate::js::field_object_id(f.obj)));
         }
         doc.generation += 1;
+        doc.content_generation += 1;
         doc.edit_notices = notices;
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
@@ -569,6 +570,7 @@ impl Session {
         // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
@@ -606,6 +608,7 @@ impl Session {
         // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
