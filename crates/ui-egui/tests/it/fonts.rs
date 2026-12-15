@@ -54,7 +54,14 @@ fn japanese_ui_text_uses_craft_fonts() {
         let first_jp = stack.iter().position(|n| n.starts_with("BIZ UDPGothic")).expect("BIZ UDPGothic is a fallback");
         let own = stack.iter().position(|n| n == "Inter" || n == "JetBrainsMono").expect("the app's own font");
         assert!(own < first_jp, "{family:?}: {stack:?}");
-        assert!(stack[first_jp..].iter().all(|n| pidf_fonts::CRAFT_FONTS.iter().any(|f| f.name() == *n)), "{stack:?}");
+        // After the first Japanese face come craft-fonts faces only, apart from JetBrains Mono,
+        // last in the proportional stack for U+FFFD, which no other embedded face has.
+        let after = stack.get(first_jp..).unwrap_or_default();
+        let after = match after.split_last() {
+            Some((last, rest)) if family == FontFamily::Proportional && last == "JetBrainsMono" => rest,
+            _ => after,
+        };
+        assert!(after.iter().all(|n| pidf_fonts::CRAFT_FONTS.iter().any(|f| f.name() == *n)), "{stack:?}");
     }
     let mut fonts = Fonts::new(TextOptions::default(), defs);
     for id in families() {

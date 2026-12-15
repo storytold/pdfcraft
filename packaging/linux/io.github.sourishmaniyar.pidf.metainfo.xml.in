@@ -6,20 +6,30 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT OR Apache-2.0</project_license>
   <name>PiDF</name>
-  <summary>Read, organize, combine, split and secure PDFs</summary>
+  <summary>A PDF reader for reading papers</summary>
   <developer id="io.github.sourishmaniyar">
     <name>The PiDF authors</name>
   </developer>
   <description>
     <p>
-      PiDF is an open-source PDF workbench. Read, comment on, fill in and sign PDFs;
-      organize, combine and split pages; edit, redact, protect and export documents.
+      PiDF is a PDF reader that understands the structure of the papers you open. Rest the
+      pointer on a reference such as "Lemma 2.1", "(3.4)" or "[12]" and the statement, equation
+      or bibliography entry appears in a preview, without losing your place.
+    </p>
+    <ul>
+      <li>Previews for links, for references written in the text, and for citations</li>
+      <li>A table of contents built from the paper's headings, ready to edit</li>
+      <li>A dark mode for documents that keeps colours' hue</li>
+      <li>Built-in OCR, comments, forms, page organisation, redaction and signatures</li>
+    </ul>
+    <p>
+      PiDF runs offline, with no account and no telemetry, and makes no network request of its own.
     </p>
   </description>
   <launchable type="desktop-id">io.github.sourishmaniyar.pidf.desktop</launchable>
   <icon type="stock">io.github.sourishmaniyar.pidf</icon>
   <!-- Only url types known to appstream 0.15 (Ubuntu 22.04, where CI validates): no vcs-browser. -->
-  <url type="homepage">https://github.com/SourishManiyar/pidf</url>
+  <url type="homepage">https://sourishmaniyar.github.io/pidf/</url>
   <url type="bugtracker">https://github.com/SourishManiyar/pidf/issues</url>
   <url type="help">https://github.com/SourishManiyar/pidf</url>
   <url type="contact">https://github.com/SourishManiyar/pidf/issues</url>
@@ -30,13 +40,23 @@
   <keywords>
     <keyword>pdf</keyword>
     <keyword>viewer</keyword>
+    <keyword>paper</keyword>
+    <keyword>latex</keyword>
     <keyword>annotate</keyword>
     <keyword>forms</keyword>
   </keywords>
   <screenshots>
     <screenshot type="default">
-      <caption>A PDF open with its threaded comments</caption>
-      <image>https://raw.githubusercontent.com/SourishManiyar/pidf/main/docs/images/pidf-viewer.png</image>
+      <caption>A preview of the lemma a link points to</caption>
+      <image>https://sourishmaniyar.github.io/pidf/img/store/preview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A table of contents built from the paper's headings</caption>
+      <image>https://sourishmaniyar.github.io/pidf/img/store/contents.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Dark theme and dark pages</caption>
+      <image>https://sourishmaniyar.github.io/pidf/img/store/dark.png</image>
     </screenshot>
   </screenshots>
   <branding>
