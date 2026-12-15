@@ -220,6 +220,7 @@ impl Automation {
                     "kept_count": s.kept_count,
                     "scale": s.scale,
                     "matches": matches,
+                    "matches_complete": s.matches_complete,
                 })
             })
             .collect();

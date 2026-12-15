@@ -61,6 +61,8 @@ fn no_match(shared: &[SharedScale]) -> Option<&'static str> {
     }
     Some(if shared.iter().any(|s| s.scale.is_none()) {
         tl!("The pages are scaled by different amounts, so no one scale matches them all.")
+    } else if shared.iter().any(|s| !s.matches_complete) {
+        tl!("No matching scale was found among the ones compared; the document has too many scales to compare them all.")
     } else {
         tl!("No other scale in the document reads the same as the rescaled one.")
     })
@@ -131,7 +133,7 @@ fn explanation(shared: &[SharedScale]) -> String {
     match no_match(shared) {
         Some(why) => lines.push(why.to_string()),
         None => {
-            for s in shared.iter().filter(|s| s.matches.is_empty()) {
+            for s in shared.iter().filter(|s| s.matches.is_empty() && s.matches_complete) {
                 lines.push(i18n::fmt(
                     tl!("No other scale reads as {scale} would, so its pages get their own scale either way."),
                     &[("scale", &scale_name(s.ratio.as_deref(), s.measure))],
@@ -147,9 +149,10 @@ fn explanation(shared: &[SharedScale]) -> String {
 
 impl PdfCraftApp {
     /// Asks what the scaled pages use for the shared scales in `pending`. While the question is
-    /// already open (a second Scale pages from an agent), the open one is kept and this one refused.
+    /// already open, or answered but not yet acted on (a second Scale pages from an agent), the
+    /// first is kept and this one refused.
     pub(crate) fn open_page_scale_shared(&mut self, ctx: &egui::Context, pending: Pending) {
-        if self.dialogs.stack().contains(dialog_id(KEY)) {
+        if self.page_scale_shared.is_some() || self.dialogs.stack().contains(dialog_id(KEY)) {
             self.notify_tr("Scale pages is already asking about a shared measuring scale, so nothing was scaled. Answer it first.");
             return;
         }

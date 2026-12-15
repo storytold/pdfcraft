@@ -41,6 +41,9 @@ pub struct SharedScale {
     /// Other scales in the document that read as the rescaled one does, to within rounding
     /// (see [`MATCH_SPAN`]).
     pub matches: Vec<ScaleMatch>,
+    /// False when the search for matches stopped early, at [`MAX_MATCHES`] or when the
+    /// document's comparison budget ran out: a scale not listed may then still match.
+    pub matches_complete: bool,
 }
 
 /// An existing scale the scaled pages could use instead of a copy.
@@ -61,8 +64,9 @@ fn listed(pages: &BTreeSet<usize>) -> Vec<usize> {
 }
 
 /// Two scales match when their units and number formats are the same and a length up to this
-/// long in user space reads within half a shown step in both (§12.9). The match is to within
-/// rounding: a reading that falls on a rounding boundary can show one step apart.
+/// long in user space, and an area up to its square, reads within half the step its own format
+/// shows (§12.9): the coordinate formats, and the distance and area formats a reading is shown in.
+/// The match is to within rounding: a reading on a rounding boundary can show one step apart.
 pub const MATCH_SPAN: f64 = 1000.0;
 
 /// What became of a `/Measure` dictionary.
@@ -291,9 +295,11 @@ pub(super) fn shared(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> 
             continue;
         }
         let mut matches = Vec::new();
+        let mut matches_complete = true;
         if let Some(target) = shared_target(u).and_then(|t| Scale::read(doc, t)) {
             for (other, candidate, o) in &candidates {
                 if budget == 0 || matches.len() == MAX_MATCHES {
+                    matches_complete = false;
                     break;
                 }
                 budget -= 1;
@@ -311,9 +317,39 @@ pub(super) fn shared(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> 
             kept_count: u.kept.len(),
             scale: if let [s] = u.scales.as_slice() { Some(*s) } else { None },
             matches,
+            matches_complete,
         });
     }
     out
+}
+
+/// Each `/Measure` on the annotations and viewports of the pages `request` would scale, with
+/// what scaling writes for it (`None` when a factor can't be rescaled); geospatial and unchanged
+/// ones are left out. Refused as [`shared_measures`] is. Nothing is written.
+pub fn rescaled_measures(doc: &Document, pages: &[usize], request: &ScaleRequest) -> Result<Vec<(Dict, Option<Dict>)>, OrganizeError> {
+    let (all, plans) = plans(doc, pages, request)?;
+    refuse(doc, &all, &plans)?;
+    let mut out = Vec::new();
+    for plan in &plans {
+        let page = doc.get(plan.page);
+        let Some(page) = page.as_dict() else { continue };
+        for key in [&b"Annots"[..], b"VP"] {
+            let Some(items) = page.get(key).map(|o| doc.resolve(o)) else { continue };
+            for item in items.as_array().into_iter().flatten() {
+                let holder = doc.resolve(item);
+                let Some(holder) = holder.as_dict() else { continue };
+                let Some(m) = holder.get(b"Measure").map(|m| doc.resolve(m)) else { continue };
+                let Some(md) = m.as_dict() else { continue };
+                let placed = if key == b"Annots" { annotation_placement(doc, holder, &plan.placement) } else { Some(plan.placement) };
+                match placed.map(|p| rescale_measure(doc, md, &p)) {
+                    Some(Measured::Changed(new)) => out.push((md.clone(), Some(new))),
+                    Some(Measured::Unscalable) => out.push((md.clone(), None)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The `(shared, existing)` pairs of a reuse request, each checked on its own: `shared` is used
@@ -409,6 +445,16 @@ struct Chain {
 }
 
 impl Chain {
+    /// Whether a value entering this chain that moves by `delta` moves what it shows, after
+    /// every factor, by at most half its step. An absent chain shows nothing.
+    fn absorbs(&self, delta: f64) -> bool {
+        if self.formats.is_empty() {
+            return true;
+        }
+        let through: f64 = self.formats.iter().map(|f| f.factor.abs()).product();
+        delta * through <= self.step / 2.0
+    }
+
     /// The chain under `key`: empty when absent, `None` when it can't be read.
     fn read(doc: &Document, m: &Dict, key: &[u8]) -> Option<Self> {
         let Some(arr) = m.get(key) else { return Some(Chain { formats: Vec::new(), step: 0.01 }) };
@@ -429,8 +475,8 @@ impl Chain {
 
     /// Whether `other` shows the same value as this chain, to within rounding, for every length
     /// up to [`MATCH_SPAN`]: same units and formats, later factors equal, and the first factor
-    /// close enough that the shown value (in the last unit, after every factor) moves by under
-    /// half a step.
+    /// close enough that the value this chain shows (in its last unit) moves by at most half a
+    /// step. The readings shown through `/D` and `/A` are held to theirs by `Scale::readings_match`.
     fn shows_as(&self, other: &Chain) -> bool {
         let (a, b) = (&self.formats, &other.formats);
         let (Some(x), Some(y)) = (a.first(), b.first()) else { return a.is_empty() && b.is_empty() };
@@ -488,6 +534,29 @@ impl Scale {
         };
         // Scaling copies every factor but the first of `/X` and `/Y` as written, so those must be
         // equal: any difference would grow with the length read, past the shown precision.
-        origins && self.cyx == other.cyx && self.scaled.iter().zip(&other.scaled).all(|(a, b)| a.shows_as(b)) && self.fixed == other.fixed
+        origins
+            && self.cyx == other.cyx
+            && self.scaled.iter().zip(&other.scaled).all(|(a, b)| a.shows_as(b))
+            && self.fixed == other.fixed
+            && self.readings_match(other)
+    }
+
+    /// The user-space factors a length is read through along x and y: `/Y`'s times `/CYX`
+    /// when there is a `/Y`, else `/X`'s (§12.9).
+    fn factors(&self) -> Option<(f64, f64)> {
+        let x = self.scaled[0].formats.first()?.factor;
+        let y = match self.scaled[1].formats.first() {
+            Some(f) => f.factor * self.cyx.unwrap_or(1.0),
+            None => x,
+        };
+        Some((x, y))
+    }
+
+    /// Whether a distance up to [`MATCH_SPAN`] and an area up to its square read within half
+    /// the step their own formats (`/D`, `/A`) show, which can be finer than `/X`'s.
+    fn readings_match(&self, other: &Scale) -> bool {
+        let (Some((x, y)), Some((u, v))) = (self.factors(), other.factors()) else { return false };
+        let [distance, area, ..] = &self.fixed;
+        distance.absorbs((x - u).abs().max((y - v).abs()) * MATCH_SPAN) && area.absorbs((x * y - u * v).abs() * MATCH_SPAN * MATCH_SPAN)
     }
 }

@@ -2,6 +2,7 @@
 //! get a scale of their own or one already in the document that matches.
 
 use crate::support::AppHarness as _;
+use craft::ui::dialog::dialog_id;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -226,6 +227,25 @@ fn a_second_scale_while_the_question_is_open_keeps_the_first_question() {
     h.get_by_role_and_label(Role::Dialog, TITLE).get_by_label("Scale").click();
     h.run_steps(4);
     assert_eq!(width(&h, 0), 600.0, "the question still open scales its pages");
+}
+
+/// The question answered in the same frame a second Scale pages asks again: the answer not yet
+/// acted on is kept, and the second scaling is refused.
+#[test]
+fn a_second_scale_answered_with_the_first_question_keeps_the_first_answer() {
+    let mut h = harness("0.5");
+    scale_by_two(&mut h, &[0]);
+    assert!(h.execute("page.scale"));
+    h.run_steps(4);
+    type_into(&mut h, "Width", "900");
+    type_into(&mut h, "Height", "1200");
+    let ctx = h.ctx.clone();
+    let dialogs = &mut h.state_mut().dialogs;
+    assert!(dialogs.confirm_by_id(&ctx, dialog_id("page.scale.shared")));
+    assert!(dialogs.confirm_by_id(&ctx, dialog_id("page.scale")));
+    h.run_steps(6);
+    assert_eq!(width(&h, 0), 600.0, "the first answer scales its pages");
+    assert!(h.query_by_role_and_label(Role::Dialog, TITLE).is_none(), "the second scaling asks nothing");
 }
 
 #[test]

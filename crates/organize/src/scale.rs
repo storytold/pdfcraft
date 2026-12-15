@@ -25,7 +25,7 @@ mod measure;
 mod redact;
 #[cfg(test)]
 use measure::rescaled_ratio;
-pub use measure::{MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, ScaleMatch, SharedMeasures, SharedScale, shared_measures};
+pub use measure::{MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, ScaleMatch, SharedMeasures, SharedScale, rescaled_measures, shared_measures};
 
 /// How content meets a page size whose proportions differ from the page's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

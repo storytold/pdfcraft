@@ -656,7 +656,8 @@ fn a_scale_shared_with_a_page_left_alone_is_listed_with_the_scales_that_match() 
     assert_eq!((s.measure, s.scaled_pages.as_slice(), s.kept_pages.as_slice(), s.scale), (obj(6), &[0][..], &[1][..], Some(0.5)));
     assert_eq!(s.ratio.as_deref(), Some("1 pt = 1 ft"));
     let matches: Vec<ObjRef> = s.matches.iter().map(|m| m.measure).collect();
-    assert_eq!(matches, vec![obj(7), obj(8)], "the same factor and units, to the format's precision");
+    assert_eq!(matches, vec![obj(7)], "the same factor and units, to the precision areas show");
+    assert!(s.matches_complete);
     assert_eq!(s.matches[0].pages, vec![2]);
 }
 
@@ -768,6 +769,45 @@ fn a_chain_is_matched_to_the_precision_of_its_last_format() {
     // first factor, far finer than the whole feet the first format alone would show.
     assert!(pair_matches(FEET_INCHES, &chain("2.000004")));
     assert!(!pair_matches(FEET_INCHES, &chain("2.0001")));
+}
+
+/// A reading is shown in the distance and area formats, so the first factor is matched to their
+/// precision, not only to `/X`'s.
+#[test]
+fn a_scale_is_matched_to_the_precision_of_its_distance_and_area_formats() {
+    let x = |c: &str| format!("/X [<< /U (ft) /C {c} /D 100 >>]");
+    let fine = "/D [<< /U (ft) /C 1 /D 1000000 >>]";
+    let coarse = "/D [<< /U (ft) /C 1 /D 100 >>]";
+    let pair = |c: &str, d: &str| pair_matches(&format!("{} {d}", x("1")), &format!("{} {d}", x(c)));
+    assert!(pair("2", fine));
+    assert!(pair("2.000001", coarse), "500 ft and 500.0005 ft both show 500.00");
+    assert!(!pair("2.000001", fine), "500.000000 ft against 500.000500 ft");
+    let area = "/A [<< /U (sq ft) /C 1 /D 100 >>]";
+    assert!(pair("2.000000001", area));
+    assert!(!pair("2.000001", area), "a 1000 pt square reads 4 sq ft apart");
+}
+
+#[test]
+fn a_match_search_cut_short_says_so() {
+    // Page 1 uses S; MAX_MATCHES + 1 more pages each use their own copy of S halved.
+    let count = MAX_MATCHES + 3;
+    let page = |m: usize| {
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 3 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>")
+    };
+    let kids: Vec<String> = (4..4 + count).map(|n| format!("{n} 0 R")).collect();
+    let s = 4 + count;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{}] /Count {count} >>", kids.join(" ")),
+        CONTENT.into(),
+    ];
+    objs.extend((0..count).map(|i| page(if i < 2 { s } else { s + i - 1 })));
+    objs.push("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 >>] >>".into());
+    objs.extend((2..count).map(|_| "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 2 >>] >>".to_string()));
+    let doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [one] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
+    assert_eq!((one.matches.len(), one.matches_complete), (MAX_MATCHES, false));
 }
 
 #[test]

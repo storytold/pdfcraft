@@ -398,6 +398,7 @@ impl Document {
     /// and leave on others, each with the existing scales the scaled pages could use instead.
     pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        crate::edit::check_measures_rescale(&e.cos, pages, request).map_err(|e| e.to_string())?;
         pdfcraft_organize::shared_measures(&e.cos, pages, request).map_err(|e| e.to_string())
     }
     /// The document's measurement groups and the measurements in each.

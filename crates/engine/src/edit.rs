@@ -12,9 +12,11 @@ use crate::{
 
 mod labels;
 mod run;
+mod scale;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
 pub(crate) use run::{EditCtx, check_permission, run_edit};
+pub(crate) use scale::check_measures_rescale;
 
 /// Edits that can be applied to a document. Page indices are 0-based.
 #[derive(Clone, Debug, PartialEq)]

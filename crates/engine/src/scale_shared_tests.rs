@@ -20,6 +20,10 @@ fn two_pages() -> Vec<u8> {
         rl(1),
         rl(2),
     ];
+    file(&objs)
+}
+
+fn file(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -69,4 +73,23 @@ fn the_document_lists_a_shared_scale_and_reusing_a_match_undoes_whole() {
     assert_eq!(after[1], before[1], "the page left alone keeps its scale");
     s.undo(id).unwrap();
     assert_eq!(scales(&s, id), before, "one undo gives both pages their scales back");
+}
+
+/// The list refuses a size that would rescale a measuring scale past the factors a scale can
+/// hold, as page_scale does, and lists for a size it accepts.
+#[test]
+fn the_list_refuses_a_size_that_would_leave_a_scale_unreadable() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 300] /VP [<< /BBox [0 0 612 300] /Measure << /Type /Measure /Subtype /RL /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>".to_string(),
+    ];
+    let mut s = Session::new();
+    let id = s.open("measure.pdf", None, Arc::new(file(&objs)), None).unwrap();
+    let request =
+        |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    let doc = s.get(id).unwrap();
+    let refused = doc.shared_scales(&[0], &request(306.0, 150.0));
+    assert!(matches!(&refused, Err(m) if m.contains("measuring scale")), "{refused:?}");
+    assert_eq!(doc.shared_scales(&[0], &request(1224.0, 600.0)), Ok(vec![]));
 }
