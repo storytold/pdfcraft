@@ -17,13 +17,22 @@ fn a_selection_is_a_search_phrase_on_one_line() {
     assert_eq!(super::find::find_phrase(&format!("{limit}b")), None, "past the limit");
     // Counted in characters, not bytes.
     assert!(super::find::find_phrase(&"é".repeat(200)).is_some());
+    // No space where the page search reads none at a line end, and one where it reads one.
+    assert_eq!(super::find::find_phrase("装置の検知\n機構です"), Some("装置の検知機構です".into()));
+    assert_eq!(super::find::find_phrase("Mitar\u{AD}\nbeiter"), Some("Mitar\u{AD}beiter".into()));
+    assert_eq!(super::find::find_phrase("exam-\nple"), Some("exam- ple".into()));
 }
 
 /// Three one-page-at-a-time pages whose text, already read, is the word "needle".
 fn needle_view() -> DocView {
+    text_view("needle")
+}
+
+/// Three one-page-at-a-time pages whose text, already read, is `text` on one line.
+fn text_view(text: &str) -> DocView {
     let info = DocInfo { pages: vec![page_info(); 3], ..Default::default() };
     let mut v = DocView::new(DocId(1), &info, ViewDefaults { display: PageDisplay::Single, continuous: false, ..Default::default() }, true);
-    let glyphs: Vec<_> = "needle"
+    let glyphs: Vec<_> = text
         .chars()
         .enumerate()
         .map(|(i, c)| {
@@ -69,6 +78,53 @@ fn find_for_a_selection_searches_from_the_selections_page() {
     let f = v.find.as_ref().unwrap();
     assert_eq!(f.matches.from(), Some(1));
     assert_eq!(f.matches.current_match().map(|m| m.page), Some(1));
+}
+
+/// #5141: a selection already taken as the search is not taken again over what was typed since,
+/// until the selection changes.
+#[test]
+fn find_for_a_selection_keeps_a_search_typed_since() {
+    let mut v = needle_view();
+    v.select_text(0, 0, 3);
+    v.open_find_for_selection();
+    assert_eq!(v.find.as_ref().unwrap().query, "need");
+    v.find.as_mut().unwrap().query = "needle".into();
+    v.rerun_find();
+    v.find_step(true);
+    let current = v.find.as_ref().unwrap().matches.current();
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.query, "needle");
+    assert_eq!(f.matches.current(), current);
+    // A different selection is taken.
+    v.select_text(0, 0, 1);
+    v.open_find_for_selection();
+    assert_eq!(v.find.as_ref().unwrap().query, "ne");
+}
+
+/// #5141: the search runs on each page alone, so a selection across pages is no phrase: the bar
+/// opens with the last search.
+#[test]
+fn find_for_a_selection_across_pages_keeps_the_last_search() {
+    let mut v = needle_view();
+    v.open_find();
+    v.find.as_mut().unwrap().query = "ed".into();
+    v.rerun_find();
+    v.session.text.selection = Some(craft::pages::ui::TextSelection::new(0, craft::pages::ui::TextSpan::run(0, 1, 5)));
+    assert!(v.selected_text().is_some_and(|t| t.contains('\n')), "the selection reads across both pages");
+    v.open_find_for_selection();
+    assert_eq!(v.find.as_ref().unwrap().query, "ed");
+}
+
+/// #5141: the match that covers the selection is the current one, not the first on its page.
+#[test]
+fn find_for_a_selection_starts_at_the_selected_match() {
+    let mut v = text_view("abc abc");
+    v.select_text(0, 4, 6);
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.query, "abc");
+    assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((0, 4..7)));
 }
 
 #[test]

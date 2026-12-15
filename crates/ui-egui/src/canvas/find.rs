@@ -1,10 +1,12 @@
 // PLAN: the `craft` dependency in crates/ui-egui/Cargo.toml needs the `text` feature for `craft::text` (owner: pdf-hub-w1).
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::Align;
-use craft::pages::ui::TextMark;
+use craft::pages::ui::{PageTexts as _, TextMark, TextSelection};
 use craft::text::find::{FindMatches, FindOptions};
 use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
 use craft::ui::canvas_controls::TaskBar;
+
+use std::ops::Range;
 
 use super::{DocView, Rect, ViewAction};
 
@@ -25,6 +27,9 @@ pub struct Find {
     /// Find and replace (in Edit text mode): the Replace row shows, with what replaces a match.
     pub replacing: bool,
     pub replacement: String,
+    /// The selection the search was last taken from (⌘F with text selected), so pressing it again
+    /// does not take it over what was typed since.
+    pub taken: Option<TextSelection>,
 }
 
 impl Find {
@@ -40,10 +45,11 @@ impl Find {
 const FIND_PHRASE_MAX: usize = 200;
 
 /// `selected` as a search phrase: its lines and runs of spaces become single spaces, so the
-/// one-line find field shows what the page reads as. `None` for nothing but white space, and for
-/// a selection too long to be a search (a Select All).
+/// one-line find field shows what the page reads as; but no space where the page search reads
+/// none at a line end (between Chinese or Japanese characters, after a soft hyphen). `None` for
+/// nothing but white space, and for a selection too long to be a search (a Select All).
 pub(super) fn find_phrase(selected: &str) -> Option<String> {
-    let phrase = selected.split_whitespace().collect::<Vec<_>>().join(" ");
+    let phrase = pdfcraft_render::text::query_of_lines(selected);
     (!phrase.is_empty() && phrase.chars().count() <= FIND_PHRASE_MAX).then_some(phrase)
 }
 
@@ -67,25 +73,43 @@ impl DocView {
     /// once, as Acrobat, Preview and browsers do (#5141). With nothing selected, the bar opens as
     /// it was: with the last search.
     pub fn open_find_for_selection(&mut self) {
-        let phrase = if self.session.all_text { None } else { self.selected_text().as_deref().and_then(find_phrase) };
+        // The search runs on each page alone, so a selection across pages is no phrase to find:
+        // the bar opens with the last search, as for Select All.
+        let selection = self.session.text.selection.filter(|s| !self.session.all_text && s.pages().start() == s.pages().end());
+        let phrase = selection.and_then(|_| self.selected_text().as_deref().and_then(find_phrase));
         // The page of the selection, which in a two-page view or a scroll that shows two is not
         // always the one the view counts as current.
-        let anchor = self.session.text.selection.map_or_else(|| self.current(), |s| s.page);
+        let anchor = selection.map_or_else(|| self.current(), |s| s.page);
+        // The glyphs of the selection on its page, to start from the match that covers them.
+        let glyphs = selection.and_then(|s| s.glyphs_on(s.page, self.doc_texts().page(s.page)?));
         self.open_find();
-        if let (Some(phrase), Some(f)) = (phrase, self.find.as_mut()) {
+        if let (Some(phrase), Some(selection), Some(f)) = (phrase, selection, self.find.as_mut()) {
+            // A selection already taken as the search is not taken again until it changes: what
+            // was typed since stays.
+            if f.taken == Some(selection) {
+                return;
+            }
+            f.taken = Some(selection);
             // The same search again keeps its matches and the match the reader is on.
             if f.query != phrase || f.case_query != phrase {
                 f.query = phrase;
                 // A new search starts from the page of the selection: an earlier one that
                 // followed its matches here must not pull this one back to the page it began on.
                 f.matches = FindMatches::new(anchor);
-                self.rerun_find();
+                self.rerun_find_covering(glyphs.map(|g| (anchor, g)));
             }
         }
     }
 
     /// Re-run the search on all pages whose text is known (after the query changed).
     pub fn rerun_find(&mut self) {
+        self.rerun_find_covering(None);
+    }
+
+    /// [`Self::rerun_find`], with the match that covers `selected` (a page and its glyphs) the
+    /// current one when there is one, so a word that also occurs earlier on the page keeps the
+    /// reader where the selection is.
+    fn rerun_find_covering(&mut self, selected: Option<(usize, Range<usize>)>) {
         let current = self.view.current;
         let Some(f) = self.find.as_mut() else { return };
         f.case_query = f.query.clone();
@@ -103,6 +127,13 @@ impl DocView {
             if let Some(text) = self.session.texts.get(&p) {
                 reveal |= f.matches.set_page(p, text.find_opts(&f.case_query, f.options.match_case, f.options.whole_word));
             }
+        }
+        let covering = selected.and_then(|(page, glyphs)| {
+            f.matches.matches().iter().position(|m| m.page == page && m.range.start < glyphs.end && glyphs.start < m.range.end)
+        });
+        if let Some(i) = covering.filter(|&i| f.matches.current() != Some(i)) {
+            f.matches.pick(i);
+            reveal = true;
         }
         let target = f.matches.current_match().map(|m| m.page).filter(|_| reveal);
         if let Some(p) = target {
