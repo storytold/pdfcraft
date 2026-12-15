@@ -1695,6 +1695,66 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
 }
 
+/// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
+/// the template's default, and a date in its display pattern. It used to draw the default.
+#[test]
+fn a_non_interactive_field_draws_its_data() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>placeholder</text></value></field>
+ <field name="due" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>date{MM/DD/YYYY}</picture></ui><value><date/></value><bind match="once"><picture>date{YYYYMMDD}</picture></bind></field>
+ <field name="kept" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>fallback</text></value></field>
+ <field name="photo" access="nonInteractive" w="1in" h="1in"><ui><imageEdit/></ui></field>
+ <field name="pin" access="nonInteractive" w="2in" h="0.3in"><ui><passwordEdit/></ui></field>
+ <field name="verdict" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Approved</text><text>Rejected</text></items><items save="1" presence="hidden"><text>APR</text><text>REJ</text></items></field>
+ <field name="field" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>static note</text></value></field>
+ <field name="memo" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+ <field name="signed" access="nonInteractive" w="3in" h="0.3in"><ui><dateTimeEdit/></ui><format><picture>date{MMMM D, YYYY}</picture></format><value><date/></value></field>
+ <field name="status" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Pending review</text><text>Closed</text></items><items save="1" presence="hidden"><text>PND</text><text>CLS</text></items><value><text>PND</text></value></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field><memo>data memo</memo><signed>2026-10-18</signed></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    use base64::Engine;
+    let gif = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
+    let xdp = xdp.replace("GIF_DATA", &gif);
+    let form = layout_xml(&xdp).unwrap();
+    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
+    assert!(shown.iter().any(|t| t.contains("42")), "the data's value is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("placeholder")), "the default gives way to the data: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("10/18/2026")), "a date shows in its display pattern: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("fallback")), "with no data the default is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains(&gif[..8])), "an image field's data is a picture, not text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("s3cret")), "a password's data is not drawn in the clear: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("Rejected")), "a list shows the label its saved value names: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("REJ")), "a list's saved value is not drawn as its label: {shown:?}");
+    // A nameless field is not bound, so it keeps its own text and not a named field's data.
+    assert!(shown.iter().any(|t| t.contains("static note")), "a nameless field shows its template text: {shown:?}");
+    assert_eq!(shown.iter().filter(|t| t.contains("bound elsewhere")).count(), 1, "only the named field shows its data: {shown:?}");
+    // A `match="none"` field is not bound either, though a data node has its name.
+    assert!(shown.iter().any(|t| t.contains("template memo")), "an unbound field shows its template text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("data memo")), "an unbound field does not draw same-named data: {shown:?}");
+    // The display picture (`<format>`) shows a date when the widget has no picture of its own.
+    assert!(shown.iter().any(|t| t.contains("October 18, 2026")), "a date shows in its display picture: {shown:?}");
+    // With no data, a list's template value is a saved value: it shows the label it names.
+    assert!(shown.iter().any(|t| t.contains("Pending review")), "a list's default shows its label: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
+}
+
+/// An interactive `match="none"` field's widget still shows the same-named data, so it grows
+/// to hold those lines, not only the template's default.
+#[test]
+fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
+    let height = |bind: &str| {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="memo" w="2in"><ui><textEdit multiLine="1"/></ui><font typeface="Arial" size="10pt"/><value><text>one line</text></value>{bind}</field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><memo>1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let form = layout_xml(&xdp).unwrap();
+        form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").rect.h
+    };
+    let (unbound, bound) = (height(r#"<bind match="none"/>"#), height(""));
+    assert!((unbound - bound).abs() < 0.01, "as tall as a bound field showing the same lines: {unbound} vs {bound}");
+}
+
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
 #[test]
 fn som_paths_name_the_template_field_their_numbers_count_to() {
@@ -4538,6 +4598,52 @@ fn a_caption_without_a_font_of_its_own_takes_its_fields() {
     );
 }
 
+/// A caption with a `<font>` of its own that names no colour (no `<fill>`, or one with no
+/// `<color value>`) is drawn black, not in its field's colour (XFA 3.3, the fill element:
+/// without a fill, text "is drawn with a solid black fill").
+/// The field's value is blue, as on forms where Designer colours entered values; the caption
+/// names only a typeface, as those forms' labels do. A caption without a font keeps the field's
+/// colour, one whose font has a fill keeps that, and a check box's caption follows the same
+/// rule as a text field's.
+#[test]
+fn a_caption_font_without_a_fill_draws_black_not_in_its_fields_colour() {
+    let blue = r#"<font typeface="Arial" size="8pt"><fill><color value="0,0,255"/></fill></font>"#;
+    let field = |name: &str, ui: &str, caption_font: &str| {
+        format!(
+            r#"<field name="{name}" w="5in" h="0.4in"><ui>{ui}</ui>{blue}<caption reserve="2in">{caption_font}<value><text>{name}:</text></value></caption></field>"#
+        )
+    };
+    let own = r#"<font typeface="Arial"/>"#;
+    let body = format!(
+        r#"<subform name="body" layout="tb" w="7.5in">{}{}{}{}{}{}</subform>"#,
+        field("own", "<textEdit/>", own),
+        field("filled", "<textEdit/>", r#"<font typeface="Arial"><fill><color value="255,0,0"/></fill></font>"#),
+        field("linear", "<textEdit/>", r#"<font typeface="Arial"><fill><linear/></fill></font>"#),
+        field("bare", "<textEdit/>", r#"<font typeface="Arial"><fill><color/></fill></font>"#),
+        field("none", "<textEdit/>", ""),
+        field("box", "<checkButton/>", own),
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+    let colours: Vec<(String, [f64; 3])> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Text(s) = i { Some((s.text.clone(), s.face.color)) } else { None })
+        .filter(|(t, _)| t.ends_with(':'))
+        .collect();
+    let black = [0.0, 0.0, 0.0];
+    assert_eq!(
+        colours,
+        [
+            ("own:".to_string(), black),
+            ("filled:".to_string(), [1.0, 0.0, 0.0]),
+            ("linear:".to_string(), black),
+            ("bare:".to_string(), black),
+            ("none:".to_string(), [0.0, 0.0, 1.0]),
+            ("box:".to_string(), black)
+        ]
+    );
+}
+
 #[test]
 fn a_button_caption_without_a_font_of_its_own_takes_its_fields() {
     // An Arial 8pt button without a height: a caption naming no font is shown in Arial 8pt, not
@@ -5548,7 +5654,7 @@ fn repeated_script_events_hold_a_bounded_amount_of_script() {
     let live = form_tree(&tpl, None, &Overrides::default());
     assert!(!live.events.is_empty());
     let held: usize = live.events.iter().map(|e| e.script.len()).sum();
-    assert!(held <= crate::script::MAX_EVENT_SCRIPT_BYTES, "{held} bytes of script held by {} events", live.events.len());
+    assert!(held <= crate::script::MAX_LIVE_FORM_BYTES, "{held} bytes of script held by {} events", live.events.len());
     assert!(live.truncated, "{held} bytes, {} events", live.events.len());
 }
 
@@ -8787,4 +8893,85 @@ fn xfa_line_without_width_is_vertical_and_without_height_is_horizontal() {
     );
 }
 
+/// A form whose table has a narrow first column (18pt) holding, in its footer row, a button
+/// without a width ("Add service", as on Minnesota DHS forms; #5436), `nested` in a flowed cell
+/// that gives itself 81pt or else as the cell itself, with a text field after the table.
+fn narrow_cell_button_form(nested: bool) -> String {
+    let button = r#"<field name="btnAdd" minH="11pt"><ui><button/></ui>
+      <caption><value><text>Add service</text></value><font typeface="Helvetica" size="9pt"/></caption>
+      <margin leftInset="6pt" rightInset="6pt" topInset="5pt" bottomInset="4pt"/>
+     </field>"#;
+    let cell = if nested { format!(r#"<subform name="sfAdd" layout="tb" w="81pt">{button}</subform>"#) } else { button.to_string() };
+    format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <subform name="body" layout="tb" w="540pt">
+  <subform name="table" layout="table" columnWidths="18pt 300pt">
+   <subform name="row" layout="row">
+    <field name="n" h="20pt"><ui><textEdit/></ui></field>
+    <field name="service" h="20pt"><ui><textEdit/></ui></field>
+   </subform>
+   <subform name="foot" layout="row">
+    {cell}
+    <draw w="300pt" h="20pt"><value><text>Grand total</text></value></draw>
+   </subform>
+  </subform>
+  <field name="after" w="300pt" h="20pt"><ui><textEdit/></ui></field>
+ </subform>
+</subform></template>
+</xdp:xdp>"#
+    )
+}
+
+/// The rectangle of the widget named `name` in `xml`'s layout.
+fn widget_rect(xml: &str, name: &str) -> Rect {
+    let form = layout_xml(xml).unwrap();
+    let all: Vec<&Widget> = form.pages.iter().flat_map(widgets).collect();
+    all.iter().find(|w| w.name == name).map(|w| w.rect).unwrap_or_else(|| panic!("no {name} in {all:?}"))
+}
+
+#[test]
+fn a_button_in_a_narrow_table_cell_keeps_its_caption_width() {
+    // A button without a width is as wide as its caption (XFA 3.3, "Text Layout with Growable
+    // Width", p. 278), also in a table cell narrower than that: drawn at its column's width, it
+    // used to be squeezed to the column, its caption wrapping letter by letter and the button
+    // running down over what follows the table (#5436).
+    let xml = narrow_cell_button_form(true);
+    let (button, after) = (widget_rect(&xml, "btnAdd"), widget_rect(&xml, "after"));
+    assert!(button.w > 18.0, "the button {button:?} is squeezed into its 18pt column");
+    assert!(button.w > button.h, "the button {button:?} is taller than wide: its caption wraps");
+    assert!(button.bottom() <= after.y + 0.01, "the button {button:?} runs into the field after the table {after:?}");
+}
+
+#[test]
+fn a_button_that_is_a_narrow_table_cell_is_as_tall_as_its_caption_at_the_columns_width() {
+    // A button that is itself a cell is drawn at its column's width, as every cell is: its row
+    // must then hold its caption wrapped at that width. Measured at its caption's width
+    // instead, the row was one line tall and the caption didn't fit the button drawn in it.
+    let button = widget_rect(&narrow_cell_button_form(false), "btnAdd");
+    let one_line = widget_rect(&narrow_cell_button_form(true), "btnAdd");
+    assert!(button.w <= 18.0 + 0.01, "the button {button:?} leaves its 18pt column");
+    // Between its 6pt insets the button has 6pt, too little for any word of its caption.
+    assert!(button.h >= one_line.h + text::line_height(9.0) - 0.01, "the button {button:?} has room for one line of its caption ({one_line:?})");
+}
+
 mod relayout_widgets;
+
+#[test]
+fn live_form_shares_the_value_allowance_between_fields_and_draws() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="field1"><value><text>value</text></value></field>
+<draw name="label1"><value><text>label</text></value></draw></subform></template>"#;
+    let (tpl, _) = crate::parse::parse(xml).unwrap();
+    let ov = Overrides::default();
+    let uses = std::collections::HashMap::new();
+    let fit = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "valuelabel".len());
+    assert!(!fit.truncated && fit.root.children.len() == 2);
+    assert_eq!(fit.root.children[0].value, "value");
+    assert_eq!(fit.root.children[1].value, "label");
+    let limited = crate::script::form_tree_with_byte_limit(&tpl, None, &ov, &uses, "value".len());
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].value, "value");
+    assert!(limited.root.children[1].value.is_empty());
+}

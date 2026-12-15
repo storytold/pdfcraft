@@ -71,12 +71,30 @@ fn calculate_now_sets_read_only_fields_and_handles_hundreds() {
     assert!(outcome.changed.iter().all(|field| field.value == ["calculated"] && field.readonly));
 }
 
+/// A calculate script that only calls `calculateNow()`, ahead of a field that copies another
+/// (as forms made in Acrobat have), joins the pass under way: no recursion error, and the copy
+/// is still calculated. It used to recurse to a depth limit and refuse the whole edit.
 #[test]
-fn caught_calculate_now_recursion_has_a_step_limit() {
+fn calculate_now_inside_a_calculation_joins_the_pass() {
+    let calculations = vec![(0, "this.calculateNow();".into()), (1, "event.value = this.getField('source').value;".into())];
+    let state = Arc::new(vec![
+        FieldState::new("helper", FieldType::Text, vec![]),
+        FieldState::new("copy", FieldType::Text, vec![]),
+        FieldState::new("source", FieldType::Text, vec!["typed".into()]),
+    ]);
+    let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded, "{outcome:?}");
+    assert_eq!(outcome.changed.iter().find(|field| field.name == "copy").map(|field| field.value.clone()), Some(vec!["typed".into()]));
+}
+
+/// Every calculate script calling `calculateNow()` costs one pass, not a pass per nesting level.
+#[test]
+fn nested_calculate_now_calls_cost_one_pass() {
     let calculations: Vec<_> = (0..600).map(|index| (index, "try { calculateNow(); } catch (e) {}".into())).collect();
     let state = Arc::new(calculations.iter().map(|(name, _)| FieldState::new(format!("loop{name}"), FieldType::Text, vec![])).collect());
     let outcome = run_shared_calculations("calculateNow();", &Event::doc("Console"), &doc(), state, &[], &calculations, Limits::default());
-    assert!(outcome.calculation_limit_exceeded && outcome.error.is_some(), "{outcome:?}");
+    assert!(!outcome.calculation_limit_exceeded && outcome.error.is_none(), "{outcome:?}");
 }
 
 #[test]
@@ -1742,6 +1760,33 @@ mod formcalc {
         assert!(go("Nope(1)", "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("unknown function"));
     }
 
+    /// `IPmt` and `PPmt` take the annual rate and accrue interest monthly; a payment below the
+    /// monthly interest answers 0 (the examples in the FormCalc specification and reference).
+    #[test]
+    fn ipmt_and_ppmt_read_an_annual_rate() {
+        let near = |script: &str, want: f64| {
+            let got = calc(script).parse::<f64>().unwrap_or(f64::NAN);
+            assert!((got - want).abs() < 1e-6, "{script} gave {got}, want {want}");
+        };
+        near("IPmt(30000, 0.085, 295.50, 7, 3)", 624.8839283142);
+        near("PPmt(30000, 0.085, 295.50, 7, 3)", 261.6160716858);
+        near("IPmt(160000, 0.0475, 980, 24, 12)", 7103.80833569485);
+        near("PPmt(160000, 0.0475, 980, 24, 12)", 4656.19166430515);
+        assert_eq!(calc("IPmt(15000, 0.065, 65.50, 15, 1)"), "0");
+        assert_eq!(calc("PPmt(15000, 0.065, 65.50, 15, 1)"), "0");
+        // A payment equal to the monthly interest pays interest only, though `pv * r` rounds up.
+        near("IPmt(35, 0.12, 0.35, 1, 12)", 4.2);
+        assert_eq!(calc("PPmt(35, 0.12, 0.35, 1, 12)"), "0");
+        // A cent short of the interest still answers 0.
+        assert_eq!(calc("IPmt(35, 0.12, 0.34, 1, 12)"), "0");
+        // The margin forgives rounding, not a real shortfall: 0.03125 short of 62,500,000,000.
+        assert_eq!(calc("IPmt(1000000000000, 0.75, 62499999999.96875, 1, 1)"), "0");
+        assert_eq!(calc("PPmt(1000000000000, 0.75, 62499999999.96875, 1, 1)"), "0");
+        // An interest of 1e308 is finite, and so is its margin: a payment of 1 still answers 0.
+        assert_eq!(calc("IPmt(1e308, 12, 1, 1, 1)"), "0");
+        assert_eq!(calc("PPmt(1e308, 12, 1, 1, 1)"), "0");
+    }
+
     #[test]
     fn format_nine_pads_the_integer_part() {
         assert_eq!(calc(r#"Format("99999", 42)"#), "00042");
@@ -1957,8 +2002,9 @@ $host.gotoURL("https://example.org")"#,
         assert!(e.is_some_and(|e| e.contains("too long")));
         let e = run("var s = Space(1000000)\nfor i = 1 upto 3000 do s == \"x\" endfor").error;
         assert!(e.is_some_and(|e| e.contains("too long")));
-        // Each period IPmt and PPmt walk costs a step.
-        let e = run("for i = 1 upto 600 do IPmt(1e9, 0.01, 1, 1, 10000) endfor").error;
+        // Each period IPmt and PPmt walk costs a step (at a tiny rate, a payment one above the
+        // monthly interest of 1000 repays about 1 a month, so the walk takes all 10,000 periods).
+        let e = run("for i = 1 upto 600 do IPmt(1e9, 0.000012, 1001, 1, 10000) endfor").error;
         assert!(e.is_some_and(|e| e.contains("too long")));
         // Exists answers no for a name that isn't there, but a limit inside it still stops the script.
         assert_eq!(run("Exists(nothing.here)").result.as_deref(), Some("0"));
@@ -2160,6 +2206,34 @@ $host.gotoURL("https://example.org")"#,
         assert_eq!(fc("$host.messageBox(\"Hi\", \"\", 9, 1.5)").effects, vec![XfaEffect::MessageBox(Message::plain("Hi"))]);
         let o = fc("$host.messageBox(\"Hi\", Space(100000))");
         assert!(matches!(o.effects.as_slice(), [XfaEffect::MessageBox(m)] if m.title.as_deref().is_some_and(|t| t.chars().count() <= 4_097)));
+    }
+
+    /// `Eval` of a field's value: no string limit held it, since no script built it. Parsed,
+    /// 16 MiB of `1 ` took more than 1.5 GB before the script ran a step of it.
+    #[test]
+    fn eval_of_a_long_field_value_is_refused_before_it_is_parsed() {
+        let mut f = form();
+        let details = f.children[0].children.iter_mut().find(|c| c.name == "details").unwrap();
+        details.children[0].value = "1 ".repeat(8 << 20);
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let o = run_formcalc("Eval(details.note)", &ev, &XfaDoc::default(), &f, Limits { loop_iterations: 10_000, recursion: 32 });
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Eval")), "{:?}", o.error);
+    }
+
+    /// `Eval` reads no more source in a run than one script may hold (`MAX_SCRIPT_BYTES`): the
+    /// syntax tree of each is held while it runs, and kept for good when it declares a function.
+    #[test]
+    fn eval_reads_at_most_a_scripts_worth_of_source_in_a_run() {
+        assert_eq!(run_hostile_formcalc("Eval(Space(262144))").error, None);
+        assert!(run_hostile_formcalc("Eval(Space(262145))").error.is_some_and(|e| e.contains("Eval")));
+        // Each source half the limit, so the second takes the run past it.
+        let declare = "var g = \"1 1 1 1 \"\nfor i = 1 upto 14 do g = Concat(g, g) endfor\n\
+                       for i = 1 upto 3 do Eval(Concat(\"func f\", i, \"() do \", g, \" endfunc\")) endfor";
+        let o = run_hostile_formcalc(declare);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("Eval")), "{:?}", o.error);
+        // Short sources, many times over, are read.
+        let o = run_hostile_formcalc("var n = 0\nfor i = 1 upto 5000 do n = n + Eval(\"1\") endfor\nn");
+        assert_eq!(o.result.as_deref(), Some("5000"), "{:?}", o.error);
     }
 
     /// FormCalc's `$host.messageBox` returns the button picked, from the event's answers in
@@ -2449,6 +2523,43 @@ fn shared_field_snapshots_isolate_writes_errors_and_script_globals() {
     assert!(read.changed.is_empty());
 }
 
+mod field_document {
+    use crate::session::{Job, ScriptSession};
+    use crate::{DocInfo, Event, FieldState, FieldType};
+    use std::sync::Arc;
+
+    // Original synthetic form. Field.doc is the read-only owning document, not a
+    // snapshot. Source: JavaScript for Acrobat API Reference, Field.doc.
+    #[test]
+    fn a_retained_field_reaches_its_live_document_and_other_fields() {
+        let job = |script: &str, pages: usize| Job {
+            script: script.into(),
+            event: Event::field("Mouse Up", "qty", ""),
+            doc: DocInfo { num_pages: pages, ..Default::default() },
+            fields: Arc::new(vec![FieldState::new("qty", FieldType::Text, vec!["4".into()]), FieldState::new("total", FieldType::Text, vec![])]),
+            doc_scripts: vec!["var held = getField('qty');".into()],
+            calculations: vec![],
+            timer: None,
+        };
+        let mut session = ScriptSession::default();
+        let first = session.run(job("held.doc.numPages;", 1), &[]);
+        assert_eq!(first.error, None);
+        assert_eq!(first.result.as_deref(), Some("1"));
+        let second = session.run(
+            job(
+                "held.doc = {}; var owner = event.target.doc; \
+                 owner.getField('total').value = held.value * owner.numPages; \
+                 JSON.stringify(held); held.doc === this && owner === held.doc;",
+                3,
+            ),
+            &[],
+        );
+        assert_eq!(second.error, None);
+        assert_eq!(second.result.as_deref(), Some("true"));
+        assert_eq!(second.changed.iter().find(|field| field.name == "total").map(|field| &field.value), Some(&vec!["12".into()]));
+    }
+}
+
 mod data_objects {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, run_xfa};
@@ -2501,6 +2612,43 @@ mod data_objects {
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("go"), "xfa.event.target is still the button");
         assert!(o.effects.contains(&XfaEffect::OpenAttachment { name: "Guide.pdf".into(), open: true }), "{:?}", o.effects);
+    }
+
+    /// In an XFA script the bare `event` is named as the matching field event, with type
+    /// `Field`, for each activity that has one (click, change and exit as measured in another
+    /// viewer, the rest from the public API reference); other activities keep their XFA name and
+    /// have no type. `xfa.event` keeps the activity's name, and `event.target.numPages` is the
+    /// count `xfa.layout.pageCount()` gives.
+    #[test]
+    fn in_xfa_scripts_event_names_the_field_event_and_its_target_counts_the_pages() {
+        let doc = XfaDoc { page_count: 3, ..Default::default() };
+        let cases = [
+            ("click", "Mouse Up|Field"),
+            ("change", "Keystroke|Field"),
+            ("exit", "Blur|Field"),
+            ("enter", "Focus|Field"),
+            ("mouseDown", "Mouse Down|Field"),
+            ("mouseUp", "Mouse Up|Field"),
+            ("mouseEnter", "Mouse Enter|Field"),
+            ("mouseExit", "Mouse Exit|Field"),
+            ("calculate", "Calculate|Field"),
+            ("validate", "Validate|Field"),
+            ("initialize", "initialize|undefined"),
+            ("docReady", "docReady|undefined"),
+            ("preSign", "preSign|undefined"),
+        ];
+        for (activity, named) in cases {
+            let event = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+            let o = run_xfa(
+                "event.name + '|' + String(event.type) + '|' + event.target.numPages + '|' + xfa.layout.pageCount() + '|' + xfa.event.name",
+                &event,
+                &doc,
+                &super::xfa_model::form(),
+                Limits::default(),
+            );
+            assert_eq!(o.error, None, "{activity}: {o:?}");
+            assert_eq!(o.result.as_deref(), Some(format!("{named}|3|3|{activity}").as_str()), "{activity}");
+        }
     }
 }
 
@@ -2999,7 +3147,7 @@ fn a_link_events_target_is_the_document() {
     let o = go("JSON.stringify(event); JSON.stringify(this); (event.target === this) + ':' + event.type + ':' + event.name", &link);
     assert_eq!(o.error, None);
     assert_eq!(o.result.as_deref(), Some("true:Link:Mouse Up"));
-    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "other document events keep none");
+    assert_eq!(go("event.target === null", &Event::doc("Console")).result.as_deref(), Some("true"), "console input keeps none");
 }
 
 /// `app.openDoc` only queues a request (the viewer asks before opening a file) and answers null;

@@ -821,7 +821,8 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
-    if d.contains(b"Measure") {
+    // A measurement kind saved without a scale (an angle) is recognised by `/PCMeasureKind`.
+    if d.contains(b"Measure") || d.contains(b"PCMeasureKind") {
         return Err(AnnotError::Invalid("a measurement's points are where it measured".into()));
     }
     if points.len() > MAX_POINTS {

@@ -291,6 +291,7 @@ impl PdfCraftApp {
             dock_shown: Default::default(),
             command_states: Default::default(),
             rail_side: craft::behavior::DockSide::End,
+            rail_controls_top: false,
             session: Session::new(),
             status_captions_lang: None,
             views: Vec::new(),
@@ -317,6 +318,7 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
+            place_toolbar: false,
             default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
             comments_panel_closed: false,
@@ -345,6 +347,7 @@ impl PdfCraftApp {
             language: i18n::AUTO.to_string(),
             ui_scale: None,
             title_bar_choice: Default::default(),
+            requires_native_frame: false,
             applied_title_bar: None,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
@@ -383,6 +386,7 @@ impl PdfCraftApp {
             session_keeper: Default::default(),
             reload_changed_files: true,
             update_check_at_start: true,
+            last_update_prompt_day: None,
             at_exit: None,
             #[cfg(target_os = "windows")]
             save_window_placement: None,
@@ -392,7 +396,9 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
+            show_signature_badges: true,
             text_links: true,
+            selection_footer_percent: 0,
             always_default_view: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,
@@ -502,6 +508,7 @@ impl PdfCraftApp {
             recovered,
             autosave,
             recovered_paths: Default::default(),
+            attachment_zones: Default::default(),
             native_menu: None,
             window_menu_bar: Default::default(),
             window_title: String::new(),
@@ -550,6 +557,10 @@ impl PdfCraftApp {
             startup_files: Vec::new(),
             community_card_closed: false,
             embedded: false,
+            renderer: None,
+            build_commit: None,
+            build_date: None,
+            build_version: None,
             pending_link: None,
             pending_window: None,
             pending_remote_link: None,
@@ -870,10 +881,6 @@ impl PdfCraftApp {
         // PLAN: assumed PdfCraftApp::open_intake(&mut self, &egui::Context), which opens what the intake holds (pdf-shell-w13).
         self.open_intake(ctx);
         self.present_portfolios(ctx);
-        if let Some((_, id)) = self.active_ids() {
-            let out = self.session.take_js_output(id);
-            self.handle_js(ctx, id, out);
-        }
         self.script_tick(ctx);
         self.control_logic(ctx);
         self.autosave_tick(ctx, web_time::Instant::now());
