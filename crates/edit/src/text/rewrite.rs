@@ -11,7 +11,7 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    group_blocks, is_centred, is_right_aligned, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -706,6 +706,9 @@ struct Alignment {
     anchored_right: bool,
     right_edge: f64,
     rtl: bool,
+    /// How far the first line, where every offset is measured from, starts right of the
+    /// paragraph's left edge (text space): the shorter first row of right-aligned text.
+    set_in: f64,
 }
 
 impl Alignment {
@@ -717,7 +720,8 @@ impl Alignment {
             Some(crate::added::Align::Center) => free / 2.0,
             // A right-to-left line anchored at its right edge may start left of the old box.
             Some(crate::added::Align::Right) if self.anchored_right => (self.right_edge - visible) / self.k,
-            Some(crate::added::Align::Right) => free,
+            // A row wider than the box keeps the right edge and runs out on the left.
+            Some(crate::added::Align::Right) => (self.width - visible) / self.k - self.set_in,
             // A justified right-to-left paragraph ends its last line at the right edge.
             Some(crate::added::Align::Justify) if self.rtl => free,
             _ => 0.0,
@@ -1154,7 +1158,15 @@ pub(crate) fn rewrite_block_from(
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
-    let align = if centred { Some(crate::added::Align::Center) } else { style.align.or(rtl.then_some(crate::added::Align::Right)) };
+    // Rows set flush right keep their right edge in the same way.
+    let right_aligned = upright && !rtl && !centred && style.width.is_none() && style.align.is_none() && is_right_aligned(&b, &lines, first.size);
+    let align = if centred {
+        Some(crate::added::Align::Center)
+    } else if right_aligned {
+        Some(crate::added::Align::Right)
+    } else {
+        style.align.or(rtl.then_some(crate::added::Align::Right))
+    };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
@@ -1214,11 +1226,13 @@ pub(crate) fn rewrite_block_from(
         Some(m) => m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len))),
         None => type3.is_none(),
     };
+    // The lines are placed from the first one's start, which right-aligned rows may set in.
+    let set_in = if upright { (first.rect[0] - b.rect[0]).max(0.0) / k } else { 0.0 };
     let writer = LineWriter {
         source_name: &font_name,
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
-        alignment: Alignment { width, k, anchored_right, right_edge, rtl },
+        alignment: Alignment { width, k, anchored_right, right_edge, rtl, set_in },
         encode: &font.encode,
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,
