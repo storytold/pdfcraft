@@ -731,6 +731,7 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .build();
     let value_get = function(ctx, NativeFunction::from_copy_closure_with_captures(get, store.clone()));
     let value_set = function(ctx, NativeFunction::from_copy_closure_with_captures(set, store.clone()));
+    store.set(js_string!("getter"), value_get.clone(), false, ctx)?;
     // Document, page and link events target the Doc; field events keep their Field target.
     // Console input keeps none: the reference names no target for its console event.
     let console = e.kind == "Doc" && e.name == "Console";

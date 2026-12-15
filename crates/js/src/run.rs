@@ -361,18 +361,21 @@ pub(crate) fn run_in_context(
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         for refresh in 0..=super::jobs::MAX_VALUE_REFRESHES {
             if !value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))? {
+                super::jobs::bump_activity(ctx);
                 out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
                 out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
             }
-            out.change = settle(&mut change_cache, ctx, &mut out, js_string!("change"), None)?;
-            if value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))? {
+            if !change_cache.is_current(ctx, &ev, &js_string!("change"), None)? {
+                out.change = settle(&mut change_cache, ctx, &mut out, js_string!("change"), None)?;
+            }
+            if value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))?
+                && change_cache.is_current(ctx, &ev, &js_string!("change"), None)?
+            {
                 break;
             }
             if refresh == super::jobs::MAX_VALUE_REFRESHES {
                 return Err(JsNativeError::range().with_message("event value conversion did not settle").into());
             }
-            out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
-            out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         }
         if let Some(err) = super::jobs::take_unhandled_rejection(ctx) {
             return Err(err);

@@ -128,8 +128,12 @@ pub(crate) fn fingerprint_same(a: &Option<ObjectFingerprint>, b: &Option<ObjectF
     !a.truncated && !b.truncated && fingerprint_nodes_same(&a.nodes, &b.nodes)
 }
 
-fn push_unique_obj(queue: &mut Vec<super::JsObject>, seen: &mut Vec<super::JsObject>, obj: super::JsObject) -> bool {
-    if obj.is_callable() || seen.contains(&obj) {
+pub(crate) fn fingerprint_truncated(a: &Option<ObjectFingerprint>) -> bool {
+    matches!(a, Some(fp) if fp.truncated)
+}
+
+fn push_unique_obj(queue: &mut Vec<super::JsObject>, seen: &mut Vec<super::JsObject>, obj: super::JsObject, include_callables: bool) -> bool {
+    if (!include_callables && obj.is_callable()) || seen.contains(&obj) {
         return true;
     }
     if queue.len() >= MAX_FINGERPRINT_OBJECTS {
@@ -144,18 +148,15 @@ pub(crate) fn object_fingerprint(ctx: &mut Context, val: &JsValue) -> Option<Obj
     let Some(root) = val.as_object() else {
         return Some(ObjectFingerprint { nodes: Vec::new(), truncated: false });
     };
-    if root.is_callable() {
-        return Some(ObjectFingerprint { nodes: Vec::new(), truncated: false });
-    }
-    fingerprint_roots(ctx, std::slice::from_ref(&root))
+    fingerprint_roots(ctx, std::slice::from_ref(&root), true)
 }
 
-fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject]) -> Option<ObjectFingerprint> {
+fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject], include_callables: bool) -> Option<ObjectFingerprint> {
     let mut queue = Vec::new();
     let mut seen = Vec::new();
     let mut truncated = false;
     for r in roots {
-        if !push_unique_obj(&mut queue, &mut seen, r.clone()) {
+        if !push_unique_obj(&mut queue, &mut seen, r.clone(), include_callables) {
             truncated = true;
         }
     }
@@ -184,7 +185,12 @@ fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject]) -> Option<Obj
                             PropSlot::Data(v.clone())
                         }
                         None => match desc.get() {
-                            Some(g) if g.is_callable() => PropSlot::Getter(g.clone()),
+                            Some(g) if g.is_callable() => {
+                                if include_callables && let Some(go) = g.as_object() {
+                                    children.push(go.clone());
+                                }
+                                PropSlot::Getter(g.clone())
+                            }
                             _ => PropSlot::Absent,
                         },
                     };
@@ -194,12 +200,12 @@ fn fingerprint_roots(ctx: &mut Context, roots: &[super::JsObject]) -> Option<Obj
             (proto, props, children)
         };
         if let Some(p) = proto.clone()
-            && !push_unique_obj(&mut queue, &mut seen, p)
+            && !push_unique_obj(&mut queue, &mut seen, p, include_callables)
         {
             truncated = true;
         }
         for child in children {
-            if !push_unique_obj(&mut queue, &mut seen, child) {
+            if !push_unique_obj(&mut queue, &mut seen, child, include_callables) {
                 truncated = true;
             }
         }
@@ -263,7 +269,7 @@ pub(crate) fn world_fingerprint(
         }
         Err(_) => (0, BTreeSet::new(), BTreeSet::new(), 0, 0, BTreeSet::new(), 0),
     };
-    let objects = fingerprint_roots(ctx, &roots);
+    let objects = fingerprint_roots(ctx, &roots, false);
     WorldFingerprint { objects, key_slot, store_values, fields_ptr, changed, formatted, requests_len, request_bytes, layers, retained }
 }
 
@@ -399,7 +405,9 @@ pub(crate) fn restore_event_stores(ctx: &mut Context, snapshots: &[EventStoreSna
             if let Err(e) = res {
                 first_err.get_or_insert(e);
             }
-            if !prop_slot_same(&prop_slot(&snap.event, &p.key), &p.effective) {
+            let restored_slot = prop_slot(&snap.event, &p.key);
+            if matches!(restored_slot, PropSlot::Unknown) || matches!(p.effective, PropSlot::Unknown) || !prop_slot_same(&restored_slot, &p.effective)
+            {
                 first_err.get_or_insert_with(|| error("cannot restore inherited event property"));
             }
         }

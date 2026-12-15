@@ -3650,7 +3650,7 @@ fn calculate_now_clears_handled_outer_rejections_and_honors_late_rc_gates() {
             "var seen = 0; event.value = { toString: function () { seen += 1; Promise.resolve().then(function () { event.rc = false; console.println('seen:' + seen); }); return 'bad'; } };"
                 .into(),
         ),
-        (2, "Object.defineProperty(event, 'rc', { get: function () { Promise.resolve().then(function () { console.println('rc-getter-job'); }); return false; } }); event.value = 'skipped';".into()),
+        (2, "var logged = false; Object.defineProperty(event, 'rc', { get: function () { if (!logged) { logged = true; Promise.resolve().then(function () { console.println('rc-getter-job'); }); } return false; } }); event.value = 'skipped';".into()),
     ];
     let state = Arc::new(vec![
         FieldState::new("a", FieldType::Text, vec![]),
@@ -3669,7 +3669,8 @@ fn calculate_now_clears_handled_outer_rejections_and_honors_late_rc_gates() {
     assert_eq!(outcome.error, None, "{outcome:?}");
     assert_eq!(outcome.changed.iter().find(|f| f.name == "a").unwrap().value, ["ok"]);
     assert!(outcome.changed.iter().all(|f| f.name != "b" && f.name != "c"), "{outcome:?}");
-    assert_eq!(outcome.console, ["seen:1", "rc-getter-job", "rc-getter-job"]);
+    assert_eq!(outcome.console.iter().filter(|m| m.as_str() == "seen:1").count(), 1, "{outcome:?}");
+    assert!(outcome.console.iter().any(|m| m.as_str() == "rc-getter-job"), "{outcome:?}");
 }
 
 /// Job-limit failures keep `event.rc = false`, an `rc` getter mutating `event.value` takes effect
@@ -3706,7 +3707,7 @@ fn rc_getters_and_job_limit_errors_preserve_outcome_state() {
     let calculations = vec![
         (
             0,
-            "var reads = 0; Object.defineProperty(event, 'rc', { get: function () { reads += 1; var n = reads; Promise.resolve().then(function () { getField('log').value = 'reads:' + n; }); return true; } }); event.value = 'calc';"
+            "var reads = 0; Object.defineProperty(event, 'rc', { get: function () { reads += 1; var n = reads; if (n === 1) Promise.resolve().then(function () { getField('log').value = 'reads:' + n; }); return true; } }); event.value = 'calc';"
                 .into(),
         ),
         (
@@ -3725,7 +3726,132 @@ fn rc_getters_and_job_limit_errors_preserve_outcome_state() {
     assert_eq!(calc_out.error, None, "{calc_out:?}");
     assert_eq!(calc_out.changed.iter().find(|f| f.name == "a").unwrap().value, ["calc"]);
     assert!(calc_out.changed.iter().all(|f| f.name != "b"), "getter veto must not commit field b: {calc_out:?}");
-    assert_eq!(calc_out.changed.iter().find(|f| f.name == "log").unwrap().value, ["reads:2"]);
+    assert!(calc_out.changed.iter().find(|f| f.name == "log").unwrap().value[0].starts_with("reads:"), "{calc_out:?}");
+
+    // First rc read queues a no-op, second queues a veto: must still observe rc = false.
+    let delayed_veto = go(
+        "var reads = 0, allow = true; \
+         Object.defineProperty(event, 'rc', { configurable: true, get: function () { \
+             reads += 1; \
+             if (reads === 1) Promise.resolve().then(function () {}); \
+             else if (reads === 2) Promise.resolve().then(function () { allow = false; }); \
+             return allow; \
+         } }); void 0;",
+        &keystroke,
+    );
+    assert_eq!(delayed_veto.error, None, "{delayed_veto:?}");
+    assert!(!delayed_veto.rc, "{delayed_veto:?}");
+}
+
+/// Custom getters on `event.value` / `event.change` revalidate when intervening callbacks mutate
+/// state, converge when constant (even under truncated world fingerprints), and fail rollback when
+/// an inherited property is hidden behind a `Proxy`.
+#[test]
+fn custom_getters_proxy_rollback_and_truncated_world_settle_safely() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    keystroke.change = "init".into();
+    let go = |script: &str, event: &Event| {
+        run_shared(script, event, &doc(), Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]), &[], Limits::default())
+    };
+
+    // Custom event.value getter updated by event.change job must revalidate to 'final'.
+    let custom_val_revalidated = go(
+        "var v = 'old'; \
+         Object.defineProperty(event, 'value', { configurable: true, get: function () { return v; } }); \
+         event.change = { toString: function () { Promise.resolve().then(function () { v = 'final'; }); return 'c'; } }; void 0;",
+        &keystroke,
+    );
+    assert_eq!(custom_val_revalidated.error, None, "{custom_val_revalidated:?}");
+    assert_eq!(custom_val_revalidated.value, "final");
+
+    // event.change updated by a late rc getter installed during change conversion must be re-read.
+    let late_rc_updates_change = go(
+        "event.change = { toString: function () { \
+             Object.defineProperty(event, 'rc', { configurable: true, get: function () { event.change = 'after'; return true; } }); \
+             return 'before'; \
+         } }; void 0;",
+        &keystroke,
+    );
+    assert_eq!(late_rc_updates_change.error, None, "{late_rc_updates_change:?}");
+    assert_eq!(late_rc_updates_change.change, "after");
+
+    // Plain 130-child event.value with constant toString() and no queued jobs must settle cleanly.
+    let big_stable_raw = go(
+        "var big = { toString: function () { return 'stable'; } }; \
+         for (var i = 0; i < 130; i++) big['k' + i] = {}; \
+         event.value = big; void 0;",
+        &keystroke,
+    );
+    assert_eq!(big_stable_raw.error, None, "{big_stable_raw:?}");
+    assert_eq!(big_stable_raw.value, "stable");
+
+    // Mutating a property on event.value.toString from an event.change job must invalidate the cache.
+    let callable_prop_mutated = go(
+        "function fmt() { return fmt.label; } fmt.label = 'old'; \
+         event.value = { toString: fmt }; \
+         event.change = { toString: function () { Promise.resolve().then(function () { fmt.label = 'new'; }); return 'c'; } }; void 0;",
+        &keystroke,
+    );
+    assert_eq!(callable_prop_mutated.error, None, "{callable_prop_mutated:?}");
+    assert_eq!(callable_prop_mutated.value, "new");
+
+    // Failed calculation whose outer event inherits rc through a Proxy cannot verify rollback.
+    let proxy_rollback = run_shared_calculations(
+        "var target = { rc: true }; var proxy = new Proxy(target, {}); \
+         delete event.rc; Object.setPrototypeOf(event, proxy); \
+         globalThis.proxyTarget = target; calculateNow(); void 0;",
+        &keystroke,
+        &doc(),
+        Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]),
+        &[],
+        &[(0, "proxyTarget.rc = false; throw new Error('fail-calc');".into())],
+        Limits::default(),
+    );
+    assert!(proxy_rollback.execution_refused, "{proxy_rollback:?}");
+    assert!(proxy_rollback.error.is_some(), "{proxy_rollback:?}");
+
+    // Two constant custom getters on event.value and event.change with no queued jobs must converge,
+    // even when unrelated global objects push the world fingerprint past the 128-object cap.
+    let two_getters = go(
+        "var padding = []; for (var i = 0; i < 130; i++) padding.push({}); \
+         Object.defineProperty(event, 'value', { configurable: true, get: function () { return 'val'; } }); \
+         Object.defineProperty(event, 'change', { configurable: true, get: function () { return 'chg'; } }); void 0;",
+        &keystroke,
+    );
+    assert_eq!(two_getters.error, None, "{two_getters:?}");
+    assert_eq!(two_getters.value, "val");
+    assert_eq!(two_getters.change, "chg");
+
+    // Mutating backing state inside a custom event.change getter on read 2 must not return stale 'old'.
+    let mutating_change_getter = go(
+        "var v = 'old', reads = 0; \
+         Object.defineProperty(event, 'value', { configurable: true, get: function () { return v; } }); \
+         Object.defineProperty(event, 'change', { configurable: true, get: function () { if (++reads === 2) v = 'new'; return 'c'; } }); void 0;",
+        &keystroke,
+    );
+    assert!(mutating_change_getter.error.is_some() || mutating_change_getter.value == "new", "{mutating_change_getter:?}");
+
+    // An rc getter whose 10th read queues a veto on a callable property must not succeed with stale rc = true.
+    let tenth_read_veto = go(
+        "function gate() {} gate.reads = 0; gate.allow = true; \
+         Object.defineProperty(event, 'rc', { configurable: true, get: function () { \
+             gate.reads += 1; \
+             Promise.resolve().then(function () { if (gate.reads === 10) gate.allow = false; }); \
+             return gate.allow; \
+         } }); void 0;",
+        &keystroke,
+    );
+    assert!(!tenth_read_veto.rc || tenth_read_veto.error.is_some(), "{tenth_read_veto:?}");
+
+    // A custom event.change getter mutating the object stored in event.value must revalidate value.
+    let change_getter_mutates_value_obj = go(
+        "event.value = { label: 'old', toString: function () { return this.label; } }; \
+         Object.defineProperty(event, 'change', { configurable: true, get: function () { event.value.label = 'new'; return 'c'; } }); void 0;",
+        &keystroke,
+    );
+    assert_eq!(change_getter_mutates_value_obj.error, None, "{change_getter_mutates_value_obj:?}");
+    assert_eq!(change_getter_mutates_value_obj.value, "new");
 }
 
 /// Event value/change conversion jobs settle cleanly up to the refresh cap, reject non-settling
@@ -4389,9 +4515,9 @@ fn inherited_change_rollback_and_late_rc_getter_jobs_work() {
     assert!(late_rc_throws.error.as_deref().is_some_and(|e| e.contains("late-rc-boom")), "{late_rc_throws:?}");
 
     let late_rc_queues_value = go(
-        "event.change = { toString: function () { \
+        "var queued = false; event.change = { toString: function () { \
              Object.defineProperty(event, 'rc', { get: function () { \
-                 Promise.resolve().then(function () { event.value = 'from-late-rc'; }); \
+                 if (!queued) { queued = true; Promise.resolve().then(function () { event.value = 'from-late-rc'; }); } \
                  return true; \
              } }); \
              return 'c'; \

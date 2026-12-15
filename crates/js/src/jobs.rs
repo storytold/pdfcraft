@@ -320,6 +320,8 @@ impl HostHooks for ScriptHostHooks {
 struct JobState {
     queue: Rc<BoundedJobQueue>,
     tracker: Rc<RejectionTracker>,
+    /// Monotonic counter bumped whenever any JS callback or microtask runs during outcome settlement.
+    activity: Rc<Cell<usize>>,
 }
 
 /// Build an AcroForm Boa context with bounded Promise job execution and caller-supplied [`HostHooks`].
@@ -328,7 +330,7 @@ pub(crate) fn build_context(inner_hooks: Rc<dyn HostHooks>) -> JsResult<Context>
     let tracker = Rc::new(RejectionTracker::default());
     let hooks = Rc::new(ScriptHostHooks { inner: inner_hooks, tracker: tracker.clone() });
     let mut ctx = Context::builder().host_hooks(hooks).job_executor(queue.clone()).build()?;
-    ctx.insert_data(JobState { queue, tracker });
+    ctx.insert_data(JobState { queue, tracker, activity: Rc::new(Cell::new(0)) });
     Ok(ctx)
 }
 
@@ -337,6 +339,7 @@ pub(crate) fn reset_jobs(ctx: &mut Context) {
     if let Some(state) = ctx.get_data::<JobState>() {
         state.queue.reset();
         state.tracker.reset();
+        state.activity.set(0);
     }
     ctx.clear_kept_objects();
 }
@@ -367,6 +370,16 @@ pub(crate) const MAX_VALUE_REFRESHES: usize = 8;
 
 pub(crate) fn executed_count(ctx: &Context) -> usize {
     ctx.get_data::<JobState>().map_or(0, |state| state.queue.executed.get())
+}
+
+fn js_activity(ctx: &Context) -> usize {
+    ctx.get_data::<JobState>().map_or(0, |state| state.queue.executed.get().saturating_add(state.activity.get()))
+}
+
+pub(crate) fn bump_activity(ctx: &Context) {
+    if let Some(state) = ctx.get_data::<JobState>() {
+        state.activity.set(state.activity.get().saturating_add(1));
+    }
 }
 
 fn has_pending_jobs(ctx: &Context) -> bool {
@@ -425,12 +438,10 @@ pub(crate) fn sync_rc_slot(
                 if !allow_accessor || (crate::host::prop_slot_same(&state.slot, &cur) && !jobs_ran_since_read) {
                     return Ok(());
                 }
-                let prev_rc = state.read.then_some(*rc);
-                let prev_slot_same = crate::host::prop_slot_same(&state.slot, &cur);
+                bump_activity(ctx);
                 match object.get(key.clone(), ctx) {
                     Ok(val) => {
-                        let next_rc = val.to_boolean();
-                        *rc = next_rc;
+                        *rc = val.to_boolean();
                         state.record_read(cur, ctx);
                         if !propagate {
                             return Ok(());
@@ -439,12 +450,7 @@ pub(crate) fn sync_rc_slot(
                         run_pending_jobs(ctx)?;
                         let after_drain = executed_count(ctx);
                         let after_slot = crate::host::prop_slot(object, &key);
-                        let slot_unchanged = crate::host::prop_slot_same(&state.slot, &after_slot);
-                        if after_drain == before_drain && slot_unchanged {
-                            return Ok(());
-                        }
-                        if prev_slot_same && slot_unchanged && prev_rc == Some(next_rc) {
-                            state.executed_at_read = after_drain;
+                        if after_drain == before_drain && crate::host::prop_slot_same(&state.slot, &after_slot) {
                             return Ok(());
                         }
                     }
@@ -468,7 +474,19 @@ pub(crate) struct SettledProp {
     store_set: bool,
     obj_graph: Option<crate::host::ObjectFingerprint>,
     text: String,
+    activity_at_settle: usize,
     has_value: bool,
+}
+
+fn is_custom_getter(ctx: &mut Context, write_store: Option<&JsObject>, slot: &crate::host::PropSlot) -> bool {
+    match slot {
+        crate::host::PropSlot::Unknown => true,
+        crate::host::PropSlot::Getter(g) => match write_store {
+            Some(s) => !s.get(crate::js_string!("getter"), ctx).ok().is_some_and(|native| JsValue::same_value(&native, g)),
+            None => true,
+        },
+        crate::host::PropSlot::Data(_) | crate::host::PropSlot::Absent => false,
+    }
 }
 
 impl SettledProp {
@@ -488,7 +506,12 @@ impl SettledProp {
                 return Ok(false);
             }
         }
-        Ok(self.obj_graph.is_none() || crate::host::fingerprint_same(&crate::host::object_fingerprint(ctx, &self.raw), &self.obj_graph))
+        let cur_graph = crate::host::object_fingerprint(ctx, &self.raw);
+        let activity_same = js_activity(ctx) == self.activity_at_settle;
+        if !crate::host::fingerprint_same(&cur_graph, &self.obj_graph) && !(activity_same && crate::host::fingerprint_truncated(&self.obj_graph)) {
+            return Ok(false);
+        }
+        Ok(activity_same || !is_custom_getter(ctx, write_store, &cur_slot))
     }
 
     /// Settle `object.<key>` after microtasks: returns immediately when neither the read nor its
@@ -502,7 +525,18 @@ impl SettledProp {
             let before_slot = crate::host::prop_slot(object, &key);
             let before_writes = crate::host::prop_writes(write_store, ctx)?;
             let before_get = executed_count(ctx);
+            let custom_get_world = is_custom_getter(ctx, write_store, &before_slot)
+                .then(|| crate::host::world_fingerprint(ctx, object, &key, &JsValue::undefined(), write_store));
             let mut next = object.get(key.clone(), ctx)?;
+            if let Some(w) = custom_get_world {
+                let before_w = Some(w);
+                let after_custom_get_world = Some(crate::host::world_fingerprint(ctx, object, &key, &JsValue::undefined(), write_store));
+                let unchanged = crate::host::world_same(&before_w, &after_custom_get_world)
+                    || crate::host::world_truncated_and_covered_same(&before_w, &after_custom_get_world);
+                if !unchanged {
+                    bump_activity(ctx);
+                }
+            }
             let before_get_world = has_pending_jobs(ctx).then(|| crate::host::world_fingerprint(ctx, object, &key, &next, write_store));
             run_pending_jobs(ctx)?;
             let after_slot = crate::host::prop_slot(object, &key);
@@ -542,8 +576,9 @@ impl SettledProp {
                 && current_writes == self.writes
                 && crate::host::prop_slot_same(&current_slot, &self.slot)
                 && JsValue::same_value(&next, &self.raw)
-                && (self.obj_graph.is_none() || crate::host::fingerprint_same(&next_graph, &self.obj_graph))
+                && crate::host::fingerprint_same(&next_graph, &self.obj_graph)
             {
+                self.activity_at_settle = js_activity(ctx);
                 return Ok(self.text.clone());
             }
             if refreshes == MAX_VALUE_REFRESHES && self.has_value {
@@ -557,6 +592,9 @@ impl SettledProp {
                 self.store_set = s.get(crate::js_string!("set"), ctx)?.to_boolean();
             }
             let before_conv = executed_count(ctx);
+            if self.raw.is_object() || self.raw.is_symbol() {
+                bump_activity(ctx);
+            }
             self.text = crate::text(&self.raw, ctx)?;
             self.obj_graph = crate::host::object_fingerprint(ctx, &self.raw);
             let before_conv_world = has_pending_jobs(ctx).then(|| crate::host::world_fingerprint(ctx, object, &key, &self.raw, write_store));
@@ -564,12 +602,13 @@ impl SettledProp {
             let after_conv_slot = crate::host::prop_slot(object, &key);
             let after_conv_writes = crate::host::prop_writes(write_store, ctx)?;
             let conv_ran_jobs = executed_count(ctx) != before_conv;
-            let custom_getter = write_store.is_none() && matches!(after_conv_slot, crate::host::PropSlot::Getter(_) | crate::host::PropSlot::Unknown);
+            let custom_getter = is_custom_getter(ctx, write_store, &after_conv_slot);
             let after_conv_world = conv_ran_jobs.then(|| crate::host::world_fingerprint(ctx, object, &key, &self.raw, write_store));
             let conv_world_unchanged = !conv_ran_jobs || crate::host::world_same(&before_conv_world, &after_conv_world);
             let slot_and_writes_same = after_conv_writes == self.writes && crate::host::prop_slot_same(&after_conv_slot, &self.slot);
             self.has_value = conv_world_unchanged;
             if conv_world_unchanged && !(conv_ran_jobs && custom_getter) && slot_and_writes_same {
+                self.activity_at_settle = js_activity(ctx);
                 return Ok(self.text.clone());
             }
             if conv_ran_jobs && slot_and_writes_same && crate::host::world_truncated_and_covered_same(&before_conv_world, &after_conv_world) {
@@ -578,6 +617,7 @@ impl SettledProp {
                 if obj_unchanged {
                     if prev_conv_text.as_deref() == Some(self.text.as_str()) {
                         self.has_value = true;
+                        self.activity_at_settle = js_activity(ctx);
                         return Ok(self.text.clone());
                     }
                     prev_conv_text = Some(self.text.clone());
