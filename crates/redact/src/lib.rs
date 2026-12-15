@@ -334,7 +334,23 @@ fn color(doc: &Document, d: &Dict, key: &[u8]) -> Option<Rgb> {
 }
 
 pub(crate) fn annots_of(doc: &Document, page: &Dict) -> Vec<Object> {
-    page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default()
+    let annots = page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    #[cfg(test)]
+    ANNOT_ENTRIES_READ.with(|n| n.set(n.get() + annots.len()));
+    annots
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Entries of `/Annots` arrays read on this thread, by [`annots_of`] and the page-template
+    /// walk, for tests to count the work.
+    pub(crate) static ANNOT_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many `/Annots` entries this thread has read, for tests to count the work.
+#[cfg(test)]
+pub(crate) fn annot_entries_read() -> usize {
+    ANNOT_ENTRIES_READ.with(std::cell::Cell::get)
 }
 
 /// An annotation's `/Subtype`, resolved: it may be an indirect reference (ISO 32000-2 §7.3.10),

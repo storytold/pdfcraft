@@ -393,3 +393,83 @@ fn a_template_written_in_place_whose_widget_a_structure_element_tags_leaves_the_
         assert!(!full_save_holds(&doc, b"INLINEVAL7"), "{name}: the structure element kept the template's widget");
     }
 }
+
+/// A hostile `/Templates` tree: kids sharing one `/Names` array whose values are templates written
+/// in place, each listing the same annotations, held by reference (one shared array, object 8) or
+/// written in place. Counting the templates, as every Apply does, reads none of those annotations,
+/// and Form fields reads the shared array once, not once per value, and stops reading arrays
+/// written in place within a budget rather than once per value.
+#[test]
+fn templates_sharing_their_annotations_are_read_without_repeating_the_work() {
+    const KIDS: usize = 400;
+    const PAIRS: usize = 400;
+    const ANNOTS: usize = 100;
+    let list = format!("[{}]", vec!["9 0 R"; ANNOTS].join(" "));
+    for (spelling, annots) in [("held by reference", "8 0 R".to_string()), ("written in place", list.clone())] {
+        let pairs: Vec<String> = (0..PAIRS).map(|i| format!("(t{i}) << /Annots {annots} >>")).collect();
+        let kids: Vec<String> = (0..KIDS).map(|i| format!("{} 0 R", 11 + i)).collect();
+        let mut extra = vec![
+            format!("[{}]", pairs.join(" ")).into_bytes(),
+            list.clone().into_bytes(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (t1) /V (SHAREDVAL9) /Rect [10 10 100 30] >>".to_vec(),
+            format!("<< /Kids [{}] >>", kids.join(" ")).into_bytes(),
+        ];
+        extra.extend((0..KIDS).map(|_| b"<< /Names 7 0 R >>".to_vec()));
+        let mut doc = with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", "<< /Templates 10 0 R >>", extra);
+        let before = crate::annot_entries_read();
+        assert!(crate::sanitize::hidden_templates(&doc).0 > 0, "{spelling}: the templates count");
+        let read = crate::annot_entries_read() - before;
+        assert!(read <= ANNOTS, "{spelling}: counting the templates read {read} annotation entries");
+        let before = crate::annot_entries_read();
+        remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap_or_else(|e| panic!("{spelling}: {e}"));
+        let read = crate::annot_entries_read() - before;
+        // The shared array once; arrays written in place, fewer entries than the tree lists values.
+        let bound = if annots == list { KIDS * PAIRS } else { ANNOTS };
+        assert!(read <= bound, "{spelling}: the removal read {read} annotation entries");
+        assert!(!full_save_holds(&doc, b"SHAREDVAL9"), "{spelling}: the templates' widget is still in the file");
+    }
+}
+
+/// As [`a_typeless_template_past_a_depth_cut_a_structure_element_names_refuses_the_removal`], but
+/// what keeps the template (object 7) is the visible page itself: a link written in its `/Annots`
+/// goes to the template, or an annotation there names the template as its page (`/P`). The page
+/// tree reaching the template doesn't make it shown: the removal must take it out of the file or
+/// refuse, never report it gone while its widget's value stays.
+#[test]
+fn a_typeless_template_past_a_depth_cut_a_visible_page_points_at_leaves_or_refuses() {
+    const LEVELS: u32 = 40;
+    let first = 11;
+    use pdfcraft_cos::{Dict, ObjRef, Object};
+    let template = || Object::Ref(ObjRef::new(7, 0));
+    let holders = [
+        ("a link's destination", b"Link".as_slice(), b"Dest".as_slice(), Object::Array(vec![template(), Object::Name(b"Fit".to_vec())])),
+        ("an annotation's page", b"Square".as_slice(), b"P".as_slice(), template()),
+    ];
+    for (holder, subtype, key, value) in holders {
+        let mut extra = vec![
+            b"<< /Annots [9 0 R] /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            b"null".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (t1) /V (LINKEDVAL7) /Rect [10 10 100 30] >>".to_vec(),
+            b"null".to_vec(),
+        ];
+        for n in first..first + LEVELS {
+            extra.push(format!("<< /Kids [{} 0 R] >>", n + 1).into_bytes());
+        }
+        extra.push(b"<< /Names [(t) 7 0 R] >>".to_vec());
+        let doc = with_names(b"BT /F1 12 Tf 20 150 Td (Public) Tj ET", &format!("<< /Templates {first} 0 R >>"), extra);
+        let mut annot = Dict::new();
+        annot.set(b"Subtype".to_vec(), Object::Name(subtype.to_vec()));
+        annot.set(b"Rect".to_vec(), Object::Array([0, 0, 10, 10].into_iter().map(Object::Int).collect()));
+        annot.set(key.to_vec(), value);
+        let annots = Object::Array(vec![Object::Dict(annot)]);
+        for (name, remove) in template_removals() {
+            let mut doc = doc.clone();
+            doc.update_dict(ObjRef::new(3, 0), |p| p.set(b"Annots".to_vec(), annots.clone())).unwrap();
+            assert!(full_save_holds(&doc, b"LINKEDVAL7"), "{name}, {holder}: the value is written before the removal");
+            match remove(&mut doc) {
+                Ok(_) => assert!(!full_save_holds(&doc, b"LINKEDVAL7"), "{name}, {holder}: reported done with the template kept"),
+                Err(e) => assert!(matches!(e, RedactError::TemplateKept { .. }), "{name}, {holder}: {e:?}"),
+            }
+        }
+    }
+}
