@@ -7496,6 +7496,42 @@ fn screen_and_field_primary_actions_are_removed() {
     assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
+/// A Movie annotation's `/A` says whether its movie plays, not what to do: the actions scan doesn't
+/// count it and removing actions keeps it, beside the `/AA` that goes, so `/A false` doesn't turn
+/// playback on (#9437).
+#[test]
+fn a_movie_annotations_play_setting_is_no_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let movies = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R << /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>] >>"
+            )
+            .into_bytes(),
+            stream("", b""),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>").into_bytes(),
+        ])
+    };
+    let count = |doc: &Document| scan(doc).into_iter().find(|(h, _)| *h == Hidden::LinksActionsScripts).map_or(0, |(_, n)| n);
+    let mut doc = movies("/A false");
+    assert_eq!(count(&doc), count(&movies("")), "a play setting counts as no action");
+
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let page = doc.get(ObjRef::new(3, 0)).as_dict().cloned().unwrap();
+    let direct = page.get(b"Annots").and_then(Object::as_array).and_then(|a| a.get(2)).and_then(Object::as_dict).cloned().unwrap();
+    for (what, d) in [
+        ("indirect", doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap()),
+        ("with /AA", doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap()),
+        ("direct", direct),
+    ] {
+        assert_eq!(d.get(b"A"), Some(&Object::Bool(false)), "the {what} movie lost its play setting");
+        assert!(!d.contains(b"AA"), "the {what} movie keeps its additional actions");
+    }
+}
+
 /// A field written in place in `/Fields` has no object to update: its `/A` is cleared where it
 /// sits, so the script leaves the file, and it counts like an indirect field.
 #[test]
@@ -7600,6 +7636,58 @@ fn removing_actions_clears_a_direct_annotation_action() {
     remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!bytes.windows(10).any(|w| w == b"JavaScript"), "the direct annotation's action survived the save");
+}
+
+/// A widget and a Screen that no page lists and that `/AcroForm /Fields` doesn't reach, named only
+/// by the structure tree, are still kept by a full save: their actions are counted and removed,
+/// so the script leaves the file (#9438).
+#[test]
+fn actions_of_annotations_reached_only_another_way_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let doc_with = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /AcroForm << /Fields [] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >> >>".to_vec(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 10 10] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] {a} >>").into_bytes(),
+        ])
+    };
+    let count = |doc: &Document| scan(doc).into_iter().find(|(h, _)| *h == Hidden::LinksActionsScripts).map_or(0, |(_, n)| n);
+    let mut doc = doc_with("/A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >>");
+    assert_eq!(count(&doc), count(&doc_with("")) + 2, "both actions are counted");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for r in [6, 7] {
+        assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
+    }
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// CodeRabbit on #9494: the sweep for unreached widgets and screens runs on the catalog as it is
+/// written, so an open action nested deeper than a walk follows, which the same removal drops,
+/// doesn't stop the removal.
+#[test]
+fn a_deeply_chained_open_action_does_not_stop_the_unreached_action_sweep() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut chain = String::from("<< /S /JavaScript /JS (last) >>");
+    for _ in 0..70 {
+        chain = format!("<< /S /JavaScript /JS (step) /Next {chain} >>");
+    }
+    let mut doc = pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /OpenAction {chain} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >>] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+    ]);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).expect("the removal finishes");
+    assert!(!doc.get(ObjRef::new(6, 0)).as_dict().unwrap().contains(b"A"), "the unreached Screen keeps its action");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
 /// A widget field no page lists, with `/Subtype`, still counts for the actions scan when it holds
