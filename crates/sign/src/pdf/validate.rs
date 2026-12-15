@@ -208,6 +208,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         // What is not supported yet is named by the reader, in its own words.
         info.details.push(Detail::of("PdfCraft can't check this signature yet: {}.", Fill::Reason(why.to_owned())));
     };
+    // The first byte the signature covers: the first range's, or the second's when the first is
+    // empty. Signed bytes that start as signed attributes do are refused on both paths below (#9110).
+    let first_signed = bytes.get(..l0).and_then(<[u8]>::first).or_else(|| bytes.get(o1..covered).and_then(<[u8]>::first)).copied();
     if info.sub_filter.as_deref() == Some("adbe.x509.rsa_sha1") {
         return validate_x509_rsa_sha1(
             SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
@@ -215,6 +218,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
             &sig_v,
             (l0, o1, covered),
             &contents,
+            first_signed,
         );
     }
     let sd = match SignedData::parse(&contents) {
@@ -226,6 +230,10 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     let s = &sd.signer;
     // A quirk is a whole sentence the reader words for itself, so it goes on the list in `WORDINGS`.
     info.details.extend(sd.quirks.iter().copied().map(Detail::plain));
+    // Whether the signature is refused but still checked in full, so the rest of what it says
+    // (signer, algorithm, timestamp, later changes) is still shown. Every way out below that is
+    // not already invalid makes it so. One flag for every such refusal: each adds to it with `|=`.
+    let mut refused = false;
     info.digest = Some(s.digest);
     info.timestamp = s.timestamp;
     let mut unverified_time = None;
@@ -270,16 +278,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     };
     // A signature value that could have been made for another message is invalid whatever else
     // holds, but the rest is still checked and said, so a change after signing that the signature
-    // does not permit is still named. Every way out below that is not already invalid makes it so.
-    // The first byte the signature covers: the first range's, or the second's when the first is empty.
-    let first_signed = bytes.get(..l0).and_then(<[u8]>::first).or_else(|| bytes.get(o1..covered).and_then(<[u8]>::first)).copied();
-    let refused = match ambiguous_signed_message(&sd, info.sub_filter.as_deref(), first_signed) {
-        Some(why) => {
-            invalid(info, why);
-            true
-        }
-        None => false,
-    };
+    // does not permit is still named.
+    let ambiguous = ambiguous_signed_message(&sd, info.sub_filter.as_deref(), first_signed);
+    refused |= ambiguous.is_some();
+    if let Some(why) = ambiguous {
+        invalid(info, why);
+    }
     // With signed attributes the signature is made over them, not over the document: their
     // message digest is what ties it to the signed bytes, and their content type says what those
     // bytes are (data, for a document). RFC 5652 §5.3 requires both.
@@ -350,20 +354,19 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     }
 }
 
-/// Whether `bytes` hold an indirect object header, `N G obj` (ISO 32000-2 §7.3.10), in any form
-/// PdfCraft's reader takes for one when it starts reading at any offset, as a cross-reference
-/// entry lets it: a number (a run of regular characters from that offset, `+`? and digits), a
-/// separator, a number, a separator or none, and the `obj` keyword ending at a non-regular
-/// character or the end. A separator is any mix of whitespace and comments (`%` to the end of the
-/// line), as the reader skips them. `obj` straight after the generation's digits (`1 0obj`) is
-/// taken too, as other lenient readers may. Matching any such header is at least as wide as the
-/// reader's own header parse and its cross-reference rebuild, which look for the same shape.
+/// Whether `bytes` hold an indirect object header, `N G obj` (ISO 32000-2 §7.3.10): from any
+/// offset, a number (a run of regular characters ending in a digit), a separator, a generation, a
+/// separator or none, and the `obj` keyword ending at a non-regular character or the end. A
+/// separator is any mix of whitespace and comments (`%` to the end of the line). The generation is
+/// taken as the change classifier takes it (`changes.rs`, `object_header`): any run of digits,
+/// `.`, `+` and `-`, so `1 0 obj`, `1 +0 obj`, `1 -0 obj`, `1 - obj` and `1 0.0 obj` all count,
+/// as readers that repair a file take them.
 ///
-/// Every PDF holds one, whatever else it lacks: its trailer's `/Root` is an indirect reference
-/// (§7.5.5), and cross-reference and object streams are indirect objects themselves. A header,
-/// `startxref` and `%%EOF` are not needed: readers, this one included, open a body without them
-/// and rebuild its cross-reference table from the object headers. Text such as `my obj/file` is
-/// no header; in binary attribute values (revocation data) the whole shape is unlikely by chance.
+/// What makes a match certain is the signer, not any reader: a signer that signs a PDF writes its
+/// signature dictionary inside an indirect object (the dictionary's own, the field's, or an object
+/// stream's), whose header comes before the dictionary's `/Contents` and so lies in the bytes it
+/// signs, whatever else the file holds or lacks. Text such as `my obj/file` is no header; in
+/// binary attribute values (revocation data) the whole shape is unlikely by chance.
 ///
 /// One forward pass with a fixed set of states, no backtracking: once the reader has taken a
 /// number, what it reads next follows from the bytes alone, so every start that ends a number at
@@ -373,14 +376,14 @@ fn holds_object_header(bytes: &[u8]) -> bool {
     let delimiter = |b: u8| matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%');
     let regular = |b: u8| !whitespace(b) && !delimiter(b);
     let line_end = |b: u8| b == b'\n' || b == b'\r';
+    let generation_byte = |b: u8| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-');
     /// Where readings in progress are, after the object number: in the separator (or a comment
-    /// in it), in the generation number (after its `+`, or in its digits), in the separator after
-    /// it (or a comment there), or part way through `obj`.
+    /// in it), in the generation, in the separator after it (or a comment there), or part way
+    /// through `obj`.
     #[derive(Clone, Copy, Default)]
     struct Reading {
         sep: bool,
         sep_comment: bool,
-        plus: bool,
         generation: bool,
         gap: bool,
         gap_comment: bool,
@@ -398,11 +401,10 @@ fn holds_object_header(bytes: &[u8]) -> bool {
         r = Reading {
             sep: (r.sep && whitespace(b)) || (r.sep_comment && line_end(b)),
             sep_comment: (r.sep && b == b'%') || (r.sep_comment && !line_end(b)),
-            plus: r.sep && b == b'+',
-            generation: (r.sep || r.plus || r.generation) && b.is_ascii_digit(),
+            generation: (r.sep || r.generation) && generation_byte(b),
             gap: (gap && whitespace(b)) || (r.gap_comment && line_end(b)),
             gap_comment: (gap && b == b'%') || (r.gap_comment && !line_end(b)),
-            // `obj` may follow the generation's digits directly, as lenient readers take it.
+            // `obj` may follow the generation directly, as lenient readers take it.
             o: (gap || r.generation) && b == b'o',
             ob: r.o && b == b'b',
             obj: r.ob && b == b'j',
@@ -444,10 +446,11 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 /// An `adbe.pkcs7.sha1` signature without attributes is kept: its signed message is the
 /// encapsulated 20-byte document digest, which is checked against this file and can't be read as
 /// a set of signed attributes, nor any document's signed bytes. `adbe.x509.rsa_sha1` has no
-/// attributes by design and never reaches this check: its `/Contents` is a bare PKCS #1 signature
-/// over the SHA-1 digest of the signed bytes, with no CMS around it to hold any, and is validated
-/// apart (`validate_x509_rsa_sha1`). Presented as signed attributes elsewhere, its signed bytes are
-/// a PDF's, which the object-header rule refuses.
+/// attributes by design and is validated apart (`validate_x509_rsa_sha1`): its `/Contents` is a
+/// bare PKCS #1 signature over the SHA-1 digest of the signed bytes, which is what a CMS signature
+/// over attributes, made with RSA and SHA-1, signs too. So the first rule applies there as well
+/// ([`signed_bytes_read_as_attributes`]). Presented as signed attributes elsewhere, its signed
+/// bytes are a PDF's, which the object-header rule refuses.
 ///
 /// A document timestamp is checked apart (`validate_doc_timestamp`). An RFC 3161 token always has
 /// signed attributes (its content type, TSTInfo, is one), which leaves the reverse: a token whose
@@ -457,20 +460,32 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 /// would be signed by the victim's certificate, which counts as a timestamp authority only when it
 /// is issued for time stamping (`Certificate::may_timestamp`), as a document signer's is not.
 fn ambiguous_signed_message(sd: &SignedData, sub_filter: Option<&str>, first_signed: Option<u8>) -> Option<Detail> {
-    /// The DER tag of a SET, which a set of signed attributes starts with.
-    const SET: u8 = 0x31;
     match (&sd.signer.signed_attrs, &sd.content) {
         (None, None) if sub_filter == Some("ETSI.CAdES.detached") => {
             Some(Detail::plain("The signature has no signed attributes, which a CAdES signature (ETSI.CAdES.detached) requires."))
         }
-        (None, None) if first_signed == Some(SET) => Some(Detail::plain(
-            "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.",
-        )),
+        (None, None) => signed_bytes_read_as_attributes(first_signed),
         (Some(attrs), _) if holds_object_header(attrs) => Some(Detail::plain(
             "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
         )),
         _ => None,
     }
+}
+
+/// Why a signature value made without signed attributes, over signed bytes whose first byte is
+/// `first_signed`, may have been made for another message: when that byte is a SET tag (0x31),
+/// which every DER set of signed attributes starts with, the same value may be a signature over
+/// attributes those bytes spell (#9110, see [`ambiguous_signed_message`]). A PDF's signed bytes
+/// start with its `%PDF-` header. Used for attribute-less CMS signatures and for
+/// `adbe.x509.rsa_sha1`, which never has attributes.
+fn signed_bytes_read_as_attributes(first_signed: Option<u8>) -> Option<Detail> {
+    /// The DER tag of a SET, which a set of signed attributes starts with.
+    const SET: u8 = 0x31;
+    (first_signed == Some(SET)).then(|| {
+        Detail::plain(
+            "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.",
+        )
+    })
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time
@@ -945,7 +960,14 @@ pub(crate) fn signature_contents(doc: &Document) -> Vec<Vec<u8>> {
 /// `adbe.x509.rsa_sha1` (ISO 32000-2 §12.8.3.2, deprecated): `/Contents` is the PKCS #1
 /// signature as a DER OCTET STRING over the SHA-1 digest of the byte ranges, and `/Cert` holds the
 /// signer's certificate (then any others) as DER byte strings.
-fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, sig_doc: &Document, v: &Dict, (l0, o1, covered): (usize, usize, usize), contents: &[u8]) {
+fn validate_x509_rsa_sha1(
+    context: SignatureValidation<'_>,
+    sig_doc: &Document,
+    v: &Dict,
+    (l0, o1, covered): (usize, usize, usize),
+    contents: &[u8],
+    first_signed: Option<u8>,
+) {
     let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache } = context;
     let fail = |info: &mut SignatureInfo, why: Detail| {
         info.status = Status::Invalid;
@@ -968,6 +990,16 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, sig_doc: &Document, 
     info.digest = Some(DigestAlg::Sha1);
     info.algorithm = Some(format!("{} with SHA-1", cert.public_key.describe()));
     info.signer = Some(cert.display_name());
+    // Signed bytes that start as signed attributes do: the value may be another signature's, made
+    // over those attributes with SHA-1 (#9110). Refused, it is still checked in full, and every
+    // way out below that is not already invalid makes it so.
+    let refused = match signed_bytes_read_as_attributes(first_signed) {
+        Some(why) => {
+            fail(info, why);
+            true
+        }
+        None => false,
+    };
     let digest = cache.digest(DigestAlg::Sha1, bytes, l0, o1, covered);
     let mut notes = Vec::new();
     match cert.public_key.verify_noting(crate::keys::Scheme::RsaPkcs1, DigestAlg::Sha1, &digest, &signature, &mut notes) {
@@ -981,7 +1013,7 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, sig_doc: &Document, 
         // malformed is a signature that doesn't verify (as on the CMS path).
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            info.status = Status::Unknown;
+            info.status = if refused { Status::Invalid } else { Status::Unknown };
             // What is not supported yet is named by the reader, in its own words.
             info.details.push(Detail::of("PdfCraft can't check this signature yet: {}.", Fill::Reason(e.to_string())));
             return;
@@ -994,7 +1026,10 @@ fn validate_x509_rsa_sha1(context: SignatureValidation<'_>, sig_doc: &Document, 
     info.details.push(Detail::plain("The signature uses the legacy adbe.x509.rsa_sha1 format."));
     info.details.extend(DigestAlg::Sha1.weakness().map(Detail::plain));
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache },
         VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None },
     );
+    if refused {
+        info.status = Status::Invalid;
+    }
 }

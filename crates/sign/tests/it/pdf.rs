@@ -1791,9 +1791,12 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     let message_digest = attribute(MESSAGE_DIGEST, &der::octets(&DigestAlg::Sha256.digest(&[&covered(&signed)])));
     let headerless = &b"\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
     let commented = &b"\n1 %a\n0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 %b\n0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
-    // `obj` straight after the generation number, as lenient readers take it, counts too.
+    // `obj` straight after the generation number, as lenient readers take it, counts too, and so
+    // does a generation written as a repairing reader still takes it: signed, or with a point.
     let glued = &b"\n1 0obj\n<< /Type /Catalog >>\nendobj\n"[..];
-    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless, commented, glued] {
+    let signed_generation = &b"\n1 -0 obj\n<< /Type /Catalog >>\nendobj\n"[..];
+    let real_generation = &b"\n1 0.0 obj\n<< /Type /Catalog >>\nendobj\n"[..];
+    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless, commented, glued, signed_generation, real_generation] {
         let a_signed_bytes =
             der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(rest_of_a))]);
         if rest_of_a == headerless || rest_of_a == commented {
@@ -2869,6 +2872,43 @@ fn validates_the_legacy_adbe_x509_rsa_sha1_format() {
     bad[i] = b'l';
     let s = signatures(&open(&bad), &bad, &trusted).into_iter().find(|s| s.signed).unwrap();
     assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+}
+
+/// #9110, Remove-SA through `adbe.x509.rsa_sha1`: its value is a bare PKCS #1 signature over the
+/// SHA-1 digest of the signed bytes, which is also what a CMS signature over signed attributes
+/// made with RSA and SHA-1 signs. So signed bytes that start as signed attributes do (a SET tag,
+/// 0x31) are refused here as on the CMS path; the fixture's own signed bytes, which start with
+/// `%PDF-`, are not.
+#[test]
+fn a_legacy_x509_signature_over_bytes_that_read_as_signed_attributes_is_refused() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trusted = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let pdf = data("x509-rsa-sha1.pdf");
+    let s = signatures(&open(&pdf), &pdf, &trusted).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    // The fixture with its first byte made 0x31 and signed again the same way, with the key of
+    // `rsa-aes.p12` (`openssl dgst -sha1 -sign`, tests/data/README.md), so the signature value
+    // is right for the bytes it covers.
+    const SIGNATURE: [&str; 4] = [
+        "3b351839eb498533fc67789c5125d8fc2eb108057503e70b27a3850facce4e03fa55ea5247b11ef210970871365d751ae631fa90ec1c01bfd0b14f5cd0061b67",
+        "0279840414c8b9cf6f41acad26d345348d36ac2b7b9b76b94a683d43c8f0ca4db288821ef725ffce2cb4cd1d06faa438924c83ae8021ed421011b1379eb03d26",
+        "184f7375236b7a9e696b356a4ddd0db399842622ec72b9ddf10f21b9521150e45e8f3516c036b8a616d3dd5be9518118f04c31fd65045c853356aa0768644405",
+        "090ecb0fe929ec51d9a4f4cfa7b1f54a40716d742a3a349c1343abb8e28e5f17e3967c564d5d5df069f4bb701fbd2074c9e34abb7c82e63a1c032300305db789",
+    ];
+    let mut set = pdf.clone();
+    set[0] = 0x31;
+    let (a, b) = contents_span(&set);
+    // A DER OCTET STRING of the 256-byte value, zero-filled to the placeholder's length.
+    let value = format!("04820100{}", SIGNATURE.concat());
+    assert!(value.len() <= b - a, "the signature fits the /Contents placeholder");
+    let hex: String = value.chars().chain(std::iter::repeat('0')).take(b - a).collect();
+    set[a..b].copy_from_slice(hex.as_bytes());
+    let s = signatures(&open(&set), &set, &trusted).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!((s.status, s.sub_filter.as_deref()), (Status::Invalid, Some("adbe.x509.rsa_sha1")), "{:?}", s.details);
+    let refusal = "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.";
+    assert!(s.details.iter().any(|d| d.message == refusal), "{:?}", s.details);
+    // Refused for that alone: the signature value itself verifies over the bytes it covers.
+    assert!(!s.details.iter().any(|d| d.message.contains("altered or corrupted")), "{:?}", s.details);
 }
 
 /// `fixture()` protected with an empty user password (opens without asking, like most
