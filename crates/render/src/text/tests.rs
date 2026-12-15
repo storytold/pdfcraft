@@ -2998,6 +2998,15 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+#[test]
+fn spaced_subscripts_share_their_line_with_the_formula() {
+    let text = page_text(
+        "BT /F1 10 Tf 1 0 0 1 40 300 Tm (F) Tj 1 0 0 1 49 300 Tm ([v]t) Tj 1 0 0 1 67 300 Tm (=0) Tj \
+         /F1 7 Tf 1 0 0 1 46 298 Tm (r) Tj 1 0 0 1 63 298 Tm (i) Tj ET",
+    );
+    assert_eq!(text.split_whitespace().collect::<String>(), "Fr[v]ti=0", "{text:?}");
+}
+
 /// Issue #5616: a smaller run drawn across a larger one is not a sub- or superscript of it, so
 /// their glyphs are not interleaved.
 #[test]

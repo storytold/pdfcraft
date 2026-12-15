@@ -14,6 +14,18 @@ const FRAGMENT_NEIGHBORS: usize = 48;
 const BLOCK_NEIGHBORS: usize = 96;
 
 pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> {
+    // Indices drawn together may straddle body text. In that case check each index
+    // against the host, bounding the extra scans for pathological runs.
+    let fits = |host: &Seg, script: &Seg| {
+        let clear = |[x0, _, x1, _]: [f32; 4]| host.covered(glyphs, x0, x1) <= (x1 - x0) * 0.5;
+        clear(script.bbox)
+            || script.ink.is_finite()
+                && script
+                    .runs()
+                    .flat_map(|r| r.start..r.end)
+                    .enumerate()
+                    .all(|(i, k)| i < FRAGMENT_NEIGHBORS && (glyphs[k].text.trim().is_empty() || clear(glyphs[k].rect)))
+    };
     let mut groups: HashMap<(u32, Option<usize>), Vec<usize>> = HashMap::new();
     for (i, seg) in segs.iter().enumerate() {
         groups.entry((seg.region, seg.zone)).or_default().push(i);
@@ -58,8 +70,8 @@ pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
                         && horizontal_gap(host, script) < host.h * 1.2
                         && host.barcode == script.barcode
                         && is_script_on(&host.bbox, host.h, &script.bbox, script.h)
-                        && host.covered(glyphs, script.bbox[0], script.bbox[2]) <= width(script) * 0.5)
-                        .then(|| (j, (host.cy() - script.cy()).abs()))
+                        && fits(host, script))
+                    .then(|| (j, (host.cy() - script.cy()).abs()))
                 })
                 .min_by(|&(a, d), &(b, e)| d.total_cmp(&e).then_with(|| group[a].cmp(&group[b])));
             if let Some((host, _)) = host {
