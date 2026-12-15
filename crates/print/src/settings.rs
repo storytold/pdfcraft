@@ -183,6 +183,8 @@ pub struct Settings {
     /// page in `pages`, in that page's display space (points, origin at the bottom-left of the
     /// page as shown, y up), sized like a page of its own by a [`Layout::Size`] choice.
     pub area: Option<[f64; 4]>,
+    /// Pages moved from where the layout places them, for a [`Layout::Size`] print only.
+    pub positions: crate::placement::Positions,
 }
 
 /// How pages are rendered when printing as image.
@@ -231,6 +233,7 @@ impl Default for Settings {
             raster: None,
             crops: Vec::new(),
             area: None,
+            positions: crate::placement::Positions::default(),
         }
     }
 }

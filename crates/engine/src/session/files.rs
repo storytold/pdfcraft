@@ -336,6 +336,7 @@ impl Session {
                 pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),
                 content: print::Content::Document,
                 raster: None,
+                positions: settings.positions.remap(|p| distinct.iter().position(|&d| d == p)),
                 ..settings.clone()
             };
             return pdfcraft_print::impose(&pictures, &remapped).map_err(|e| EditError::Print(e.to_string()));

@@ -236,6 +236,7 @@ fn layout_size(sizes: &[(f64, f64)], pages: &[usize], settings: &Settings, mode:
             Some(a) => place_crop(p, a, sheet, s, 0),
             None => place_in(p, d, sheet, s, false),
         };
+        let placed = settings.positions.displace(placed);
         sheets.push(Sheet { size, placed: vec![placed], ..Sheet::default() });
     }
     Ok(sheets)
@@ -252,6 +253,10 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
         return Err(PrintError::Invalid("invalid paper size".into()));
     }
     let area = selected_area(sizes, &pages, settings)?;
+    settings.positions.check()?;
+    if settings.positions.any() && !matches!(settings.layout, Layout::Size(_)) {
+        return Err(PrintError::Invalid("pages move on the paper with Fit, Actual size, Shrink or a custom scale".into()));
+    }
     let mut sheets = Vec::new();
     match settings.layout {
         Layout::Size(mode) => sheets = layout_size(sizes, &pages, settings, mode, area)?,

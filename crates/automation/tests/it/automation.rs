@@ -14521,6 +14521,59 @@ fn doc_print_a_selected_area() {
     }
 }
 
+/// The translation of the first page drawn on the first sheet of a print-ready PDF.
+fn first_placement(path: &std::path::Path) -> (f64, f64) {
+    let out = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(path).unwrap())).unwrap();
+    let pages = pdfcraft_model::pages(&out);
+    let contents = out.resolve(pages[0].dict.get(b"Contents").unwrap());
+    let pdfcraft_cos::Object::Stream(stream) = &*contents else { panic!("sheet content") };
+    let content = String::from_utf8(stream.decoded().unwrap()).unwrap();
+    let tokens: Vec<&str> = content.split_whitespace().collect();
+    let at = tokens.iter().position(|t| *t == "cm").expect("the page is placed by a matrix");
+    (tokens[at - 2].parse().unwrap(), tokens[at - 1].parse().unwrap())
+}
+
+/// `doc_print` `move`: a page moved right and down from where the layout places it lands there,
+/// printed as it is or as pictures, and the result says how far it now reaches past the paper.
+#[test]
+fn doc_print_moves_a_page_on_the_paper() {
+    let dir = workdir("print-move");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let base = json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter" });
+    let with = |extra: Value| {
+        let mut v = base.clone();
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let r = ok(&mut a, "doc_print", with(json!({ "path": "centre.pdf" })));
+    assert!(r.get("moved").is_none(), "nothing moved, nothing reported");
+    let shift = json!([{ "page": 1, "right": 300, "down": 40 }]);
+    let r = ok(&mut a, "doc_print", with(json!({ "path": "moved.pdf", "move": shift })));
+    let reach = &r["moved"][0];
+    assert_eq!(reach["page"].as_u64(), Some(1));
+    assert!(reach["past_paper"]["right"].as_f64().unwrap() > 0.0 && reach["fits"] == json!(false), "{r}");
+    let (centre, moved) = (first_placement(&dir.join("centre.pdf")), first_placement(&dir.join("moved.pdf")));
+    assert!(moved.0 > centre.0 && moved.1 < centre.1, "right and down on the paper: {centre:?} -> {moved:?}");
+    // Printed as pictures, the pages are renumbered: page 2 alone is the pictures' first page.
+    let second = json!([{ "page": 2, "right": 300, "down": 40 }]);
+    ok(&mut a, "doc_print", with(json!({ "pages": "2", "path": "second.pdf", "move": second })));
+    ok(&mut a, "doc_print", with(json!({ "pages": "2", "path": "pictures.pdf", "move": second, "as_image": true, "dpi": 72 })));
+    let (vector, pictures) = (first_placement(&dir.join("second.pdf")), first_placement(&dir.join("pictures.pdf")));
+    assert_eq!(pictures, vector, "printed as pictures, the page moves the same");
+    for (args, why) in [
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 9, "right": 10 }] })), "move must"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": "far" }] })), "move must"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": 1e9 }] })), "at most"),
+        (with(json!({ "path": "x.pdf", "move": shift, "layout": "multiple", "per_sheet": 2 })), "Fit"),
+    ] {
+        match a.call("doc_print", &args) {
+            Err(ToolError::InvalidArgs(m)) => assert!(m.contains(why), "{why}: {m}"),
+            other => panic!("{why}: {other:?}"),
+        }
+    }
+}
+
 /// Printer marks through the tools: added around the trim box (the page widened to make room),
 /// removable by kind.
 #[test]
