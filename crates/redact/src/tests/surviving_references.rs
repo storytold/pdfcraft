@@ -1091,7 +1091,10 @@ fn a_redacted_image_listed_under_its_other_accepted_generation_leaves_the_file()
 }
 
 /// In an undamaged file a reference of another generation reads as null, so it doesn't name the
-/// image: the entries that give it are left as they are, while the image leaves the file.
+/// image: the entries that give it are left as they are, while the image leaves the file. The
+/// entries are checked in the document, not the save (which writes an unresolvable reference as
+/// `null` anyway), so that a match by object number alone, which would edit holders that never
+/// named the image, is caught.
 #[test]
 fn a_reference_of_a_generation_the_file_does_not_accept_is_left_as_it_is() {
     let mut doc = image_named_by_two_generations(false, 0, Some(1), Some(1));
