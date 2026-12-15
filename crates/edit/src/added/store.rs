@@ -283,6 +283,7 @@ fn validate(c: &Content) -> Result<(), EditError> {
 /// both read it here, so they agree on whether the page's /UserUnit changed since.
 fn written_user_unit(params: &Dict) -> f64 {
     params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+}
 
 /// The page transform a stream's content has already been placed by, if any: the matrices of the
 /// page wrappers around it, composed in the order they are applied.
