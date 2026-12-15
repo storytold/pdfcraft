@@ -328,6 +328,7 @@ fn selected_fill_text(app: &PdfCraftApp) -> Option<(usize, usize)> {
 fn footer_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
     match app.quick_tool {
         QuickTool::Fill(FillTool::Text | FillTool::Date) => fill_text_controls(ui, app),
+        QuickTool::AddText => comments::pin_button(ui, &mut app.comment_prefs),
         QuickTool::Comment(tool) => comment_controls(ui, app, tool),
         _ => {}
     }
