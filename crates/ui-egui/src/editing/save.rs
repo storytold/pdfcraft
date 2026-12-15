@@ -191,7 +191,7 @@ impl PdfCraftApp {
             path: path.map(PathBuf::from),
             extension: "pdf".into(),
             filters: vec![FileFilter::new("PDF", &["pdf"])],
-            purpose: "document".into(),
+            purpose: if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
             saved: Some(saved),
         };
         let step = self.save_flow.start(self.host.files(), &self.watch, document, target);
@@ -498,6 +498,11 @@ impl PdfCraftApp {
                 return false;
             }
         };
+        // Windows: a tab opened from an attachment keeps its parent's Mark-of-the-Web (#7888).
+        #[cfg(not(target_arch = "wasm32"))]
+        if !to_page {
+            self.mark_written_from(id, dest);
+        }
         // Our own write is not a change on disk to reload (#431), and the flow is free again.
         #[cfg(not(target_arch = "wasm32"))]
         self.save_flow.written(&mut self.watch, id, dest);
