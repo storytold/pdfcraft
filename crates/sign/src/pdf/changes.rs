@@ -367,6 +367,8 @@ pub(super) struct Change {
 pub(super) struct Observed {
     pub(super) snapshot: Snapshot,
     pub(super) dss: HashSet<u32>,
+    /// Whether the store's parts written in the catalog itself have the shape of their role.
+    pub(super) dss_in_catalog_shaped: bool,
     pub(super) memo: Memo,
     pub(super) hard: Vec<&'static str>,
     pub(super) changes: Vec<Change>,
@@ -403,7 +405,8 @@ pub(super) fn observe(doc: &Document, old: &Document) -> Observed {
     let object_refs = OnceCell::new();
     // The security store is judged by the roles it gives, never over a role the signed pages
     // gave: a signed page's /Contents array named in /DSS is still page content.
-    let dss: HashSet<u32> = dss_parts(doc, old).into_iter().filter(|num| !s.shapes_pages(*num)).collect();
+    let (dss, dss_in_catalog_shaped) = dss_parts(doc, old);
+    let dss: HashSet<u32> = dss.into_iter().filter(|num| !s.shapes_pages(*num)).collect();
     let memo = Memo::default();
     // Stored at the same place in both (and not edited since): the same bytes, unchanged.
     let same_place = |num: u32| -> bool {
@@ -503,7 +506,7 @@ pub(super) fn observe(doc: &Document, old: &Document) -> Observed {
         }
         note(&mut freed, if signed_role { kind::PAGE_CONTENT } else { kind::OTHER });
     }
-    Observed { snapshot, dss, memo, hard, changes, freed }
+    Observed { snapshot, dss, dss_in_catalog_shaped, memo, hard, changes, freed }
 }
 
 /// Whether the catalog's `/Perms` differs from the signed revision's. It names the certification
@@ -744,50 +747,59 @@ enum DssRole {
 /// entries, but not the data they list. One of them is validation data only as [`dss_parts`]
 /// recognises it, never because the store reaches it.
 pub(super) fn dss_structure(doc: &Document) -> HashSet<u32> {
-    dss_walk(doc).into_iter().filter(|(_, role)| *role != DssRole::Data).map(|(r, _)| r.num).collect()
+    dss_walk(doc).into_iter().filter(|n| n.role != DssRole::Data).filter_map(|n| n.entry.as_ref()).map(|r| r.num).collect()
 }
 
-/// The indirect objects the catalog's `/DSS` reaches by the keys the standard defines, and the
-/// role each plays there. Any other key is not followed: `/DSS << /X 5 0 R >>` does not make
-/// object 5 part of the store.
-fn dss_walk(doc: &Document) -> Vec<(ObjRef, DssRole)> {
+/// One part of the store [`dss_walk`] reaches.
+struct DssNode {
+    /// The part as its holder writes it: a reference, or the object itself.
+    entry: Object,
+    role: DssRole,
+    /// The indirect object the entry is written in (`None`: the catalog).
+    held_in: Option<u32>,
+}
+
+/// The parts of the store the catalog's `/DSS` reaches by the keys the standard defines, direct
+/// or indirect, and the role each plays there. Any other key is not followed:
+/// `/DSS << /X 5 0 R >>` does not make object 5 part of the store.
+fn dss_walk(doc: &Document) -> Vec<DssNode> {
     const LIMIT: usize = 100_000;
     let mut out = Vec::new();
     let Some(dss) = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"DSS").cloned())) else { return out };
     // The roles nest at most four deep (DSS, VRI, entry, array, data), so no seen-set is needed.
-    let mut stack = vec![(dss, DssRole::Dss)];
+    let mut stack = vec![(dss, DssRole::Dss, None)];
     let mut steps = 0usize;
-    while let Some((o, role)) = stack.pop() {
+    while let Some((o, role, held_in)) = stack.pop() {
         steps += 1;
         if steps > LIMIT {
             break;
         }
-        if let Object::Ref(r) = &o {
-            out.push((*r, role));
-        }
+        // What this part holds is written in it, if it is an object of its own.
+        let inner = o.as_ref().map(|r| r.num).or(held_in);
         match (role, &*doc.resolve(&o)) {
             (DssRole::Dss, Object::Dict(d)) => {
                 for (k, v) in d.iter() {
                     match k.as_slice() {
-                        b"Certs" | b"CRLs" | b"OCSPs" => stack.push((v.clone(), DssRole::DataArray)),
-                        b"VRI" => stack.push((v.clone(), DssRole::VriMap)),
+                        b"Certs" | b"CRLs" | b"OCSPs" => stack.push((v.clone(), DssRole::DataArray, inner)),
+                        b"VRI" => stack.push((v.clone(), DssRole::VriMap, inner)),
                         _ => {}
                     }
                 }
             }
-            (DssRole::DataArray, Object::Array(a)) => stack.extend(a.iter().map(|v| (v.clone(), DssRole::Data))),
-            (DssRole::VriMap, Object::Dict(d)) => stack.extend(d.iter().map(|(_, v)| (v.clone(), DssRole::VriEntry))),
+            (DssRole::DataArray, Object::Array(a)) => stack.extend(a.iter().map(|v| (v.clone(), DssRole::Data, inner))),
+            (DssRole::VriMap, Object::Dict(d)) => stack.extend(d.iter().map(|(_, v)| (v.clone(), DssRole::VriEntry, inner))),
             (DssRole::VriEntry, Object::Dict(d)) => {
                 for (k, v) in d.iter() {
                     match k.as_slice() {
-                        b"Cert" | b"CRL" | b"OCSP" => stack.push((v.clone(), DssRole::DataArray)),
-                        b"TS" => stack.push((v.clone(), DssRole::Data)),
+                        b"Cert" | b"CRL" | b"OCSP" => stack.push((v.clone(), DssRole::DataArray, inner)),
+                        b"TS" => stack.push((v.clone(), DssRole::Data, inner)),
                         _ => {}
                     }
                 }
             }
             _ => {}
         }
+        out.push(DssNode { entry: o, role, held_in });
     }
     out
 }
@@ -826,8 +838,13 @@ pub(crate) fn only_grew(doc: &Document, old: &Document, before: &Object, now: &O
 /// page's `/Contents` array, or a dictionary labelled `/Type /DSS`, keep being judged as what they
 /// are. The data streams need no entry here: new objects are not changes, and rewriting an
 /// existing one is judged on its own.
-fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
-    let signed: HashSet<u32> = dss_walk(old).into_iter().map(|(r, _)| r.num).collect();
+///
+/// A part written directly in another (a `/VRI` in the store's dictionary, or the store in the
+/// catalog itself) must have the shape of its role too: one that does not takes the object it is
+/// written in out of the store. The flag returned says whether the parts written in the catalog
+/// itself have their shape (review of #7041).
+fn dss_parts(doc: &Document, old: &Document) -> (HashSet<u32>, bool) {
+    let signed: HashSet<u32> = dss_walk(old).into_iter().filter_map(|n| n.entry.as_ref()).map(|r| r.num).collect();
     // The store as signed: an extension entry it held stays validation data when listed again
     // unchanged, if it was a list of data streams, as an extension's lists are (PBAD's
     // `/PolicyArtifacts`). Any other entry (a name, a `/Parent`, a field's `/Kids`) says the
@@ -839,8 +856,10 @@ fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
     };
     let is_stream = |o: &Object| matches!(&*doc.resolve(o), Object::Stream(_));
     let mut parts = HashSet::new();
-    for (r, role) in dss_walk(doc) {
-        let now = doc.get(r);
+    // The objects a misshapen part is written in, and whether the catalog is one of them.
+    let (mut misshapen_in, mut catalog_shaped) = (HashSet::new(), true);
+    for DssNode { entry, role, held_in } in dss_walk(doc) {
+        let now = doc.resolve(&entry);
         let shaped = match (role, &*now) {
             // `/Filter`, a name, is what PdfCraft's own store carries beside the standard keys;
             // it names the handler and reaches no object. Any other key may hold an empty array:
@@ -860,6 +879,18 @@ fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
             }
             _ => false,
         };
+        let Some(r) = entry.as_ref() else {
+            // Written in its holder, whose history covers it; data is judged by its array.
+            if !shaped && role != DssRole::Data {
+                match held_in {
+                    Some(num) => {
+                        misshapen_in.insert(num);
+                    }
+                    None => catalog_shaped = false,
+                }
+            }
+            continue;
+        };
         let before = old.try_get(r.num).ok().filter(|o| !matches!(**o, Object::Null));
         let history = match before {
             None => true,
@@ -869,7 +900,8 @@ fn dss_parts(doc: &Document, old: &Document) -> HashSet<u32> {
             parts.insert(r.num);
         }
     }
-    parts
+    parts.retain(|num| !misshapen_in.contains(num));
+    (parts, catalog_shaped)
 }
 
 /// What adding `added` annotations amounts to: signing when each is a signature widget that

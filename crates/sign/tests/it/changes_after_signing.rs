@@ -489,6 +489,21 @@ const LEGITIMATE: &[Case] = &[
         rows: &[("Signature1", Valid)],
     },
     Case {
+        name: "a P=1 certification, then a store with an extension's empty arrays written in the catalog itself",
+        file: || {
+            edit_after(&sign(&form(), Some(1), None), |doc| {
+                let mut dss = Dict::new();
+                dss.set(b"Type".to_vec(), Object::name("DSS"));
+                for key in [b"Certs".as_slice(), b"PolicyArtifacts", b"LpaArtifacts"] {
+                    dss.set(key.to_vec(), Object::Array(Vec::new()));
+                }
+                let root = doc.root().unwrap();
+                doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Dict(dss))).unwrap();
+            })
+        },
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
         name: "a P=1 certification over a store whose extension key holds data, then the store refreshed",
         file: || refresh_store(&sign_edited(&form(), Some(1), None, add_store_with_artifact)),
         rows: &[("Signature1", Valid)],
@@ -577,6 +592,59 @@ const ATTACKS: &[Case] = &[
                 doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Ref(dss))).unwrap();
             })
         },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification, then the same store written in the catalog itself",
+        file: || {
+            edit_after(&sign(&form(), Some(1), None), |doc| {
+                let mut dss = Dict::new();
+                dss.set(b"Certs".to_vec(), Object::Array(Vec::new()));
+                dss.set(b"Extra".to_vec(), PdfString::text("not a store key"));
+                let root = doc.root().unwrap();
+                doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Dict(dss))).unwrap();
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification, then a store in the catalog itself whose extension key holds data",
+        file: || {
+            edit_after(&sign(&form(), Some(1), None), |doc| {
+                let mut d = Dict::new();
+                d.set(b"Length".to_vec(), Object::Int(4));
+                let artifact = doc.add(Object::Stream(Stream::from_raw(d, b"data".to_vec())));
+                let mut dss = Dict::new();
+                dss.set(b"Certs".to_vec(), Object::Array(Vec::new()));
+                dss.set(b"PolicyArtifacts".to_vec(), Object::Array(vec![Object::Ref(artifact)]));
+                let root = doc.root().unwrap();
+                doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Dict(dss))).unwrap();
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=1 certification, then a store whose /VRI entry, written in the store, carries a key no entry has",
+        file: || {
+            edit_after(&sign(&form(), Some(1), None), |doc| {
+                let mut d = Dict::new();
+                d.set(b"Length".to_vec(), Object::Int(4));
+                let data = doc.add(Object::Stream(Stream::from_raw(d, b"data".to_vec())));
+                let entry = Dict::from_iter([(b"Extra".to_vec(), Object::Ref(data))]);
+                let vri = Dict::from_iter([(b"ABC".to_vec(), Object::Dict(entry))]);
+                add_store(doc, vec![(b"VRI".as_slice(), Object::Dict(vri))]);
+            })
+        },
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=2 certification, then /NeedAppearances set with nothing filled",
+        file: || edit_after(&sign(&form(), Some(2), None), |doc| edit_form(doc, |form| form.set(b"NeedAppearances".to_vec(), Object::Bool(true)))),
+        rows: &[("Signature1", NotValid)],
+    },
+    Case {
+        name: "a P=2 certification, then /NeedAppearances false written with nothing filled or signed",
+        file: || edit_after(&sign(&form(), Some(2), None), |doc| edit_form(doc, |form| form.set(b"NeedAppearances".to_vec(), Object::Bool(false)))),
         rows: &[("Signature1", NotValid)],
     },
     Case {

@@ -424,8 +424,14 @@ impl Recogniser<'_> {
             }
         }
         if !same_entry(n.get(b"NeedAppearances"), b.get(b"NeedAppearances")) {
+            // The flag makes a viewer redraw the fields instead of showing their appearances: only
+            // a fill [`Self::fill`] found in this revision explains it (review of #7041).
             let dropped = n.get(b"NeedAppearances").is_none_or(|v| matches!(&*doc.resolve(v), Object::Bool(false)));
-            ops.push(signing.filter(|_| dropped).unwrap_or(Op::Fill));
+            let filled = self.claims.values().any(|ops| ops.contains(&Op::Fill));
+            match signing.filter(|_| dropped).or(filled.then_some(Op::Fill)) {
+                Some(op) => ops.push(op),
+                None => explained = false,
+            }
         }
         if !same_entry(n.get(b"DR"), b.get(b"DR")) {
             let grew = match (b.get(b"DR"), n.get(b"DR")) {
@@ -632,13 +638,14 @@ impl Recogniser<'_> {
                 },
                 b"DSS" => {
                     // Validation data is only added: a store dropped, or replaced by one that does
-                    // not keep every signed entry, is not (review of #7041).
+                    // not keep every signed entry, is not (review of #7041). Nor is a store written
+                    // in the catalog itself that lacks a store's shape, as one of its own would.
                     let kept = match (b.get(b"DSS"), d.get(b"DSS")) {
                         (None, Some(_)) => true,
                         (Some(was), Some(is)) => only_grew(doc, old, &old.resolve(was), &doc.resolve(is), 0),
                         _ => false,
                     };
-                    kept.then_some(Op::ValidationData)
+                    (kept && self.seen.dss_in_catalog_shaped).then_some(Op::ValidationData)
                 }
                 b"Perms" => {
                     let perms = d.get(b"Perms").map(|p| doc.resolve(p));
