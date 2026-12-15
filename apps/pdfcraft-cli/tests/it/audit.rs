@@ -14,12 +14,16 @@ fn fixture() -> Vec<u8> {
 
 /// Build upright and quarter-turned Letter pages sharing `body` and a Helvetica resource.
 fn fixture_with(body: &str) -> Vec<u8> {
+    fixture_with_second_contents(body, "6 0 R")
+}
+
+fn fixture_with_second_contents(body: &str, second_contents: &str) -> Vec<u8> {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 612 792] >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
         "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>".into(),
-        "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents {second_contents} /Resources << /Font << /F1 3 0 R >> >> >>"),
         format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -106,5 +110,43 @@ fn audit_inline_images_through_cli_and_tool() {
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
     assert!(error.contains("image audit incomplete") && error.contains("Partial findings") && error.contains("TOP SECRET"), "{error}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The CLI's JSON and the automation error carry identical findings for both failure paths.
+#[test]
+fn audit_partial_findings_match_the_tool() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-cli-audit-partial-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("partial.pdf");
+    let script = dir.join("steps.json");
+    let steps = serde_json::json!([
+        {"tool":"doc_open","args":{"path":"partial.pdf"}},
+        {"tool":"doc_audit_redactions","args":{"doc":1}}
+    ]);
+    std::fs::write(&script, steps.to_string()).unwrap();
+    let cover = "BT /F1 24 Tf 100 700 Td (TOP SECRET) Tj ET\n0 g 90 688 220 32 re f";
+    let inline = format!("{cover}\nq 220 0 0 32 90 688 cm BI /W 1 /H 1 /CS /G /BPC 8 /F [/AHx /DCT] ID 00> EI Q");
+    for (bytes, reason, count) in [
+        (fixture_with(&inline), "unsupported filter: DCTDecode", 2),
+        (fixture_with_second_contents(cover, "[42]"), "unreadable page content entry", 1),
+    ] {
+        std::fs::write(&path, bytes).unwrap();
+        let cli = Command::new(BIN).arg("audit").arg(&path).output().unwrap();
+        let tool = Command::new(BIN).arg("run").arg("--script").arg(&script).arg("--root").arg(&dir).output().unwrap();
+        assert!(!cli.status.success() && !tool.status.success());
+        let cli_error = String::from_utf8_lossy(&cli.stderr);
+        let tool_error = String::from_utf8_lossy(&tool.stderr);
+        let expected = format!("image audit incomplete: {reason}");
+        assert!(cli_error.contains(&expected), "{cli_error}");
+        assert!(tool_error.contains(&expected), "{tool_error}");
+        let cli_report: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
+        let (_, tool_json) = tool_error.split_once("Partial findings: ").unwrap();
+        let tool_report: serde_json::Value = serde_json::from_str(tool_json.trim()).unwrap();
+        assert_eq!(cli_report["count"], count);
+        assert_eq!(cli_report["count"], tool_report["count"]);
+        assert_eq!(cli_report["findings"], tool_report["findings"]);
+        assert!(cli_report["findings"].as_array().unwrap().iter().all(|finding| finding["covered_text"] == "TOP SECRET"));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

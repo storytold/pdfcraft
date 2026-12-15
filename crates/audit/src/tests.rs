@@ -1491,3 +1491,41 @@ fn image_compositing_requires_opaque_normal_paint() {
         assert_eq!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, prefix, IMAGE_DRAW]), 0))).unwrap().len(), 1);
     }
 }
+
+/// Synthetic image streams exercise decoder failures independently of the page's path covers.
+#[test]
+fn image_decode_failures_keep_findings() {
+    let path = b"0 g 70 690 250 35 re f\n";
+    let xobject = joined(&[IMAGE_TEXT, path, IMAGE_DRAW]);
+    let inline = joined(&[IMAGE_TEXT, path, b"q 72 0 0 28 130 692 cm BI /W 1 /H 1 /CS /G /BPC 8 /F [/AHx /DCT] ID 00> EI Q"]);
+    const GRAY: &str = "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let cases = [
+        ("image", image_page(&xobject, &[0], &format!("{GRAY} /Filter /DCTDecode"), &[])),
+        ("soft mask", image_page(&xobject, &[0], &format!("{GRAY} /SMask 7 0 R"), &[(&[0], &format!("{GRAY} /Filter /DCTDecode"))])),
+        ("inline", one_page(&inline, "")),
+    ];
+    let results = cases.map(|(kind, bytes)| (kind, audit_redactions(&open(bytes))));
+    assert!(
+        results.iter().all(|(_, result)| matches!(result, Err(crate::AuditError::PartialImages { reason, findings })
+        if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].covered_text == "Hello secret world")),
+        "{results:#?}"
+    );
+}
+
+#[test]
+fn invalid_later_page_content_keeps_earlier_findings() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    b.add_stream(&joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f"]));
+    b.add(FONT);
+    b.add("<< /Type /Page /Parent 2 0 R /Contents [42] >>");
+    let result = audit_redactions(&open(b.build()));
+    assert!(
+        matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+        if reason.contains("unreadable page content entry") && findings.len() == 1 && findings[0].page == 0
+            && findings[0].covered_text == "Hello secret world"),
+        "{result:#?}"
+    );
+}

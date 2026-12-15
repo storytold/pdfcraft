@@ -323,7 +323,7 @@ impl Samples {
         if stencil && decode[0] != [0.0, 1.0] && decode[0] != [1.0, 0.0] {
             return Err(incomplete("invalid stencil Decode"));
         }
-        let data = budget.decode_strict(doc, s)?;
+        let data = budget.decode_strict(doc, s).map_err(|error| AuditError::Image(error.to_string()))?;
         // width * height is at most MAX_PIXELS; channels <= 4 and bits <= 16,
         // so all row/sample offsets below fit even on wasm32.
         let row = width * channels * bits;

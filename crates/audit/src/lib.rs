@@ -259,7 +259,10 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         let lines = pdfcraft_edit::glyph_text_lines(doc, page).map_err(|e| AuditError::Text(n, e.to_string()))?;
         budget.start_page(&lines);
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
-        let (painted_covers, page_error) = cover::filled_rects(doc, &page.dict)?;
+        let (painted_covers, page_error) = match cover::filled_rects(doc, &page.dict) {
+            Err(AuditError::Image(reason)) if !out.is_empty() => return Err(AuditError::PartialImages { reason, findings: out }),
+            result => result?,
+        };
         image_error = image_error.or(page_error);
         for r in painted_covers {
             if let Some(image) = &r.image {
