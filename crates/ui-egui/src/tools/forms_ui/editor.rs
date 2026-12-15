@@ -24,6 +24,19 @@ use pdfcraft_render::DocInfo;
 use super::{FIELD_FILL, FOCUS_BLUE, Focus, TextFrame, commit, editable_combo, field_screen_font, focused_field, list_pick_edit, widget_rect};
 use crate::canvas::{PageGeometry, PageSession};
 
+const SELECT_ALL_SHORTCUT: &str = "form_select_all_shortcut";
+
+/// Remember the press before the text editor's command routing consumes it.
+pub(crate) fn note_select_all_shortcut(ctx: &egui::Context, raw: &egui::RawInput) {
+    let pressed = raw.events.iter().any(|event| {
+        matches!(event,
+            egui::Event::Key { key: egui::Key::A, pressed: true, modifiers, .. }
+                if modifiers.matches_exact(egui::Modifiers::COMMAND)
+        )
+    });
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(SELECT_ALL_SHORTCUT), pressed));
+}
+
 /// Where a field's text is laid out: its frame on the page and the screen points per page point.
 #[derive(Clone, Copy)]
 struct Geometry {
@@ -136,7 +149,12 @@ impl FieldLayout {
         let [top, bottom] = self.caret_box(caret, self.row_of(caret));
         let visible_top = self.frame.upright.min.y + 1.0;
         let visible_bottom = visible_top + self.inner_height;
-        self.scroll_by(if top.y < visible_top { top.y - visible_top } else { (bottom.y - visible_bottom).max(0.0) });
+        // A caret taller than the viewport cannot show both ends. Align its top consistently.
+        self.scroll_by(if bottom.y - top.y > self.inner_height || top.y < visible_top {
+            top.y - visible_top
+        } else {
+            (bottom.y - visible_bottom).max(0.0)
+        });
     }
 
     fn last_row(&self) -> usize {
@@ -493,12 +511,14 @@ pub(crate) fn show(
             })
             .inner;
         if scrollable {
-            // Home and End may leave the caret index unchanged after wheel scrolling.
+            // Navigation and Select All may leave the selection unchanged after wheel scrolling.
+            let select_all = ui.ctx().data(|data| data.get_temp(egui::Id::unique(SELECT_ALL_SHORTCUT)).unwrap_or(false));
             let navigated = focus::is_focused(ui.ctx(), out.response.id)
-                && ui.input(|input| {
-                    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp};
-                    [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp].into_iter().any(|key| input.key_pressed(key))
-                });
+                && (select_all
+                    || ui.input(|input| {
+                        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp};
+                        [ArrowDown, ArrowLeft, ArrowRight, ArrowUp, End, Home, PageDown, PageUp].into_iter().any(|key| input.key_pressed(key))
+                    }));
             let layout = host.laid.get_or_insert_with(|| FieldLayout::build(ui.ctx(), f, w, geo, host.text, selection.caret, Some(painted_scroll)));
             // The editor also registers for the wheel when it holds focus. Register the
             // scroll region after it so the router gives the wheel to this region first.

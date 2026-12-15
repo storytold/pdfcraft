@@ -135,13 +135,17 @@ fn click_at(h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2) {
 
 /// #4792: a fixed-size, scrollable field with substantially more text than fits.
 fn overflowing_multiline(out: &std::path::Path) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>, String, egui::Rect) {
+    overflowing_multiline_in(out, [35.0, 100.0, 257.7, 247.4])
+}
+
+fn overflowing_multiline_in(out: &std::path::Path, bounds: [f64; 4]) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>, String, egui::Rect) {
     let (mut h, files) = scripted_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec(), "150", out);
     let ctx = h.ctx.clone();
     assert!(h.state_mut().apply_edit(
         &ctx,
         pdfcraft_engine::Edit::AddField {
             page: 0,
-            rect: [35.0, 100.0, 257.7, 247.4],
+            rect: bounds,
             kind: pdfcraft_engine::NewField::Text { multiline: true },
             name: Some("overflow".into()),
         }
@@ -241,6 +245,24 @@ fn multiline_overflow_follows_keyboard_and_saves_edits() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn repeated_navigation_keeps_a_tall_caret_at_the_same_scroll_position() {
+    let (mut h, _, text, _) = overflowing_multiline_in(std::path::Path::new("unused.pdf"), [35.0, 100.0, 257.7, 108.0]);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    h.key_press(egui::Key::Home);
+    h.run_steps(3);
+    let at = overflow_selection(&h).caret;
+    let (before, clip) = multiline_paint(&h, &text, at);
+    assert!(at > 0 && before.height() > clip.height(), "the cursor is on a line taller than the widget");
+
+    h.key_press(egui::Key::Home);
+    h.run_steps(3);
+    assert_eq!(overflow_selection(&h).caret, at);
+    let (after, _) = multiline_paint(&h, &text, at);
+    assert_eq!(before.top(), after.top());
+}
+
 /// Point and line wheel input reveal overflow without moving the caret, page or stored value;
 /// Home then reveals the unchanged caret, and Escape closes the editor without editing the field.
 #[test]
@@ -332,6 +354,22 @@ fn multiline_overflow_tab_keeps_select_all_and_reveals_the_caret() {
     assert_eq!(range.anchor, 0);
     assert_eq!(range.caret, text.chars().count());
     assert_multiline_visible(&h, &text, text.chars().count(), rect);
+    h.hover_at(rect.center());
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        delta: egui::vec2(0.0, 1000.0),
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(30);
+    let (end, clip) = multiline_paint(&h, &text, range.caret);
+    assert!(end.top() > clip.bottom(), "the wheel moved away from the unchanged selection");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(30);
+    assert_eq!(overflow_selection(&h), range);
+    assert_multiline_visible(&h, &text, range.caret, rect);
     h.event(egui::Event::Text("replacement".into()));
     h.run_steps(3);
     assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "replacement");
