@@ -342,9 +342,10 @@ impl Layouter<'_> {
 
     /// Field `f`'s text: its value in the data, else the template's; `None` when blank. `ctx` is
     /// the field's own. A nameless field takes no part in data binding (XFA 3.3 p. 194), and its
-    /// `ctx` ends in its parent: its text is the template's.
+    /// `ctx` ends in its parent: its text is the template's. Nor does a non-interactive field whose
+    /// `<bind>` binds no data.
     fn field_text(&self, f: &Field, ctx: &Ctx) -> Option<String> {
-        let bound = f.common.name.as_ref().and(self.data);
+        let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
         let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
         value.filter(|t| !t.trim().is_empty())
     }
@@ -390,14 +391,16 @@ impl Layouter<'_> {
     /// template's), for a field without a fixed height, which grows to hold its text. `ctx`
     /// is the field's own (its SOM ends in the field) and `outer_para` the paragraph around it.
     /// Zero for anything else. A nameless field takes no part in data binding (XFA 3.3 p. 194),
-    /// and its `ctx` ends in its parent: its text is the template's.
+    /// and its `ctx` ends in its parent: its text is the template's. So is a non-interactive
+    /// `match="none"` field's; an interactive one is measured by the data its widget shows.
     fn grown_text_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
         if !f.grows_with_text() {
             return 0.0;
         }
         let Some(value) = self.field_text(f, ctx) else { return 0.0 };
-        // Beside a caption the text has what the caption leaves, inside the widget's padding
-        // ([`text_padding`]), so it wraps where it is drawn.
+        // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
+        // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
+        // where it is drawn.
         let beside = match self.caption_reserve(f, inner_w, ctx, outer_para) {
             Some((Placement::Top | Placement::Bottom, _)) | None => 0.0,
             Some((_, r)) => r,

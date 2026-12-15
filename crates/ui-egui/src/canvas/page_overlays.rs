@@ -158,10 +158,16 @@ impl<'a> PageLinks<'a> {
         self.on_page(placed).read(press)
     }
 
-    /// What Enter on the focused link part `owner` of `page` does: what a click on it does.
+    /// What Enter on the focused link part `owner` of `page` does: what a click on it does under Select, and what a
+    /// double click on it does under the Link tool.
     pub(crate) fn activate(&self, owner: Owner, page: usize) -> Option<LinkEvent> {
         let placed = self.pages.iter().find(|placed| placed.page == page)?;
-        self.on_page(placed).follow(owner)
+        let on_page = self.on_page(placed);
+        match (self.mode, owner) {
+            (LinkMode::Follow, _) => on_page.follow(owner),
+            (LinkMode::Edit, Owner::Link { index }) => Some(LinkEvent::Select { page, index, clicks: 2 }),
+            (LinkMode::Edit, _) => None,
+        }
     }
 }
 
@@ -203,6 +209,7 @@ impl LinksOnPage<'_> {
         }
     }
 
+    /// The Link tool's links, each a Tab stop: the one with the focus is selected, and Enter edits it.
     fn edit_parts(&self, out: &mut Vec<PagePart>) {
         for item in self.engine.iter().filter(|l| l.page == self.page) {
             // A margin round each, so a thin link can be picked; a press off the page is no page's.
@@ -215,7 +222,7 @@ impl LinksOnPage<'_> {
                 .then(|| self.info.links.iter().find(|l| l.page == self.page && l.index == item.index))
                 .flatten()
                 .map(|l| target_label(self.info, &l.target));
-            out.push(link_part(Owner::Link { index: item.index }, self.page, HitShape::Rect(rect), tip));
+            out.push(link_part(Owner::Link { index: item.index }, self.page, HitShape::Rect(rect), tip).focusable());
         }
     }
 
@@ -496,6 +503,10 @@ pub(crate) struct PageOverlays<'a> {
     /// Acrobat's "Highlight existing fields".
     #[prop]
     highlight_fields: bool,
+    /// The validation badges over signed signature widgets; Preferences can turn them off, leaving the
+    /// signer's artwork uncovered (#4221).
+    #[prop]
+    signature_badges: bool,
     /// Snapshot's kept area on this page (view space): outlined until another tool or drag replaces it.
     #[prop]
     kept_area: Option<[f32; 4]>,
@@ -516,7 +527,19 @@ impl<'a> PageOverlays<'a> {
         compare: &'a [(usize, [f32; 4], Color32)],
         flash: &'a mut Option<(usize, [f32; 4], f64)>,
     ) -> Self {
-        PageOverlays { common: Common::new(), page, xf, doc, tabs, compare, flash, highlight_fields: false, kept_area: None, picked: None }
+        PageOverlays {
+            common: Common::new(),
+            page,
+            xf,
+            doc,
+            tabs,
+            compare,
+            flash,
+            highlight_fields: false,
+            signature_badges: true,
+            kept_area: None,
+            picked: None,
+        }
     }
 }
 
@@ -583,7 +606,9 @@ impl Component for PageOverlays<'_> {
         for tab in self.tabs {
             paint_sign_tab(&draw, tab, style);
         }
-        self.paint_badges(&draw, style);
+        if self.signature_badges {
+            self.paint_badges(&draw, style);
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {
