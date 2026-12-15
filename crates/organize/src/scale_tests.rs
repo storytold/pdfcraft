@@ -960,3 +960,26 @@ fn factors_scaling_leaves_alone_must_be_equal() {
     assert!(!pair_matches(FEET_INCHES, &chain("12.000001")), "a later factor");
     assert!(!pair_matches(&format!("{} /CYX 2", x("1")), &format!("{} /CYX 2.000001", x("2"))), "the axis ratio");
 }
+
+/// A scale a measurement reader can't read (a factor below 1e-12) is neither listed nor reused,
+/// while one with the split copy's own factor still is.
+#[test]
+fn a_scale_a_reader_cannot_read_is_not_offered() {
+    let x = |c: &str| format!("/X [<< /U (ft) /C {c} /D 100 >>]");
+    assert!(!pair_matches(&x("0.000000000001"), &x("0.0000000000005")));
+    assert!(pair_matches(&x("0.000000000001"), &x("0.000000000002")));
+    let with_y = |c: &str| format!("{} /Y [<< /U (ft) /C {c} /D 100 >>]", x(c));
+    assert!(!pair_matches(&with_y("1"), &with_y("2")), "a /Y without /CYX");
+}
+
+/// Plain single-unit decimal scales show areas to the distance format's precision, so an area
+/// is matched to that step, not to `/A`'s coarser one.
+#[test]
+fn a_plain_scale_matches_areas_to_the_precision_they_are_shown() {
+    let scale =
+        |c: &str, rd: &str| format!("/X [<< /U (ft) /C {c} /D 100 >>] /D [<< /U (ft) /C 1 /D 1000000 >>] /A [<< /U (sq ft) /C 1 /D 100 {rd} >>]");
+    assert!(pair_matches(&scale("1", ""), &scale("2", "")));
+    assert!(!pair_matches(&scale("1", ""), &scale("2.0000000004", "")), "a 1000 pt square reads 4000000.000000 against 4000000.001600");
+    let comma = "/RD (,)";
+    assert!(pair_matches(&scale("1", comma), &scale("2.0000000004", comma)), "an area shown in its own format, to 0.01");
+}

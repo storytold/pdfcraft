@@ -139,6 +139,9 @@ fn explanation(shared: &[SharedScale]) -> String {
                     &[("scale", &scale_name(s.ratio.as_deref(), s.measure))],
                 ));
             }
+            if shared.iter().any(|s| !s.matches_complete) {
+                lines.push(tl!("More scales may match than are listed: the document has too many scales to compare them all.").to_string());
+            }
             lines.push(
                 tl!("A matching scale reads the same except where a value falls on a rounding step, which can show one step apart.").to_string(),
             );
@@ -150,10 +153,9 @@ fn explanation(shared: &[SharedScale]) -> String {
 impl PdfCraftApp {
     /// Asks what the scaled pages use for the shared scales in `pending`. While the question is
     /// already open, or answered but not yet acted on (a second Scale pages from an agent), the
-    /// first is kept and this one refused.
+    /// first is kept and this one refused ([`Self::page_scale_shared_waits`]).
     pub(crate) fn open_page_scale_shared(&mut self, ctx: &egui::Context, pending: Pending) {
-        if self.page_scale_shared.is_some() || self.dialogs.stack().contains(dialog_id(KEY)) {
-            self.notify_tr("Scale pages is already asking about a shared measuring scale, so nothing was scaled. Answer it first.");
+        if self.page_scale_shared_waits() {
             return;
         }
         let shared = pending.shared.clone();
@@ -171,6 +173,16 @@ impl PdfCraftApp {
         crate::dialogs::host::open(self, dialog);
     }
 
+    /// Whether a shared-scale question is open, or answered but not yet acted on; if so, says
+    /// that another Scale pages scales nothing until it is answered.
+    pub(crate) fn page_scale_shared_waits(&mut self) -> bool {
+        let waits = self.page_scale_shared.is_some() || self.dialogs.stack().contains(dialog_id(KEY));
+        if waits {
+            self.notify_tr("Scale pages is already asking about a shared measuring scale, so nothing was scaled. Answer it first.");
+        }
+        waits
+    }
+
     /// Scales the pages once the shared-scale question was answered with OK; Cancel scales nothing.
     pub(crate) fn page_scale_shared_pass(&mut self, ctx: &egui::Context) {
         let Some(answer) = self.dialogs.take_by_id::<HostedParamDialog>(dialog_id(KEY)) else { return };
@@ -186,5 +198,33 @@ impl PdfCraftApp {
         }
         let request = ScaleRequest { shared: choice_of(&result.fields, &pending.shared), ..pending.request };
         self.apply_edit(ctx, Edit::ScalePages { pages: pending.pages, request });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_engine::ScaleMatch;
+
+    fn shared(matches: usize, matches_complete: bool) -> SharedScale {
+        let found = ScaleMatch { measure: ObjRef::new(7, 0), ratio: None, pages: vec![2], page_count: 1 };
+        SharedScale {
+            measure: ObjRef::new(6, 0),
+            ratio: None,
+            scaled_pages: vec![0],
+            kept_pages: vec![1],
+            kept_count: 1,
+            scale: Some(2.0),
+            matches: vec![found; matches],
+            matches_complete,
+        }
+    }
+
+    #[test]
+    fn a_search_cut_short_is_said_even_with_matches_listed() {
+        let more = "More scales may match than are listed";
+        assert!(explanation(&[shared(32, false)]).contains(more));
+        assert!(!explanation(&[shared(1, true)]).contains(more));
+        assert!(params(&[shared(32, false)]).len() == 2, "the listed matches stay offered");
     }
 }

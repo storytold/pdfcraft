@@ -264,3 +264,21 @@ fn an_undo_while_the_question_is_open_scales_nothing() {
     assert_eq!(width(&h, 0), 300.0, "the pages asked about may not be the pages now");
     assert_eq!(scale(&saved(&h), 0).1, 1.0);
 }
+
+/// A second Scale pages that asks nothing (every page scaled, so no scale is left shared) is
+/// refused too while the question waits: the first question still scales its pages.
+#[test]
+fn a_second_scale_that_would_not_ask_is_refused_while_the_question_waits() {
+    let mut h = harness("0.5");
+    scale_by_two(&mut h, &[0]);
+    h.state_mut().views[0].select_pages(&[0, 1, 2]);
+    h.run_steps(2);
+    assert!(h.execute("page.scale"));
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Dialog, "Scale Pages").get_by_label("Scale").click();
+    h.run_steps(4);
+    assert_eq!((width(&h, 1), width(&h, 2)), (300.0, 300.0), "the second scaling scales nothing");
+    h.get_by_role_and_label(Role::Dialog, TITLE).get_by_label("Scale").click();
+    h.run_steps(4);
+    assert_eq!((width(&h, 0), width(&h, 1)), (600.0, 300.0), "the question still open scales its pages");
+}

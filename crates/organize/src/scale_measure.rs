@@ -287,7 +287,7 @@ pub(super) fn shared(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> 
     let uses = ordered(doc, all, plans);
     // Each candidate is read once; a page left alone must use it.
     let candidates: Vec<(ObjRef, Scale, &Use)> =
-        uses.iter().filter(|(_, u)| !u.kept.is_empty()).filter_map(|(r, u)| Some((*r, Scale::read(doc, doc.get(*r).as_dict()?)?, u))).collect();
+        uses.iter().filter(|(_, u)| !u.kept.is_empty()).filter_map(|(r, u)| Some((*r, readable(doc, *r)?, u))).collect();
     let mut budget = MAX_COMPARISONS;
     let mut out = Vec::new();
     for (r, u) in &uses {
@@ -373,7 +373,7 @@ pub(super) fn reuse_map(
             OrganizeError::Invalid(format!("measuring scale {} is not used both by pages to scale and by pages left as they are", name(from)))
         })?;
         let target = shared_target(used).and_then(|t| Scale::read(doc, t));
-        let candidate = uses.get(to).filter(|u| !u.kept.is_empty() && to != from).and_then(|_| Scale::read(doc, doc.get(*to).as_dict()?));
+        let candidate = uses.get(to).filter(|u| !u.kept.is_empty() && to != from).and_then(|_| readable(doc, *to));
         if !matches!((target, candidate), (Some(t), Some(c)) if t.reads_as(&c)) {
             return Err(OrganizeError::Invalid(format!(
                 "measuring scale {} does not read as scale {} would on the scaled pages",
@@ -386,6 +386,12 @@ pub(super) fn reuse_map(
         }
     }
     Ok(out)
+}
+
+/// The scale at `r`, when a measurement reader can read its factors: each one written is finite
+/// and within 1e-12 to 1e12, as the reader requires. Others are never offered or reused.
+fn readable(doc: &Document, r: ObjRef) -> Option<Scale> {
+    Scale::read(doc, doc.get(r).as_dict()?).filter(Scale::in_reader_range)
 }
 
 /// One number format (§12.9): its factor, and every other entry (unit and how the value is
@@ -442,22 +448,30 @@ fn shown(doc: &Document, f: &Dict) -> Vec<(Vec<u8>, Object)> {
 struct Chain {
     formats: Vec<Format>,
     step: f64,
+    /// One decimal or rounded format with a `.` mark, or none: a reader shows a scale whose
+    /// chains are all plain to the distance format's precision, areas included.
+    plain: bool,
 }
 
 impl Chain {
     /// Whether a value entering this chain that moves by `delta` moves what it shows, after
     /// every factor, by at most half its step. An absent chain shows nothing.
     fn absorbs(&self, delta: f64) -> bool {
+        self.absorbs_to(delta, self.step)
+    }
+
+    /// [`Self::absorbs`], for a value shown to `step` rather than this chain's own.
+    fn absorbs_to(&self, delta: f64, step: f64) -> bool {
         if self.formats.is_empty() {
             return true;
         }
         let through: f64 = self.formats.iter().map(|f| f.factor.abs()).product();
-        delta * through <= self.step / 2.0
+        delta * through <= step / 2.0
     }
 
     /// The chain under `key`: empty when absent, `None` when it can't be read.
     fn read(doc: &Document, m: &Dict, key: &[u8]) -> Option<Self> {
-        let Some(arr) = m.get(key) else { return Some(Chain { formats: Vec::new(), step: 0.01 }) };
+        let Some(arr) = m.get(key) else { return Some(Chain { formats: Vec::new(), step: 0.01, plain: true }) };
         let arr = doc.resolve(arr);
         let mut formats = Vec::new();
         let mut step = 0.01;
@@ -470,7 +484,15 @@ impl Chain {
             step = if whole { 1.0 } else { 1.0 / d };
             formats.push(Format { factor, shown: shown(doc, f) });
         }
-        Some(Chain { formats, step })
+        let plain = match formats.as_slice() {
+            [f] => {
+                let entry = |key: &[u8]| f.shown.iter().find(|(k, _)| k == key).map(|(_, o)| o);
+                entry(b"F").and_then(Object::as_name).is_some_and(|n| matches!(n, b"D" | b"R"))
+                    && entry(b"RD").is_some_and(|o| matches!(o, Object::String(t) if t.bytes == b"."))
+            }
+            _ => false,
+        };
+        Some(Chain { formats, step, plain })
     }
 
     /// Whether `other` shows the same value as this chain, to within rounding, for every length
@@ -553,10 +575,34 @@ impl Scale {
     }
 
     /// Whether a distance up to [`MATCH_SPAN`] and an area up to its square read within half
-    /// the step their own formats (`/D`, `/A`) show, which can be finer than `/X`'s.
+    /// the step they are shown to, which can be finer than `/X`'s: the distance's own (`/D`),
+    /// and the area's (`/A`), or the distance's when every chain is plain and a reader shows
+    /// areas to that precision too.
     fn readings_match(&self, other: &Scale) -> bool {
         let (Some((x, y)), Some((u, v))) = (self.factors(), other.factors()) else { return false };
         let [distance, area, ..] = &self.fixed;
-        distance.absorbs((x - u).abs().max((y - v).abs()) * MATCH_SPAN) && area.absorbs((x * y - u * v).abs() * MATCH_SPAN * MATCH_SPAN)
+        let area_step = if self.plain() { area.step.min(distance.step) } else { area.step };
+        distance.absorbs((x - u).abs().max((y - v).abs()) * MATCH_SPAN) && area.absorbs_to((x * y - u * v).abs() * MATCH_SPAN * MATCH_SPAN, area_step)
+    }
+
+    /// Whether every first factor a measurement reader checks is one it takes: `/X`, `/D`, `/A`
+    /// and `/Y` times `/CYX` as written, and `/Y` alone too unless every chain is plain. Other
+    /// reasons a reader refuses a scale are left to the engine's check after scaling.
+    fn in_reader_range(&self) -> bool {
+        let ok = |f: f64| f.is_finite() && (1e-12..=1e12).contains(&f);
+        let first = |c: &Chain| c.formats.first().map(|f| f.factor);
+        let [x, y] = &self.scaled;
+        let [distance, area, ..] = &self.fixed;
+        let plain = self.plain();
+        // A reader needs `/CYX` beside a `/Y`.
+        let y_through_cyx = first(y).map(|f| self.cyx.map_or(f64::NAN, |c| f * c));
+        let y_alone = first(y).filter(|_| !plain);
+        [first(x), y_through_cyx, y_alone, first(distance), first(area)].into_iter().flatten().all(ok)
+    }
+
+    /// Every chain read is plain ([`Chain::plain`]); an absent `/Y` counts as plain.
+    fn plain(&self) -> bool {
+        let [distance, area, ..] = &self.fixed;
+        self.scaled.iter().chain([distance, area]).all(|c| c.plain)
     }
 }

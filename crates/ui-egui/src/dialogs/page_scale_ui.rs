@@ -137,6 +137,10 @@ impl PdfCraftApp {
             return;
         };
         let (Ok(request), Some(range)) = (request_of(&result.fields), PageRangeOptions::value(&result.fields, "range")) else { return };
+        // A shared-scale question waiting on its answer is kept, so this scaling is refused whether or not it would ask.
+        if self.page_scale_shared_waits() {
+            return;
+        }
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let pages = range.pages(count, self.views[i].current(), &self.views[i].target_pages());
         // A measuring scale pages left as they are also use: ask what the scaled pages use.
