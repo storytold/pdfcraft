@@ -81,7 +81,7 @@ fn is_indic_vowel_modifier(c: char) -> bool {
         | '\u{0B82}' // Tamil (anusvara; U+0B83 aytham is a standalone letter)
         | '\u{0C00}'..='\u{0C04}' // Telugu
         | '\u{0C80}'..='\u{0C83}' // Kannada
-        | '\u{0D00}'..='\u{0D03}' // Malayalam
+        | '\u{0D00}'..='\u{0D01}' // Malayalam (non-spacing marks; anusvara/visarga U+0D02..U+0D03 are spacing marks that stay after the syllable)
     )
 }
 
@@ -275,16 +275,22 @@ mod tests {
         assert_eq!(to_logical(sikh_visual), sikh_logical);
         assert_eq!(to_visual(sikh_logical), sikh_visual);
 
-        // Tamil and Malayalam pre-base vowel with vowel modifier (U+0B82, U+0D02)
+        // Tamil and Malayalam pre-base vowel with vowel modifier (U+0B82, U+0D01)
         let tamil_logical = "\u{0B95}\u{0BC6}\u{0B82}";
         let tamil_visual = "\u{0BC6}\u{0B82}\u{0B95}";
         assert_eq!(to_logical(tamil_visual), tamil_logical);
         assert_eq!(to_visual(tamil_logical), tamil_visual);
 
-        let malayalam_logical = "\u{0D15}\u{0D46}\u{0D02}";
-        let malayalam_visual = "\u{0D46}\u{0D02}\u{0D15}";
+        let malayalam_logical = "\u{0D15}\u{0D46}\u{0D01}";
+        let malayalam_visual = "\u{0D46}\u{0D01}\u{0D15}";
         assert_eq!(to_logical(malayalam_visual), malayalam_logical);
         assert_eq!(to_visual(malayalam_logical), malayalam_visual);
+
+        // Malayalam anusvara (U+0D02) is a spacing mark that stays after the consonant
+        let malayalam_anusvara_logical = "\u{0D15}\u{0D46}\u{0D02}";
+        let malayalam_anusvara_visual = "\u{0D46}\u{0D15}\u{0D02}";
+        assert_eq!(to_logical(malayalam_anusvara_visual), malayalam_anusvara_logical);
+        assert_eq!(to_visual(malayalam_anusvara_logical), malayalam_anusvara_visual);
 
         // Devanagari inverted candrabindu (U+0900)
         let dev_logical = "\u{0915}\u{093F}\u{0900}";
