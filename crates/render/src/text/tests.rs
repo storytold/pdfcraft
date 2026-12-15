@@ -760,6 +760,26 @@ fn a_join_leaves_actual_text_replacements_as_they_are() {
     assert_eq!(texts(1), ["o", "ó"]);
 }
 
+/// A font without `đ` makes TeX draw a macron across the stem of a `d` (review on #10070). That is
+/// not `d̄`, so the two stay as drawn, either order and in capitals. A macron over another letter
+/// still joins.
+#[test]
+fn a_macron_over_d_stays_loose() {
+    let pages: [&[u8]; 4] = [
+        b"BT /F1 20 Tf 20 250 Td (d) Tj [444.5 (\xaf)] TJ ET",
+        b"BT /F1 20 Tf 20 250 Td (\xaf) Tj [444.5 (d)] TJ ET",
+        b"BT /F1 20 Tf 20 250 Td (D) Tj [500 (\xaf)] TJ ET",
+        b"BT /F1 20 Tf 20 250 Td (a) Tj [444.5 (\xaf)] TJ ET",
+    ];
+    let win = lopdf::Object::Name(b"WinAnsiEncoding".to_vec());
+    let pdf = encoded_pages(&pages.map(|p| (win.clone(), p)));
+    let texts = |n| extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().glyphs.into_iter().map(|g| g.text).collect::<Vec<_>>();
+    assert_eq!(texts(0), ["d", "\u{af}"]);
+    assert_eq!(texts(1), ["d", "\u{af}"]);
+    assert_eq!(texts(2), ["D", "\u{af}"]);
+    assert_eq!(texts(3), ["ā"]);
+}
+
 /// #3169, #3170: glyph names outside the Adobe Glyph List still read as text. Ligature
 /// (`f_i`) and suffixed (`hyphen.case`) names go by the glyph list specification's full
 /// mapping. A name that only numbers the glyph reads as nothing, not as a guess from the code

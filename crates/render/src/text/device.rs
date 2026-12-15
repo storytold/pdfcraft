@@ -482,8 +482,8 @@ fn accent_base(text: &str) -> bool {
     chars.next().is_some_and(char::is_alphabetic) && chars.all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
 }
 
-/// `letter` with the combining `mark` on it, composed where Unicode has the composed letter, as
-/// pdftotext writes it. TeX writes an accented i or j on the dotless letter (`\'{\i}`), which gets
+/// `letter` with the combining `mark` on it, composed where Unicode has the composed letter, so
+/// Find matches it as typed. TeX writes an accented i or j on the dotless letter (`\'{\i}`), which gets
 /// its dot back here: "í", not "ı" with an acute.
 fn accented(letter: &str, mark: char) -> String {
     letter
@@ -532,6 +532,11 @@ fn join_accent(prev: &Drawn, next: &Drawn) -> Option<Drawn> {
         (Some(mark), None) if accent_base(&b.text) => (next, mark, advance_span(b, *d), advance_span(a, *d)),
         _ => return None,
     };
+    // A macron across the stem of a `d` is how TeX draws `đ` in a font without it, and `d̄` is no
+    // letter (review on #10070).
+    if mark == '\u{304}' && matches!(letter.2.text.as_str(), "d" | "D") {
+        return None;
+    }
     let (wa, wb, ha, hb) = (a0[1] - a0[0], b0[1] - b0[0], a1[1] - a1[0], b1[1] - b1[0]);
     let apart = ((a1[0] + a1[1]) - (b1[0] + b1[1])).abs() / 2.0;
     let fits = wa > 0.0 && wb > 0.0 && ha.min(hb) >= ha.max(hb) / 2.0;
