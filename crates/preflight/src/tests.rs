@@ -384,7 +384,7 @@ fn standards_identification_uses_namespace_not_prefix() {
         let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
         build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "")
     }
-    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="b" u:part="1"/></rdf:RDF>"#;
+    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="B" u:part="1"/></rdf:RDF>"#;
     let element = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description><part xmlns="http://www.aiim.org/pdfa/ns/id/">2</part><x:conformance xmlns:x="http://www.aiim.org/pdfa/ns/id/" >B</x:conformance></rdf:Description></rdf:RDF>"#;
     for xml in [attribute, element] {
         let doc = with_xmp(xml);
@@ -398,6 +398,35 @@ fn standards_identification_uses_namespace_not_prefix() {
     assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.6.4"));
     let nested = format!("{}{}", "<n>".repeat(1100), "</n>".repeat(1100));
     assert_eq!(declared(&with_xmp(&nested)).pdfa, None);
+}
+
+#[test]
+fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
+    fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
+        let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();
+        let xmp = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/"><pdfaid:part>{part}</pdfaid:part>{conformance}</rdf:Description></rdf:RDF>"#
+        );
+        let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "");
+        !verify(&doc, level).iter().any(|i| i.clause == "6.6.4")
+    }
+    // ISO 19005-2/-3 §6.6.4: the conformance is A, B or U, and a level A or U file meets level B.
+    for (part, level) in [("2", Level::A2b), ("3", Level::A3b)] {
+        for conformance in ["A", "B", "U"] {
+            assert!(identifies(part, Some(conformance), level), "part {part}, conformance {conformance}");
+        }
+        // The value is a capital letter: lower case does not identify the file.
+        for conformance in [None, Some(""), Some("a"), Some("b"), Some("u"), Some("C"), Some("E"), Some("F"), Some("AU")] {
+            assert!(!identifies(part, conformance, level), "part {part}, conformance {conformance:?}");
+        }
+    }
+    // The part must still be the one checked.
+    for (part, level) in [("3", Level::A2b), ("2", Level::A3b), ("1", Level::A2b), ("4", Level::A3b)] {
+        for conformance in ["A", "B", "U"] {
+            assert!(!identifies(part, Some(conformance), level), "part {part} at {level:?}, conformance {conformance}");
+        }
+    }
 }
 
 #[test]
@@ -452,6 +481,20 @@ fn forbidden_actions_chained_behind_allowed_ones_are_found_and_removed() {
         build(&["<< /Type /Catalog /Pages 2 0 R >>", pages, page, &link(&format!("<< /S /GoTo /D [3 0 R /Fit] /Next {js} >>"))], ""),
         // `/Next` refers to an array that holds the action directly.
         build(&["<< /Type /Catalog /Pages 2 0 R >>", pages, page, &link("<< /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>"), &format!("[{js}]")], ""),
+        // `/Next` refers to the action itself, which carries `/P` and `/K` as a structure
+        // element would: those keys must not exempt it.
+        build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                pages,
+                page,
+                &link("<< /S /GoTo /D [3 0 R /Fit] /Next 5 0 R >>"),
+                "<< /S /JavaScript /JS (app.alert(1)) /P 3 0 R /K 0 >>",
+            ],
+            "",
+        ),
+        // A `/Next` array refers to the action.
+        build(&["<< /Type /Catalog /Pages 2 0 R >>", pages, page, &link("<< /S /GoTo /D [3 0 R /Fit] /Next [5 0 R] >>"), js], ""),
     ];
     for (i, mut doc) in cases.into_iter().enumerate() {
         let found = messages(&verify(&doc, Level::A2b)).contains(&"A JavaScript action isn't allowed");
@@ -493,6 +536,116 @@ fn an_output_intent_profile_header_is_read_within_a_size_cap() {
         doc.set(pdfcraft_cos::ObjRef::new(2, 0), Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), &profile)));
         assert_eq!(pdfa_intent_profile(&doc), Some(n), "a {size}-byte profile");
     }
+}
+
+/// A widget the form reader finds by its field is an annotation whether or not it writes
+/// `/Type /Annot`: conversion takes its additional actions off all the same.
+#[test]
+fn a_widget_without_a_type_loses_its_additional_actions() {
+    let pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>";
+    let page = "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>";
+    let widget = "<< /Subtype /Widget /Rect [0 0 10 10] /F 4 /T (f) /AA << /K << /S /JavaScript /JS (1) >> >> >>";
+    let mut doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", pages, page, widget], "");
+    convert(&mut doc, Level::A2b).unwrap();
+    let w = doc.get(pdfcraft_cos::ObjRef::new(4, 0));
+    assert!(w.as_dict().is_some_and(|d| d.get(b"AA").is_none()), "{w:?}");
+}
+
+/// Forbidden annotations on one page are taken off it in one pass, all of them.
+#[test]
+fn forbidden_annotations_leave_their_page_together() {
+    let n = 300;
+    let annots: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 4)).collect();
+    let page = format!("<< /Type /Page /Parent 2 0 R /Annots [{} 2 0 R] >>", annots.join(" "));
+    let mut objs =
+        vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(), page];
+    objs.extend((0..n).map(|_| "<< /Type /Annot /Subtype /Sound /Rect [0 0 0 0] /P 3 0 R >>".to_string()));
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    let mut doc = build(&refs, "");
+    let r = convert(&mut doc, Level::A2b).unwrap();
+    assert!(r.fixed.iter().any(|f| f.starts_with(&format!("{n}: removed multimedia"))), "{:?}", r.fixed);
+    let left = pdfcraft_model::pages(&doc)[0].dict.get(b"Annots").and_then(|a| doc.resolve(a).as_array().map(Vec::len));
+    assert_eq!(left, Some(1));
+}
+
+/// Content that can't be read may draw in DeviceCMYK: convert then adds no sRGB output intent.
+#[test]
+fn convert_adds_no_srgb_intent_when_colour_could_not_all_be_read() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << >> >>",
+            // A /Filter that isn't a name can't be decoded: the content isn't read.
+            "<< /Length 9 /Filter 5 >>\nstream\nnot flate\nendstream",
+        ],
+        "",
+    );
+    convert(&mut doc, Level::A2b).unwrap();
+    assert!(declared(&doc).output_intents.is_empty());
+}
+
+/// A `/Next` chain of arrays alone (each array naming the next) still reaches the chain limit,
+/// so the walk's work is bounded however the arrays are linked.
+#[test]
+fn an_array_only_next_chain_is_too_deeply_chained() {
+    let mut doc = Document::new_empty();
+    let mut next = Object::Array(Vec::new());
+    for _ in 0..2 * MAX_ACTION_CHAIN {
+        next = Object::Array(vec![Object::Ref(doc.add(next))]);
+    }
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("URI"));
+    action.set(b"Next".to_vec(), Object::Ref(doc.add(next)));
+    assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("too deeply chained"));
+    // A short chain of arrays is read through.
+    let mut short = Object::Array(Vec::new());
+    for _ in 0..10 {
+        short = Object::Array(vec![Object::Ref(doc.add(short))]);
+    }
+    action.set(b"Next".to_vec(), Object::Ref(doc.add(short)));
+    assert_eq!(chain_forbidden(&doc, &action), None);
+}
+
+/// A direct `/Next` array wider than the chain limit is refused as soon as it is charged, and a
+/// `/Next` that reaches its array through a reference alias is read through it.
+#[test]
+fn a_wide_direct_next_array_is_refused_and_an_alias_is_followed() {
+    let uri = || {
+        let mut d = Dict::new();
+        d.set(b"S".to_vec(), Object::name("URI"));
+        d
+    };
+    let mut action = uri();
+    action.set(b"Next".to_vec(), Object::Array((0..=MAX_ACTION_CHAIN).map(|_| Object::Dict(uri())).collect()));
+    let doc = Document::new_empty();
+    assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("too deeply chained"));
+    // `/Next` -> 1 0 R -> 2 0 R -> [ << /S /JavaScript >> ]
+    let mut doc = Document::new_empty();
+    let mut js = Dict::new();
+    js.set(b"S".to_vec(), Object::name("JavaScript"));
+    let list = doc.add(Object::Array(vec![Object::Dict(js)]));
+    let alias = doc.add(Object::Ref(list));
+    let mut action = uri();
+    action.set(b"Next".to_vec(), Object::Ref(alias));
+    assert_eq!(chain_forbidden(&doc, &action).as_deref(), Some("JavaScript"));
+}
+
+/// Every distinct output intent is declared, past eight; an identifier longer than any real one
+/// keeps its start.
+#[test]
+fn every_output_intent_is_declared_with_its_identifier_cut_to_the_bound() {
+    let long = "x".repeat(4 * MAX_IDENTIFIER_BYTES);
+    let intents: Vec<String> = (0..9)
+        .map(|i| {
+            format!("<< /Type /OutputIntent /S /GTS_PDFA1 /OutputConditionIdentifier ({}) >>", if i == 8 { long.clone() } else { format!("c{i}") })
+        })
+        .collect();
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /OutputIntents [{}] >>", intents.join(" "));
+    let doc = build(&[catalog.as_str(), "<< /Type /Pages /Kids [] /Count 0 >>"], "");
+    let d = declared(&doc);
+    assert_eq!(d.output_intents.len(), 9);
+    assert_eq!(d.output_intents[8].len(), MAX_IDENTIFIER_BYTES);
 }
 
 #[test]
@@ -2242,4 +2395,47 @@ fn a_form_cut_short_on_one_page_is_read_again_on_the_next() {
     let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
     let said: Vec<String> = verify(&build(&objs, ""), Level::A2b).into_iter().filter(|i| i.clause == "6.2.10").map(|i| i.message).collect();
     assert_eq!(said, ["Page 2 has transparency but no device-independent blending colour space or PDF/A output intent"]);
+}
+
+#[test]
+fn xmp_packet_drops_xml_illegal_characters_from_info() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Title <410142> /Author <410142> /Subject <410142> /Keywords <410142> /Producer <410142> /Creator <410142> >>",
+        ],
+        "/Info 3 0 R",
+    );
+    let packet = xmp::packet(&doc, Level::A2b);
+    let bad: Vec<char> =
+        packet.chars().filter(|c| matches!(c, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')).collect();
+    assert!(bad.is_empty(), "XMP packet holds XML-illegal control chars {bad:?}");
+    assert_eq!(xmp::value(&packet, "dc:title").as_deref(), Some("AB"));
+}
+
+/// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
+/// read in time that grows with its length, not its square, and what follows the run is still
+/// read: here, a fill in DeviceRGB, found as device colour and not as content left unread.
+#[test]
+fn a_long_run_of_unclosed_brackets_does_not_stall_verification() {
+    let content = format!("{} 1 0 0 rg 0 0 10 10 re f", "[".repeat(40_000));
+    let page = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 4 0 R >>",
+            &page,
+        ],
+        "",
+    );
+    let started = std::time::Instant::now();
+    let issues = verify(&doc, Level::A2b);
+    let took = started.elapsed();
+    // Release builds take well under a second; before the fix they took a minute, debug builds
+    // far longer.
+    assert!(took < std::time::Duration::from_secs(20), "{took:?}");
+    let said: Vec<&str> = issues.iter().filter(|i| i.clause == "6.2.3").map(|i| i.message.as_str()).collect();
+    assert_eq!(said, ["Device colour is used, but there is no PDF/A output intent"]);
 }
