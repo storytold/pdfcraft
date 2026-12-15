@@ -5,7 +5,7 @@ exclude = ["vendor"]
 default-members = ["crates/*", "apps/pidf", "apps/pidf-cli", "xtask"]
 
 [workspace.package]
-version = "0.21.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
@@ -32,42 +32,42 @@ craft-cms = { git = "https://github.com/storytold/craft-libs", version = "0.1.0"
 # Whether a path stored in a document may be opened (GoToR link targets).
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "787a7a0f972fd1d7a7618fdbeca3a5267a0407ff" }
 # internal
-pidf-geom = { path = "crates/geom", version = "0.21.0" }
-pidf-filters = { path = "crates/filters", version = "0.21.0" }
-pidf-cos = { path = "crates/cos", version = "0.21.0" }
-pidf-crypt = { path = "crates/crypt", version = "0.21.0" }
-pidf-organize = { path = "crates/organize", version = "0.21.0" }
-pidf-measure = { path = "crates/measure", version = "0.21.0" }
-pidf-annot = { path = "crates/annot", version = "0.21.0" }
-pidf-audit = { path = "crates/audit", version = "0.21.0" }
-pidf-fonts = { path = "crates/fonts", version = "0.21.0" }
-pidf-model = { path = "crates/model", version = "0.21.0" }
-pidf-content = { path = "crates/content", version = "0.21.0" }
-pidf-redact = { path = "crates/redact", version = "0.21.0" }
-pidf-print = { path = "crates/print", version = "0.21.0" }
-pidf-xfdf = { path = "crates/xfdf", version = "0.21.0" }
-pidf-sign = { path = "crates/sign", version = "0.21.0" }
-pidf-optimize = { path = "crates/optimize", version = "0.21.0" }
-pidf-a11y = { path = "crates/a11y", version = "0.21.0" }
-pidf-oracle = { path = "crates/oracle", version = "0.21.0" }
-pidf-ui-common = { path = "crates/ui-common", version = "0.21.0" }
-pidf-testkit = { path = "crates/testkit", version = "0.21.0" }
-pidf-ocr = { path = "crates/ocr", version = "0.21.0" }
-pidf-js = { path = "crates/js", version = "0.21.0" }
-pidf-compare = { path = "crates/compare", version = "0.21.0" }
-pidf-preflight = { path = "crates/preflight", version = "0.21.0" }
-pidf-export = { path = "crates/export", version = "0.21.0" }
-pidf-edit = { path = "crates/edit", version = "0.21.0" }
-pidf-create = { path = "crates/create", version = "0.21.0" }
-pidf-forms = { path = "crates/forms", version = "0.21.0" }
-pidf-xfa = { path = "crates/xfa", version = "0.21.0" }
-pidf-render = { path = "crates/render", version = "0.21.0" }
-pidf-engine = { path = "crates/engine", version = "0.21.0" }
-pidf-platform = { path = "crates/platform", version = "0.21.0" }
-pidf-ui-egui = { path = "crates/ui-egui", version = "0.21.0" }
-pidf-automation = { path = "crates/automation", version = "0.21.0", default-features = false }
-pidf-prc = { path = "crates/prc", version = "0.21.0" }
-pidf-prc-render = { path = "crates/prc-render", version = "0.21.0" }
+pidf-geom = { path = "crates/geom", version = "0.1.0" }
+pidf-filters = { path = "crates/filters", version = "0.1.0" }
+pidf-cos = { path = "crates/cos", version = "0.1.0" }
+pidf-crypt = { path = "crates/crypt", version = "0.1.0" }
+pidf-organize = { path = "crates/organize", version = "0.1.0" }
+pidf-measure = { path = "crates/measure", version = "0.1.0" }
+pidf-annot = { path = "crates/annot", version = "0.1.0" }
+pidf-audit = { path = "crates/audit", version = "0.1.0" }
+pidf-fonts = { path = "crates/fonts", version = "0.1.0" }
+pidf-model = { path = "crates/model", version = "0.1.0" }
+pidf-content = { path = "crates/content", version = "0.1.0" }
+pidf-redact = { path = "crates/redact", version = "0.1.0" }
+pidf-print = { path = "crates/print", version = "0.1.0" }
+pidf-xfdf = { path = "crates/xfdf", version = "0.1.0" }
+pidf-sign = { path = "crates/sign", version = "0.1.0" }
+pidf-optimize = { path = "crates/optimize", version = "0.1.0" }
+pidf-a11y = { path = "crates/a11y", version = "0.1.0" }
+pidf-oracle = { path = "crates/oracle", version = "0.1.0" }
+pidf-ui-common = { path = "crates/ui-common", version = "0.1.0" }
+pidf-testkit = { path = "crates/testkit", version = "0.1.0" }
+pidf-ocr = { path = "crates/ocr", version = "0.1.0" }
+pidf-js = { path = "crates/js", version = "0.1.0" }
+pidf-compare = { path = "crates/compare", version = "0.1.0" }
+pidf-preflight = { path = "crates/preflight", version = "0.1.0" }
+pidf-export = { path = "crates/export", version = "0.1.0" }
+pidf-edit = { path = "crates/edit", version = "0.1.0" }
+pidf-create = { path = "crates/create", version = "0.1.0" }
+pidf-forms = { path = "crates/forms", version = "0.1.0" }
+pidf-xfa = { path = "crates/xfa", version = "0.1.0" }
+pidf-render = { path = "crates/render", version = "0.1.0" }
+pidf-engine = { path = "crates/engine", version = "0.1.0" }
+pidf-platform = { path = "crates/platform", version = "0.1.0" }
+pidf-ui-egui = { path = "crates/ui-egui", version = "0.1.0" }
+pidf-automation = { path = "crates/automation", version = "0.1.0", default-features = false }
+pidf-prc = { path = "crates/prc", version = "0.1.0" }
+pidf-prc-render = { path = "crates/prc-render", version = "0.1.0" }
 
 # pdf
 hayro = "0.7.1"

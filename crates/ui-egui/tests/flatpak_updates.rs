@@ -1,4 +1,6 @@
-//! Release and source Flatpaks must allow release checks and host update helpers.
+//! Release and source Flatpaks grant the same permissions, and none for an updater: PiDF has no
+//! update check (it makes no network request of its own), so nothing may run Flatpak commands on
+//! the host.
 fn finish_args(manifest: &str) -> Vec<&str> {
     manifest
         .split("finish-args:")
@@ -12,16 +14,16 @@ fn finish_args(manifest: &str) -> Vec<&str> {
 }
 
 #[test]
-fn flatpak_update_permissions() {
+fn flatpak_permissions_agree_and_grant_no_updater() {
     let manifests = [
         include_str!("../../../packaging/linux/flatpak/io.github.sourishmaniyar.pidf.bundle.yml"),
         include_str!("../../../packaging/linux/flatpak/io.github.sourishmaniyar.pidf.yml"),
     ];
     let args = manifests.map(finish_args);
+    assert!(!args[0].is_empty(), "the bundle manifest's finish-args were not found");
     assert_eq!(args[0], args[1], "source and release permissions must agree");
     for permissions in args {
-        for required in ["--share=network", "--talk-name=org.freedesktop.Flatpak"] {
-            assert!(permissions.contains(&required), "missing update permission: {required}");
-        }
+        // The session bus name the removed updater used to run `flatpak update` on the host.
+        assert!(!permissions.contains(&"--talk-name=org.freedesktop.Flatpak"), "an updater permission is back: {permissions:?}");
     }
 }
