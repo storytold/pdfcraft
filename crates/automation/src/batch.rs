@@ -329,15 +329,26 @@ pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
     let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
     let candidates = std::iter::once(target.to_path_buf()).chain((2..=10_000).map(|n| dir.join(format!("{stem} ({n}).pdf"))));
+    std::fs::create_dir_all(dir).map_err(failed)?;
     publish_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
 }
 
-/// Writes `bytes` atomically to the first of `candidates` (each in `dir`) that is free when it is
-/// written, never replacing an entry, one another writer makes in between included: a taken name
-/// moves on to the next. `None` when every candidate is taken.
+/// Writes `bytes` atomically to the first of `candidates` (each in `dir`, which exists) that is
+/// free when it is written, never replacing an entry, one another writer makes in between
+/// included: a taken name moves on to the next. `None` when every candidate is taken.
 pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
-    std::fs::create_dir_all(dir).map_err(failed)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    persist_first(&tempfile::Builder::new(), dir, candidates, bytes)
+}
+
+/// [`publish_first`] with the builder that makes the staging file, which decides the permissions
+/// the published file has.
+fn persist_first(
+    staging: &tempfile::Builder<'_, '_>,
+    dir: &Path,
+    candidates: impl IntoIterator<Item = PathBuf>,
+    bytes: &[u8],
+) -> Result<Option<PathBuf>> {
+    let mut temp = staging.tempfile_in(dir).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
     for candidate in candidates {
@@ -350,19 +361,19 @@ pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = Pat
     Ok(None)
 }
 
-/// Writes `bytes` to the first of `candidates` that is free when it is written, with the normal
-/// permissions of a new file, never replacing an entry, one another writer makes in between
-/// included: a taken name moves on to the next. `None` when every candidate is taken.
+/// [`publish_first`] with the normal permissions of a new file. A link counts as a taken name,
+/// one that leads nowhere included: it is never written through.
 pub(crate) fn write_new_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
-    std::fs::create_dir_all(dir).map_err(failed)?;
-    for candidate in candidates {
-        match craft::atomic::write_new(&candidate, bytes) {
-            Ok(()) => return Ok(Some(candidate)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => {}
-            Err(e) => return Err(failed(e)),
-        }
-    }
-    Ok(None)
+    let staging = tempfile::Builder::new();
+    // The mode `File::create` asks for, narrowed by the umask, instead of a staging file's 0600.
+    #[cfg(unix)]
+    let staging = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut staging = staging;
+        staging.permissions(PermissionsExt::from_mode(0o666));
+        staging
+    };
+    persist_first(&staging, dir, candidates, bytes)
 }
 
 #[cfg(test)]
@@ -394,6 +405,11 @@ mod tests {
                 std::fs::metadata(&second).unwrap().permissions().mode() & 0o777,
                 std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777
             );
+            // A link that leads nowhere keeps its name, and nothing is made where it points.
+            let (link, away, next) = (dir.path().join("b.pdf"), dir.path().join("away.pdf"), dir.path().join("b (2).pdf"));
+            std::os::unix::fs::symlink(&away, &link).unwrap();
+            assert_eq!(write_new_first(dir.path(), [link, next.clone()], b"mine").unwrap(), Some(next));
+            assert!(!away.exists());
         }
     }
 
