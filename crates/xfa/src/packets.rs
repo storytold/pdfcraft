@@ -30,7 +30,7 @@ fn check_text(len: usize) -> Result<(), XfaError> {
 
 /// Most XML nodes read when the XDP is parsed for its configuration, as many as the template
 /// parser allows.
-const MAX_XDP_NODES: u32 = 2_000_000;
+pub(crate) const MAX_XDP_NODES: u32 = 2_000_000;
 
 /// What was found in the XFA entry.
 #[derive(Clone, Debug, Default, PartialEq)]
