@@ -103,6 +103,9 @@ pub(crate) fn rect_to_view(p: &PageInfo, r: [f32; 4]) -> [f32; 4] {
             (true, true) => (lo, hi),
             (false, true) => (0.0_f32.min(hi), hi),
             (true, false) => (lo, end.max(lo)),
+            // Both edges past the same side of the page stay on that side.
+            (false, false) if lo == f32::INFINITY => (end, end),
+            (false, false) if hi == f32::NEG_INFINITY => (0.0, 0.0),
             (false, false) => (0.0, end),
         }
     };
@@ -973,5 +976,18 @@ mod tests {
         assert_eq!(parse_color("black").unwrap(), [0.0, 0.0, 0.0]);
         assert!(parse_color("#12").is_err() && parse_color("chartreuse").is_err());
         assert_eq!(hex([1.0, 0.5, 0.0]), "#FF8000");
+    }
+
+    #[test]
+    fn a_rect_wholly_past_one_side_stays_on_that_side() {
+        let page = PageInfo { width: 612.0, height: 792.0, label: "1".into(), crop: [0.0, 0.0, 612.0, 792.0], rotation: 0 };
+        let beyond = rect_to_view(&page, [4e36, 0.0, 5e36, 10.0]);
+        assert_eq!([beyond[0], beyond[2]], [612.0, 612.0]);
+        assert!(beyond.iter().all(|v| v.is_finite()));
+        let before = rect_to_view(&page, [-5e36, 0.0, -4e36, 10.0]);
+        assert_eq!([before[0], before[2]], [0.0, 0.0]);
+        assert!(before.iter().all(|v| v.is_finite()));
+        let across = rect_to_view(&page, [-5e36, 0.0, 5e36, 10.0]);
+        assert_eq!([across[0], across[2]], [0.0, 612.0]);
     }
 }
