@@ -301,6 +301,7 @@ impl TextDevice {
             None
         } else {
             self.glyphs.push(glyph);
+            self.page_join.fixed = self.glyphs.len();
             Some(self.glyphs.len() - 1)
         };
         self.replaced.push(Replaced { at, text, originals });
@@ -559,6 +560,9 @@ const JOIN_LOOKBACK: usize = 32;
 struct Joining {
     /// The glyph drawn last, before any join.
     last: Option<Last>,
+    /// Where the glyphs that a join may still rewrite start: after the last `/ActualText`
+    /// replacement in the list, which keeps its own text.
+    fixed: usize,
     /// Letters lately joined to an accent.
     joined: Vec<Joined>,
 }
@@ -576,8 +580,8 @@ type Joined = (Option<u128>, String, [[f32; 2]; 4], String);
 /// glyph by its text, which a join changes. So a glyph painted again where it was just painted is
 /// left out, and a copy of a joined letter painted after the rest of its string, or before its
 /// accent, gets the joined text too (when it doesn't join an accent of its own). The glyphs before
-/// `fixed` (up to the last `/ActualText` replacement) keep their text.
-fn push_joining(list: &mut Vec<Drawn>, fixed: usize, state: &mut Joining, font: Option<u128>, mut drawn: Drawn) {
+/// `state.fixed` keep their text.
+fn push_joining(list: &mut Vec<Drawn>, state: &mut Joining, font: Option<u128>, mut drawn: Drawn) {
     let after = |l: &Last| l.0 == list.len() && l.1 == font;
     if state.last.as_ref().is_some_and(|l| after(l) && l.2.2.text == drawn.2.text && l.2.2.quad == drawn.2.quad) {
         return;
@@ -592,7 +596,7 @@ fn push_joining(list: &mut Vec<Drawn>, fixed: usize, state: &mut Joining, font: 
         let letter = if combining_accent(&drawn.2.text).is_some() { (prev.2.text.clone(), prev.2.quad) } else { (drawn.2.text, drawn.2.quad) };
         let text = joined.2.text.clone();
         *prev = joined;
-        for g in list.iter_mut().skip(fixed).rev().skip(1).take(JOIN_LOOKBACK) {
+        for g in list.iter_mut().skip(state.fixed).rev().skip(1).take(JOIN_LOOKBACK) {
             if g.2.text == letter.0 && g.2.quad == letter.1 {
                 g.2.text.clone_from(&text);
             }
@@ -730,10 +734,9 @@ impl<'a> Device<'a> for TextDevice {
             direction: direction.map(|d| d as f32),
         };
         // Joined inside a replacement too, so a redraw of it outside, joined, still matches it.
-        let fixed = self.replaced.iter().rev().find_map(|r| r.at).map_or(0, |at| at + 1);
         match &mut self.actual {
-            Some((_, _, drawn)) => push_joining(drawn, 0, &mut self.actual_join, font, (dir, direction, glyph)),
-            None => push_joining(&mut self.glyphs, fixed, &mut self.page_join, font, (dir, direction, glyph)),
+            Some((_, _, drawn)) => push_joining(drawn, &mut self.actual_join, font, (dir, direction, glyph)),
+            None => push_joining(&mut self.glyphs, &mut self.page_join, font, (dir, direction, glyph)),
         }
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
