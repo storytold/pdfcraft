@@ -1,6 +1,6 @@
 use super::{
     DecodeBudget, Dict, Document, HashMap, HashSet, MAX_DEPTH, Matrix, Metrics, ObjRef, Object, Op, Pieces, Rc, RedactError, Scope, is_vertical, num,
-    overlaps, page_streams, res_dict,
+    overlaps, page_streams, res_dict, type3_glyph_shift,
 };
 
 /// Drop every `replaced` name of the XObject resources `xo` that the rewritten `content` no
@@ -584,32 +584,35 @@ pub(super) fn prune_form_resources(doc: &Document, budget: &mut DecodeBudget, re
     Ok(())
 }
 
+/// What an ExtGState's `/Font` sets: metrics, vertical writing, size and a Type 3 font matrix's skew and translation.
+pub(super) type ExtGStateFont = (Rc<Metrics>, bool, f64, Option<Matrix>);
+
 /// The font, writing direction and size an ExtGState's `/Font [font size]` entry sets, as `Tf`
-/// would (ISO 32000-2 §8.4.5); `None` when `name` sets no font. The metrics are cached with the
-/// fonts `Tf` names, under a key no resource name can take (a name cannot hold a null byte).
+/// would (ISO 32000-2 §8.4.5); `None` when `name` sets no font. The metrics are cached apart from
+/// the fonts `Tf` names, so an ExtGState name can never be taken for a font resource name (a name
+/// can hold any byte, `#00` included).
 pub(super) fn extgstate_font(
     doc: &Document,
     scope: &mut Scope<'_>,
     ext_gstates: &Dict,
     name: &[u8],
     fallback: &Rc<Metrics>,
-) -> Option<(Rc<Metrics>, bool, f64)> {
+) -> Option<ExtGStateFont> {
     let state = doc.resolve(ext_gstates.get(name)?).as_dict().cloned()?;
     let entry = doc.resolve(state.get(b"Font")?).as_array().cloned()?;
     let [font, size] = entry.as_slice() else { return None };
     let size = doc.resolve(size).as_f64()?;
-    let font_dict = doc.resolve(font).as_dict().cloned();
-    let vertical = font_dict.as_ref().is_some_and(|d| is_vertical(doc, d));
-    let key = [b"\0".as_slice(), name].concat();
-    let metrics = match scope.fonts.get(&key) {
-        Some(m) => m.clone(),
+    let (metrics, vertical, _, glyph_shift) = match scope.gs_fonts.get(name) {
+        Some(f) => f.clone(),
         None => {
+            let font_dict = doc.resolve(font).as_dict().cloned();
             let m = font_dict.as_ref().map(|d| Rc::new(Metrics::from_dict(doc, d))).unwrap_or_else(|| fallback.clone());
-            scope.fonts.insert(key, m.clone());
-            m
+            let f = (m, font_dict.as_ref().is_some_and(|d| is_vertical(doc, d)), false, font_dict.as_ref().and_then(|d| type3_glyph_shift(doc, d)));
+            scope.gs_fonts.insert(name.to_vec(), f.clone());
+            f
         }
     };
-    Some((metrics, vertical, size))
+    Some((metrics, vertical, size, glyph_shift))
 }
 
 /// Drop every `/Pattern` entry this scope saw selected but no surviving painting operator drew

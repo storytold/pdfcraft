@@ -12,6 +12,9 @@ use craft::host::{FileError, Files, PickId, PickRequest, Picked, WriteIntent};
 
 use crate::agent_scope::{self, FileUse};
 
+/// Save As remembers its destination independently of Open and Save a Copy.
+pub(crate) const SAVE_AS_PURPOSE: &str = "document.save-as";
+
 /// `inner`, with every path checked against the agent folders in force on the calling thread.
 pub struct ConfinedFiles {
     inner: Arc<dyn Files>,
@@ -29,7 +32,16 @@ fn check(path: &Path, use_: FileUse) -> Result<(), FileError> {
 }
 
 impl Files for ConfinedFiles {
-    fn pick(&self, request: PickRequest) -> PickId {
+    fn pick(&self, mut request: PickRequest) -> PickId {
+        // The shared save flow proposes the document's own folder. For Save As, prefer
+        // the destination of the last answered Save As while it is still available.
+        if request.purpose == SAVE_AS_PURPOSE
+            && let Some(folder) = self.inner.last_folder(SAVE_AS_PURPOSE)
+            && check(&folder, FileUse::Read).is_ok()
+            && folder.is_dir()
+        {
+            request.directory = Some(folder);
+        }
         self.inner.pick(request)
     }
 
