@@ -461,6 +461,10 @@ impl PdfCraftApp {
                 };
                 self.sync_open_show_page_boxes();
             }
+            ("selection_footer_percent", _) => {
+                let percent = value.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("selection_footer_percent must be an integer from 0 to 100")?;
+                self.set_selection_footer_percent(percent);
+            }
             ("text-links", _) => {
                 self.text_links = match value {
                     "true" => true,
@@ -475,6 +479,14 @@ impl PdfCraftApp {
                     "true" => true,
                     "false" => false,
                     _ => return Err("secured-notice must be true or false".into()),
+                };
+            }
+            // `--signature-badges false`: no validation outline and mark over signed signatures.
+            ("signature-badges", _) => {
+                self.show_signature_badges = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("signature-badges must be true or false".into()),
                 };
             }
             ("system-title-bar", _) => {

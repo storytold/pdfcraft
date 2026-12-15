@@ -408,6 +408,36 @@ fn removed_glyphs_with_no_known_text_clear_the_metadata() {
     assert!(info.contains(b"Title") && info.contains(b"Producer"));
 }
 
+/// A glyph named only by number (`/G65` at code 65) reads as a guess at its character, which the
+/// metadata check can't rely on: the font may be in another encoding, and the removed text
+/// would stay in the metadata under its real spelling. Such glyphs clear every `/Info` string.
+#[test]
+fn removed_glyphs_with_numbered_names_clear_the_metadata() {
+    let page = |font: &str| -> Document {
+        let objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stream("", b"BT /F1 10 Tf 10 100 Td (ABC) Tj ET"),
+            font.replace("95 0 R", "6 0 R").into_bytes(),
+            widths(),
+            b"<< /Title (Project Nightjar) /Producer (Test) >>".to_vec(),
+        ];
+        Document::open(Arc::new(Pdf::new().objs(objs).trailer_entry("/Info 7 0 R").build())).unwrap()
+    };
+    let survivors = |font: &str| {
+        let mut doc = page(font);
+        mark(&mut doc, 0, &[[5.0, 95.0, 200.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        info_keys(&doc).len()
+    };
+    let type1 = FONT.replace("/TrueType", "/Type1");
+    let numbered = type1.replace(" /Widths", " /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /G65 /G66 /G67] >> /Widths");
+    let named = type1.replace(" /Widths", " /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /A /B /C] >> /Widths");
+    assert_eq!(survivors(&named), 2, "stated glyph names keep the targeted check");
+    assert_eq!(survivors(&numbered), 0, "numbered glyph names are a guess, so the metadata goes");
+}
+
 /// One page showing `content`, with `/Info` `info` and catalog XMP whose `rdf:RDF` holds
 /// `xmp_body`.
 fn with_metadata(content: &[u8], info: &str, xmp_body: &str) -> Document {
@@ -918,6 +948,103 @@ fn vertical_writing_text_under_a_mark_fails_closed() {
     rdoc.update_dict(font_ref, |d| d.set(b"Subtype".to_vec(), Object::Ref(name_ref))).unwrap();
     mark(&mut rdoc, 0, &[[85.0, 55.5, 105.0, 61.0]], "");
     assert_eq!(apply(&mut rdoc, None).unwrap_err(), RedactError::VerticalText(1), "a referenced /Subtype /Type0 is still vertical");
+}
+
+/// A page showing CIDs 1 to 4 at x 100, y 50 in a Type0 font whose embedded CMap sets its
+/// writing mode with `/WMode {wmode} def` in its program only, not in its dictionary.
+fn cmap_program_page(wmode: u8) -> Document {
+    cmap_page_with(wmode, "", Vec::new())
+}
+
+/// [`cmap_program_page`] with `dict` added to the CMap stream's dictionary, and `extra` objects (from 7 0).
+fn cmap_page_with(wmode: u8, dict: &str, extra: Vec<Vec<u8>>) -> Document {
+    let program = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /WMode {wmode} def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end"
+    );
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F2 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F2 10 Tf 100 50 Td <0001000200030004> Tj ET"),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>".to_vec(),
+        stream(&format!("/Type /CMap /CMapName /Custom {dict}"), program.as_bytes()),
+    ];
+    objects.extend(extra);
+    pdf(objects)
+}
+
+/// An indirect `/WMode 1` in the CMap's dictionary is vertical, whatever its program says.
+#[test]
+fn an_indirect_wmode_in_the_cmap_dictionary_fails_closed() {
+    let mut vdoc = cmap_page_with(0, "/WMode 7 0 R", vec![b"1".to_vec()]);
+    mark(&mut vdoc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert_eq!(apply(&mut vdoc, None), Err(RedactError::VerticalText(1)));
+}
+
+/// The renderer takes the writing mode from the CMap program; its dictionary need not repeat it.
+#[test]
+fn a_cmap_vertical_only_in_its_program_fails_closed() {
+    let mut vdoc = cmap_program_page(1);
+    mark(&mut vdoc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert_eq!(apply(&mut vdoc, None), Err(RedactError::VerticalText(1)));
+    let mut hdoc = cmap_program_page(0);
+    mark(&mut hdoc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert!(apply(&mut hdoc, None).is_ok(), "a horizontal program is redacted normally");
+}
+
+/// A font resource named `#00GS1` (a null byte, then `GS1`) is not the font `/GS1 gs` set: the
+/// ExtGState's cached horizontal font must not stand in for the vertical one `Tf` selects.
+#[test]
+fn a_font_name_with_a_null_byte_does_not_take_an_extgstates_cached_font() {
+    let program = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /WMode 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /#00GS1 5 0 R >> /ExtGState << /GS1 << /Font [7 0 R 10] >> >> >> >>"
+            .to_vec(),
+        stream("", b"/GS1 gs BT /#00GS1 10 Tf 100 50 Td <0001000200030004> Tj ET"),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>".to_vec(),
+        stream("/Type /CMap /CMapName /Custom", program.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert_eq!(apply(&mut doc, None), Err(RedactError::VerticalText(1)));
+}
+
+/// A form's `/GS1` is its own resource, not the page's: the page's cached ExtGState font must not
+/// stand in for the vertical one the form's `/GS1 gs` sets.
+#[test]
+fn a_forms_extgstate_does_not_take_the_pages_cached_font() {
+    let program = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /WMode 1 def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /XObject << /Fm 8 0 R >> /ExtGState << /GS1 << /Font [7 0 R 10] >> >> >> >>"
+            .to_vec(),
+        stream("", b"/GS1 gs /Fm Do"),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /X /Encoding 6 0 R /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>".to_vec(),
+        stream("/Type /CMap /CMapName /Custom", program.as_bytes()),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /ExtGState << /GS1 << /Font [5 0 R 10] >> >> >>",
+            b"/GS1 gs BT 100 50 Td <0001000200030004> Tj ET",
+        ),
+    ]);
+    mark(&mut doc, 0, &[[95.0, 40.0, 140.0, 70.0]], "");
+    assert_eq!(apply(&mut doc, None), Err(RedactError::VerticalText(1)));
+}
+
+/// Hidden-text removal measures vertical text horizontally, so it can't tell whether the text is
+/// off the page: the scan counts it and the removal refuses, rather than report it sanitized.
+#[test]
+fn hidden_text_removal_refuses_vertical_text() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let mut doc = cmap_program_page(1);
+    let counts: HashMap<Hidden, usize> = scan(&doc).into_iter().collect();
+    assert!(counts[&Hidden::HiddenText] > 0, "the scan must not report no hidden text");
+    assert_eq!(remove_hidden(&mut doc, &[Hidden::HiddenText]), Err(RedactError::VerticalText(1)));
+    let horizontal: HashMap<Hidden, usize> = scan(&cmap_program_page(0)).into_iter().collect();
+    assert_eq!(horizontal[&Hidden::HiddenText], 0, "horizontal text on the page is not counted");
 }
 
 #[test]
@@ -4939,6 +5066,104 @@ fn hidden_fixture() -> Document {
     doc
 }
 
+/// A reply kept with the comments to an attachment or a link that Remove Hidden Information
+/// removes would keep it, and its file or address, in the saved file through its `/IRT`. The
+/// reply loses its `/IRT` and `/RT` and stays as a comment, held by reference or written in place
+/// in `/Annots`, and naming what it answers directly, through a reference to a reference, through
+/// a chain of 32 references, or as the pop-up that goes with it; a pop-up naming it through a
+/// reference to a reference goes too, and so do pop-ups written in place naming it directly or
+/// through a reference to a reference, and pop-ups whose `/Subtype` is given by reference. A reply
+/// to what stays keeps its `/IRT`, and pop-ups written in place whose `/Parent` names what stays
+/// are kept.
+#[test]
+fn a_reply_kept_to_an_attachment_or_link_removed_no_longer_keeps_it() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        // 3 page: the attachment, the link, their replies, one more reply written in place, and
+        // three pop-ups of the attachment written in place, naming it directly and through 11,
+        // and one whose `/Subtype` is given by reference (49).
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 10 0 R 12 0 R 13 0 R 14 0 R 15 0 R 48 0 R 50 0 R << /Type /Annot /Subtype /Text /Rect [90 90 100 100] /IRT 6 0 R /RT /R /Contents (Reply four) >> << /Type /Annot /Subtype /Popup /Rect [100 130 200 180] /Parent 5 0 R >> << /Type /Annot /Subtype /Popup /Rect [100 190 200 240] /Parent 11 0 R >> << /Type /Annot /Subtype 49 0 R /Rect [100 245 200 295] /Parent 5 0 R >>] >>".to_vec(),
+        stream("", b""),
+        // 5 attachment, 6 link
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [10 10 20 20] /FS 8 0 R /Popup 13 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [30 10 40 20] /A << /S /URI /URI (https://secret.example/x) >> >>".to_vec(),
+        // 7 a reply to the attachment
+        b"<< /Type /Annot /Subtype /Text /Rect [50 50 60 60] /IRT 5 0 R /RT /R /Contents (Reply one) >>".to_vec(),
+        b"<< /Type /Filespec /F (a.txt) /EF << /F 9 0 R >> >>".to_vec(),
+        stream("", b"SECRETFILECONTENTS"),
+        // 10 a reply to the link
+        b"<< /Type /Annot /Subtype /Text /Rect [60 60 70 70] /IRT 6 0 R /RT /Group /Contents (Reply two) >>".to_vec(),
+        // 11 a reference to the attachment, and 12 a reply naming it through that
+        b"5 0 R".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [70 70 80 80] /IRT 11 0 R /Contents (Reply three) >>".to_vec(),
+        // 13 the attachment's pop-up, 14 a reply to that, and 15 a pop-up naming the attachment
+        // through the reference to it
+        b"<< /Type /Annot /Subtype /Popup /Rect [100 10 200 60] /Parent 5 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [80 80 90 90] /IRT 13 0 R /Contents (Reply five) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Popup /Rect [100 70 200 120] /Parent 11 0 R >>".to_vec(),
+    ];
+    // 16 to 47 a chain of 32 references to the attachment, as many as `Document::resolve` follows,
+    // and 48 a reply naming it through them
+    objs.extend((16..48).map(|n| if n == 47 { b"5 0 R".to_vec() } else { format!("{} 0 R", n + 1).into_bytes() }));
+    objs.push(b"<< /Type /Annot /Subtype /Text /Rect [20 80 30 90] /IRT 16 0 R /Contents (Reply six) >>".to_vec());
+    // 49 the name `/Popup`, and 50 a pop-up of the attachment whose `/Subtype` is given by it
+    objs.push(b"/Popup".to_vec());
+    objs.push(b"<< /Type /Annot /Subtype 49 0 R /Rect [200 10 290 60] /Parent 5 0 R >>".to_vec());
+    // Whether a full save of `doc` holds `what` in any object it writes, a stream's decoded data
+    // or a string's bytes, object streams included.
+    fn holds(o: &Object, what: &[u8]) -> bool {
+        let has = |b: &[u8]| b.windows(what.len()).any(|w| w == what);
+        match o {
+            Object::String(s) => has(&s.bytes),
+            Object::Array(a) => a.iter().any(|v| holds(v, what)),
+            Object::Dict(d) => d.iter().any(|(_, v)| holds(v, what)),
+            Object::Stream(s) => s.dict.iter().any(|(_, v)| holds(v, what)) || s.decoded().is_ok_and(|d| has(&d)),
+            _ => false,
+        }
+    }
+    let saved = |doc: &Document| Document::open(Arc::new(write_full(doc, &SaveOptions::default()).unwrap())).unwrap();
+    let holds = |doc: &Document, what: &[u8]| doc.object_numbers().into_iter().any(|n| holds(&doc.get(ObjRef::new(n, doc.generation(n))), what));
+    let reply = |doc: &Document, n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
+    // The entries written in place in page 1's `/Annots` whose `/Subtype` is `kind`.
+    let written_in_place = |doc: &Document, kind: &[u8]| -> Vec<Dict> {
+        let p = pdfcraft_model::pages(doc).swap_remove(0);
+        annots_of(doc, &p.dict).into_iter().filter_map(|a| a.as_dict().cloned()).filter(|d| crate::subtype(doc, d).as_deref() == Some(kind)).collect()
+    };
+    let in_place = |doc: &Document| written_in_place(doc, b"Text").swap_remove(0);
+
+    let mut doc = pdf(objs.clone());
+    let chain = doc.resolve(&Object::Ref(ObjRef::new(16, 0)));
+    assert_eq!(chain.as_dict().and_then(|d| d.name(b"Subtype")), Some(&b"FileAttachment"[..]), "the chain reaches the attachment");
+    remove_hidden(&mut doc, &[Hidden::Attachments]).unwrap();
+    let file = saved(&doc);
+    assert!(!holds(&file, b"SECRETFILECONTENTS"), "the attachment's file is gone");
+    for n in [7, 12, 14, 48] {
+        let d = reply(&doc, n);
+        assert!(!d.contains(b"IRT") && !d.contains(b"RT") && d.contains(b"Contents"), "reply {n}: {d:?}");
+    }
+    assert!(reply(&doc, 10).contains(b"IRT") && in_place(&doc).contains(b"IRT"), "replies to the link, which stays, keep theirs");
+    assert!(holds(&file, b"Reply one") && holds(&file, b"Reply three") && holds(&file, b"Reply five"), "the replies stay");
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let listed: Vec<Option<ObjRef>> = annots_of(&doc, &p.dict).iter().map(Object::as_ref).collect();
+    assert!(![13, 15, 50].iter().any(|&n| listed.contains(&Some(ObjRef::new(n, 0)))), "the pop-ups go with it: {listed:?}");
+    assert!(written_in_place(&doc, b"Popup").is_empty(), "so do the pop-ups written in place");
+
+    let mut doc = pdf(objs);
+    let popups = written_in_place(&doc, b"Popup");
+    assert_eq!(popups.len(), 3, "the attachment's pop-ups written in place");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let file = saved(&doc);
+    assert!(!holds(&file, b"secret.example"), "the link's address is gone");
+    for d in [reply(&doc, 10), in_place(&doc)] {
+        assert!(!d.contains(b"IRT") && !d.contains(b"RT") && d.contains(b"Contents"), "{d:?}");
+    }
+    assert!(reply(&doc, 7).contains(b"IRT") && reply(&doc, 48).contains(b"IRT"), "the replies to the attachment, which stays, keep theirs");
+    assert!(holds(&file, b"Reply two") && holds(&file, b"Reply four"), "the replies stay");
+    assert_eq!(written_in_place(&doc, b"Popup"), popups, "the attachment's pop-ups written in place stay as they were");
+}
+
 /// A field whose `/Kids` is an indirect array loses its children's actions too: the walk edits
 /// the array the file holds, not a copy, so a full save cannot carry the script forward.
 #[test]
@@ -7320,6 +7545,30 @@ fn a_redacted_form_xobject_drops_the_source_text_of_added_content() {
     assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
 }
 
+/// 2 000 elements share one indirect `/K` array that lists one leaf element 2 000 times: the walk
+/// queued and recorded every listing, four million, for a few thousand objects. Its work is now
+/// bounded by the references it may visit, and past that the cleanup is refused.
+#[test]
+fn a_shared_kids_array_of_repeats_is_refused_not_expanded() {
+    const N: usize = 2_000;
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (SECRET) Tj ET", "", vec![]);
+    let leaf = doc.add(Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("Span"))])));
+    let shared = doc.add(Object::Array(vec![Object::Ref(leaf); N]));
+    let elements: Vec<Object> = (0..N)
+        .map(|_| Object::Ref(doc.add(Object::Dict(Dict::from_iter([(b"S".to_vec(), Object::name("P")), (b"K".to_vec(), Object::Ref(shared))])))))
+        .collect();
+    let root = doc.add(Object::Dict(Dict::from_iter([(b"Type".to_vec(), Object::name("StructTreeRoot")), (b"K".to_vec(), Object::Array(elements))])));
+    let catalog = doc.root().unwrap();
+    doc.update_dict(catalog, |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(root))).unwrap();
+    let gone: HashSet<ObjRef> = [ObjRef::new(999_999, 0)].into_iter().collect();
+    let started = std::time::Instant::now();
+    assert!(matches!(crate::tags::drop_object_refs_within(&mut doc, &gone, 10_000), Err(RedactError::Tags)));
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    let changed: HashSet<i64> = [0].into_iter().collect();
+    assert!(matches!(crate::tags::clean_within(&mut doc, page, None, &changed, &Default::default(), 10_000), Err(RedactError::Tags)));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
 /// A Screen annotation's `/A` and a push button field's own `/A` (its widget has none) are actions
 /// too: the scan counts them and removing actions takes them out, so the script leaves the file.
 #[test]
@@ -7343,6 +7592,42 @@ fn screen_and_field_primary_actions_are_removed() {
     }
     let saved = write_full(&doc, &SaveOptions::default()).unwrap();
     assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// A Movie annotation's `/A` says whether its movie plays, not what to do: the actions scan doesn't
+/// count it and removing actions keeps it, beside the `/AA` that goes, so `/A false` doesn't turn
+/// playback on (#9437).
+#[test]
+fn a_movie_annotations_play_setting_is_no_action() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let movies = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R << /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>] >>"
+            )
+            .into_bytes(),
+            stream("", b""),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Movie /Rect [0 0 9 9] {a} /AA << /E << /S /JavaScript /JS (x) >> >> >>").into_bytes(),
+        ])
+    };
+    let count = |doc: &Document| scan(doc).into_iter().find(|(h, _)| *h == Hidden::LinksActionsScripts).map_or(0, |(_, n)| n);
+    let mut doc = movies("/A false");
+    assert_eq!(count(&doc), count(&movies("")), "a play setting counts as no action");
+
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    let page = doc.get(ObjRef::new(3, 0)).as_dict().cloned().unwrap();
+    let direct = page.get(b"Annots").and_then(Object::as_array).and_then(|a| a.get(2)).and_then(Object::as_dict).cloned().unwrap();
+    for (what, d) in [
+        ("indirect", doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap()),
+        ("with /AA", doc.get(ObjRef::new(6, 0)).as_dict().cloned().unwrap()),
+        ("direct", direct),
+    ] {
+        assert_eq!(d.get(b"A"), Some(&Object::Bool(false)), "the {what} movie lost its play setting");
+        assert!(!d.contains(b"AA"), "the {what} movie keeps its additional actions");
+    }
 }
 
 /// A field written in place in `/Fields` has no object to update: its `/A` is cleared where it
@@ -7449,6 +7734,58 @@ fn removing_actions_clears_a_direct_annotation_action() {
     remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!bytes.windows(10).any(|w| w == b"JavaScript"), "the direct annotation's action survived the save");
+}
+
+/// A widget and a Screen that no page lists and that `/AcroForm /Fields` doesn't reach, named only
+/// by the structure tree, are still kept by a full save: their actions are counted and removed,
+/// so the script leaves the file (#9438).
+#[test]
+fn actions_of_annotations_reached_only_another_way_are_removed() {
+    use crate::sanitize::{Hidden, remove_hidden, scan};
+    let doc_with = |a: &str| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /AcroForm << /Fields [] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+            stream("", b""),
+            b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >> << /Type /OBJR /Obj 7 0 R >>] >> >>".to_vec(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (b) /Rect [0 0 10 10] {a} >>").into_bytes(),
+            format!("<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] {a} >>").into_bytes(),
+        ])
+    };
+    let count = |doc: &Document| scan(doc).into_iter().find(|(h, _)| *h == Hidden::LinksActionsScripts).map_or(0, |(_, n)| n);
+    let mut doc = doc_with("/A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >>");
+    assert_eq!(count(&doc), count(&doc_with("")) + 2, "both actions are counted");
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).unwrap();
+    for r in [6, 7] {
+        assert!(!doc.get(ObjRef::new(r, 0)).as_dict().unwrap().contains(b"A"), "object {r} keeps its action");
+    }
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
+}
+
+/// CodeRabbit on #9494: the sweep for unreached widgets and screens runs on the catalog as it is
+/// written, so an open action nested deeper than a walk follows, which the same removal drops,
+/// doesn't stop the removal.
+#[test]
+fn a_deeply_chained_open_action_does_not_stop_the_unreached_action_sweep() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut chain = String::from("<< /S /JavaScript /JS (last) >>");
+    for _ in 0..70 {
+        chain = format!("<< /S /JavaScript /JS (step) /Next {chain} >>");
+    }
+    let mut doc = pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 5 0 R /OpenAction {chain} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
+        stream("", b""),
+        b"<< /Type /StructTreeRoot /K << /S /Form /K [<< /Type /OBJR /Obj 6 0 R >>] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Screen /Rect [0 0 10 10] /A << /S /JavaScript /JS (SCRIPT_PAYLOAD) >> >>".to_vec(),
+    ]);
+    remove_hidden(&mut doc, &[Hidden::LinksActionsScripts]).expect("the removal finishes");
+    assert!(!doc.get(ObjRef::new(6, 0)).as_dict().unwrap().contains(b"A"), "the unreached Screen keeps its action");
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!saved.windows(14).any(|w| w == b"SCRIPT_PAYLOAD"), "the script is still in the file");
 }
 
 /// A widget field no page lists, with `/Subtype`, still counts for the actions scan when it holds

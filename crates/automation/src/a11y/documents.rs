@@ -36,8 +36,9 @@ impl Automation {
     pub(crate) fn pdfa_verify(&self, a: &Args) -> Result<Value> {
         let level = self.pdfa_level(a)?;
         let doc = self.doc(a)?;
+        // A document that could not be read was not checked: an error, never `compliant`.
         let issues: Vec<Value> = doc
-            .pdfa_verify(level)
+            .pdfa_verify(level)?
             .iter()
             .map(|i| json!({ "clause": i.clause, "message": i.message, "page": i.page.map(|p| p + 1), "fixable": i.fixable }))
             .collect();
@@ -97,7 +98,26 @@ impl Automation {
             "fonts_not_embedded": report.fonts_not_embedded,
             "pdfa_issues": pdfa,
             "resolution_unknown": report.resolution_unknown,
+            "overprint": {
+                "asks": report.overprint.asks(),
+                "proven": report.overprint.proven(),
+                "page": report.overprint.page,
+                "object": report.overprint.object,
+                "unwalked": report.overprint.unwalked,
+            },
         }))
+    }
+
+    pub(crate) fn print_inks(&self, a: &Args) -> Result<Value> {
+        let Some(list) = self.doc(a)?.inks() else {
+            return Err(ToolError::Failed("the document has no object graph to read inks from".into()));
+        };
+        let inks: Vec<Value> = list
+            .inks
+            .iter()
+            .map(|i| json!({ "name": i.name, "process": i.process, "alternates": i.alternates, "pages": i.pages.iter().map(|p| p + 1).collect::<Vec<_>>() }))
+            .collect();
+        Ok(json!({ "inks": inks, "dropped": list.dropped, "complete": list.complete }))
     }
 
     pub(crate) fn pdfa_convert(&mut self, a: &Args) -> Result<Value> {

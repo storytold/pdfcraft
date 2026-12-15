@@ -2554,6 +2554,167 @@ fn jbig2_globals_are_decoded_within_a_limit_of_their_own() {
     }
 }
 
+#[test]
+fn image_export_resolves_indirect_subtype_dimensions_bpc_and_filters() {
+    let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut doc, |doc| {
+        let subtype_leaf = doc.add(Object::name("Image"));
+        let subtype = doc.add(Object::Ref(subtype_leaf));
+        let width = doc.add(Object::Int(4));
+        let height = doc.add(Object::Int(2));
+        let bpc = doc.add(Object::Int(8));
+        let dct_leaf = doc.add(Object::name("DCTDecode"));
+        let dct = doc.add(Object::Ref(dct_leaf));
+        let filter = doc.add(Object::Array(vec![Object::Ref(dct)]));
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        d.set(b"Width".to_vec(), Object::Ref(width));
+        d.set(b"Height".to_vec(), Object::Ref(height));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Ref(bpc));
+        d.set(b"Filter".to_vec(), Object::Ref(filter));
+        Stream::from_raw(d, real_jpeg())
+    });
+    let doc = reopen(&doc);
+    let out = extract_images(&doc, &[0], 0);
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    assert_eq!(out.images.len(), 1);
+    assert_eq!((out.images[0].extension, out.images[0].width, out.images[0].height), ("jpg", 4, 2));
+    assert_eq!(out.images[0].data, real_jpeg());
+    let (ext, bytes) = image_file(&doc, out.images[0].object).unwrap();
+    assert_eq!((ext, bytes), ("jpg", real_jpeg()));
+
+    // A Flate lossless image and its /SMask with indirect /Filter references decode cleanly.
+    let mut flate_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut flate_doc, |doc| {
+        let flate = doc.add(Object::name("FlateDecode"));
+        let mut md = Dict::new();
+        md.set(b"Type".to_vec(), Object::name("XObject"));
+        md.set(b"Subtype".to_vec(), Object::name("Image"));
+        md.set(b"Width".to_vec(), Object::Int(2));
+        md.set(b"Height".to_vec(), Object::Int(1));
+        md.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        md.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        let mut ms = Stream::flate(md, &[64, 192]);
+        ms.dict.set(b"Filter".to_vec(), Object::Ref(flate));
+        let mask_ref = doc.add(Object::Stream(ms));
+
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(2));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceRGB"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"SMask".to_vec(), Object::Ref(mask_ref));
+        let mut s = Stream::flate(d, &[255, 0, 0, 0, 255, 0]);
+        s.dict.set(b"Filter".to_vec(), Object::Array(vec![Object::Ref(flate)]));
+        s
+    });
+    let flate_doc = reopen(&flate_doc);
+    let flate_out = extract_images(&flate_doc, &[0], 0);
+    assert!(flate_out.skipped.is_empty(), "{:?}", flate_out.skipped);
+    let decoded = craft_image_codecs::decode(&flate_out.images[0].data).unwrap().to_rgba8();
+    assert_eq!(&decoded[..8], &[255, 0, 0, 64, 0, 255, 0, 192]);
+
+    // An unresolved reference inside a /Filter array is rejected rather than ignored.
+    let mut bad_filter_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut bad_filter_doc, |doc| {
+        let dct = doc.add(Object::name("DCTDecode"));
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(4));
+        d.set(b"Height".to_vec(), Object::Int(2));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"Filter".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(999, 0)), Object::Ref(dct)]));
+        Stream::from_raw(d, real_jpeg())
+    });
+    let bad_filter_out = extract_images(&bad_filter_doc, &[0], 0);
+    assert!(bad_filter_out.images.is_empty());
+    assert_eq!(bad_filter_out.skipped.len(), 1);
+
+    // Flate-wrapped JPEGs with indirect filters or indirect filter arrays unwrap to valid JPEGs.
+    for mode in 0..3 {
+        let mut flate_jpg = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut flate_jpg, |doc| {
+            let flate = doc.add(Object::name("FlateDecode"));
+            let dct = doc.add(Object::name("DCTDecode"));
+            let filter = match mode {
+                0 => Object::Array(vec![Object::Ref(flate), Object::name("DCTDecode")]),
+                1 => Object::Array(vec![Object::name("FlateDecode"), Object::Ref(dct)]),
+                _ => {
+                    let arr = doc.add(Object::Array(vec![Object::Ref(flate), Object::Ref(dct)]));
+                    Object::Ref(arr)
+                }
+            };
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Image"));
+            d.set(b"Width".to_vec(), Object::Int(4));
+            d.set(b"Height".to_vec(), Object::Int(2));
+            d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+            d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+            let mut s = Stream::flate(d, &real_jpeg());
+            s.dict.set(b"Filter".to_vec(), filter);
+            s
+        });
+        let flate_jpg = reopen(&flate_jpg);
+        let out = extract_images(&flate_jpg, &[0], 0);
+        assert!(out.skipped.is_empty(), "mode {mode}: {:?}", out.skipped);
+        assert_eq!(out.images.len(), 1, "mode {mode}");
+        assert_eq!(out.images[0].extension, "jpg", "mode {mode}");
+        assert_eq!(out.images[0].data, real_jpeg(), "mode {mode}: expected raw JPEG bytes");
+    }
+
+    // Indexed image whose lookup table stream uses an indirect /Filter exports cleanly.
+    let mut idx_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut idx_doc, |doc| {
+        let flate = doc.add(Object::name("FlateDecode"));
+        let mut lut = Stream::flate(Dict::new(), &[10, 20, 30, 40, 50, 60]);
+        lut.dict.set(b"Filter".to_vec(), Object::Ref(flate));
+        let lut_ref = doc.add(Object::Stream(lut));
+
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(2));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), Object::Ref(lut_ref)]));
+        Stream::from_raw(d, vec![0, 1])
+    });
+    let idx_doc = reopen(&idx_doc);
+    let idx_out = extract_images(&idx_doc, &[0], 0);
+    assert!(idx_out.skipped.is_empty(), "{:?}", idx_out.skipped);
+    assert_eq!(idx_out.images.len(), 1);
+    let decoded_idx = craft_image_codecs::decode(&idx_out.images[0].data).unwrap().to_rgba8();
+    assert_eq!(&decoded_idx[..8], &[10, 20, 30, 255, 40, 50, 60, 255]);
+
+    // Deep (> 32-hop) indirect chain on /Mask terminates immediately under doc.resolve's hop cap.
+    let mut deep_doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut deep_doc, |doc| {
+        let mut tail = doc.add(Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        for _ in 0..45 {
+            tail = doc.add(Object::Ref(tail));
+        }
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("XObject"));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"Mask".to_vec(), Object::Ref(tail));
+        Stream::from_raw(d, vec![128])
+    });
+    let deep_doc = reopen(&deep_doc);
+    let deep_out = extract_images(&deep_doc, &[0], 0);
+    assert_eq!(deep_out.images.len(), 1);
+}
+
 /// One allowance for all the images of an export: an image past it is left out, saying so.
 #[test]
 fn jbig2_images_past_the_exports_allowance_are_left_out_with_the_reason() {
@@ -2954,6 +3115,34 @@ fn a_stencil_masks_decode_array_can_hold_references() {
     // Equal ends aren't the two ways round either, and a number too long to hold reads as infinite.
     assert_eq!(export("[1 1]"), identity);
     assert_eq!(export(&format!("[{} 0]", "9".repeat(400))), identity);
+}
+
+/// A chain longer than any decoder takes is refused before its `/DecodeParms` are read: entries
+/// that all name one large dictionary would otherwise be copied once for each filter.
+#[test]
+fn a_filter_chain_longer_than_any_decoder_takes_is_refused_before_its_parameters_are_read() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    let mut doc = Document::new_empty();
+    let mut big = Dict::new();
+    for i in 0..2_000 {
+        big.set(format!("Key{i}").into_bytes(), Object::Int(i));
+    }
+    let big = doc.add(Object::Dict(big));
+    let image = |n: usize| {
+        let mut d = Dict::new();
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        d.set(b"Width".to_vec(), Object::Int(1));
+        d.set(b"Height".to_vec(), Object::Int(1));
+        d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+        d.set(b"Filter".to_vec(), Object::Array(vec![Object::name("FlateDecode"); n]));
+        d.set(b"DecodeParms".to_vec(), Object::Array(vec![Object::Ref(big); n]));
+        Stream::from_raw(d, pdfcraft_filters::encode_flate(&[0x80]))
+    };
+    let long = doc.add(Object::Stream(image(pdfcraft_filters::MAX_CHAIN + 1)));
+    assert!(crate::image_file(&doc, long).is_err());
+    let huge = doc.add(Object::Stream(image(4_000)));
+    assert!(crate::image_file(&doc, huge).is_err());
 }
 
 /// A mask of other proportions than its image is scaled to it, however far apart they are: the

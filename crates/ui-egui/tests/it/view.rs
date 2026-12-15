@@ -697,6 +697,20 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
+/// Preferences names its Appearance card once: the theme settings in it have no second
+/// "Appearance" heading, and Show Page Edge Shadows is in that card, below its title.
+#[test]
+fn preferences_name_the_appearance_card_once() {
+    let label = egui::accesskit::Role::Label;
+    let mut h = harness(&[]);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role_and_label(label, "Appearance").count(), 1, "one Appearance heading");
+    let card = h.get_by_role_and_label(label, "Appearance").rect().top();
+    assert!(h.get_by_label("Show Page Edge Shadows").rect().top() > card, "the shadows box is in the Appearance card");
+    assert!(h.get_by_label("Appearance Mode").rect().top() > card, "so are the theme settings");
+}
+
 #[test]
 fn preferences_turn_on_always_use_my_default_zoom_and_page_layout() {
     let mut h = harness(&[]);
@@ -1182,6 +1196,23 @@ fn form_harness() -> Harness<'static, PdfCraftApp> {
 }
 
 #[test]
+fn form_fields_rail_marker_follows_the_active_document() {
+    let mut h = harness(&[]);
+    let marked = |h: &Harness<'static, PdfCraftApp>| {
+        let button = h.get_by_role_and_label(egui::accesskit::Role::Button, "Form fields").rect();
+        h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill.a() > 0 && button.contains(c.center)))
+    };
+    assert!(!marked(&h), "no form fields on the first tab");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, FORM.to_vec()).unwrap();
+    h.run_steps(4);
+    assert!(marked(&h), "the form tab marks the closed Fields panel");
+    h.set_option("panel", "fields").unwrap();
+    h.run_steps(4);
+    assert!(!marked(&h), "the open panel already shows its content");
+}
+
+#[test]
 fn field_list_jumps_to_a_fields_page() {
     use egui_kittest::kittest::Queryable;
     let mut h = form_harness();
@@ -1359,6 +1390,35 @@ fn the_viewer_runs_the_pages_open_action_and_its_timers() {
     h.run_steps(4);
     let n = h.state_mut().session.run_javascript(id, "n", None).expect("runs").result;
     assert!(n.as_deref().and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 1), "the interval ran: {n:?}");
+}
+
+#[test]
+fn page_actions_and_timers_wait_while_the_browser_tab_is_hidden() {
+    use craft::host::target::{Runtime, ShellInfo};
+    let mut h = Harness::builder().build_eframe(|cc| {
+        let spec = craft::ui::InstallSpec::new(ShellInfo::default().runtime(Runtime::Web), std::sync::Arc::new(craft::window::system::NoWindows));
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        crate::control::new_app()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "timer.pdf", None, PAGE_TIMER.to_vec()).unwrap();
+    let id = h.state().views[0].id;
+    let frame = |h: &mut Harness<'static, PdfCraftApp>, time, hidden| {
+        h.input_mut().time = Some(time);
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().occluded = Some(hidden);
+        h.step();
+    };
+    let count = |h: &mut Harness<'static, PdfCraftApp>| h.state_mut().session.run_javascript(id, "n", None).unwrap().result;
+    frame(&mut h, 1.0, true);
+    assert!(h.state_mut().session.next_timer(id).is_none(), "the page-open script waits");
+    frame(&mut h, 2.0, false);
+    assert!(h.state_mut().session.next_timer(id).is_some());
+    let before = count(&mut h);
+    frame(&mut h, 3.0, true);
+    frame(&mut h, 4.0, true);
+    assert_eq!(count(&mut h), before, "the running interval pauses");
+    frame(&mut h, 5.0, false);
+    assert_eq!(count(&mut h).as_deref(), Some("1"), "one overdue callback on return");
 }
 
 /// Under a dialog nothing acts on the document: the page's open action waits until it closes.
@@ -2435,6 +2495,47 @@ fn full_screen_esc_closes_the_find_bar_before_leaving() {
     h.key_press(Key::Escape);
     h.run_steps(2);
     assert!(!h.state().full_screen(), "the next Esc leaves full screen");
+}
+
+/// One Esc closes the find bar while its field still holds a typed search, as in 0.22.0 (#9254):
+/// the field does not take the first Esc to clear itself first.
+#[test]
+fn one_esc_closes_the_find_bar_with_a_typed_search_in_the_field() {
+    let mut h = harness(&[]);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    let typed = h.state().views[0].find.as_ref().map(|f| f.query.clone());
+    assert_eq!(typed.as_deref(), Some("hello"), "the search term went into the focused field");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none(), "a single Esc closes the find bar");
+}
+
+/// A click into the field and the Esc can arrive in one batch; the runtime then holds the Esc for the next frame.
+#[test]
+fn one_esc_closes_the_find_bar_when_a_click_and_the_esc_share_a_batch() {
+    let mut h = harness(&[]);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    let at = h
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .rfind(|n| n.value().as_deref() == Some("hello"))
+        .expect("the find field holds the typed term")
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run_steps(1);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let esc = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    // `Harness::step` runs one frame per queued event, so put them into the raw input of a single frame instead.
+    h.input_mut().events.extend([press(true), press(false), esc(true), esc(false)]);
+    h.step();
+    h.run_steps(4);
+    assert!(h.state().views[0].find.is_none(), "one Esc closes the bar even right after a click into the field");
 }
 
 /// A search open in the Search panel, as the panel shows it.
