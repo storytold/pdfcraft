@@ -39,6 +39,11 @@ pub fn colour(kind: Kind) -> crate::Rgb {
     }
 }
 
+/// What to tell the user about a document that has no text to compare.
+pub fn no_text_message(name: &str) -> String {
+    format!("{name} has no text to compare (it may be a scan). Run Recognize text on it first, or use the visual compare.")
+}
+
 /// Merge word boxes into rectangles, keeping each rectangle on a single page. Rectangles are
 /// never merged across a page boundary, so a change that spans pages keeps one rectangle per
 /// page instead of attaching later-page rectangles to the first page.
@@ -177,6 +182,23 @@ impl Session {
         Ok(c)
     }
 
+    /// The names of the documents `c` (the result of comparing `old` with `new`) found no text
+    /// in. A scanned page is a picture: with no text to read, "no changes" would be a false
+    /// answer, so callers say so; the visual compare still works on such documents.
+    pub fn textless(&self, old: DocId, new: DocId, c: &Comparison) -> Vec<String> {
+        let name = |id| self.get(id).map(|d| d.name.clone()).unwrap_or_default();
+        [(old, c.old_words), (new, c.new_words)].into_iter().filter(|&(_, words)| words == 0).map(|(id, _)| name(id)).collect()
+    }
+
+    /// The error for a comparison whose result is only meaningful with text in both documents
+    /// (a report, marked differences), when `c` found none in one of them.
+    fn require_text(&self, old: DocId, new: DocId, c: &Comparison) -> Result<(), EditError> {
+        match self.textless(old, new, c).first() {
+            Some(name) => Err(EditError::Invalid(no_text_message(name))),
+            None => Ok(()),
+        }
+    }
+
     /// Visual compare: regions where page n of `new` looks different from page n of `old`
     /// (rendered at `dpi`), as (page, user-space box in `new`). Every shared page is
     /// compared when `pages` is empty, otherwise only the selected pages are rendered.
@@ -240,6 +262,7 @@ impl Session {
     /// [`Session::compare_report`] of the changes on `pages` ([`Session::compare_pages`]).
     pub fn compare_report_of(&self, old: DocId, new: DocId, pages: &[usize]) -> Result<Arc<Vec<u8>>, EditError> {
         let c = self.compare_pages(old, new, pages)?;
+        self.require_text(old, new, &c)?;
         let name = |id| self.get(id).map(|d| d.name.clone()).unwrap_or_default();
         self.create_report("Compare Report", &pdfcraft_compare::report(&c, &name(old), &name(new)))
     }
@@ -254,6 +277,7 @@ impl Session {
     /// [`Session::mark_differences`] of the changes on `pages` ([`Session::compare_pages`]).
     pub fn mark_differences_of(&mut self, old: DocId, new: DocId, pages: &[usize]) -> Result<usize, EditError> {
         let c = self.compare_pages(old, new, pages)?;
+        self.require_text(old, new, &c)?;
         let old_words = {
             let a = self.get(old).ok_or(EditError::NoDocument)?;
             a.words_on_pages(pages)

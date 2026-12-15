@@ -24,6 +24,21 @@ const PAGES: &[u8] = b"%PDF-1.7
 trailer << /Root 1 0 R >>
 %%EOF";
 
+/// [`PAGES`] with a line of text on page 2: compare refuses a document that has none.
+const PAGES_WITH_TEXT: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] /Resources << /Font << /F1 7 0 R >> >> >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [6 0 R] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /Contents 8 0 R >> endobj
+5 0 obj << /Type /Page /Parent 2 0 R >> endobj
+6 0 obj << /Type /Annot /Subtype /Link /Rect [50 300 250 350] /Border [0 0 0] /Dest [5 0 R /Fit] >> endobj
+7 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+8 0 obj << /Length 44 >> stream
+BT /F1 12 Tf 40 300 Td (Hello compare) Tj ET
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
 use crate::gpu;
 use crate::support::AppHarness as _;
 
@@ -233,8 +248,8 @@ fn page_gaps_comparison_harness() -> Harness<'static, PdfCraftApp> {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
-            app.open_bytes(&egui::Context::default(), "old.pdf", None, PAGES.to_vec()).unwrap();
-            app.open_bytes(&egui::Context::default(), "new.pdf", None, PAGES.to_vec()).unwrap();
+            app.open_bytes(&egui::Context::default(), "old.pdf", None, PAGES_WITH_TEXT.to_vec()).unwrap();
+            app.open_bytes(&egui::Context::default(), "new.pdf", None, PAGES_WITH_TEXT.to_vec()).unwrap();
             app.set_option(&egui::Context::default(), "zoom", "50").unwrap();
             app.compare_old = Some(app.views[0].id);
             app.run_compare(&egui::Context::default());
@@ -253,6 +268,27 @@ fn page_gaps_comparison_harness() -> Harness<'static, PdfCraftApp> {
     assert_eq!(h.state().compare.as_ref().unwrap().views.lead, craft::pages::ui::Lead::Left);
     assert_eq!(h.state().active, Some(1));
     h
+}
+
+/// Comparing a text-less document reports the engine error through the user-facing notice.
+#[test]
+fn comparing_a_textless_document_shows_an_actionable_notice() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let ctx = egui::Context::default();
+        let mut app = crate::control::new_app();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.open_bytes(&ctx, "blank.pdf", None, PAGES.to_vec()).unwrap();
+        app.open_bytes(&ctx, "text.pdf", None, PAGES_WITH_TEXT.to_vec()).unwrap();
+        app.compare_old = Some(app.views[0].id);
+        app.run_compare(&ctx);
+        app
+    });
+    h.run_steps(2);
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("has no text to compare"), "unexpected compare notice: {notice:?}");
+    // The visual compare still ran: the comparison is open, with the page the two files differ on.
+    assert!(h.state().compare.as_ref().is_some_and(|c| !c.visual.is_empty()), "no visual differences were kept");
 }
 
 /// A page-display menu choice must reach both panes before the old leader synchronizes them.

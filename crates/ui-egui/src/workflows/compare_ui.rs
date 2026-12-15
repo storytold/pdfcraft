@@ -35,6 +35,8 @@ pub struct CompareState {
     pub pages: Vec<usize>,
     /// Regions that look different (page, user-space box), page n against page n.
     pub visual: Vec<(usize, [f64; 4])>,
+    /// Names of the compared documents that have no text (scans).
+    pub textless: Vec<String>,
     pub selected: Option<usize>,
     /// Side by side: the old file on the left, the new on the right, scrolled and zoomed
     /// together.
@@ -156,7 +158,10 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
     let mut action = None;
     let c = &s.result;
     Stack::new().pad(Pad::Control).show(ui, |ui, _| {
-        if c.identical() {
+        if let Some(name) = s.textless.first() {
+            // No text to compare is not "no differences": say so (the visual differences below still apply).
+            Notice::new(Tone::Info, pdfcraft_engine::compare::no_text_message(name)).show(ui);
+        } else if c.identical() {
             Notice::new(Tone::Info, tl!("No differences in the text.").to_string()).show(ui);
         }
         for k in [Kind::Replaced, Kind::Inserted, Kind::Deleted] {
@@ -241,6 +246,7 @@ impl PdfCraftApp {
                     visual.retain(|(page, _)| pages.contains(page));
                 }
                 let n = result.changes.len();
+                let textless = self.session.textless(old, new, &result);
                 // Side by side when the old version is open in a tab and the window has the room.
                 let side_by_side = self.views.iter().any(|v| v.id == old) && ctx.content_rect().width() >= 1000.0;
                 self.compare = Some(crate::compare_ui::CompareState {
@@ -249,6 +255,7 @@ impl PdfCraftApp {
                     result,
                     pages,
                     visual,
+                    textless: textless.clone(),
                     selected: None,
                     side_by_side,
                     views: Default::default(),
@@ -257,7 +264,10 @@ impl PdfCraftApp {
                 });
                 self.shade_compare(i);
                 self.set_right(Some(RightPanel::Compare));
-                self.notify(if n == 0 {
+                // "The text is the same" would be false for a scan; its visual differences are shown.
+                self.notify(if let Some(name) = textless.first() {
+                    pdfcraft_engine::compare::no_text_message(name)
+                } else if n == 0 {
                     tl!("The text is the same").to_string()
                 } else if n == 1 {
                     tl!("1 difference found").to_string()
