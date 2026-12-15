@@ -32,12 +32,17 @@ pub(crate) fn header_footer(a: &Args) -> Result<HeaderFooter> {
         }
     };
     hf.color = color("color", hf.color)?;
-    if let Some(m) = a.get("margins").and_then(Value::as_array) {
-        let m: Vec<f64> = m.iter().filter_map(Value::as_f64).collect();
-        hf.margins = <[f64; 4]>::try_from(m).map_err(|_| ToolError::InvalidArgs("margins must be 4 numbers".into()))?;
+    if let Some(m) = a.get("margins").filter(|m| !m.is_null()) {
+        let wrong = || ToolError::InvalidArgs("margins must be 4 numbers: top, bottom, left, right in points".into());
+        let m = m.as_array().ok_or_else(wrong)?;
+        let m: Option<Vec<f64>> = m.iter().map(|v| v.as_f64().filter(|f| f.is_finite())).collect();
+        hf.margins = <[f64; 4]>::try_from(m.ok_or_else(wrong)?).map_err(|_| wrong())?;
     }
     if let Some(s) = a.opt_int("start_number")? {
-        hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
+        hf.start_number = u32::try_from(s)
+            .ok()
+            .filter(|n| *n >= 1)
+            .ok_or_else(|| ToolError::InvalidArgs(format!("start_number must be from 1 to {}", u32::MAX)))?;
     }
     hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
     Ok(hf)

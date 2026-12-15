@@ -300,6 +300,24 @@ impl Session {
         Ok(pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect())
     }
 
+    /// Why [`Session::print_pdf_with`] would refuse to print `running` on `pages` (0-based):
+    /// the header and footer drawn on a throwaway copy, so a caller can refuse before anything
+    /// that changes the document (the Will Print actions) runs.
+    pub fn check_header_footer(&self, id: DocId, pages: &[usize], running: &crate::HeaderFooter) -> Result<(), EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let mut cos = match doc.editor.as_ref() {
+            Some(e) => e.cos.clone(),
+            None => {
+                pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Write(e.to_string()))?
+            }
+        };
+        let mut pages = pages.to_vec();
+        pages.sort_unstable();
+        pages.dedup();
+        pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &pdfcraft_edit::Context { date: self.today() })?;
+        Ok(())
+    }
+
     /// [`Session::print_pdf`] with printer's marks (Acrobat's Marks and Bleeds) drawn around each
     /// printed page on the print copy only: the document itself gets none. A page is widened for
     /// them as [`pdfcraft_edit::add_printer_marks`] widens it, and marks the document already

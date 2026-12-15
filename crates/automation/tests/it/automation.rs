@@ -14578,6 +14578,9 @@ fn doc_print_puts_a_footer_on_the_paper_only() {
         (json!({ "header_footer": { "footer_left": "x", "colour": "red" } }), "unknown setting"),
         (json!({ "header_footer": "x" }), "object"),
         (json!({ "header_footer": { "footer_left": "x", "font": "Comic" } }), "font"),
+        (json!({ "header_footer": { "footer_left": "x", "margins": ["bad", 36, 36, 72, 20] } }), "margins"),
+        (json!({ "header_footer": { "footer_left": "x", "margins": "wide" } }), "margins"),
+        (json!({ "header_footer": { "footer_left": "x", "start_number": 4_294_967_296_u64 } }), "start_number"),
     ] {
         let mut args = bad.clone();
         args["doc"] = json!(doc);
