@@ -318,6 +318,13 @@ pub struct PdfCraftApp {
     /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
     /// left edge as the pane closes and opens.
     pub(crate) toolbar_tools_open: bool,
+    /// The page area's left edge and the floating toolbar's left edge as the last pass that showed the toolbar placed
+    /// them: the toolbar follows that edge as the rail and its panel move it. `None` until the toolbar has shown floating.
+    pub(crate) toolbar_margin: Option<(f32, f32)>,
+    /// The layout is the one the app started with or the settings restored, and no pass has measured the page edge a
+    /// document's panels set since: that pass puts a floating toolbar the layout left over those panels beside the edge
+    /// (`settle_a_restored_toolbar`).
+    pub(crate) toolbar_restored: bool,
     /// The dock was reset and the floating toolbar still waits for its place beside the page area, which the dock knows
     /// only once it has placed its columns with the toolbar shown.
     pub(crate) place_toolbar: bool,
