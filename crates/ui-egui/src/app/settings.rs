@@ -718,9 +718,16 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     };
 
     let comment = {
-        let r = Reader::new(&root, Comment::KEY, &mut errors);
-        // The last release kept no Summarize Comments choices (#6791).
-        Comment { comment_styles: r.text("comment_styles"), comment_font_sizes: r.text("comment_font_sizes"), ..Comment::default() }
+        let mut r = Reader::new(&root, Comment::KEY, &mut errors);
+        // The last release kept no Summarize Comments choices (#6791); they are read like every other key.
+        Comment {
+            comment_styles: r.text("comment_styles"),
+            comment_font_sizes: r.text("comment_font_sizes"),
+            summary_layout: r.string("summary_layout"),
+            summary_sort: r.string("summary_sort"),
+            summary_paper: r.string("summary_paper"),
+            summary_pages_without_comments: r.bool("summary_pages_without_comments"),
+        }
     };
 
     let signature = {
