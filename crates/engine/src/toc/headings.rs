@@ -162,9 +162,14 @@ pub(crate) fn headings(pages: &[(usize, Vec<Row>)]) -> Vec<Heading> {
         found.retain(|(_, r, _, by_place)| *by_place || style_rows.get(&style(r)).is_some_and(|n| n.saturating_mul(4) <= total_rows));
     }
     // On the first page, what comes before the first heading is the title block (title, authors,
-    // affiliations), not headings.
+    // affiliations), not headings. A letter before the first numbered or named section is an
+    // author's initial ("A. Reader B. Writer"), not an appendix, as appendices follow the sections;
+    // only a page whose sections are all lettered starts at a letter.
     if let Some(first_page) = pages.first().map(|(p, _)| *p) {
-        let first = found.iter().position(|(p, r, n, _)| *p == first_page && (n.is_some() || is_section_name(&r.text)));
+        let starts = |(p, r, n, _): &(usize, &Row, Option<parse::Numbering>, bool), letters: bool| {
+            *p == first_page && (n.is_some_and(|n| letters || n.kind != NumberKind::Letter) || is_section_name(&r.text))
+        };
+        let first = found.iter().position(|f| starts(f, false)).or_else(|| found.iter().position(|f| starts(f, true)));
         if let Some(first) = first {
             let mut i = 0;
             found.retain(|(p, _, _, _)| {
@@ -296,7 +301,7 @@ fn push(out: &mut Vec<Heading>, level: usize, page: usize, r: &Row) {
         && last.title.chars().count() < super::detect::MAX_TITLE_CHARS
     {
         last.title.push(' ');
-        last.title.push_str(r.text.trim());
+        last.title.push_str(&parse::clean(r.text.trim()));
         return;
     }
     if out.len() < MAX_HEADINGS {
@@ -348,6 +353,58 @@ mod tests {
                 (1, "2.1 Assumptions".into(), 1),
                 (0, "References".into(), 1)
             ]
+        );
+    }
+
+    #[test]
+    fn an_author_line_of_initials_is_part_of_the_title_block() {
+        // LaTeX's article class: "A. Reader B. Writer" in 12 pt under the title. Its "A." is an
+        // initial, not an appendix letter, so it must not be the first heading.
+        for authors in ["A. Reader B. Writer", "A. Reader"] {
+            let mut p1 = vec![("Exponential decay for damped diffusion", 17.0, false), (authors, 12.0, false), ("A sample paper", 12.0, false)];
+            p1.extend(body(6));
+            p1.push(("1 Introduction", 12.0, true));
+            p1.extend(body(8));
+            let mut p2 = vec![("2 Preliminaries", 12.0, true)];
+            p2.extend(body(5));
+            p2.push(("2.1 Function spaces", 11.0, true));
+            p2.extend(body(5));
+            let got = found(vec![page(&p1), page(&p2)]);
+            assert_eq!(
+                got.iter().map(|(l, t, p)| (*l, t.as_str(), *p)).collect::<Vec<_>>(),
+                [(0, "1 Introduction", 0), (0, "2 Preliminaries", 1), (1, "2.1 Function spaces", 1)],
+                "authors {authors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lettered_appendices_after_the_sections_are_kept() {
+        let mut p = vec![("1 Introduction", 12.0, true)];
+        p.extend(body(10));
+        p.push(("2 Results", 12.0, true));
+        p.extend(body(10));
+        p.push(("3 Discussion", 12.0, true));
+        p.extend(body(10));
+        p.push(("A. Proofs", 12.0, true));
+        p.extend(body(10));
+        let got = found(vec![page(&p)]);
+        assert_eq!(got.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(), ["1 Introduction", "2 Results", "3 Discussion", "A. Proofs"]);
+    }
+
+    #[test]
+    fn a_tex_accent_drawn_apart_is_put_on_its_letter() {
+        // pdflatex's OT1 fonts draw \'e as an accent glyph and an e: the text reads "´e".
+        let mut p = vec![("1 Introduction", 12.0, true)];
+        p.extend(body(10));
+        p.push(("2 A weighted Poincar\u{b4}e inequality", 12.0, true));
+        p.extend(body(10));
+        p.push(("3 Probl`eme de Schr\u{a8}odinger", 12.0, true));
+        p.extend(body(10));
+        let got = found(vec![page(&p)]);
+        assert_eq!(
+            got.iter().map(|(_, t, _)| t.as_str()).collect::<Vec<_>>(),
+            ["1 Introduction", "2 A weighted Poincar\u{e9} inequality", "3 Probl\u{e8}me de Schr\u{f6}dinger"]
         );
     }
 

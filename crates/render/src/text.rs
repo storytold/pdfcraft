@@ -768,6 +768,7 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 
 use hayro::hayro_interpret::TransformExt;
 
+pub mod accents;
 mod device;
 mod layout;
 pub mod math;

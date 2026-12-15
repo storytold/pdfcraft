@@ -1,56 +1,8 @@
 //! Words as the bibliography reads them: text with TeX's separate accent glyphs put on their letters,
 //! and each word's font style.
 
+use crate::text::accents::{mark_of, precompose};
 use crate::text::page_layout::refs::{GLYPH_BOLD, GLYPH_ITALIC, GLYPH_MATH, GLYPH_MONO, Word};
-
-/// The combining mark a spacing accent glyph stands for.
-fn mark_of(c: char) -> Option<char> {
-    Some(match c {
-        '´' | '\u{2CA}' => '\u{301}',
-        '`' | '\u{2CB}' => '\u{300}',
-        '¨' => '\u{308}',
-        'ˆ' | '^' => '\u{302}',
-        '˜' | '~' => '\u{303}',
-        '¸' => '\u{327}',
-        'ˇ' => '\u{30C}',
-        '˘' => '\u{306}',
-        '˙' => '\u{307}',
-        '¯' => '\u{304}',
-        '˝' => '\u{30B}',
-        '˚' => '\u{30A}',
-        '˛' => '\u{328}',
-        _ => return None,
-    })
-}
-
-/// `base` with `mark` as one character, for the letters Latin accents make; `None` when there is no
-/// such character (the pair is then written as the letter and the combining mark).
-fn precompose(base: char, mark: char) -> Option<char> {
-    // Rows: a mark, the letters it takes, the letters it makes (one to one).
-    const TABLE: [(char, &str, &str); 12] = [
-        ('\u{301}', "aeiouyAEIOUYcnszrlgCNSZRLG", "áéíóúýÁÉÍÓÚÝćńśźŕĺǵĆŃŚŹŔĹǴ"),
-        ('\u{300}', "aeiouAEIOUn", "àèìòùÀÈÌÒÙǹ"),
-        ('\u{302}', "aeiouAEIOUcgshjwyCGSHJWY", "âêîôûÂÊÎÔÛĉĝŝĥĵŵŷĈĜŜĤĴŴŶ"),
-        ('\u{308}', "aeiouyAEIOUY", "äëïöüÿÄËÏÖÜŸ"),
-        ('\u{303}', "anoAINOUiu", "ãñõÃĨÑÕŨĩũ"),
-        ('\u{327}', "cstgklnrCSTGKLNR", "çşţģķļņŗÇŞŢĢĶĻŅŖ"),
-        ('\u{30C}', "cdenrstzCDENRSTZ", "čďěňřšťžČĎĚŇŘŠŤŽ"),
-        ('\u{306}', "agouAGOU", "ăğŏŭĂĞŎŬ"),
-        ('\u{307}', "czegCZEGI", "ċżėġĊŻĖĠİ"),
-        ('\u{304}', "aeiouAEIOU", "āēīōūĀĒĪŌŪ"),
-        ('\u{30B}', "ouOU", "őűŐŰ"),
-        ('\u{30A}', "auAU", "åůÅŮ"),
-    ];
-    // A dotless i takes the accent as an i does.
-    let base = match base {
-        'ı' => 'i',
-        'ȷ' => 'j',
-        b => b,
-    };
-    let (_, from, to) = TABLE.iter().find(|(m, _, _)| *m == mark)?;
-    let at = from.chars().position(|c| c == base)?;
-    to.chars().nth(at)
-}
 
 /// The text of `word` with each spacing accent glyph put on the letter under it (the letter whose
 /// box holds the accent's middle, else the nearer one): TeX sets `\"u` as a `u` and a `¨` of its

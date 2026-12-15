@@ -474,6 +474,10 @@ pub(crate) mod tests {
         assert_eq!(find(&body(&["body text mentions the method section in passing"]), "The method section").0, 1);
         assert_eq!(find(&body(&["we discuss results here"]), "Results").0, 0, "a short title must be a heading");
         assert_eq!(find(&body(&["x"]), "1").0, 0);
+        // A TeX accent drawn apart on the page, and the same title cleaned of it.
+        let title = super::parse::clean("2.2 A weighted Poincar\u{b4}e inequality");
+        assert_eq!(find(&body(&["2.2 A weighted Poincar\u{b4}e inequality"]), &title).0, 2);
+        assert_eq!(find(&body(&["2.2 A weighted Poincar\u{e9} inequality"]), &title).0, 2);
     }
 
     #[test]
