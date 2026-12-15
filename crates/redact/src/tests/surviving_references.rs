@@ -1470,6 +1470,56 @@ fn a_list_many_dropped_actions_run_is_not_copied_past_the_allowance() {
     assert!(refused_or_bounded(doc), "the shared list was copied once per action that ran it");
 }
 
+/// A button the mark misses runs reset actions written in place, each naming the first of a chain
+/// of fields that name no `/Parent`, each the only kid of the next, the first holding the redacted
+/// widget (#7885). Each round of the cleanup deletes one more field of the chain, which empties the
+/// reset actions an earlier round copied into the button: each then copies a list held by
+/// reference, with a large script and the reset action for the next field. One round copies well
+/// under the allowance, all of them together well over it: the allowance is for the whole
+/// redaction, so it is refused, or the saved file grows by no more than the allowance.
+#[test]
+fn rounds_of_dropped_actions_share_one_copy_allowance() {
+    const FIELDS: u32 = 40;
+    const RUNS: usize = 50;
+    let script = "x".repeat(16_000);
+    let field = |k: u32| 8 + k;
+    let list = |k: u32| 8 + FIELDS + k;
+    let reset = |k: u32| {
+        let next = if k < FIELDS { format!("/Next {} 0 R", list(k)) } else { String::new() };
+        format!("<< /S /ResetForm /Fields [{} 0 R] {next} >>", field(k))
+    };
+    let runs: String = (0..RUNS).map(|_| reset(1)).collect();
+    let mut extra = vec![
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (ROUNDSSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [200 200 250 220] /P 3 0 R /A << /S /Named /N /NextPage /Next [{runs}] >> >>")
+            .into_bytes(),
+    ];
+    for k in 1..=FIELDS {
+        let kid = if k == 1 { 7 } else { field(k - 1) };
+        extra.push(format!("<< /T (p{k}) /Kids [{kid} 0 R] >>").into_bytes());
+    }
+    for k in 1..FIELDS {
+        extra.push(format!("[{} << /S /JavaScript /JS ({script}) >>]", reset(k + 1)).into_bytes());
+    }
+    let mut doc = page_with(b"", "/AcroForm << /Fields [8 0 R] >>", "", "/Annots [7 0 R 8 0 R]", extra);
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    // Measured without object streams, which would compress the copies away.
+    let plain = |doc: &Document| write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    let before = plain(&doc);
+    match apply(&mut doc, None) {
+        Err(RedactError::Refused(reason)) => {
+            assert!(reason.contains("chain"), "{reason}");
+            assert!(plain(&doc) == before, "a refused redaction changes nothing");
+        }
+        Ok(_) => {
+            assert!(!full_save_holds(&doc, b"ROUNDSSECRETV"), "the chain of fields kept the redacted widget");
+            let grown = plain(&doc).len().saturating_sub(before.len());
+            assert!(grown <= crate::reachable::MAX_COPIED, "the rounds copied {grown} bytes in all, past one allowance");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
 /// A button the mark misses runs a chain of reset actions, deeper than the cleanup follows, that
 /// each reset only the redacted field and end in a submit action (#7885). Cutting the chain would
 /// leave the button submitting nothing: the redaction is refused, and nothing changes.

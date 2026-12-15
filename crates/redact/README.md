@@ -182,11 +182,12 @@ annotation's `/A` or `/AA`, a page or the document, a `/Next` chain). A reset or
 named only removed fields goes, and the actions after it run in its place: an empty `/Fields` would
 read as every field. A dropped action held by reference is rewritten once, in place, and every
 entry that ran it keeps its reference. Gathering those actions stops at 65,536 actions and `/Next`
-entries read, at 16 MiB copied (the actions after a dropped action written in place, or a list held
-by reference, are copied where it ran), and at a chain of dropped actions 64 deep; a chain that
-needs more makes `apply` fail with `RedactError::Refused` rather than lose the actions after it. A
-field's `/Kids`, the form's `/Fields` and `/CO` and a page's `/Annots` lose them too (a widget or
-field that names no `/Parent`, or a field that is itself a widget outside the marks). A field left
+entries read and at 16 MiB copied, both counted over the whole redaction rather than each pass
+(the actions after a dropped action written in place, or a list held by reference, are copied
+where it ran), and at a chain of dropped actions 64 deep; a chain that needs more makes `apply`
+fail with `RedactError::Refused` rather than lose the actions after it. A field's `/Kids`, the
+form's `/Fields` and `/CO` and a page's `/Annots` lose them too (a widget or field that names no
+`/Parent`, or a field that is itself a widget outside the marks). A field left
 with no kids goes with them, whether or not the form lists it as a field, as an ancestor left
 without kids does (one that names no `/Parent` too, though its own parent still lists it), and so
 do the structure tree's object references to it; a field that still lists a surviving kid in

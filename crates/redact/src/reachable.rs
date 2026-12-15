@@ -19,16 +19,19 @@ use crate::RedactError;
 /// than this refuses the redaction instead: cutting it would drop the actions after it.
 const MAX_DEPTH: usize = 64;
 
-/// How many actions one pass may follow and gather from the `/Next` entries of actions it drops,
-/// each `/Next` entry read counting as one more. Past this, the redaction is refused.
+/// How many actions one redaction may follow and gather from the `/Next` entries of actions it
+/// drops, each `/Next` entry read counting as one more, over all the passes of
+/// [`drop_references`]. Past this, the redaction is refused.
 const MAX_CHAINED_ACTIONS: usize = 1 << 16;
 
-/// How much one pass may copy out of the actions it drops, each object counting
-/// [`OBJECT_SIZE`] and each byte of a string, name or key one more. An indirect action it drops is
-/// rewritten once and stays shared, but the actions an array held by reference lists, or a head
-/// action held by reference, are copied into each entry that runs them: a small file can multiply
-/// them past any memory, so past this the redaction is refused.
-const MAX_COPIED: usize = 1 << 24;
+/// How much one redaction may copy out of the actions it drops, over all the passes of
+/// [`drop_references`], each object counting [`OBJECT_SIZE`] and each byte of a string, name or
+/// key one more. An indirect action it drops is rewritten once and stays shared, but the actions
+/// an array held by reference lists, or a head action held by reference, are copied into each
+/// entry that runs them: a small file can multiply them past any memory, so past this the
+/// redaction is refused. A pass copies again what an earlier pass copied when that copy runs a
+/// field a later pass deletes, so the allowance is not renewed for each pass.
+pub(crate) const MAX_COPIED: usize = 1 << 24;
 
 /// What one object counts toward [`MAX_COPIED`], about what it takes in memory.
 const OBJECT_SIZE: usize = 32;
@@ -48,9 +51,11 @@ pub(crate) fn drop_references(doc: &mut Document, removed: &HashSet<ObjRef>) -> 
     // The fields deleted here, after the structure tree was cleaned of the rest.
     let mut emptied_fields = HashSet::new();
     let mut fields = 0;
+    // One allowance for every round: each can copy again what the one before copied.
+    let budget = Budget::default();
     // Each round deletes the fields the one before left without kids, one level further up.
     for _ in 0..=MAX_DEPTH {
-        let childless = drop_once(doc, &removed)?;
+        let childless = drop_once(doc, &removed, &budget)?;
         let mut deleted = Vec::new();
         let mut own = HashSet::new();
         for field in childless {
@@ -93,7 +98,7 @@ pub(crate) struct Dropped {
 
 /// One pass of [`drop_references`] over the objects a full save would write: the fields whose
 /// `/Kids` it emptied.
-fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Vec<ObjRef>, RedactError> {
+fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>, budget: &Budget) -> Result<Vec<ObjRef>, RedactError> {
     let reachable = pdfcraft_cos::reachable_objects(doc)?;
     if !removed.iter().any(|r| reachable.contains(&r.num)) {
         return Ok(Vec::new());
@@ -101,7 +106,7 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>) -> Result<Vec<ObjRef
     let mut order: Vec<u32> = reachable.into_iter().collect();
     order.sort_unstable();
     let removed: HashSet<u32> = removed.iter().map(|r| r.num).collect();
-    let mut cleaner = Cleaner::new(doc, &removed);
+    let mut cleaner = Cleaner::new(doc, &removed, budget);
     for &num in &order {
         if let Some(d) = doc.get(ObjRef::new(num, doc.generation(num))).as_dict()
             && cleaner.acts_on_none(d)
@@ -211,6 +216,15 @@ fn refs_past_tags(o: &Object, todo: &mut Vec<ObjRef>) {
     }
 }
 
+/// What the passes of one redaction have spent of [`MAX_CHAINED_ACTIONS`] and [`MAX_COPIED`].
+#[derive(Default)]
+struct Budget {
+    /// Actions gathered and `/Next` entries read so far.
+    followed: Cell<usize>,
+    /// How much has been copied so far.
+    copied: Cell<usize>,
+}
+
 /// What one pass drops: the removed objects, and the indirect actions left acting on no field.
 struct Cleaner<'a> {
     doc: &'a Document,
@@ -228,17 +242,15 @@ struct Cleaner<'a> {
     /// The emptied actions whose stand-in is being worked out: a chain that comes back to one of
     /// them ends there.
     working: RefCell<HashSet<u32>>,
-    /// Actions gathered and `/Next` entries read so far (see [`MAX_CHAINED_ACTIONS`]).
-    followed: Cell<usize>,
-    /// How much has been copied so far (see [`MAX_COPIED`]).
-    copied: Cell<usize>,
+    /// What this redaction's passes have spent so far, this one included.
+    budget: &'a Budget,
     /// Whether a limit was passed: [`MAX_CHAINED_ACTIONS`], [`MAX_COPIED`], or a chain of dropped
     /// actions deeper than [`MAX_DEPTH`]. The pass stops gathering and refuses.
     over: Cell<bool>,
 }
 
 impl<'a> Cleaner<'a> {
-    fn new(doc: &'a Document, removed: &'a HashSet<u32>) -> Self {
+    fn new(doc: &'a Document, removed: &'a HashSet<u32>, budget: &'a Budget) -> Self {
         Self {
             doc,
             removed,
@@ -246,8 +258,7 @@ impl<'a> Cleaner<'a> {
             stand_ins: RefCell::default(),
             rewritten: RefCell::default(),
             working: RefCell::default(),
-            followed: Cell::new(0),
-            copied: Cell::new(0),
+            budget,
             over: Cell::new(false),
         }
     }
@@ -259,8 +270,8 @@ impl<'a> Cleaner<'a> {
     /// Count `n` more actions gathered from dropped actions' chains: whether that is still within
     /// [`MAX_CHAINED_ACTIONS`].
     fn charge(&self, n: usize) -> bool {
-        let total = self.followed.get().saturating_add(n);
-        self.followed.set(total);
+        let total = self.budget.followed.get().saturating_add(n);
+        self.budget.followed.set(total);
         if total > MAX_CHAINED_ACTIONS {
             self.over.set(true);
         }
@@ -288,8 +299,8 @@ impl<'a> Cleaner<'a> {
                 }
                 _ => 0,
             };
-            let total = self.copied.get().saturating_add(OBJECT_SIZE).saturating_add(bytes);
-            self.copied.set(total);
+            let total = self.budget.copied.get().saturating_add(OBJECT_SIZE).saturating_add(bytes);
+            self.budget.copied.set(total);
             if total > MAX_COPIED {
                 self.over.set(true);
             }
