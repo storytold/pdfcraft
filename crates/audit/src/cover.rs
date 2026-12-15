@@ -24,9 +24,10 @@
 //! the joined stream)`; rectangles inside a form XObject carry the `Do` operator's position.
 //! Positions compare lexicographically in paint order.
 
-use std::collections::HashSet;
-use std::ops::Range;
+use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, Range};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pdfcraft_content::{Matrix, Op, Pieces, ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
@@ -429,6 +430,36 @@ struct Walker<'a> {
     budget: DecodeBudget,
     off_layers: HashSet<ObjRef>,
     blank_clips: &'a HashSet<usize>,
+    /// Indexed lookup streams already decoded, by object: at most the bytes a table can use
+    /// ([`MAX_INDEXED_TABLE`]), or `None` when the stream cannot be decoded. A `cs` repeated
+    /// thousands of times must not decode or copy the same stream each time.
+    lookups: HashMap<ObjRef, Option<Rc<[u8]>>>,
+}
+
+/// Most bytes an Indexed lookup table uses: 256 entries of a four-component base.
+const MAX_INDEXED_TABLE: usize = 256 * 4;
+
+/// An object read through [`held`]: borrowed when it is direct, shared when it was a reference.
+enum Held<'a> {
+    Direct(&'a Object),
+    Shared(Arc<Object>),
+}
+
+impl Deref for Held<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match self {
+            Self::Direct(o) => o,
+            Self::Shared(o) => o,
+        }
+    }
+}
+
+/// `o` with a reference followed. [`Document::resolve`] copies a direct object, so a large direct
+/// string or array would be copied at every lookup; this borrows it instead.
+fn held<'a>(doc: &Document, o: &'a Object) -> Held<'a> {
+    if matches!(o, Object::Ref(_)) { Held::Shared(doc.resolve(o)) } else { Held::Direct(o) }
 }
 
 impl<'a> Walker<'a> {
@@ -754,15 +785,11 @@ impl<'a> Walker<'a> {
             }
             b"cs" => {
                 gs.cs = self.resolve_color_space(&op.operands, resources);
-                if let Some(rgb) = initial_rgb(&gs.cs) {
-                    gs.fill = rgb;
-                }
+                gs.fill = initial_rgb(&gs.cs);
             }
-            b"sc" | b"scn" => {
-                if let Some(rgb) = sc_rgb(&gs.cs, op) {
-                    gs.fill = rgb;
-                }
-            }
+            // A colour that cannot be worked out is taken as black, never left as an earlier,
+            // perhaps light, fill: a dark cover painted that way must not go unreported.
+            b"sc" | b"scn" => gs.fill = sc_rgb(&gs.cs, op).unwrap_or([0.0; 3]),
             _ => {}
         }
     }
@@ -774,14 +801,15 @@ impl<'a> Walker<'a> {
         {
             return ColorSpace::Base(b);
         }
-        let cs_obj = resources.get(b"ColorSpace").map(|o| self.doc.resolve(o));
+        let doc = self.doc;
+        let cs_obj = resources.get(b"ColorSpace").map(|o| held(doc, o));
         let cs_dict = cs_obj.as_deref().and_then(Object::as_dict);
         match operands {
             [Object::Name(name)] => {
                 let Some(entry) = cs_dict.and_then(|d| d.get(name)) else {
                     return ColorSpace::Unsupported;
                 };
-                let resolved = self.doc.resolve(entry);
+                let resolved = held(doc, entry);
                 match &*resolved {
                     Object::Name(n) => base_space(n).map_or(ColorSpace::Unsupported, ColorSpace::Base),
                     Object::Array(arr) => self.resolve_cs_array(arr, cs_dict),
@@ -794,51 +822,106 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// Resolves a colour-space array (`[/DeviceRGB]` or `[/Indexed base hival lookup]`).
+    /// Resolves a colour-space array: a device, ICC-based or CIE-based (`CalGray`, `CalRGB`) space
+    /// by its components, or `[/Indexed base hival lookup]`. Others (`Separation`, `DeviceN`,
+    /// `Lab`, `Pattern`) are not read.
     fn resolve_cs_array(&mut self, arr: &[Object], cs_dict: Option<&Dict>) -> ColorSpace {
-        let Some(first) = arr.first().map(|o| self.doc.resolve(o)) else {
+        let doc = self.doc;
+        let Some(first) = arr.first().map(|o| held(doc, o)) else {
             return ColorSpace::Unsupported;
         };
-        let Some(kind) = first.as_name() else {
-            return ColorSpace::Unsupported;
-        };
-        if arr.len() == 1 {
-            return base_space(kind).map_or(ColorSpace::Unsupported, ColorSpace::Base);
+        if first.as_name() != Some(b"Indexed") {
+            return array_base(doc, arr).map_or(ColorSpace::Unsupported, ColorSpace::Base);
         }
-        if kind != b"Indexed" || arr.len() != 4 {
+        if arr.len() != 4 {
             return ColorSpace::Unsupported;
         }
-        let base_obj = self.doc.resolve(&arr[1]);
-        let base = match &*base_obj {
-            Object::Name(n) => base_space(n).or_else(|| {
-                let resolved = cs_dict?.get(n).map(|o| self.doc.resolve(o))?;
-                match &*resolved {
-                    Object::Name(bn) => base_space(bn),
-                    Object::Array(ba) if ba.len() == 1 => self.doc.resolve(&ba[0]).as_name().and_then(base_space),
-                    _ => None,
-                }
-            }),
-            Object::Array(ba) if ba.len() == 1 => self.doc.resolve(&ba[0]).as_name().and_then(base_space),
-            _ => None,
-        };
-        let Some(base) = base else {
+        let Some(base) = named_base(doc, &arr[1], cs_dict) else {
             return ColorSpace::Unsupported;
         };
-        let Some(hival) = self.doc.resolve(&arr[2]).as_int().filter(|&h| (0..=255).contains(&h)) else {
+        let Some(hival) = held(doc, &arr[2]).as_int().filter(|&h| (0..=255).contains(&h)) else {
             return ColorSpace::Unsupported;
-        };
-        let lookup = self.doc.resolve(&arr[3]);
-        let mut table = match &*lookup {
-            Object::String(s) => s.bytes.clone(),
-            Object::Stream(stream) => match self.budget.decode_strict(self.doc, stream) {
-                Ok(bytes) => bytes,
-                Err(_) => return ColorSpace::Unsupported,
-            },
-            _ => return ColorSpace::Unsupported,
         };
         let hival = hival as usize;
-        table.truncate((hival + 1) * base.stride());
-        ColorSpace::Indexed { base, hival, table: Rc::from(table) }
+        let need = (hival + 1) * base.stride();
+        let lookup = held(doc, &arr[3]);
+        let table: Rc<[u8]> = match &*lookup {
+            // Only the bytes the table uses are copied, however long the string is.
+            Object::String(s) => Rc::from(&s.bytes[..s.bytes.len().min(need)]),
+            Object::Stream(stream) => {
+                let cached = match &arr[3] {
+                    Object::Ref(id) => self.lookups.get(id).cloned(),
+                    _ => None,
+                };
+                let decoded = match cached {
+                    Some(decoded) => decoded,
+                    None => {
+                        let decoded =
+                            self.budget.decode_strict(doc, stream).ok().map(|bytes| Rc::<[u8]>::from(&bytes[..bytes.len().min(MAX_INDEXED_TABLE)]));
+                        if let Object::Ref(id) = &arr[3] {
+                            self.lookups.insert(*id, decoded.clone());
+                        }
+                        decoded
+                    }
+                };
+                match decoded {
+                    Some(bytes) if bytes.len() <= need => bytes,
+                    Some(bytes) => Rc::from(&bytes[..need]),
+                    None => return ColorSpace::Unsupported,
+                }
+            }
+            _ => return ColorSpace::Unsupported,
+        };
+        ColorSpace::Indexed { base, hival, table }
+    }
+}
+
+/// The device space `o` names, or, when `o` names an entry of the `/ColorSpace` resources, the
+/// space that entry is. An Indexed space's base may be either.
+fn named_base(doc: &Document, o: &Object, cs_dict: Option<&Dict>) -> Option<BaseSpace> {
+    let o = held(doc, o);
+    match &*o {
+        Object::Name(n) => base_space(n).or_else(|| {
+            let entry = held(doc, cs_dict?.get(n)?);
+            match &*entry {
+                Object::Name(bn) => base_space(bn),
+                Object::Array(ba) => array_base(doc, ba),
+                _ => None,
+            }
+        }),
+        Object::Array(ba) => array_base(doc, ba),
+        _ => None,
+    }
+}
+
+/// The components of a colour-space array that is not Indexed: `[/DeviceRGB]`, `[/CalGray ..]`
+/// and `[/CalRGB ..]` by their names, `[/ICCBased stream]` by the stream's `/N`, or, when that is
+/// not 1, 3 or 4, by its `/Alternate`.
+fn array_base(doc: &Document, arr: &[Object]) -> Option<BaseSpace> {
+    let first = held(doc, arr.first()?);
+    match (first.as_name()?, arr.len()) {
+        (b"CalGray", 2) => Some(BaseSpace::Gray),
+        (b"CalRGB", 2) => Some(BaseSpace::Rgb),
+        (b"ICCBased", 2) => {
+            let profile = held(doc, &arr[1]);
+            let Object::Stream(stream) = &*profile else { return None };
+            let by_n = stream.dict.get(b"N").and_then(|n| held(doc, n).as_int()).and_then(|n| match n {
+                1 => Some(BaseSpace::Gray),
+                3 => Some(BaseSpace::Rgb),
+                4 => Some(BaseSpace::Cmyk),
+                _ => None,
+            });
+            by_n.or_else(|| {
+                let alternate = held(doc, stream.dict.get(b"Alternate")?);
+                match &*alternate {
+                    Object::Name(n) => base_space(n),
+                    Object::Array(a) if a.len() == 1 => held(doc, &a[0]).as_name().and_then(base_space),
+                    _ => None,
+                }
+            })
+        }
+        (name, 1) => base_space(name),
+        _ => None,
     }
 }
 
@@ -878,12 +961,13 @@ fn indexed_rgb(base: BaseSpace, hival: usize, table: &[u8], idx: f64) -> Option<
     base_rgb(base, &comps)
 }
 
-/// Initial fill colour installed by `cs` (ISO 32000-2 §8.6.3 / §8.6.5 / §8.6.6.3).
-fn initial_rgb(cs: &ColorSpace) -> Option<[f64; 3]> {
+/// Initial fill colour installed by `cs` (ISO 32000-2 §8.6.3 / §8.6.5 / §8.6.6.3): black for a
+/// device space, entry 0 for an Indexed one. A space that is not read gets black, as an earlier
+/// light fill must not stand for a colour that is not known.
+fn initial_rgb(cs: &ColorSpace) -> [f64; 3] {
     match cs {
-        ColorSpace::Base(_) => Some([0.0, 0.0, 0.0]),
-        ColorSpace::Indexed { base, hival, table } => indexed_rgb(*base, *hival, table, 0.0),
-        ColorSpace::Unsupported => None,
+        ColorSpace::Indexed { base, hival, table } => indexed_rgb(*base, *hival, table, 0.0).unwrap_or([0.0; 3]),
+        ColorSpace::Base(_) | ColorSpace::Unsupported => [0.0; 3],
     }
 }
 
@@ -987,11 +1071,89 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
         }
     }
     let pieces = Pieces::join(&streams);
-    let mut w = Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, budget, off_layers: off_layers(doc), blank_clips };
+    let mut w = Walker {
+        doc,
+        pieces: &pieces,
+        out: Vec::new(),
+        ops_seen: 0,
+        path_work: 0,
+        budget,
+        off_layers: off_layers(doc),
+        blank_clips,
+        lookups: HashMap::new(),
+    };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
     // Read one operator at a time: the joined stream can hold millions of them within the
     // decode budget, and the walk only ever needs the current one.
     w.walk_ops(ops(pieces.data()), &mut gs, &mut stack, &resources, 0, None)?;
     Ok(w.out)
+}
+
+/// Reads what the appearance streams of annotations paint, with one decode allowance for the
+/// page they are on.
+pub(crate) struct AppearanceCheck {
+    budget: DecodeBudget,
+    off_layers: HashSet<ObjRef>,
+}
+
+impl AppearanceCheck {
+    pub(crate) fn new(doc: &Document) -> Self {
+        Self { budget: DecodeBudget::page(), off_layers: off_layers(doc) }
+    }
+
+    /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a
+    /// fill, or a stroke wide enough to be one), with the opacity its own graphics state gives:
+    /// the annotation's `/ca` and `/CA` do not apply to what an appearance stream paints. An
+    /// appearance that cannot be read counts as opaque: it might be, and the audit says so.
+    pub(crate) fn paints_opaque(&mut self, doc: &Document, annot: &Dict) -> bool {
+        let Some(ap) = annot.get(b"AP").map(|o| held(doc, o)) else { return true };
+        let Some(normal) = ap.as_dict().and_then(|d| d.get(b"N")).map(|o| held(doc, o)) else { return true };
+        match &*normal {
+            Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
+            // A set of states: the one `/AS` names, or any of them when it names none.
+            Object::Dict(states) => {
+                let current = annot.get(b"AS").map(|o| held(doc, o));
+                match current.as_deref().and_then(Object::as_name) {
+                    Some(name) => match states.get(name).map(|o| held(doc, o)) {
+                        Some(state) => matches!(&*state, Object::Stream(stream) if self.stream_paints_opaque(doc, stream)),
+                        None => false,
+                    },
+                    None => states.iter().any(|(_, o)| match &*held(doc, o) {
+                        Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
+                        _ => false,
+                    }),
+                }
+            }
+            _ => true,
+        }
+    }
+
+    fn stream_paints_opaque(&mut self, doc: &Document, stream: &pdfcraft_cos::Stream) -> bool {
+        let resources = stream.dict.get(b"Resources").map(|o| held(doc, o));
+        let empty = Dict::new();
+        let resources = resources.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
+        let streams: Vec<Vec<u8>> = Vec::new();
+        let pieces = Pieces::join(&streams);
+        let blank_clips = HashSet::new();
+        let mut w = Walker {
+            doc,
+            pieces: &pieces,
+            out: Vec::new(),
+            ops_seen: 0,
+            path_work: 0,
+            budget: std::mem::replace(&mut self.budget, DecodeBudget::new(0, 0)),
+            off_layers: std::mem::take(&mut self.off_layers),
+            blank_clips: &blank_clips,
+            lookups: HashMap::new(),
+        };
+        let walked = w.budget.decode_strict(doc, stream).map_err(AuditError::from).and_then(|data| {
+            let mut gs = Gs::default();
+            w.walk_ops(ops(&data), &mut gs, &mut Vec::new(), resources, 1, Some((0, 0)))
+        });
+        let opaque = walked.is_err() || !w.out.is_empty();
+        self.budget = w.budget;
+        self.off_layers = w.off_layers;
+        opaque
+    }
 }

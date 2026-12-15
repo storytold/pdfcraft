@@ -1378,6 +1378,91 @@ fn sc_scn_fills_inherited_form_resources_and_translucent_squares_are_handled() {
     assert_eq!(findings.len(), 1, "{findings:?}");
 }
 
+/// A square whose appearance paints with a translucent fill is no cover whichever keys carry
+/// the opacity, and one whose appearance paints opaque is, whatever `/ca` says; without an
+/// appearance the fill's opacity is `/ca`, and `/CA` alone is the border's.
+#[test]
+fn square_cover_follows_what_its_appearance_paints() {
+    let audit_square = |annot: &str, appearance: Option<(&str, &str)>| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+        b.add(FONT);
+        b.add(annot);
+        if let Some((content, resources)) = appearance {
+            b.add_stream_with(content.as_bytes(), &format!("/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << {resources} >>"));
+        }
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let translucent = ("/GS0 gs 0 g 0 0 105 40 re f\n", "/ExtGState << /GS0 << /ca 0.3 /CA 0.3 >> >>");
+    for keys in ["/ca 0.3", "/CA 0.3", "/CA 0.3 /ca 0.3"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] {keys} /AP << /N 7 0 R >> >>");
+        let findings = audit_square(&annot, Some(translucent));
+        assert!(findings.is_empty(), "{keys}: {findings:?}");
+    }
+    // The appearance paints opaque black whatever `/ca` claims.
+    let opaque = ("0 g 0 0 105 40 re f\n", "");
+    let findings =
+        audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.3 /ca 0.3 /AP << /N 7 0 R >> >>", Some(opaque));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    // No appearance: an opaque fill with a translucent border covers; a translucent fill does not.
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 /ca 1 >>", None);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 1 /ca 0.5 >>", None);
+    assert!(findings.is_empty(), "{findings:?}");
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 >>", None);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// `sc`/`scn` in an ICC-based, CIE-based or Separation space paints a dark cover after a light
+/// fill; so does a space that is not read, which must not keep the light colour.
+#[test]
+fn array_colour_spaces_do_not_keep_a_stale_light_fill() {
+    let spaces = [
+        ("[/ICCBased 6 0 R]", "0 0 0 sc"),
+        ("[/CalRGB << /WhitePoint [0.95 1 1.09] >>]", "0 0 0 sc"),
+        ("[/CalGray << /WhitePoint [0.95 1 1.09] >>]", "0 sc"),
+        ("[/Separation /Black /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 >>]", "1 scn"),
+        ("[/Indexed [/ICCBased 6 0 R] 1 <FFFFFF000000>]", "1 sc"),
+    ];
+    for (space, set_dark) in spaces {
+        for light in ["0.8 g", "/DeviceRGB cs .8 .8 .8 sc"] {
+            let mut b = Builder::new();
+            b.add("<< /Type /Catalog /Pages 2 0 R >>");
+            b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+            b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /Cs1 {space} >> >> >>"));
+            b.add_stream(format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n{light}\n/Cs1 cs {set_dark}\n98 688 94 32 re f\n").as_bytes());
+            b.add(FONT);
+            b.add_stream_with(b"", "/N 3");
+            let findings = audit_redactions(&open(b.build())).expect("audit must run");
+            assert_eq!(findings.len(), 1, "{space} after {light}: {findings:?}");
+        }
+    }
+}
+
+/// A big Indexed lookup string in the page resources is not copied by every `cs` that names it.
+#[test]
+fn repeated_cs_over_a_large_lookup_stays_cheap() {
+    let lookup = "00".repeat(2_000_000);
+    let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n".to_vec();
+    for _ in 0..20_000 {
+        content.extend_from_slice(b"/C cs\n");
+    }
+    content.extend_from_slice(b"98 688 94 32 re f\n");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /C [/Indexed /DeviceRGB 255 <{lookup}>] >> >> >>"));
+    b.add_stream(&content);
+    b.add(FONT);
+    let start = std::time::Instant::now();
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
 /// Copying a covered line's text walks all of it, padding included, so a long padded line under
 /// many covers costs its bytes once per cover, not one run per cover (CodeRabbit).
 #[test]
