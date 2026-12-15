@@ -1,16 +1,21 @@
-//! Walk page content streams and collect opaque path and image covers.
+//! Walk page content streams and collect the opaque filled rectangles they draw.
 //!
 //! This is the geometric half of the faux-redaction audit: a rectangle filled with an opaque
-//! color (`re` + `f`) is the classic way a "redaction" is faked. A single closed `m`/`l` subpath
-//! whose four corners form an axis-aligned rectangle in user space is the same shape and counts
-//! too (#1510). A single `m`/`l` segment along an axis, stroked (`S`) wide enough to blot the text
-//! out ("marker" style), counts as the rectangle the stroke paints (#2385). Graphics state tracked
-//! here is deliberately small: the CTM stack (`q`/`Q`/`cm`), the colors (`g`/`rg`/`k` and
+//! color (`re` + `f`) is the classic way a "redaction" is faked. A closed `m`/`l` subpath whose
+//! four corners form an axis-aligned rectangle in user space is the same shape and counts too
+//! (#1510). A fill paints every subpath of its path, so each rectangular subpath counts, with
+//! the holes the even-odd rule or opposite windings cut out of overlapping ones; other subpaths
+//! in the same path are not read and cut no holes. A single `m`/`l` segment along an axis,
+//! stroked (`S`) wide enough to blot the text out ("marker" style), counts as the rectangle the
+//! stroke paints (#2385). Operands are taken from the end of the operand list, as the renderer
+//! takes them. Graphics state tracked here is deliberately small: the CTM stack (`q`/`Q`/`cm`), the colors (`g`/`rg`/`k` and
 //! `G`/`RG`/`K`), the line width (`w`) and what ExtGState sets of them (`gs` reading `/ca`,
-//! `/CA` and `/LW`). Form XObjects are followed read-only with a depth cap. Anything fancier
-//! (other filled paths, slanted or bent strokes, shadings, patterns) is out of scope and
-//! documented as such.
-//! Image-specific state and sample geometry live in `image`.
+//! `/CA` and `/LW`), rectangular and glyph clipping, form bounds, and default-off
+//! optional-content groups. Rotated rectangles are conservatively bounded in user space.
+//! If only the source of a glyph clip is known, the audit excludes fills of that text object
+//! from its own cover findings and retains potential covers on independently drawn text.
+//! Form XObjects are followed read-only with a depth and decode budget. Other filled paths,
+//! slanted or bent strokes, shadings and patterns remain out of scope.
 //!
 //! Paint order: a page's content streams are one stream in pieces (ISO 32000-2 §7.8.2), so they
 //! are parsed joined and walked once with a single graphics state — state set in an earlier
@@ -19,10 +24,12 @@
 //! the joined stream)`; rectangles inside a form XObject carry the `Do` operator's position.
 //! Positions compare lexicographically in paint order.
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::Arc;
 
 use pdfcraft_content::{Matrix, Op, Pieces, ops};
-use pdfcraft_cos::{DecodeBudget, Dict, Document, Object};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use crate::{AuditError, image};
 
@@ -43,7 +50,39 @@ pub struct FilledRect {
     /// Paint position: `(content-stream index, operator index in the joined stream)`.
     /// Rectangles inside a form XObject carry the `Do` operator's position.
     pub pos: (usize, usize),
+    /// Page operators of the text object whose own glyphs this paint fills.
+    pub glyph_source: Option<GlyphSource>,
     pub image: Option<image::Coverage>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GlyphSource {
+    pub operators: Range<usize>,
+    pub painted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Clip {
+    Unbounded,
+    Rect([f64; 4]),
+    Empty,
+}
+
+impl Clip {
+    fn visible_rect(self, rect: [f64; 4]) -> Option<[f64; 4]> {
+        match self {
+            Self::Unbounded => Some(rect),
+            Self::Rect(clip) => {
+                let intersection = [rect[0].max(clip[0]), rect[1].max(clip[1]), rect[2].min(clip[2]), rect[3].min(clip[3])];
+                (intersection[0] < intersection[2] && intersection[1] < intersection[3]).then_some(intersection)
+            }
+            Self::Empty => None,
+        }
+    }
+
+    fn intersect_rect(&mut self, rect: [f64; 4]) {
+        *self = self.visible_rect(rect).map_or(Self::Empty, Self::Rect);
+    }
 }
 
 #[derive(Clone)]
@@ -53,31 +92,218 @@ struct Gs {
     alpha: f64,
     stroke: [f64; 3],
     stroke_alpha: f64,
+    clip: Clip,
+    text_render_mode: u8,
+    glyph_source: Option<GlyphSource>,
+    image: image::State,
     /// Line width, in the space the path is drawn in.
     width: f64,
     /// Line cap (`J`, `/LC`): 0 butt, 1 round, 2 projecting square.
     cap: i64,
-    image: image::State,
 }
 
-/// The path under construction, as far as the audit cares about it.
-enum Path {
-    Empty,
-    /// A `re` rectangle, in user space.
-    Rect([f64; 4]),
-    /// One `m`/`l` subpath, corners already mapped to user space; `true` once closed by `h`.
-    Lines(Vec<[f64; 2]>, bool),
-    /// Anything else: curves, a second subpath, a CTM change mid-path.
-    Other,
+/// Most subpaths in one path whose painted region is worked out exactly when the fill rule can
+/// leave holes (even-odd, or windings that disagree). Past it every rectangular subpath counts
+/// as painted: the audit may then flag text in a hole, but never misses a cover.
+const MAX_EXACT_SUBPATHS: usize = 32;
+/// Bound on the grid cells times subpaths [`painted`] examines per page.
+const MAX_PATH_WORK: usize = 100_000_000;
+/// Most rectangular subpaths one path holds, and most filled rectangles one page's walk keeps: past
+/// either the page has more covers than the audit compares, so the audit says so before the
+/// buffers grow (a page of two million `re` operators and one fill would otherwise keep them all).
+const MAX_PATH_RECTS: usize = 1 << 16;
+const MAX_PAGE_RECTS: usize = 1 << 20;
+
+/// Most rectangles one fill paints that [`join_pairs`] looks for neighbours among.
+const MAX_PAIRWISE: usize = 64;
+
+/// Most rounds of [`sweep_join`] (a row sweep and a column sweep each). Covers join in one or two;
+/// only a staircase built to defeat the join needs more, and what is left then is reported
+/// rectangle by rectangle, as it was before rectangles were joined at all.
+const MAX_JOIN_ROUNDS: usize = 64;
+
+/// A round of [`sweep_join`] that joins fewer than one rectangle in this many of those it sorted
+/// is the last: the rounds then sort fewer rectangles each time, so a fill's total work stays a
+/// small multiple of one sort however a page is built to prolong the join.
+const MIN_JOIN_SHARE: usize = 8;
+
+/// Gap, in points, still counted as touching: the right edge of one strip is `x + w` in floating
+/// point while the next strip's left edge is parsed from the file, so the two differ by rounding
+/// noise (the same tolerance [`lines_rect`] allows).
+const TOUCH_EPS: f64 = 1e-6;
+
+/// `rects` with those that touch along a whole edge (same extent on the other axis) joined into
+/// one: a fill of four rectangles side by side over a word hides it as one, and each alone covers
+/// too little of it to be a cover. Up to [`MAX_PAIRWISE`] rectangles join pair by pair. A fill of
+/// more, such as a cover drawn as a hundred thin strips (#9418), is first swept into rows and
+/// columns, and joined pair by pair as well once that leaves few enough.
+pub(crate) fn join_touching(rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    let rects = if rects.len() > MAX_PAIRWISE { sweep_join(rects) } else { rects };
+    join_pairs(rects)
+}
+
+/// Joins any two touching rectangles until no two touch; left as they are past [`MAX_PAIRWISE`],
+/// as every pair is compared.
+fn join_pairs(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    if rects.len() < 2 || rects.len() > MAX_PAIRWISE {
+        return rects;
+    }
+    let mut again = true;
+    while again {
+        again = false;
+        'pairs: for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                let (a, b) = (rects[i], rects[j]);
+                let beside = a[1] == b[1] && a[3] == b[3] && a[0] <= b[2] + TOUCH_EPS && b[0] <= a[2] + TOUCH_EPS;
+                let above = a[0] == b[0] && a[2] == b[2] && a[1] <= b[3] + TOUCH_EPS && b[1] <= a[3] + TOUCH_EPS;
+                if beside || above {
+                    rects[i] = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+                    rects.swap_remove(j);
+                    again = true;
+                    break 'pairs;
+                }
+            }
+        }
+    }
+    rects
+}
+
+/// Strips of one height that touch or overlap join into a row, then rows of one width into a
+/// column, and again until nothing joins. Each sweep sorts once, so thousands of strips join as
+/// quickly as four.
+fn sweep_join(mut rects: Vec<[f64; 4]>) -> Vec<[f64; 4]> {
+    for _ in 0..MAX_JOIN_ROUNDS {
+        let before = rects.len();
+        if before < 2 {
+            break;
+        }
+        rects = join_along(rects, 0);
+        rects = join_along(rects, 1);
+        if rects.len() == before || before - rects.len() < before / MIN_JOIN_SHARE {
+            break;
+        }
+    }
+    rects
+}
+
+/// One sweep of [`sweep_join`] along `axis` (0: x, joining rectangles of the same y extent; 1:
+/// y, joining those of the same x extent). Sorted by the other axis's extent and then by start, a
+/// rectangle joins the one before it when it starts at or before that one's end.
+fn join_along(mut rects: Vec<[f64; 4]>, axis: usize) -> Vec<[f64; 4]> {
+    let (lo, hi, across_lo, across_hi) = if axis == 0 { (0, 2, 1, 3) } else { (1, 3, 0, 2) };
+    rects.sort_by(|a, b| a[across_lo].total_cmp(&b[across_lo]).then(a[across_hi].total_cmp(&b[across_hi])).then(a[lo].total_cmp(&b[lo])));
+    let mut out: Vec<[f64; 4]> = Vec::with_capacity(rects.len());
+    for r in rects {
+        match out.last_mut() {
+            Some(last) if last[across_lo] == r[across_lo] && last[across_hi] == r[across_hi] && r[lo] <= last[hi] + TOUCH_EPS => {
+                last[hi] = last[hi].max(r[hi]);
+            }
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// A rectangle in user space with its winding direction (+1 counterclockwise, -1 clockwise).
+type WoundRect = ([f64; 4], i8);
+
+/// The path under construction, as far as the audit cares about it: every closed rectangular
+/// subpath it holds, so a fill paints all of them (ISO 32000-2 §8.5.3.3), not just the last.
+#[derive(Default)]
+struct Path {
+    /// Rectangular subpaths so far, in user space, each with its winding direction (+1
+    /// counterclockwise, -1 clockwise).
+    rects: Vec<([f64; 4], i8)>,
+    /// The `m`/`l` subpath being built, corners already mapped to user space; `true` once closed
+    /// by `h`. `None` when there is none, or when it can no longer be a rectangle.
+    lines: Option<(Vec<[f64; 2]>, bool)>,
+    /// More rectangular subpaths than [`MAX_PATH_RECTS`]: the rest are not kept, and a fill that
+    /// would paint them fails the audit ([`Path::finish`]).
+    too_many: bool,
+    /// Any path-construction operator has been seen.
+    touched: bool,
+    /// More than one subpath has been started: no single rectangle or segment describes it.
+    multiple: bool,
+    /// A CTM change mid-path: the path is not read at all.
+    unreadable: bool,
+    /// A `re` drawn under a CTM that is not axis-aligned: it is kept as its bounding box, so a
+    /// hole cut from that box can reach past the real inner shape.
+    skewed: bool,
+    /// A subpath that encloses an area but is no rectangle (a polygon with an extra corner, a
+    /// curve): it is not kept, yet a fill paints it, over any hole the rectangles leave (#9421).
+    unread_area: bool,
 }
 
 impl Path {
-    /// The rectangle a fill of this path paints, if the path is one.
-    fn rect(self) -> Option<[f64; 4]> {
-        match self {
-            Path::Rect(r) => Some(r),
-            Path::Lines(pts, _) => lines_rect(pts),
-            Path::Empty | Path::Other => None,
+    fn is_empty(&self) -> bool {
+        !self.touched
+    }
+
+    /// Starts a subpath of its own (`m`, `re`): any `m`/`l` subpath before it ends, and a path
+    /// that already had content now holds more than one subpath.
+    fn start_subpath(&mut self) {
+        self.multiple |= self.touched;
+        self.touched = true;
+        self.close_lines();
+    }
+
+    /// Ends the `m`/`l` subpath being built, keeping it when it is a rectangle.
+    fn close_lines(&mut self) {
+        if let Some((pts, _)) = self.lines.take() {
+            match lines_rect(&pts) {
+                Some(r) => self.keep(r),
+                // Corners on one line, or fewer than three, enclose nothing.
+                None => self.unread_area |= encloses_area(&pts),
+            }
+        }
+    }
+
+    /// Adds a rectangular subpath, unless the path already holds [`MAX_PATH_RECTS`] of them.
+    fn keep(&mut self, r: ([f64; 4], i8)) {
+        if self.rects.len() >= MAX_PATH_RECTS {
+            self.too_many = true;
+        } else {
+            self.rects.push(r);
+        }
+    }
+
+    /// A segment or curve after `h` starts a new subpath, so the closed one is complete: keep it
+    /// when it is a rectangle. Either way the subpath now being built is no rectangle.
+    fn leave_subpath(&mut self) {
+        if matches!(self.lines, Some((_, true))) {
+            self.close_lines();
+        }
+        self.lines = None;
+        self.unread_area = true;
+    }
+
+    /// The rectangular subpaths a fill of this path paints, in user space, and whether a fill
+    /// paints all of them whole: no hole can be worked out, because a rectangle was skewed or a
+    /// subpath that is no rectangle paints too. Read after the last subpath is closed, so a
+    /// polygon that ends the path counts as one that starts it (#9421). A path with more
+    /// rectangles than the audit keeps fails it, as a fill would paint covers it never compared;
+    /// a path that is clipped (not read) or never filled costs nothing.
+    fn finish(mut self) -> Result<(Vec<WoundRect>, bool), AuditError> {
+        self.close_lines();
+        let whole = self.skewed || self.unread_area;
+        if self.unreadable {
+            Ok((Vec::new(), whole))
+        } else if self.too_many {
+            Err(AuditError::TooManyComparisons)
+        } else {
+            Ok((self.rects, whole))
+        }
+    }
+
+    /// The rectangle a fill of this path paints, if the path is that one rectangle alone.
+    fn rect(&self) -> Option<[f64; 4]> {
+        if self.unreadable {
+            return None;
+        }
+        match (self.rects.as_slice(), &self.lines) {
+            ([(r, _)], None) => Some(*r),
+            ([], Some((pts, _))) => lines_rect(pts).map(|(r, _)| r),
+            _ => None,
         }
     }
 
@@ -89,7 +315,10 @@ impl Path {
     /// transposed matrix, so a non-uniform scale widens only the strokes it stretches across.
     fn stroked_rect(&self, gs: &Gs) -> Option<[f64; 4]> {
         const EPS: f64 = 1e-6;
-        let Path::Lines(pts, _) = self else { return None };
+        if self.unreadable || self.multiple {
+            return None;
+        }
+        let (pts, _) = self.lines.as_ref()?;
         let [a, b] = <[[f64; 2]; 2]>::try_from(pts.as_slice()).ok()?;
         let [m0, m1, m2, m3, ..] = gs.ctm.0;
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -112,16 +341,33 @@ impl Path {
     }
 }
 
-/// The bounding box of a closed polygon that is an axis-aligned rectangle, or `None`. A repeated
-/// start point is dropped first; the remaining four corners must alternate horizontal and
-/// vertical edges.
-fn lines_rect(mut pts: Vec<[f64; 2]>) -> Option<[f64; 4]> {
+/// The bounding box of a closed polygon that is an axis-aligned rectangle, with its winding
+/// direction, or `None`. A repeated start point is dropped first; the remaining four corners
+/// must alternate horizontal and vertical edges.
+/// Most corners of one `m`/`l` subpath kept to tell whether it encloses an area.
+const MAX_POLYGON_CORNERS: usize = 4096;
+
+/// Whether the closed polygon through `pts` encloses an area: three or more corners not all on
+/// one line (within a millionth of a point, for CTM rounding). A signed area would not do: the
+/// two lobes of a figure eight cancel, though both are painted.
+pub(crate) fn encloses_area(pts: &[[f64; 2]]) -> bool {
+    const EPS: f64 = 1e-6;
+    let Some(&a) = pts.first() else { return false };
+    let Some(&b) = pts.iter().find(|p| (p[0] - a[0]).hypot(p[1] - a[1]) > EPS) else { return false };
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    // A distance that is not a number counts as off the line: the audit would rather report than miss.
+    pts.iter().any(|p| {
+        let off = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len;
+        off.is_nan() || off > EPS
+    })
+}
+
+fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
     // CTM products leave rounding noise, so corners compare with a tolerance (in points).
     const EPS: f64 = 1e-6;
     let same = |a: f64, b: f64| (a - b).abs() <= EPS;
-    if pts.len() == 5 && same(pts[0][0], pts[4][0]) && same(pts[0][1], pts[4][1]) {
-        pts.pop();
-    }
+    let pts = if pts.len() == 5 && same(pts[0][0], pts[4][0]) && same(pts[0][1], pts[4][1]) { &pts[..4] } else { pts };
     let [a, b, c, d] = <[[f64; 2]; 4]>::try_from(pts).ok()?;
     let fits = |first_horizontal: bool| {
         [(a, b), (b, c), (c, d), (d, a)]
@@ -139,11 +385,134 @@ fn lines_rect(mut pts: Vec<[f64; 2]>) -> Option<[f64; 4]> {
         xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
         ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
     ];
-    (r[2] - r[0] > EPS && r[3] - r[1] > EPS).then_some(r)
+    // Shoelace: twice the signed area, positive when the corners run counterclockwise.
+    let twice_area: f64 = [(a, b), (b, c), (c, d), (d, a)].iter().map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum();
+    let winding = if twice_area < 0.0 { -1 } else { 1 };
+    (r[2] - r[0] > EPS && r[3] - r[1] > EPS).then_some((r, winding))
+}
+
+/// The region a fill paints from rectangular subpaths `rects`, as rectangles. Under the nonzero
+/// rule, subpaths that all wind the same way paint their union, so each is painted whole.
+/// Otherwise overlaps can cancel (an even-odd frame is an outer rectangle with an inner hole), so
+/// the region is worked out on the grid the rectangles' edges make, charging the cells examined
+/// to `work`.
+pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    painted_by(rects, if even_odd { Rule::EvenOdd } else { Rule::NonZero }, work)
+}
+
+/// How a fill decides which parts of its rectangles it paints.
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    EvenOdd,
+    NonZero,
+    /// Every part any rectangle covers, with no hole: for a fill that also paints a subpath the
+    /// audit cannot read, which may cover any hole the rectangles leave (#9421).
+    Union,
+}
+
+/// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
+/// so rectangles of different heights side by side still cover a word together.
+pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
+    // Past the subpaths whose region is worked out, the union is the rectangles themselves.
+    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
+        return Ok(own);
+    }
+    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
+    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
+    // added only where no rectangle holds it.
+    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
+    let pieces = painted_by(rects, Rule::Union, work)?;
+    let mut out = own.clone();
+    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
+    Ok(out)
+}
+
+fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    let same_winding = rects.windows(2).all(|w| w[0].1 == w[1].1);
+    if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
+        return Ok(rects.into_iter().map(|(r, _)| r).collect());
+    }
+    if rule == Rule::NonZero && same_winding {
+        // The union: a rectangle inside another (or the same one again) adds nothing to it, and
+        // would only report the same cover twice.
+        let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
+        let kept = rects
+            .iter()
+            .enumerate()
+            .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)));
+        return Ok(kept.map(|(_, (r, _))| *r).collect());
+    }
+    let edges = |lo: usize, hi: usize| {
+        let mut v: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[lo], r[hi]]).collect();
+        v.sort_by(f64::total_cmp);
+        v.dedup();
+        v
+    };
+    let (xs, ys) = (edges(0, 2), edges(1, 3));
+    let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
+    let spent = work.saturating_add(cells.saturating_mul(rects.len()));
+    if rule == Rule::Union {
+        // The union only refines covers every rectangle already gives, so a page that has used up
+        // its share of the allowance keeps the rectangles as they are rather than failing. The
+        // caller counts whole fills in a counter of their own, so they never use the allowance
+        // the other fills need.
+        if spent > MAX_PATH_WORK / 2 {
+            return Ok(rects.into_iter().map(|(r, _)| r).collect());
+        }
+    } else if spent > MAX_PATH_WORK {
+        return Err(AuditError::TooMuchPathWork);
+    }
+    *work = spent;
+    let filled = |cx: f64, cy: f64| {
+        let inside = rects.iter().filter(|(r, _)| r[0] < cx && cx < r[2] && r[1] < cy && cy < r[3]);
+        match rule {
+            Rule::EvenOdd => inside.count() % 2 == 1,
+            Rule::NonZero => inside.map(|(_, w)| i64::from(*w)).sum::<i64>() != 0,
+            Rule::Union => inside.count() > 0,
+        }
+    };
+    // Filled cells, merged into horizontal runs per grid row, and runs with the same span in
+    // adjacent rows merged into one rectangle.
+    let mut out: Vec<[f64; 4]> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    for row in ys.windows(2) {
+        let (y0, y1) = (row[0], row[1]);
+        let mut runs: Vec<(f64, f64)> = Vec::new();
+        for col in xs.windows(2) {
+            // Halve each edge before adding: both can sit near 1e308, where the sum is infinite.
+            let (cx, cy) = (col[0] / 2.0 + col[1] / 2.0, y0 / 2.0 + y1 / 2.0);
+            // A cell too narrow for a representable interior point holds nothing a stroke can be
+            // attributed to. Testing one of its edges instead would flip the parity of every rect
+            // whose boundary it is, dropping the whole strip the cell belongs to.
+            if !(col[0] < cx && cx < col[1] && y0 < cy && cy < y1) || !filled(cx, cy) {
+                continue;
+            }
+            match runs.last_mut() {
+                Some(run) if run.1 == col[0] => run.1 = col[1],
+                _ => runs.push((col[0], col[1])),
+            }
+        }
+        let mut next_open = Vec::with_capacity(runs.len());
+        for (x0, x1) in runs {
+            let grown = open.iter().copied().find(|&i| out.get(i).is_some_and(|r| r[0] == x0 && r[2] == x1 && r[3] == y0));
+            match grown.and_then(|i| out.get_mut(i).map(|r| (i, r))) {
+                Some((i, r)) => {
+                    r[3] = y1;
+                    next_open.push(i);
+                }
+                None => {
+                    out.push([x0, y0, x1, y1]);
+                    next_open.push(out.len().saturating_sub(1));
+                }
+            }
+        }
+        open = next_open;
+    }
+    Ok(out)
 }
 
 impl Default for Gs {
-    /// Start with an identity transform, opaque black fill and stroke and no image-specific restrictions.
     fn default() -> Self {
         Gs {
             ctm: Matrix::IDENTITY,
@@ -151,11 +520,23 @@ impl Default for Gs {
             alpha: 1.0,
             stroke: [0.0, 0.0, 0.0],
             stroke_alpha: 1.0,
+            clip: Clip::Unbounded,
+            text_render_mode: 0,
+            glyph_source: None,
+            image: image::State::default(),
             width: 1.0,
             cap: 0,
-            image: image::State::default(),
         }
     }
+}
+
+/// Image diagnostics for page content. Appearance checks only need path opacity.
+#[derive(Default)]
+struct ImageAudit {
+    budget: image::Budget,
+    seen: bool,
+    form_text: bool,
+    error: Option<String>,
 }
 
 struct Walker<'a> {
@@ -163,13 +544,17 @@ struct Walker<'a> {
     pieces: &'a Pieces,
     out: Vec<FilledRect>,
     ops_seen: usize,
-    image_budget: image::Budget,
-    images_seen: bool,
-    image_error: Option<String>,
-    form_text: bool,
+    images: Option<ImageAudit>,
+    /// Grid cells times subpaths examined working out what compound paths paint ([`painted`]).
+    path_work: usize,
+    /// The same for whole fills ([`painted_whole`]), counted apart so they never lower what the
+    /// other fills have left of `path_work`.
+    whole_work: usize,
     /// Decoded bytes and form entries left for the page, its forms included: spending either
     /// fails the audit.
     budget: DecodeBudget,
+    off_layers: HashSet<ObjRef>,
+    blank_clips: &'a HashSet<usize>,
 }
 
 impl<'a> Walker<'a> {
@@ -177,6 +562,37 @@ impl<'a> Walker<'a> {
         self.ops_seen += 1;
         if self.ops_seen > MAX_OPS {
             return Err(AuditError::TooManyOps);
+        }
+        Ok(())
+    }
+
+    fn push_cover(&mut self, rect: Option<[f64; 4]>, gs: &Gs, stroke: bool, pos: (usize, usize)) {
+        let (alpha, rgb) = if stroke { (gs.stroke_alpha, gs.stroke) } else { (gs.alpha, gs.fill) };
+        if alpha >= 1.0
+            && let Some(rect) = rect.and_then(|rect| gs.clip.visible_rect(rect))
+        {
+            self.out.push(FilledRect { rect, rgb, pos, glyph_source: gs.glyph_source.clone(), image: None });
+        }
+    }
+
+    fn paint_path(&mut self, path: Path, operator: &[u8], gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
+        if matches!(operator, b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s") {
+            self.push_cover(path.stroked_rect(gs), gs, true, pos);
+        }
+        if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
+            let even_odd = operator.ends_with(b"*");
+            let (rects, whole) = path.finish()?;
+            // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
+            // rectangle paints over holes unseen (#9421): the fill paints the union of its
+            // rectangles, holes and all.
+            let painted = if whole { painted_whole(rects, &mut self.whole_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
+            let painted = join_touching(painted);
+            if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
+                return Err(AuditError::TooManyComparisons);
+            }
+            for r in painted {
+                self.push_cover(Some(r), gs, false, pos);
+            }
         }
         Ok(())
     }
@@ -195,10 +611,16 @@ impl<'a> Walker<'a> {
         at_do: Option<(usize, usize)>,
     ) -> Result<(), AuditError> {
         gs.image.resources(self.doc, resources);
-        let mut path = Path::Empty;
         let mut image_path = image::ClipPath::default();
         let mut marked = Vec::new();
         let mut optional_depth = 0usize;
+        let mut path = Path::default();
+        let mut clip_next = false;
+        let mut glyph_clip_pending = false;
+        let mut glyph_only_text = false;
+        let mut glyph_source_painted = false;
+        let mut text_start = 0;
+        let mut hidden_depth = 0usize;
         for (i, op) in ops.enumerate() {
             self.bump()?;
             let op = &op;
@@ -208,31 +630,11 @@ impl<'a> Walker<'a> {
                 Some(p) => p,
                 None => (self.pieces.pieces_of(op).0, i),
             };
-            if depth > 0 && matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"") {
-                self.form_text = true;
-            }
             gs.image.observe(op);
             image_path.observe(op, gs.ctm, &mut gs.image);
             match op.op.as_slice() {
-                b"BDC" => {
-                    let optional = op.name(0) == Some(b"OC");
-                    marked.push(optional);
-                    if optional {
-                        optional_depth += 1;
-                    }
-                }
-                b"BMC" => marked.push(false),
-                b"EMC" => {
-                    if marked.pop() == Some(true) {
-                        optional_depth = optional_depth.saturating_sub(1);
-                    }
-                }
-                b"BI" => self.walk_inline_image(op, gs, pos, optional_depth > 0)?,
-                _ => {}
-            }
-            match op.op.as_slice() {
                 b"q" => {
-                    if stack.len() >= 4096 {
+                    if self.images.is_some() && stack.len() >= 4096 {
                         return Err(AuditError::Image("graphics-state stack bound exceeded".into()));
                     }
                     stack.push(gs.clone());
@@ -246,19 +648,21 @@ impl<'a> Walker<'a> {
                 }
                 b"cm" => {
                     let before = gs.ctm;
-                    if let Some(m) = Matrix::from_operands(&op.operands)
+                    if let Some(m) = op.nums::<6>().map(Matrix)
                         && m.0.iter().all(|v| v.is_finite())
                     {
                         gs.ctm = m.then(&gs.ctm);
                     }
                     // A `cm` that leaves the CTM unchanged (an identity matrix) cannot move the
                     // pending path, so keep it for the fill (#1333).
-                    if gs.ctm != before && !matches!(path, Path::Empty) {
-                        path = Path::Other;
+                    if gs.ctm != before && !path.is_empty() {
+                        path.unreadable = true;
                     }
                 }
                 b"g" | b"G" => {
-                    if let Some(v) = op.num(0).filter(|v| v.is_finite()) {
+                    // The renderer takes operands from the end and ignores any surplus before
+                    // them, so the gray level is the last operand, as for `rg` and `k`.
+                    if let Some([v]) = op.nums::<1>().filter(|v| v[0].is_finite()) {
                         let v = v.clamp(0.0, 1.0);
                         *gs.color(op.op[0] == b'G') = [v, v, v];
                     }
@@ -290,85 +694,140 @@ impl<'a> Walker<'a> {
                     }
                 }
                 b"gs" => {
-                    if let Some(name) = op.name(0) {
+                    if let Some(name) = op.last_name() {
                         ext_state(self.doc, resources, name, gs);
                         gs.image.ext(self.doc, resources, name);
                     }
                 }
                 b"re" => {
+                    // `re` is a complete subpath of its own: it ends any `m`/`l` subpath and
+                    // joins the rectangles already in the path, which one fill paints together.
+                    path.start_subpath();
                     let rect = op.nums::<4>().and_then(|[x, y, w, h]| {
                         if [x, y, w, h].iter().all(|v| v.is_finite()) && w != 0.0 && h != 0.0 {
                             let r = gs.ctm.bbox([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)]);
-                            (r[2] > r[0] && r[3] > r[1]).then_some(r)
+                            let [a, b, c, d, ..] = gs.ctm.0;
+                            path.skewed |= !((b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0));
+                            // Counterclockwise in pattern space when `w` and `h` share a sign;
+                            // a mirroring CTM turns it around.
+                            let winding = if (w * h).signum() * (a * d - b * c).signum() < 0.0 { -1 } else { 1 };
+                            (r[2] > r[0] && r[3] > r[1]).then_some((r, winding))
                         } else {
                             None
                         }
                     });
-                    path = rect.map_or(Path::Other, Path::Rect);
+                    if let Some(r) = rect {
+                        path.keep(r);
+                    }
                 }
                 b"m" => {
-                    path = match (path, user_point(gs, op)) {
-                        (Path::Empty, Some(p)) => Path::Lines(vec![p], false),
-                        _ => Path::Other,
-                    };
+                    path.start_subpath();
+                    path.lines = user_point(gs, op).map(|p| (vec![p], false));
                 }
                 b"l" => {
-                    path = match (path, user_point(gs, op)) {
-                        // Past a repeated start point it can no longer be a rectangle.
-                        (Path::Lines(mut pts, false), Some(p)) if pts.len() < 5 => {
+                    path.touched = true;
+                    // A segment after `h` starts a new subpath; the closed one stands.
+                    if matches!(path.lines, Some((_, true))) {
+                        path.close_lines();
+                    }
+                    path.lines = match (path.lines.take(), user_point(gs, op)) {
+                        // Corners are kept past the five a rectangle can have, so a polygon's
+                        // area can be told from a line drawn back and forth (#9421).
+                        (Some((mut pts, false)), Some(p)) if pts.len() < MAX_POLYGON_CORNERS => {
                             pts.push(p);
-                            Path::Lines(pts, false)
+                            Some((pts, false))
                         }
-                        _ => Path::Other,
+                        // A corner the audit cannot place, or more than it keeps: the subpath
+                        // may enclose anything it reaches.
+                        (Some((_, false)), _) => {
+                            path.unread_area = true;
+                            None
+                        }
+                        _ => None,
                     };
                 }
                 b"h" => {
-                    path = match path {
-                        Path::Lines(pts, _) => Path::Lines(pts, true),
-                        // `re` already closed its subpath, so a further `h` changes nothing.
-                        Path::Rect(r) => Path::Rect(r),
-                        _ => Path::Other,
-                    };
+                    // `re` already closed its subpath, so a further `h` changes nothing.
+                    if let Some((_, closed)) = &mut path.lines {
+                        *closed = true;
+                    }
                 }
+                b"W" | b"W*" => clip_next = true,
                 // `b`/`b*` close the path before filling it, which the fill does anyway.
-                b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
-                    let done = std::mem::replace(&mut path, Path::Empty);
-                    if matches!(op.op.as_slice(), b"B" | b"B*" | b"b" | b"b*")
-                        && let Some(r) = done.stroked_rect(gs)
-                        && gs.stroke_alpha >= 1.0
-                    {
-                        self.out.push(FilledRect { rect: r, rgb: gs.stroke, pos, image: None });
+                b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"S" | b"s" | b"n" => {
+                    let done = std::mem::take(&mut path);
+                    // A clipping operator takes effect after the path-ending paint.
+                    let clip = if clip_next && !done.multiple { done.rect() } else { None };
+                    if hidden_depth == 0 {
+                        self.paint_path(done, op.op.as_slice(), gs, pos)?;
                     }
-                    if let Some(r) = done.rect()
-                        && gs.alpha >= 1.0
-                    {
-                        self.out.push(FilledRect { rect: r, rgb: gs.fill, pos, image: None });
+                    if let Some(rect) = clip {
+                        gs.clip.intersect_rect(rect);
+                    }
+                    clip_next = false;
+                }
+                // A curve leaves the subpath being built no rectangle; other subpaths stand,
+                // a closed one included.
+                b"c" | b"v" | b"y" => {
+                    path.touched = true;
+                    path.leave_subpath();
+                }
+                b"BT" => {
+                    glyph_clip_pending = false;
+                    glyph_only_text = true;
+                    glyph_source_painted = false;
+                    text_start = i;
+                }
+                b"Tr" => {
+                    if let Some(mode) = op.num(0).filter(|v| (0.0..=7.0).contains(v) && v.fract() == 0.0) {
+                        gs.text_render_mode = mode as u8;
                     }
                 }
-                b"S" | b"s" => {
-                    if let Some(r) = std::mem::replace(&mut path, Path::Empty).stroked_rect(gs)
-                        && gs.stroke_alpha >= 1.0
-                    {
-                        self.out.push(FilledRect { rect: r, rgb: gs.stroke, pos, image: None });
+                b"Tj" | b"TJ" | b"'" | b"\"" if shows_glyphs(op) => {
+                    if let Some(images) = &mut self.images {
+                        images.form_text |= depth > 0 && hidden_depth == 0;
+                    }
+                    let clips = gs.text_render_mode >= 4;
+                    glyph_clip_pending |= clips && (at_do.is_some() || !self.blank_clips.contains(&i));
+                    glyph_only_text &= clips;
+                    glyph_source_painted |= hidden_depth == 0
+                        && ((matches!(gs.text_render_mode, 4 | 6) && gs.alpha > 0.0)
+                            || (matches!(gs.text_render_mode, 5 | 6) && gs.stroke_alpha > 0.0));
+                }
+                b"ET" => {
+                    if std::mem::take(&mut glyph_clip_pending) {
+                        // Without glyph outlines, retain the rectangular bound as a conservative
+                        // estimate. Paint through the clip can still cover independently drawn text.
+                        gs.glyph_source =
+                            (glyph_only_text && at_do.is_none()).then_some(GlyphSource { operators: text_start..i, painted: glyph_source_painted });
                     }
                 }
-                b"n" => path = Path::Empty,
-                b"c" | b"v" | b"y" | b"W" | b"W*" => path = Path::Other,
+                b"BDC" => {
+                    let optional = op.name(0) == Some(b"OC");
+                    marked.push(optional);
+                    optional_depth += usize::from(optional);
+                    if hidden_depth > 0 || (optional && self.layer_is_off(resources, op.operands.get(1))) {
+                        hidden_depth += 1;
+                    }
+                }
+                b"BMC" => {
+                    marked.push(false);
+                    hidden_depth += usize::from(hidden_depth > 0);
+                }
+                b"EMC" => {
+                    hidden_depth = hidden_depth.saturating_sub(1);
+                    optional_depth -= usize::from(marked.pop() == Some(true));
+                }
+                b"BI" if hidden_depth == 0 => self.walk_inline_image(op, gs, pos, optional_depth > 0)?,
                 b"Do" => {
-                    if let Some(name) = op.name(0) {
+                    if let Some(name) = op.last_name().filter(|_| hidden_depth == 0) {
                         if depth >= MAX_DEPTH {
                             return Err(AuditError::TooDeep);
                         }
-                        let mut sub = gs.clone();
-                        if optional_depth > 0 {
-                            sub.image.clip(None);
-                        }
-                        match self.walk_xobject(name, &sub, resources, depth, pos) {
-                            Err(AuditError::Image(reason)) => self.record_image_error(reason),
-                            result => result?,
-                        }
+                        self.walk_do(name, gs, resources, depth, pos, optional_depth > 0)?;
                     }
-                    path = Path::Empty;
+                    path = Path::default();
+                    clip_next = false;
                 }
                 _ => {}
             }
@@ -376,8 +835,20 @@ impl<'a> Walker<'a> {
         Ok(())
     }
 
+    fn layer_is_off(&self, resources: &Dict, property: Option<&Object>) -> bool {
+        let Object::Name(name) = property.unwrap_or(&Object::Null) else {
+            return matches!(property, Some(Object::Ref(id)) if self.off_layers.contains(id));
+        };
+        let props = resources.get(b"Properties").map(|value| self.doc.resolve(value));
+        let layer = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(name));
+        matches!(layer, Some(Object::Ref(id)) if self.off_layers.contains(id))
+    }
+
     /// Handle an inline image without abandoning the path audit for unsupported image data.
     fn walk_inline_image(&mut self, op: &Op, gs: &Gs, pos: (usize, usize), optional: bool) -> Result<(), AuditError> {
+        if self.images.is_none() {
+            return Ok(());
+        }
         if optional {
             self.record_image_error("image optional content requires further analysis".into());
         } else if let Some((dict, data)) = &op.inline {
@@ -391,9 +862,10 @@ impl<'a> Walker<'a> {
     /// Charge image analysis to the page budgets and retain its painted coverage at `pos`.
     /// Record even invisible images as encountered, so unaudited form text cannot pass cleanly.
     fn image(&mut self, stream: &pdfcraft_cos::Stream, gs: &Gs, pos: (usize, usize)) -> Result<(), AuditError> {
-        self.images_seen = true;
-        match image::collect(self.doc, stream, &mut self.budget, &mut self.image_budget, &gs.image, gs.ctm, gs.fill) {
-            Ok(Some((rect, coverage))) => self.out.push(FilledRect { rect, rgb: gs.fill, pos, image: Some(coverage) }),
+        let Some(images) = &mut self.images else { return Ok(()) };
+        images.seen = true;
+        match image::collect(self.doc, stream, &mut self.budget, &mut images.budget, &gs.image, gs.ctm, gs.fill) {
+            Ok(Some((rect, coverage))) => self.out.push(FilledRect { rect, rgb: gs.fill, pos, glyph_source: None, image: Some(coverage) }),
             Ok(None) => {}
             Err(AuditError::Image(reason)) => self.record_image_error(reason),
             Err(error) => return Err(error),
@@ -402,29 +874,54 @@ impl<'a> Walker<'a> {
     }
 
     fn record_image_error(&mut self, reason: String) {
-        self.image_error.get_or_insert(reason);
+        if let Some(images) = &mut self.images {
+            images.error.get_or_insert(reason);
+        }
     }
 
-    /// Audit an image XObject or follow a form read-only, composing its matrix onto the CTM
-    /// and intersecting image coverage with its BBox. Form state changes never leak out;
-    /// every cover found is stamped with the `Do` position `pos`. Unreadable or unsupported
-    /// image analysis propagates an error instead of silently skipping the object.
+    /// Optional-content scope stays independent of the graphics-state stack.
+    fn walk_do(&mut self, name: &[u8], gs: &Gs, resources: &Dict, depth: usize, pos: (usize, usize), optional: bool) -> Result<(), AuditError> {
+        let mut sub = gs.clone();
+        if optional {
+            sub.image.clip(None);
+        }
+        match self.walk_xobject(name, &sub, resources, depth, pos) {
+            Err(AuditError::Image(reason)) if self.images.is_some() => {
+                self.record_image_error(reason);
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Follow a form XObject read-only, composing its matrix onto the current CTM. State
+    /// changes inside never leak out; every rectangle found is stamped with the `Do`
+    /// position `pos`.
     fn walk_xobject(&mut self, name: &[u8], gs: &Gs, resources: &Dict, depth: usize, pos: (usize, usize)) -> Result<(), AuditError> {
         // Borrowed, not copied: a `Do` must not cost the size of the whole XObject table.
         let xobjects = resources.get(b"XObject").map(|o| self.doc.resolve(o));
         let Some(entry) = xobjects.as_deref().and_then(Object::as_dict).and_then(|d| d.get(name)) else {
-            return Err(AuditError::Image("unresolved XObject".into()));
+            return if self.images.is_some() { Err(AuditError::Image("unresolved XObject".into())) } else { Ok(()) };
         };
         let resolved = self.doc.resolve(entry);
-        let Object::Stream(stream) = &*resolved else { return Err(AuditError::Image("invalid XObject stream".into())) };
+        let Object::Stream(stream) = &*resolved else {
+            return if self.images.is_some() { Err(AuditError::Image("invalid XObject stream".into())) } else { Ok(()) };
+        };
         let dict = &stream.dict;
-        if crate::subtype(self.doc, dict)?.as_deref() == Some(b"Image") {
-            if dict.get(b"OC").is_some() {
-                return Err(AuditError::Image("image optional content requires further analysis".into()));
+        let subtype = crate::subtype(self.doc, dict)?;
+        if subtype.as_deref() != Some(b"Form") {
+            if self.images.is_some() && subtype.as_deref() == Some(b"Image") {
+                if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
+                    return Ok(());
+                }
+                if dict.get(b"OC").is_some() {
+                    return Err(AuditError::Image("image optional content requires further analysis".into()));
+                }
+                return self.image(stream, gs, pos);
             }
-            return self.image(stream, gs, pos);
+            return Ok(());
         }
-        if crate::subtype(self.doc, dict)?.as_deref() != Some(b"Form") {
+        if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
             return Ok(());
         }
         let matrix = dict
@@ -448,25 +945,31 @@ impl<'a> Walker<'a> {
         sub_gs.ctm = matrix.then(&gs.ctm);
         if let Some(m) = dict.get(b"Matrix") {
             let m = self.doc.resolve(m);
-            let valid = m.as_array().is_some_and(|a| a.len() == 6 && a.iter().all(|o| self.doc.resolve(o).as_f64().is_some_and(|n| n.is_finite())));
-            if !valid {
+            if !m.as_array().is_some_and(|a| a.len() == 6 && a.iter().all(|o| self.doc.resolve(o).as_f64().is_some_and(f64::is_finite))) {
                 sub_gs.image.clip(None);
             }
         }
-        let bbox = dict.get(b"BBox").map(|o| self.doc.resolve(o));
-        let bbox = bbox.as_ref().and_then(|o| o.as_array()).and_then(|a| {
-            let nums: Option<Vec<f64>> = a.iter().map(|o| self.doc.resolve(o).as_f64()).collect();
-            let [x0, y0, x1, y1]: [f64; 4] = nums?.try_into().ok()?;
-            Some(image::rectangle(sub_gs.ctm, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
-        });
-        sub_gs.image.clip(bbox);
+        let bbox = dict.get(b"BBox").map(|value| self.doc.resolve(value));
+        let image_bounds =
+            bbox.as_deref().and_then(Object::as_array).and_then(|operands| <&[Object; 4]>::try_from(operands.as_slice()).ok()).and_then(|values| {
+                let [x0, y0, x1, y1] = values.each_ref().map(|value| self.doc.resolve(value).as_f64());
+                Some([x0?, y0?, x1?, y1?]).filter(|values| values.iter().all(|v| v.is_finite()))
+            });
+        if let Some([x0, y0, x1, y1]) = image_bounds {
+            let bounds = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
+            let bbox = sub_gs.ctm.bbox(bounds);
+            if bbox.iter().all(|v| v.is_finite()) {
+                sub_gs.clip.intersect_rect(bbox);
+            }
+        }
+        sub_gs.image.clip(image_bounds.map(|[x0, y0, x1, y1]| image::rectangle(sub_gs.ctm, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])));
         if dict.get(b"Group").is_some() || dict.get(b"OC").is_some() {
             sub_gs.image.clip(None);
         }
         let mut sub_stack = Vec::new();
         let mut reader = ops(&data);
         self.walk_ops(&mut reader, &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))?;
-        if reader.skipped() > 0 || reader.ambiguous_images() > 0 {
+        if self.images.is_some() && (reader.skipped() > 0 || reader.ambiguous_images() > 0) {
             return Err(AuditError::Image("incomplete form content parse".into()));
         }
         Ok(())
@@ -510,6 +1013,31 @@ fn ext_state(doc: &Document, resources: &Dict, name: &[u8], gs: &mut Gs) {
     }
 }
 
+/// Empty shows and TJ positioning adjustments contribute no outline to a text clip.
+fn shows_glyphs(op: &Op) -> bool {
+    let nonempty = |value: &Object| matches!(value, Object::String(text) if !text.bytes.is_empty());
+    match op.operands.last() {
+        Some(Object::Array(items)) if op.is("TJ") => items.iter().any(nonempty),
+        Some(value) if !op.is("TJ") => nonempty(value),
+        _ => false,
+    }
+}
+
+/// Only explicit groups in `/D /OFF` suppress covers. `/BaseState`, `/ON` and
+/// optional-content membership dictionaries stay visible to the audit.
+fn off_layers(doc: &Document) -> HashSet<ObjRef> {
+    let Some(root) = doc.trailer().get(b"Root").map(|value| doc.resolve(value)) else { return HashSet::new() };
+    let props = root.as_dict().and_then(|dict| dict.get(b"OCProperties")).map(|value| doc.resolve(value));
+    let configuration = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"D")).map(|value| doc.resolve(value));
+    let off = configuration.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"OFF")).map(|value| doc.resolve(value));
+    off.as_deref()
+        .and_then(Object::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| if let Object::Ref(id) = value { Some(*id) } else { None })
+        .collect()
+}
+
 /// Follow content references like `Document::resolve`, while propagating failed object reads.
 fn resolve_content(doc: &Document, entry: &Object) -> Result<Arc<Object>, AuditError> {
     let mut object = Arc::new(entry.clone());
@@ -533,7 +1061,12 @@ fn resolve_content(doc: &Document, entry: &Object) -> Result<Arc<Object>, AuditE
 /// cannot be decoded, or content and forms that decode or enter past one page's [`DecodeBudget`]
 /// in all, is an audit failure, never an empty result. Image coverage also obeys the page box
 /// and its sample/geometry bounds; images combined with unaudited form text fail closed.
-pub fn filled_rects(doc: &Document, page: &Dict) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
+pub fn filled_rects(
+    doc: &Document,
+    page: &Dict,
+    blank_clips: &HashSet<usize>,
+    crop: [f64; 4],
+) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let contents = page.get(b"Contents").map(|entry| resolve_content(doc, entry)).transpose()?;
     let mut budget = DecodeBudget::page();
@@ -560,30 +1093,24 @@ pub fn filled_rects(doc: &Document, page: &Dict) -> Result<(Vec<FilledRect>, Opt
         pieces: &pieces,
         out: Vec::new(),
         ops_seen: 0,
-        image_budget: image::Budget::default(),
-        images_seen: false,
-        image_error: None,
-        form_text: false,
+        path_work: 0,
+        whole_work: 0,
         budget,
+        off_layers: off_layers(doc),
+        blank_clips,
+        images: Some(ImageAudit::default()),
     };
     let mut gs = Gs::default();
-    if let Some(o) = page.get(b"CropBox").or_else(|| page.get(b"MediaBox")) {
-        let o = doc.resolve(o);
-        let bbox = o.as_array().and_then(|a| {
-            let values: Option<Vec<f64>> = a.iter().map(|o| doc.resolve(o).as_f64()).collect();
-            let [x0, y0, x1, y1]: [f64; 4] = values?.try_into().ok()?;
-            Some(image::rectangle(Matrix::IDENTITY, [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]))
-        });
-        gs.image.clip(bbox);
-    }
+    gs.image.clip(Some(image::rectangle(Matrix::IDENTITY, crop)));
     let mut stack = Vec::new();
     let mut reader = ops(pieces.data());
     w.walk_ops(&mut reader, &mut gs, &mut stack, &resources, 0, None)?;
     if reader.skipped() > 0 || reader.ambiguous_images() > 0 {
         return Err(AuditError::Image("incomplete page content parse".into()));
     }
-    if w.images_seen && w.form_text {
-        w.record_image_error("text inside form XObjects is not fully audited".into());
+    let mut images = w.images.unwrap_or_default();
+    if images.seen && images.form_text {
+        images.error.get_or_insert_with(|| "text inside form XObjects is not fully audited".into());
     }
-    Ok((w.out, w.image_error))
+    Ok((w.out, images.error))
 }

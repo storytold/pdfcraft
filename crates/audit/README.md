@@ -23,9 +23,10 @@ holds no word, so a redaction box over it alone does not count.
 
 Limits, by design and documented rather than hidden:
 
-- Filled path covers use `re` or a single `m`/`l` subpath whose
+- filled path covers are drawn with `re` or as an `m`/`l` subpath whose
   corners form an axis-aligned rectangle (not other paths, shadings or patterns), and a
-  translucent one (`/ca` below 1) is not flagged;
+  translucent one (`/ca` below 1) is not flagged; every rectangular subpath of a filled path
+  counts, and under the even-odd rule or with opposite windings an overlap cuts a hole;
 - covers inside form XObjects are found, but only text drawn directly in the page content is
   checked under them;
 - annotation rectangles are compared in unrotated user space, so `/Rotate` pages may misalign;
@@ -38,12 +39,14 @@ supported. Stencils use the current fill colour and their Decode polarity; unpai
 cover text. Same-size DeviceGray soft masks contribute only fully opaque samples. Image coverage
 uses actual transformed polygons, including reflection, rotation and shear, intersected with
 convex path clips and form BBoxes. Paint order is checked for each text run, including runs
-joined into one line. These additions do not change path-fill detection (#3155) or add Type 3
-covers.
+joined into one line. Type 3 glyphs are outside the image audit.
 
 Unsupported image codecs/colour spaces (including Default colour-space overrides), explicit image masks, interpolation, complex clips,
 optional content, transparency groups, graphics-state soft masks/blend/overprint/transfer effects and
-soft masks requiring resampling or matte removal return an **incomplete audit error**. When the audit establishes findings despite incomplete image analysis, the error carries those findings. The CLI prints them before exiting with an error, and the automation error includes them. Reordered
+soft masks requiring resampling or matte removal return an **incomplete audit error**. The error carries established findings, including findings from earlier pages when a later
+page returns an image-audit error. A sample decoder failure skips its image while the
+audit keeps checking the remaining covers. The CLI prints established findings before
+exiting with an error, and the automation error includes them. Reordered
 text whose operators straddle an image also errors when run order cannot be established. Pages
 combining images with form text also error: the text extractor does not audit form text. A page
 is limited to one million decoded image/mask pixels, 100,000 coverage vertices and a coordinate
@@ -52,9 +55,11 @@ exceeding a bound errors. Translucent samples
 follow the existing audit policy for translucent fills and are not flagged.
 
 It fails closed: an undecodable content stream, malformed `/Annots`, form XObjects nested deeper
-than 32 or in a cycle, a walk past the operator bound, more than 50 million cover-against-word
-comparisons on a page, or more than 64 MiB of covered text in the report is an error, never "no
-findings".
+than 32 or in a cycle, a walk past the operator bound, more than 65,536 rectangular subpaths in
+one filled path or more than about a million filled rectangles on a page, overlapping subpaths
+whose holes take more grid work than the audit's per-page bound, more than 50 million
+cover-against-word comparisons on a page, or more than 64 MiB of covered text in the report is
+an error, never "no findings".
 
 A document whose permissions withhold copying (Table 22, bit 5) still gets every finding, with
 an empty `covered_text`: the audit hands out no text that copying would refuse.
