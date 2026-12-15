@@ -5781,3 +5781,18 @@ fn hostile_layout_evidence_keeps_every_native_line() {
         assert!(fused.regions().iter().all(|r| r.kind == RegionKind::Text), "{evidence:?}");
     }
 }
+
+#[test]
+fn smaller_sidebar_text_stays_out_of_the_body_drag() {
+    let mut glyphs = vec![em_box("Heading", 0., -15., 460., -5.)];
+    for (x, h, width, label) in [(0., 10., 330., "Body"), (338., 7.5, 130., "Aside")] {
+        for row in 0..4 {
+            let y = row as f32 * h * 1.2;
+            glyphs.push(em_box(label, x, y, x + width, y + h));
+        }
+    }
+    let t = layout(glyphs);
+    let index = selection::SelectionLayout::new(&t);
+    let (_, selected) = index.drag(&t, t.find("Body")[0].start, [180., 29.], None).unwrap();
+    assert_eq!(selected.text(&t), "Body\nBody\nBody");
+}

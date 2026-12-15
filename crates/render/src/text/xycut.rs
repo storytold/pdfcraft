@@ -414,7 +414,7 @@ impl Cutter<'_> {
 
     /// Whether the vertical valley `(a, b)` among the items `ids` of size `h`, top to bottom, is a gutter: two columns of
     /// running text beside it, level, alike or both full.
-    fn is_gutter(&self, ink: &[usize], ids: &[usize], (a, b): (f32, f32), h: f32) -> bool {
+    fn is_gutter(&self, ink: &[usize], ids: &[usize], (a, b): (f32, f32), h: f32, sidebar: bool) -> bool {
         let Some(l) = self.column(ids, a, true, h) else { return false };
         let Some(r) = self.column(ids, b, false, h) else { return false };
         // Level: running text on both sides along the same stretch, [`PROSE_LINES`] rows of each in it. A form's
@@ -423,10 +423,19 @@ impl Cutter<'_> {
         let beside =
             |c: &Column| c.rows.iter().filter(|&&(a, b)| b.min(bottom) - a.max(top) >= (b - a) * 0.25).take(PROSE_LINES).count() >= PROSE_LINES;
         let level = beside(&l) && beside(&r);
-        let ratio = l.width.min(r.width) / l.width.max(r.width).max(f32::MIN_POSITIVE);
         let fill = l.fill.min(r.fill);
-        let filled = if b - a >= WIDE * h { FILLED_WIDE } else { FILLED };
-        level && ((ratio >= ALIKE && fill >= filled) || (ratio >= UNEVEN && fill >= FULL)) && !self.occupied(ink, (a, b), h, (top, bottom))
+        let ratio = |a: f32, b: f32| a.min(b) / a.max(b).max(f32::MIN_POSITIVE);
+        let columns = if sidebar {
+            // Compare widths in ems only for full columns in clearly different type sizes.
+            let height = |c: &Column| c.rows.iter().map(|(a, b)| b - a).sum::<f32>() / c.rows.len() as f32;
+            let (lh, rh) = (height(&l), height(&r));
+            fill >= FULL && ratio(lh, rh) < 1.0 - BODY_SIZE && ratio(l.width / lh, r.width / rh) >= UNEVEN
+        } else {
+            let width = ratio(l.width, r.width);
+            let filled = if b - a >= WIDE * h { FILLED_WIDE } else { FILLED };
+            (width >= ALIKE && fill >= filled) || (width >= UNEVEN && fill >= FULL)
+        };
+        level && columns && !self.occupied(ink, (a, b), h, (top, bottom))
     }
 
     /// `ids` top to bottom, by the middle of their boxes.
@@ -439,7 +448,7 @@ impl Cutter<'_> {
 
     /// The gutters in the text `sized` of size `h`, widest first: valleys no line runs through, at least [`GUTTER`]
     /// heights wide.
-    fn gutters(&self, ink: &[usize], sized: &[usize], h: f32) -> Vec<(f32, f32)> {
+    fn gutters(&self, ink: &[usize], sized: &[usize], h: f32, sidebar: bool) -> Vec<(f32, f32)> {
         if self.spent.get() > GUTTER_BUDGET {
             return Vec::new();
         }
@@ -448,7 +457,7 @@ impl Cutter<'_> {
             .into_iter()
             .filter(|v| v.1 - v.0 >= GUTTER * h)
             .take(TRIES)
-            .filter(|&v| self.is_gutter(ink, &rows, v, h))
+            .filter(|&v| self.is_gutter(ink, &rows, v, h, sidebar))
             .collect()
     }
 
@@ -462,7 +471,7 @@ impl Cutter<'_> {
     /// The widest gutter in the text `sized` of size `h` of region `ink` that no item of the region spans, else the
     /// widest one. A valley of the text of one size that text of another fills ([`Cutter::occupied`]) is no gutter.
     fn gutter(&self, ink: &[usize], sized: &[usize], h: f32) -> Option<(f32, f32)> {
-        self.pick(ink, &self.gutters(ink, sized, h))
+        self.pick(ink, &self.gutters(ink, sized, h, false))
     }
 
     /// Whether [`PROSE_LINES`] rows or more of the items `ink` lie inside the valley `(a, b)`: a column of text of
@@ -485,7 +494,7 @@ impl Cutter<'_> {
     /// The widest gutter of region `ink`, whose body text `body` is of size `h`: in the body text, else in the text of
     /// the next most used size that no line of the body spans, so two columns of small print beside the body still
     /// part, and a table in small print under a paragraph does not part its lines.
-    fn any_gutter(&self, ink: &[usize], body: &[usize], h: f32) -> Option<(f32, f32)> {
+    fn any_gutter(&self, ink: &[usize], body: &[usize], h: f32, width: f32) -> Option<(f32, f32)> {
         self.gutter(ink, body, h)
             .or_else(|| {
                 // A single short caption in the body face can cross an otherwise clear gutter.
@@ -500,7 +509,7 @@ impl Cutter<'_> {
                 if long.len() == body.len() {
                     return None;
                 }
-                self.gutters(ink, &long, h).into_iter().find(|&(a, b)| {
+                self.gutters(ink, &long, h, false).into_iter().find(|&(a, b)| {
                     let mut crossing = body.iter().filter(|&&i| self.items[i].bbox[0] < a && self.items[i].bbox[2] > b);
                     let Some(&i) = crossing.next() else { return false };
                     let caption = self.items[i].bbox;
@@ -529,9 +538,19 @@ impl Cutter<'_> {
                 tried.flat_map(|(_, mid, low)| [Some(mid), ((mid - low).abs() > BODY_SIZE * mid).then_some(low)]).flatten().find_map(|s| {
                     let sized: Vec<usize> =
                         ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - s).abs() <= BODY_SIZE * s).collect();
-                    let clear: Vec<(f32, f32)> = self.gutters(ink, &sized, s).into_iter().filter(|&v| !self.straddled(body, v)).collect();
+                    let clear: Vec<(f32, f32)> = self.gutters(ink, &sized, s, false).into_iter().filter(|&v| !self.straddled(body, v)).collect();
                     self.pick(ink, &clear)
                 })
+            })
+            // A smaller sidebar may have no peer in its type size. Look between
+            // full lines of prose, excluding page-wide headings and footers.
+            .or_else(|| {
+                if body.len() < PROSE_LINES || ink.len() < body.len() + PROSE_LINES {
+                    return None;
+                }
+                let local = |&i: &usize| !self.quoted[i] && self.items[i].bbox[2] - self.items[i].bbox[0] < SPAN * width;
+                let lines: Vec<_> = ink.iter().copied().filter(local).collect();
+                self.pick(ink, &self.gutters(ink, &lines, h, true))
             })
     }
 
@@ -554,7 +573,7 @@ impl Cutter<'_> {
         let parted = bands.iter().copied().find(|v| self.parting.iter().any(|p| p[1] >= v.0 && p[3] <= v.1 && p[0] < x1 && p[2] > x0));
         // Gutters are found in text of one size: captions, notes or headings set in another may be set across one.
         let body: Vec<usize> = ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - h).abs() <= BODY_SIZE * h).collect();
-        let gutter = if parted.is_some() { None } else { self.any_gutter(&ink, &body, h) };
+        let gutter = if parted.is_some() { None } else { self.any_gutter(&ink, &body, h, x1 - x0) };
         // A band break; else, where the region has no gutter, a narrower horizontal valley that parts two column
         // grids, one at least of which shows a gutter of its own (a box of three columns under a page of two).
         let band = parted
