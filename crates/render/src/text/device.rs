@@ -52,11 +52,10 @@ pub(super) struct TextDevice {
     partial_replacement: bool,
     /// What is left of [`MAX_ACTUAL_TEXT`] for this page.
     actual_budget: usize,
-    /// The last glyph `draw_glyph` added to `glyphs`, as drawn, with its font and their count then
-    /// (see [`push_joining`]).
-    last_drawn: Option<Last>,
+    /// What [`push_joining`] keeps of `glyphs`.
+    page_join: Joining,
     /// The same for the glyphs of the open `/ActualText` replacement.
-    actual_drawn: Option<Last>,
+    actual_join: Joining,
 }
 
 /// An `/ActualText` replacement: the glyph standing for it in `TextDevice::glyphs` (none for an
@@ -245,8 +244,8 @@ impl TextDevice {
             actual_cropped: false,
             partial_replacement: false,
             actual_budget: MAX_ACTUAL_TEXT,
-            last_drawn: None,
-            actual_drawn: None,
+            page_join: Joining::default(),
+            actual_join: Joining::default(),
         }
     }
 
@@ -550,30 +549,65 @@ fn join_accent(prev: &Drawn, next: &Drawn) -> Option<Drawn> {
 /// the glyph.
 type Last = (usize, Option<u128>, Drawn);
 
+/// How many letters joined to an accent [`Joining`] remembers, and how far back a join looks for
+/// copies of its letter painted before it.
+const JOINED_KEPT: usize = 16;
+const JOIN_LOOKBACK: usize = 32;
+
+/// What [`push_joining`] keeps of one list of glyphs.
+#[derive(Default)]
+struct Joining {
+    /// The glyph drawn last, before any join.
+    last: Option<Last>,
+    /// Letters lately joined to an accent.
+    joined: Vec<Joined>,
+}
+
+/// A letter joined to an accent: its font, text and quad as drawn, and the joined text.
+type Joined = (Option<u128>, String, [[f32; 2]; 4], String);
+
 /// Adds `drawn`, a glyph of `font`, to `list`, joined to the glyph before it when one is an accent
 /// over the other ([`join_accent`]). `last` holds the glyph drawn before: only a glyph of the same
 /// font, still last in `list`, takes the accent. An accent over a math italic variable (`\hat{x}`)
 /// comes from another font and stays a symbol of its own. A Type 3 font has no identity to compare,
 /// so its glyphs never join.
 ///
-/// A glyph painted again where it was just painted (filled and then stroked, `2 Tr`) is left out:
-/// layout drops such a copy anyway, but by its text, which a join before it would change.
-fn push_joining(list: &mut Vec<Drawn>, last: &mut Option<Last>, font: Option<u128>, drawn: Drawn) {
+/// Text filled and then stroked (`2 Tr`) is painted twice, and layout drops the second copy of a
+/// glyph by its text, which a join changes. So a glyph painted again where it was just painted is
+/// left out, and a copy of a joined letter painted after the rest of its string, or before its
+/// accent, gets the joined text too (when it doesn't join an accent of its own).
+fn push_joining(list: &mut Vec<Drawn>, state: &mut Joining, font: Option<u128>, mut drawn: Drawn) {
     let after = |l: &Last| l.0 == list.len() && l.1 == font;
-    if last.as_ref().is_some_and(|l| after(l) && l.2.2.text == drawn.2.text && l.2.2.quad == drawn.2.quad) {
+    if state.last.as_ref().is_some_and(|l| after(l) && l.2.2.text == drawn.2.text && l.2.2.quad == drawn.2.quad) {
         return;
     }
-    let same_font = font.is_some() && last.as_ref().is_some_and(after);
     let raw = drawn.clone();
-    if same_font
+    if font.is_some()
+        && state.last.as_ref().is_some_and(after)
         && let Some(prev) = list.last_mut()
         && let Some(joined) = join_accent(prev, &drawn)
     {
+        // The letter as drawn: the glyph before an accent drawn second, else this one.
+        let letter = if combining_accent(&drawn.2.text).is_some() { (prev.2.text.clone(), prev.2.quad) } else { (drawn.2.text, drawn.2.quad) };
+        let text = joined.2.text.clone();
         *prev = joined;
+        for g in list.iter_mut().rev().skip(1).take(JOIN_LOOKBACK) {
+            if g.2.text == letter.0 && g.2.quad == letter.1 {
+                g.2.text.clone_from(&text);
+            }
+        }
+        if state.joined.len() == JOINED_KEPT {
+            state.joined.remove(0);
+        }
+        state.joined.push((font, letter.0, letter.1, text));
     } else {
+        let copy = state.joined.iter().rev().find(|(f, t, q, _)| *f == font && *t == drawn.2.text && *q == drawn.2.quad);
+        if let Some((.., text)) = copy {
+            drawn.2.text.clone_from(text);
+        }
         list.push(drawn);
     }
-    *last = Some((list.len(), font, raw));
+    state.last = Some((list.len(), font, raw));
 }
 
 /// Whether `PDFCRAFT_TEXT_DEBUG` is set. `draw_glyph` runs once per glyph and `getenv` scans the
@@ -696,8 +730,8 @@ impl<'a> Device<'a> for TextDevice {
         };
         // Joined inside a replacement too, so a redraw of it outside, joined, still matches it.
         match &mut self.actual {
-            Some((_, _, drawn)) => push_joining(drawn, &mut self.actual_drawn, font, (dir, direction, glyph)),
-            None => push_joining(&mut self.glyphs, &mut self.last_drawn, font, (dir, direction, glyph)),
+            Some((_, _, drawn)) => push_joining(drawn, &mut self.actual_join, font, (dir, direction, glyph)),
+            None => push_joining(&mut self.glyphs, &mut self.page_join, font, (dir, direction, glyph)),
         }
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {

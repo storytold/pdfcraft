@@ -722,10 +722,13 @@ fn an_accent_drawn_over_its_letter_joins_it() {
                  BT /F1 20 Tf 20 90 Td [(Le) (\xb4) 444.5 (on)] TJ ET \
                  BT /F1 20 Tf 20 50 Td (Gourie) Tj /F2 20 Tf [444.5 (\xb4)] TJ /F1 20 Tf [-111.5 (roux)] TJ ET";
     // On the third page, the wide accent of "política" again in text sheared by the text matrix,
-    // and an accent and its letter filled and stroked (`2 Tr`), shown on their own, which
-    // paints the accent twice and then the letter twice.
+    // and accents and letters filled and stroked (`2 Tr`). Each string is painted twice, so a
+    // letter in a longer string is painted again only after the rest of it: under its accent
+    // painted before it, or before its accent painted after it.
     let last = b"BT /F1 20 Tf 1 0 0.3 1 20 250 Tm [(pol) 138.5 (\xb4) 194.5 (\xc8tica)] TJ ET \
-                 BT /F1 20 Tf 2 Tr 20 210 Td (\xb4) Tj [444.5 (o)] TJ ET";
+                 BT /F1 20 Tf 2 Tr 20 210 Td (\xb4) Tj [444.5 (o)] TJ ET \
+                 BT /F1 20 Tf 2 Tr 20 170 Td (\xb4) Tj [444.5 (obal)] TJ ET \
+                 BT /F1 20 Tf 2 Tr 20 130 Td (ie) Tj [444.5 (\xb4)] TJ ET";
     let pdf = encoded_pages(&[(encoding.clone(), &content[..]), (encoding.clone(), &more[..]), (encoding, &last[..])]);
     let lines = |n| {
         let text = extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().plain_text();
@@ -733,7 +736,7 @@ fn an_accent_drawn_over_its_letter_joins_it() {
     };
     assert_eq!(lines(0), ["Cristóbal", "Gouriéroux", "Martínez", "Ángel", "x\u{b4}y", "f\u{b4}"]);
     assert_eq!(lines(1), ["Müller", "Français", "política", "Cristóbal", "León", "Gourie\u{b4}roux"]);
-    assert_eq!(lines(2), ["política", "ó"]);
+    assert_eq!(lines(2), ["política", "ó", "óbal", "ié"]);
     let page = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap();
     assert_eq!(page.find("Cristóbal").len(), 1, "a search finds the word: {:?}", page.plain_text());
 }
