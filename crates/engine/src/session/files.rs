@@ -4,6 +4,8 @@ use super::{
     open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
 };
 
+/// Why a printed header or footer was refused for a print that goes as pictures.
+const RUNNING_AS_PICTURES: &str = "a header or footer on the print prints with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 /// Why printer's marks were refused for a print that goes as pictures.
 const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 
@@ -306,6 +308,25 @@ impl Session {
     /// marks can't go with a print as pictures (Print as image, app-managed colour, or a document
     /// that allows only low-resolution printing).
     pub fn print_pdf_marked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
+        self.print_pdf_with(id, settings, marks, None)
+    }
+
+    /// [`Session::print_pdf_marked`] with a header and footer (`running`) drawn on each printed
+    /// page of the print copy only, as [`pdfcraft_edit::add_header_footer`] draws them: the
+    /// document itself is not changed, and headers and footers it already has print as well. One
+    /// with no text is left out.
+    /// Page numbers count from `start_number` across the printed pages in document order. The
+    /// text goes on before the marks, so it sits on the page and the marks around it. Like the
+    /// marks, it can't go with a print as pictures.
+    pub fn print_pdf_with(
+        &self,
+        id: DocId,
+        settings: &print::Settings,
+        marks: Option<&crate::PrinterMarks>,
+        running: Option<&crate::HeaderFooter>,
+    ) -> Result<Vec<u8>, EditError> {
+        // A header and footer with no text prints nothing, so it is no reason to refuse a print.
+        let running = running.filter(|r| r.text.iter().any(|t| !t.trim().is_empty()));
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
@@ -323,6 +344,9 @@ impl Session {
         if let Some(raster) = low_res.as_ref().or(settings.raster.as_ref()) {
             if marks.is_some() {
                 return Err(EditError::Print(MARKS_AS_PICTURES.into()));
+            }
+            if running.is_some() {
+                return Err(EditError::Print(RUNNING_AS_PICTURES.into()));
             }
             let mut distinct: Vec<usize> = Vec::new();
             for &p in &settings.pages {
@@ -370,9 +394,9 @@ impl Session {
         }
         let marked;
         let mut settings = settings;
-        if let Some(marks) = marks {
+        if marks.is_some() || running.is_some() {
             // Form fields only prints no page content, so the page content goes before the
-            // marks are added, and the marks then print as the page content does.
+            // text and marks are added, and they then print as the page content does.
             if settings.content == print::Content::FormFieldsOnly {
                 pdfcraft_print::keep_printed(&mut cos, print::Content::FormFieldsOnly);
                 marked = print::Settings { content: print::Content::Document, ..settings.clone() };
@@ -381,7 +405,12 @@ impl Session {
             let mut pages = settings.pages.clone();
             pages.sort_unstable();
             pages.dedup();
-            pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
+            if let Some(running) = running {
+                pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &pdfcraft_edit::Context { date: self.today() })?;
+            }
+            if let Some(marks) = marks {
+                pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
+            }
         }
         pdfcraft_print::impose(&cos, settings).map_err(|e| EditError::Print(e.to_string()))
     }

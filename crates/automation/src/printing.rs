@@ -436,14 +436,18 @@ impl Automation {
         if marks.is_some() && raster.is_some() {
             return Err(bad("printer marks print with the pages as they are: leave out as_image and color_management app"));
         }
+        let running = crate::header_footer_args::printed(a)?;
+        if running.is_some() && raster.is_some() {
+            return Err(bad("header_footer prints with the pages as they are: leave out as_image and color_management app"));
+        }
         // A document that allows only low-resolution printing is later forced to print as
         // pictures in Session::print_pdf_marked. Refuse marks here, before Will Print runs
         // and could change the document for a print that then fails. A document that allows
         // no printing gets the engine's permission error instead.
         let doc = self.doc(a)?;
-        if marks.is_some() && doc.allows_printing() && doc.permissions().is_some_and(|p| !p.print_high_quality()) {
+        if (marks.is_some() || running.is_some()) && doc.allows_printing() && doc.permissions().is_some_and(|p| !p.print_high_quality()) {
             return Err(bad(
-                "printer marks print with the pages as they are, not as pictures: a document that allows only low-resolution printing always prints as pictures",
+                "printer marks and header_footer print with the pages as they are, not as pictures: a document that allows only low-resolution printing always prints as pictures",
             ));
         }
         let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
@@ -459,6 +463,9 @@ impl Automation {
         };
         if marks.is_some() && area.is_some() {
             return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
+        }
+        if running.is_some() && area.is_some() {
+            return Err(bad("area prints part of a page, without a header or footer: leave out one or the other"));
         }
         let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
         let allows = self.doc(a)?.allows_printing();
@@ -488,7 +495,7 @@ impl Automation {
         } else {
             Default::default()
         };
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(failed)?;
+        let bytes = self.session.print_pdf_with(id, &settings, marks.as_ref(), running.as_ref()).map_err(failed)?;
         let mut out = json!({ "sheets": sheets, "pages": settings.pages.len(), "bytes": bytes.len() });
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =
