@@ -201,6 +201,9 @@ fn join_along(mut rects: Vec<[f64; 4]>, axis: usize) -> Vec<[f64; 4]> {
     out
 }
 
+/// A rectangle in user space with its winding direction (+1 counterclockwise, -1 clockwise).
+type WoundRect = ([f64; 4], i8);
+
 /// The path under construction, as far as the audit cares about it: every closed rectangular
 /// subpath it holds, so a fill paints all of them (ISO 32000-2 §8.5.3.3), not just the last.
 #[derive(Default)]
@@ -223,6 +226,9 @@ struct Path {
     /// A `re` drawn under a CTM that is not axis-aligned: it is kept as its bounding box, so a
     /// hole cut from that box can reach past the real inner shape.
     skewed: bool,
+    /// A subpath that encloses an area but is no rectangle (a polygon with an extra corner, a
+    /// curve): it is not kept, yet a fill paints it, over any hole the rectangles leave (#9421).
+    unread_area: bool,
 }
 
 impl Path {
@@ -240,10 +246,12 @@ impl Path {
 
     /// Ends the `m`/`l` subpath being built, keeping it when it is a rectangle.
     fn close_lines(&mut self) {
-        if let Some((pts, _)) = self.lines.take()
-            && let Some(r) = lines_rect(&pts)
-        {
-            self.keep(r);
+        if let Some((pts, _)) = self.lines.take() {
+            match lines_rect(&pts) {
+                Some(r) => self.keep(r),
+                // Corners on one line, or fewer than three, enclose nothing.
+                None => self.unread_area |= encloses_area(&pts),
+            }
         }
     }
 
@@ -263,19 +271,24 @@ impl Path {
             self.close_lines();
         }
         self.lines = None;
+        self.unread_area = true;
     }
 
-    /// The rectangular subpaths a fill of this path paints, in user space. A path with more of
-    /// them than the audit keeps fails it, as a fill would paint covers it never compared; a path
-    /// that is clipped (not read) or never filled costs nothing.
-    fn finish(mut self) -> Result<Vec<([f64; 4], i8)>, AuditError> {
+    /// The rectangular subpaths a fill of this path paints, in user space, and whether a fill
+    /// paints all of them whole: no hole can be worked out, because a rectangle was skewed or a
+    /// subpath that is no rectangle paints too. Read after the last subpath is closed, so a
+    /// polygon that ends the path counts as one that starts it (#9421). A path with more
+    /// rectangles than the audit keeps fails it, as a fill would paint covers it never compared;
+    /// a path that is clipped (not read) or never filled costs nothing.
+    fn finish(mut self) -> Result<(Vec<WoundRect>, bool), AuditError> {
         self.close_lines();
+        let whole = self.skewed || self.unread_area;
         if self.unreadable {
-            Ok(Vec::new())
+            Ok((Vec::new(), whole))
         } else if self.too_many {
             Err(AuditError::TooManyComparisons)
         } else {
-            Ok(self.rects)
+            Ok((self.rects, whole))
         }
     }
 
@@ -328,6 +341,25 @@ impl Path {
 /// The bounding box of a closed polygon that is an axis-aligned rectangle, with its winding
 /// direction, or `None`. A repeated start point is dropped first; the remaining four corners
 /// must alternate horizontal and vertical edges.
+/// Most corners of one `m`/`l` subpath kept to tell whether it encloses an area.
+const MAX_POLYGON_CORNERS: usize = 4096;
+
+/// Whether the closed polygon through `pts` encloses an area: three or more corners not all on
+/// one line (within a millionth of a point, for CTM rounding). A signed area would not do: the
+/// two lobes of a figure eight cancel, though both are painted.
+pub(crate) fn encloses_area(pts: &[[f64; 2]]) -> bool {
+    const EPS: f64 = 1e-6;
+    let Some(&a) = pts.first() else { return false };
+    let Some(&b) = pts.iter().find(|p| (p[0] - a[0]).hypot(p[1] - a[1]) > EPS) else { return false };
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    // A distance that is not a number counts as off the line: the audit would rather report than miss.
+    pts.iter().any(|p| {
+        let off = ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / len;
+        off.is_nan() || off > EPS
+    })
+}
+
 fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
     // CTM products leave rounding noise, so corners compare with a tolerance (in points).
     const EPS: f64 = 1e-6;
@@ -362,11 +394,43 @@ fn lines_rect(pts: &[[f64; 2]]) -> Option<([f64; 4], i8)> {
 /// the region is worked out on the grid the rectangles' edges make, charging the cells examined
 /// to `work`.
 pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    painted_by(rects, if even_odd { Rule::EvenOdd } else { Rule::NonZero }, work)
+}
+
+/// How a fill decides which parts of its rectangles it paints.
+#[derive(Clone, Copy, PartialEq)]
+enum Rule {
+    EvenOdd,
+    NonZero,
+    /// Every part any rectangle covers, with no hole: for a fill that also paints a subpath the
+    /// audit cannot read, which may cover any hole the rectangles leave (#9421).
+    Union,
+}
+
+/// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
+/// so rectangles of different heights side by side still cover a word together.
+pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
+    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
+    // Past the subpaths whose region is worked out, the union is the rectangles themselves.
+    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
+        return Ok(own);
+    }
+    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
+    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
+    // added only where no rectangle holds it.
+    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
+    let pieces = painted_by(rects, Rule::Union, work)?;
+    let mut out = own.clone();
+    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
+    Ok(out)
+}
+
+fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
     let same_winding = rects.windows(2).all(|w| w[0].1 == w[1].1);
     if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
         return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
-    if !even_odd && same_winding {
+    if rule == Rule::NonZero && same_winding {
         // The union: a rectangle inside another (or the same one again) adds nothing to it, and
         // would only report the same cover twice.
         let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
@@ -384,13 +448,26 @@ pub(crate) fn painted(rects: Vec<([f64; 4], i8)>, even_odd: bool, work: &mut usi
     };
     let (xs, ys) = (edges(0, 2), edges(1, 3));
     let cells = xs.len().saturating_sub(1).saturating_mul(ys.len().saturating_sub(1));
-    *work = work.saturating_add(cells.saturating_mul(rects.len()));
-    if *work > MAX_PATH_WORK {
+    let spent = work.saturating_add(cells.saturating_mul(rects.len()));
+    if rule == Rule::Union {
+        // The union only refines covers every rectangle already gives, so a page that has used up
+        // its share of the allowance keeps the rectangles as they are rather than failing. The
+        // caller counts whole fills in a counter of their own, so they never use the allowance
+        // the other fills need.
+        if spent > MAX_PATH_WORK / 2 {
+            return Ok(rects.into_iter().map(|(r, _)| r).collect());
+        }
+    } else if spent > MAX_PATH_WORK {
         return Err(AuditError::TooMuchPathWork);
     }
+    *work = spent;
     let filled = |cx: f64, cy: f64| {
         let inside = rects.iter().filter(|(r, _)| r[0] < cx && cx < r[2] && r[1] < cy && cy < r[3]);
-        if even_odd { inside.count() % 2 == 1 } else { inside.map(|(_, w)| i64::from(*w)).sum::<i64>() != 0 }
+        match rule {
+            Rule::EvenOdd => inside.count() % 2 == 1,
+            Rule::NonZero => inside.map(|(_, w)| i64::from(*w)).sum::<i64>() != 0,
+            Rule::Union => inside.count() > 0,
+        }
     };
     // Filled cells, merged into horizontal runs per grid row, and runs with the same span in
     // adjacent rows merged into one rectangle.
@@ -456,6 +533,9 @@ struct Walker<'a> {
     ops_seen: usize,
     /// Grid cells times subpaths examined working out what compound paths paint ([`painted`]).
     path_work: usize,
+    /// The same for whole fills ([`painted_whole`]), counted apart so they never lower what the
+    /// other fills have left of `path_work`.
+    whole_work: usize,
     /// Decoded bytes and form entries left for the page, its forms included: spending either
     /// fails the audit.
     budget: DecodeBudget,
@@ -486,11 +566,12 @@ impl<'a> Walker<'a> {
             self.push_cover(path.stroked_rect(gs), gs, true, pos);
         }
         if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
-            let (even_odd, skewed) = (operator.ends_with(b"*"), path.skewed);
-            let rects = path.finish()?;
-            // A skewed rectangle's box overstates any hole it cuts: count every rectangle as
-            // painted, as past `MAX_EXACT_SUBPATHS`.
-            let painted = if skewed { rects.into_iter().map(|(r, _)| r).collect() } else { painted(rects, even_odd, &mut self.path_work)? };
+            let even_odd = operator.ends_with(b"*");
+            let (rects, whole) = path.finish()?;
+            // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
+            // rectangle paints over holes unseen (#9421): the fill paints the union of its
+            // rectangles, holes and all.
+            let painted = if whole { painted_whole(rects, &mut self.whole_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
             let painted = join_touching(painted);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
@@ -624,10 +705,17 @@ impl<'a> Walker<'a> {
                         path.close_lines();
                     }
                     path.lines = match (path.lines.take(), user_point(gs, op)) {
-                        // Past a repeated start point it can no longer be a rectangle.
-                        (Some((mut pts, false)), Some(p)) if pts.len() < 5 => {
+                        // Corners are kept past the five a rectangle can have, so a polygon's
+                        // area can be told from a line drawn back and forth (#9421).
+                        (Some((mut pts, false)), Some(p)) if pts.len() < MAX_POLYGON_CORNERS => {
                             pts.push(p);
                             Some((pts, false))
+                        }
+                        // A corner the audit cannot place, or more than it keeps: the subpath
+                        // may enclose anything it reaches.
+                        (Some((_, false)), _) => {
+                            path.unread_area = true;
+                            None
                         }
                         _ => None,
                     };
@@ -854,7 +942,8 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
         }
     }
     let pieces = Pieces::join(&streams);
-    let mut w = Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, budget, off_layers: off_layers(doc), blank_clips };
+    let mut w =
+        Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, whole_work: 0, budget, off_layers: off_layers(doc), blank_clips };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
     // Read one operator at a time: the joined stream can hold millions of them within the
