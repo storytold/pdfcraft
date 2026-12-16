@@ -367,7 +367,7 @@ fn fetch_verified(url: &str, path: &Path, sha256: &str, cache: Option<&Path>) ->
             let status = Command::new("curl").args(["-sSfL", "--retry", "3", "-o"]).arg(&tmp).arg(url).status().context("running curl")?;
             if !status.success() {
                 bail!(
-                    "download failed: {url}{missed} (no network? seed PDFCRAFT_ASSET_CACHE, an absolute path, on a connected machine with `cargo xtask models DIR`)"
+                    "download failed: {url}{missed} (no network? put this file, fetched on a connected machine, in the directory PDFCRAFT_ASSET_CACHE names by absolute path)"
                 );
             }
             url.to_string()
