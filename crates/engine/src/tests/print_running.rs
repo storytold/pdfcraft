@@ -103,3 +103,29 @@ fn a_footer_line_wider_than_the_page_is_refused() {
     let doc = s.get(id).unwrap();
     assert!(Arc::ptr_eq(&doc.bytes, &before) && !doc.dirty, "the document itself is untouched");
 }
+
+/// A line that would print above or below a short page is refused by the check and the print
+/// alike, not as too wide (it is not), and the same header or footer fits a page tall enough.
+#[test]
+fn a_header_or_footer_line_off_a_short_page_is_refused() {
+    let pdf = "%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n\
+        4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 20] >> endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    let mut s = Session::new();
+    let id = s.open("short.pdf", None, Arc::new(pdf.as_bytes().to_vec()), None).unwrap();
+    // The 0.5 in default margins put a footer's baseline at 36 pt and a header's below 0.
+    for slot in [1, 4] {
+        let mut hf = HeaderFooter::default();
+        hf.text[slot] = "Proof".into();
+        let off = |m: &str| m.contains("page 2") && m.contains("above or below");
+        let checked = s.check_header_footer(id, &[1], &hf, print::Content::Document);
+        assert!(matches!(&checked, Err(RunningRefusal::Other(e)) if off(&e.to_string())), "slot {slot}: checked: {checked:?}");
+        let printed = s.print_pdf_with(id, &actual(vec![1]), None, Some(&hf)).map(|_| ());
+        assert!(matches!(printed, Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(m))) if off(&m)), "slot {slot}: printed");
+        assert!(s.check_header_footer(id, &[0], &hf, print::Content::Document).is_ok(), "slot {slot}: fits the tall page");
+        assert!(s.print_pdf_with(id, &actual(vec![0]), None, Some(&hf)).is_ok(), "slot {slot}: prints on the tall page");
+    }
+}
