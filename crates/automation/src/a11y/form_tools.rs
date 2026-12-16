@@ -261,12 +261,17 @@ impl Automation {
     /// `form_merge_data`: merge the form data files at `paths` into one CSV at `path`, a row per
     /// file; returns the path and the row and column counts.
     pub(crate) fn form_merge_data(&mut self, a: &Args) -> Result<Value> {
+        let delimiter = match a.opt_str("delimiter")?.unwrap_or("comma") {
+            "comma" => ',',
+            "semicolon" => ';',
+            other => return Err(ToolError::InvalidArgs(format!("delimiter must be comma or semicolon, not {other:?}"))),
+        };
         let mut files = Vec::new();
         for p in a.strs("paths")? {
             let path = self.resolve(p, false)?;
             files.push((p.to_string(), crate::read_input_bytes(&path).map_err(|e| failed(format!("{p}: {e}")))?));
         }
-        let (csv, columns) = pdfcraft_engine::merge_data_files_with_columns(&files).map_err(failed)?;
+        let (csv, columns) = pdfcraft_engine::merge_data_files_delimited(&files, delimiter).map_err(failed)?;
         let target = self.resolve(a.str("path")?, true)?;
         write_atomic(&target, csv.as_bytes())?;
         Ok(json!({ "path": target.to_string_lossy(), "rows": files.len(), "columns": columns }))
