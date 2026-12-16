@@ -1838,6 +1838,27 @@ mod tests {
         assert_eq!(page[1].chain, [page[0].key.clone()]);
     }
 
+    /// A face found by its key keeps the chain it was loaded with, so one key must always mean one
+    /// chain. Two pages list the same three subsets in another order: a face the second page shares
+    /// with the first must chain to the same keys, or it waits on a sibling the second page never loads.
+    #[test]
+    fn subsets_listed_in_another_order_share_a_face_only_with_its_chain() {
+        let (a, b, c) = (b"first program".as_slice(), b"other program".as_slice(), b"third program".as_slice());
+        let page = |order: [(&'static str, &'static [u8]); 3]| source_face_keys(order.map(|(resource, bytes)| ("Calibri", resource, bytes)));
+        let first = page([("F1", a), ("F2", b), ("F3", c)]);
+        let second = page([("F2", b), ("F1", a), ("F3", c)]);
+        for one in &first {
+            for other in second.iter().filter(|other| other.key == one.key) {
+                assert_eq!(one.chain, other.chain, "{} is one face with one chain", one.key);
+            }
+        }
+        // The page's own order is the chain's: a character two subsets have comes from the first.
+        assert_eq!(first[0].chain, [first[1].key.clone(), first[2].key.clone()]);
+        // The same page again finds its faces loaded.
+        let again = page([("F1", a), ("F2", b), ("F3", c)]);
+        assert!(first.iter().zip(&again).all(|(one, other)| one.key == other.key && one.chain == other.chain));
+    }
+
     #[test]
     fn pale_text_is_edited_on_a_dark_box() {
         // #913: white text from a coloured banner was typed onto a white box and vanished.

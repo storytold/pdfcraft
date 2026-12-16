@@ -110,9 +110,9 @@ pub(super) struct SourceFaceKey {
 ///
 /// The document faces are one registry for every open document, and resource names such as `F1`,
 /// and even programs' lengths, repeat across documents. So the document-face key names the program
-/// by its content, and by the resource and content of each subset it chains to: a face is shared
-/// only where it draws the same glyphs from the same chain, so the editor draws the program the save
-/// keeps (#9469).
+/// by its content, and by the resource and content of every subset of its face on the page, in the
+/// page's order: a face is shared only where it draws the same glyphs from the same chain, so the
+/// editor draws the program the save keeps (#9469).
 pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>) -> Vec<SourceFaceKey> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let programs: Vec<(String, &str, u64)> = programs
@@ -123,28 +123,35 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
             (pdfcraft_fonts::embedding::face_key(face), resource, content.finish())
         })
         .collect();
-    // Each program's siblings: the page's other subsets of its face, by index.
-    let siblings: Vec<Vec<usize>> = programs
-        .iter()
-        .map(|(face, resource, _)| programs.iter().enumerate().filter(|(_, (f, r, _))| f == face && r != resource).map(|(i, _)| i).collect())
-        .collect();
+    // Each program's group: the page's subsets of its face, itself included, by index in the page's order.
+    let groups: Vec<Vec<usize>> =
+        programs.iter().map(|(face, ..)| programs.iter().enumerate().filter(|(_, (f, ..))| f == face).map(|(i, _)| i).collect()).collect();
+    // Each key takes the whole group in the page's order, the program's own place in it included:
+    // a sibling's key changes with the group, so a face's chain changes with it too. A face found
+    // by its key keeps the chain it was loaded with, so one key must always mean one chain.
     let keys: Vec<String> = programs
         .iter()
-        .zip(&siblings)
-        .map(|((_, resource, content), siblings)| {
+        .zip(&groups)
+        .map(|((_, resource, content), group)| {
             let mut key = DefaultHasher::new();
+            resource.hash(&mut key);
             key.write_u64(*content);
-            for (_, sibling, content) in siblings.iter().filter_map(|i| programs.get(*i)) {
-                sibling.hash(&mut key);
+            for (_, member, content) in group.iter().filter_map(|i| programs.get(*i)) {
+                member.hash(&mut key);
                 key.write_u64(*content);
             }
             format!("pdf-source-{resource}-{:016x}", key.finish())
         })
         .collect();
-    siblings
+    // A face chains the rest of its group, in the page's order.
+    groups
         .iter()
+        .enumerate()
         .zip(&keys)
-        .map(|(siblings, key)| SourceFaceKey { key: key.clone(), chain: siblings.iter().filter_map(|i| keys.get(*i).cloned()).collect() })
+        .map(|((at, group), key)| SourceFaceKey {
+            key: key.clone(),
+            chain: group.iter().filter(|i| **i != at).filter_map(|i| keys.get(*i).cloned()).collect(),
+        })
         .collect()
 }
 
