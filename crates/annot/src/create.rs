@@ -586,8 +586,10 @@ pub fn placed_text_rect(rect: [f64; 4], rotation: i64, text: &str, font_size: f6
     let size = text_size(font_size);
     let turn = rotation.rem_euclid(360);
     let turn = if turn % 90 == 0 { turn } else { 0 };
-    // `free_text_da` names Helvetica, which a circle measures the text in.
-    let style = (shape == BorderShape::Circle).then_some(TextStyle { face: pdfcraft_fonts::Std14::Helvetica, size, color: [0.0; 3] });
+    // `free_text_da` names Helvetica, which a circle measures the text in, at the size it
+    // records (rounded to three decimals); Thai ink is fitted at the size asked for, as placing does.
+    let recorded = n(size).parse().unwrap_or(size);
+    let style = (shape == BorderShape::Circle).then_some(TextStyle { face: pdfcraft_fonts::Std14::Helvetica, size: recorded, color: [0.0; 3] });
     placed_text_rects(normalize(rect), turn, text, size, shape, width.max(0.0), style).1
 }
 
