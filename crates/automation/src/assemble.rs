@@ -1,6 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, office_report, one_based, summary};
-use super::paths::{child, read_input, read_input_bytes, refuse_office_target, unused, write_atomic};
+use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, refuse_office_target, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -299,17 +299,18 @@ impl Automation {
             });
             out.push(match converted {
                 Ok((pdfcraft_engine::SourceKind::Pdf, ..)) => json!({ "path": p, "skipped": "already a PDF" }),
-                // every numbered name taken is this file's failure, not the whole call's
-                Ok((_, stem, pdf, report)) => match unused(&dir, &stem) {
-                    Ok(target) => {
-                        write_atomic(&target, &pdf)?;
+                // Written to the first name still free when it is written, so a name another writer
+                // takes after a check is never replaced (#9427); every numbered name taken is this
+                // file's failure, not the whole call's.
+                Ok((_, stem, pdf, report)) => match crate::batch::write_new_first(&dir, output_names(&dir, &stem), &pdf)? {
+                    Some(target) => {
                         let mut file = json!({ "path": p, "output": target.to_string_lossy(), "bytes": pdf.len() });
                         if let Some(report) = report {
                             file["conversion"] = office_report(&report);
                         }
                         file
                     }
-                    Err(e) => json!({ "path": p, "error": e.to_string() }),
+                    None => json!({ "path": p, "error": no_unused_name(&dir, &stem).to_string() }),
                 },
                 Err(e) => json!({ "path": p, "error": e }),
             });
