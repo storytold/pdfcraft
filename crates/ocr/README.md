@@ -54,7 +54,8 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   appended under their engine's name. A merge is capped at 100 M word-pair comparisons (over
   it, the primary reading stands alone), and a failing partner degrades to the primary with a
   recorded note — a page is never skipped because a partner could not read it.
-- **Checkbox squares are erased before the words are read.** A form's hollow square beside a
+- **Checkbox squares are erased before the ocrs engine reads the words** (Tesseract, the secondary
+  engine, is sent the page as it is). A form's hollow square beside a
   label was boxed as a word, or with the label a millimetre away, and read as letters (`[`,
   `[]`, `I`, `O`, `X`, `ITerrasse`, `[XExploitation`). Once the detector has found the words, a
   closed outline of four straight strokes 0.85 to 2 median word heights on a side, square to

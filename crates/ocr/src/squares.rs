@@ -92,8 +92,10 @@
 //! square, if found, is reported that much too wide); wider still, the side reads short and
 //! the box is left whole, X and all. How many of SD2's boxes stand so is unmeasured: the 40
 //! box tokens the 200-page sample still reads after this change were not traced by cause.
-//! Only the models' copy changes: the page, the word boxes and the editing cover see the
-//! squares as they are.
+//! Only the models' copy changes: the page raster and the editing cover are untouched; the
+//! word boxes come from recognition on the adjusted lines, so a box that held a square and
+//! its label shrinks to the label, and one that held the square alone goes (CodeRabbit on
+//! #10008, of a line that came in with #9600).
 
 /// The shortest side that is a checkbox, in word heights: a 3 mm box beside 10 pt lettering is
 /// one and a tenth (the detector's word boxes hug the letters); the bowl of a small letter
