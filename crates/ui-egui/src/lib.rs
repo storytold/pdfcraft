@@ -40,10 +40,11 @@ mod chrome;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
-/// Header & footer / watermark / background dialog types (tests and automation).
+/// Search by meaning: passage chunking, indexing and ranking over page text.
 pub mod meaning;
 mod menus;
 mod properties_session;
+/// Header & footer / watermark / background dialog types (tests and automation).
 pub mod marks {
     pub use crate::marks_ui::MarksDraft;
     pub use craft::pages::{PageRange, PageScope, Subset};

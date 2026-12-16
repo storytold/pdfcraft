@@ -93,8 +93,15 @@ impl PdfCraftApp {
         };
     }
 
-    /// Show the Search sidebar (the mode bar's Search tab) with its field ready for typing. The workspace stays.
-    pub(crate) fn open_search_sidebar(&mut self) {
+    /// Show the Search sidebar (the mode bar's Search tab) with its field ready for typing. The workspace stays,
+    /// except Read mode (which hides the left sidebar) and Organize pages (which owns it).
+    pub(crate) fn open_search_sidebar(&mut self, ctx: &egui::Context) {
+        if self.mode == Mode::Read {
+            self.switch_mode(ctx, Mode::AllTools, false);
+        }
+        if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
+            view.organize = false;
+        }
         self.all_tools_full = false;
         self.left = LeftPanel::Search;
         self.reveal_tools();

@@ -1738,11 +1738,12 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
 pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mut egui::Ui) -> Option<PageViewOutput> {
     // The seam returns `None` for a tab that closes, has no pages or shows the Organize grid: no page view runs there,
     // and `PageViewOutput` cannot be built outside its crate.
-    // The Search panel closed: its search moves to the find bar.
+    // The Search panel closed: its word search moves to the find bar (meaning passages stay in-page only).
     let search_open = app.right() == Some(crate::RightPanel::Search);
     if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut())
         && f.in_panel
         && !search_open
+        && !f.by_meaning
     {
         f.in_panel = false;
     }

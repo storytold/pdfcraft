@@ -68,7 +68,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
         // The Search tab shows while its sidebar does.
         let shown = if app.left == crate::LeftPanel::Search {
-            app.left_open().then_some(SEARCH_TAB)
+            (app.mode != Mode::Read && app.left_open()).then_some(SEARCH_TAB)
         } else {
             MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode)
         };
@@ -103,7 +103,7 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 for event in out.response.events {
                     if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event {
                         match keys.last() {
-                            Some(&SEARCH_TAB) => app.open_search_sidebar(),
+                            Some(&SEARCH_TAB) => app.open_search_sidebar(ui.ctx()),
                             Some(at) => {
                                 if let Some((mode, _)) = MODES.get(*at) {
                                     app.switch_mode(ui.ctx(), *mode, true);

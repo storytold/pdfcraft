@@ -43,6 +43,9 @@ pub struct Find {
     pub case_query: String,
     /// Shown in the Search panel (Advanced Search) instead of the find bar.
     pub in_panel: bool,
+    /// The matches came from Search by meaning (not a word search), so closing Advanced Search
+    /// must not promote them to the floating find bar and opening a word search replaces them.
+    pub by_meaning: bool,
     /// Find and replace (in Edit text mode): the Replace row shows, with what replaces a match.
     pub replacing: bool,
     pub replacement: String,
@@ -81,17 +84,36 @@ pub(super) fn find_phrase(selected: &str) -> Option<String> {
 impl DocView {
     /// Open the find bar (or focus it if already open).
     pub fn open_find(&mut self) {
+        let current = self.view.current;
         let f = self.find.get_or_insert_with(Find::default);
+        let was_meaning = f.by_meaning;
+        if was_meaning {
+            f.by_meaning = false;
+            f.in_panel = false;
+            f.matches = FindMatches::new(current);
+        }
         f.bar.open();
+        if was_meaning && !f.query.trim().is_empty() {
+            self.rerun_find();
+        }
     }
 
     /// Open the find bar with its Replace row (Edit text mode shows it): the Find field takes the
     /// keyboard while it is empty, else the Replace field.
     pub fn open_replace(&mut self) {
+        let current = self.view.current;
         let f = self.find.get_or_insert_with(Find::default);
+        let was_meaning = f.by_meaning;
+        if was_meaning {
+            f.by_meaning = false;
+            f.matches = FindMatches::new(current);
+        }
         f.in_panel = false;
         f.replacing = true;
         f.bar.open_replace();
+        if was_meaning && !f.query.trim().is_empty() {
+            self.rerun_find();
+        }
     }
 
     /// ⌘F: [`Self::open_find`], with the text selected in the document as the search, run at
@@ -137,6 +159,7 @@ impl DocView {
     fn rerun_find_covering(&mut self, selected: Option<(usize, Range<usize>)>) {
         let current = self.view.current;
         let Some(f) = self.find.as_mut() else { return };
+        f.by_meaning = false;
         f.case_query = f.query.clone();
         // Refining the query keeps the page the reader started searching from, even when an
         // automatic choice has already scrolled them to a match.
@@ -196,6 +219,7 @@ impl DocView {
         // No words: the page text arriving later must not replace these with a search for words.
         f.case_query.clear();
         f.in_panel = true;
+        f.by_meaning = true;
         f.matches = matches;
         self.show_current_match();
     }

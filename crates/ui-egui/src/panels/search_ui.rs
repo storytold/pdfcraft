@@ -75,7 +75,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     if before != (find.options.whole_word, find.options.match_case) {
         find.case_query.clear();
     }
-    if find.query != find.case_query {
+    if find.by_meaning || find.query != find.case_query {
         view.rerun_find();
     }
     let Some(find) = view.find.as_ref() else { return result };

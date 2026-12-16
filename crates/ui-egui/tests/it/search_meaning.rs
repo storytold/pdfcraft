@@ -106,6 +106,82 @@ fn finds_the_passage_in_another_open_document_and_goes_there() {
         Some("house-rules.pdf"),
         "clicking a result in the other document brings it forward"
     );
-    let current = s.views[active].find.as_ref().and_then(|f| f.matches.current_match()).expect("the passage is the current match");
+    let find = s.views[active].find.as_ref().expect("the passage is highlighted");
+    let current = find.matches.current_match().expect("the passage is the current match");
     assert_eq!(current.page, 0);
+    assert!(find.in_panel && find.by_meaning && find.bar_rect.is_none(), "clicking a meaning result must not pop up the floating find bar");
+
+    // Opening Advanced Search must not leak stale meaning passages under an empty query.
+    h.state_mut().choose_right_panel(Some(pdfcraft_ui_egui::RightPanel::Search));
+    h.run_steps(4);
+    let s = h.state();
+    let find = s.views[active].find.as_ref().expect("find state stays");
+    assert!(!find.by_meaning && find.matches.is_empty(), "Advanced Search starts clean instead of showing meaning passages");
+}
+
+#[test]
+fn search_files_opens_from_read_mode_and_organize_pages() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "lease.pdf", None, fixture(&["Rent is paid each month."])).expect("opens");
+        app.meaning_source = Some(embedder());
+        app
+    });
+    h.run_steps(4);
+
+    // From Read mode, Search files leaves Read mode and shows the Search sidebar.
+    let ctx = h.ctx.clone();
+    h.state_mut().execute(&ctx, "view.read_mode");
+    h.run_steps(3);
+    assert_eq!(h.state().mode, pdfcraft_ui_egui::Mode::Read);
+    h.get_by_role_and_label(Role::Tab, "Search files").click();
+    h.run_steps(4);
+    assert_ne!(h.state().mode, pdfcraft_ui_egui::Mode::Read, "opening Search files leaves Read mode");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Search);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Search files").is_some(), "Search files input is visible");
+
+    // From Organize pages, Search files exits Organize pages so the Search sidebar renders instead of Organize.
+    let active = h.state().active.expect("active tab");
+    h.state_mut().views[active].open_organize();
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("organize");
+    h.run_steps(3);
+    assert!(h.state().views[active].organize);
+    h.get_by_role_and_label(Role::Tab, "Search files").click();
+    h.run_steps(4);
+    assert!(!h.state().views[active].organize, "opening Search files exits Organize pages");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Search);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Search files").is_some(), "Search files input replaces Organize panel");
+}
+
+#[test]
+fn closing_searched_documents_clears_stale_results_and_answer() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "house-rules.pdf", None, fixture(&["No dogs or cats without consent."])).expect("opens");
+        app.meaning_source = Some(embedder());
+        app.explain_source = Some(Arc::new(|_, passages| Ok(format!("Only with consent ({}).", passages[0].0))));
+        app
+    });
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Tab, "Search files").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Search files").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Search files").type_text("may I keep a pet");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    assert!(crate::support::step_until(&mut h, |h| h.query_by_label_contains("Only with consent").is_some()));
+
+    // Closing the only searched document clears its stale answer and shows the empty state.
+    let ctx = h.ctx.clone();
+    h.state_mut().execute(&ctx, "file.close");
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Only with consent").is_none(), "stale answer is cleared when its document closes");
+    assert!(h.query_by_label_contains("No PDFs are open.").is_some(), "empty state returns when all documents close");
 }

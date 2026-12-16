@@ -42,9 +42,12 @@ pub fn passages(text: &PageText) -> Vec<Range<usize>> {
     for i in 0..n {
         chars = chars.saturating_add(text.glyphs.get(i).map_or(0, |g| g.text.chars().count()));
         let line_ends = i + 1 == n || text.line_of.get(i) != text.line_of.get(i + 1);
-        // NaN coordinates compare false: no gap.
+        // NaN coordinates compare false: no gap. A jump upward (next column) breaks the paragraph too.
         let gap = match (text.glyphs.get(i), text.glyphs.get(i + 1)) {
-            (Some(a), Some(b)) => b.rect[1] - a.rect[3] > 0.5 * (a.rect[3] - a.rect[1]).abs(),
+            (Some(a), Some(b)) => {
+                let half = 0.5 * (a.rect[3] - a.rect[1]).abs();
+                b.rect[1] - a.rect[3] > half || a.rect[1] - b.rect[3] > half
+            }
             _ => true,
         };
         if line_ends && (gap || chars >= PASSAGE_CHARS) {
@@ -159,6 +162,22 @@ mod tests {
         let t = page(&[&long, &long, &long], &[]);
         assert!(passages(&t).len() > 1, "a paragraph past the limit is split at line ends");
         assert!(passages(&PageText::default()).is_empty());
+
+        // A second column starting near the top of the page breaks the paragraph even though y decreases.
+        let mut two_col = page(&["Bottom of column one."], &[]);
+        two_col.glyphs[0].rect = [20.0, 700.0, 25.0, 710.0];
+        for g in &mut two_col.glyphs {
+            g.rect[1] = 700.0;
+            g.rect[3] = 710.0;
+        }
+        let col2 = page(&["Top of column two."], &[]);
+        for (k, mut g) in col2.glyphs.into_iter().enumerate() {
+            g.rect = [300.0 + k as f32 * 5.0, 20.0, 305.0 + k as f32 * 5.0, 30.0];
+            two_col.glyphs.push(g);
+            two_col.line_of.push(1);
+            two_col.space_before.push(false);
+        }
+        assert_eq!(passages(&two_col).len(), 2, "column transition starts a new passage");
     }
 
     #[test]

@@ -80,9 +80,15 @@ pub fn explain(query: &str, passages: &[(String, String)]) -> Result<String, Str
 
 fn parse_answer(body: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("unreadable answer ({e})"))?;
-    let text = v["message"]["content"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("No answer came back. Try again.")?;
-    let mut answer: String = text.chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_ANSWER).collect();
-    if text.chars().count() > MAX_ANSWER {
+    let raw = v["message"]["content"].as_str().ok_or("No answer came back. Try again.")?;
+    let clean: String = raw.chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    let text = clean.trim();
+    if text.is_empty() {
+        return Err("No answer came back. Try again.".into());
+    }
+    let mut chars = text.chars();
+    let mut answer: String = chars.by_ref().take(MAX_ANSWER).collect();
+    if chars.next().is_some() {
         answer.push('…');
     }
     Ok(answer)
@@ -122,5 +128,11 @@ mod tests {
         assert!(parse_answer(r#"{"error":"model not found"}"#).is_err());
         let long = format!(r#"{{"message":{{"content":"{}"}}}}"#, "a".repeat(5000));
         assert_eq!(parse_answer(&long).unwrap().chars().count(), MAX_ANSWER + 1);
+        // Stripped control characters must not trigger a truncation ellipsis when the visible text fits.
+        let crlf = format!(r#"{{"message":{{"content":"{}\r\n{}"}}}}"#, "a".repeat(MAX_ANSWER - 10), "b".repeat(9));
+        let parsed = parse_answer(&crlf).unwrap();
+        assert!(!parsed.ends_with('…') && parsed.chars().count() == MAX_ANSWER);
+        // Control-only content is rejected as empty.
+        assert!(parse_answer(r#"{"message":{"content":"\u0000\u0007"}}"#).is_err());
     }
 }

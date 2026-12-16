@@ -5,7 +5,7 @@
 //! A worker thread reads each document's page text from its bytes, as copying text does, so a tab that has never
 //! been shown needs nothing from the page view. What it indexed is kept per document until the document changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -43,10 +43,18 @@ struct Hit {
     snippet: String,
 }
 
-/// A document's indexed pages, and the bytes they were read from: a changed document is read again.
+/// A document's indexed pages, and the bytes and render settings they were read from: a changed document is read again.
 struct DocIndex {
     bytes: Arc<Vec<u8>>,
+    password: Option<Arc<str>>,
+    layers: Arc<Vec<(i32, i32, bool)>>,
     pages: Vec<(usize, IndexedPage)>,
+}
+
+impl DocIndex {
+    fn matches(&self, bytes: &Arc<Vec<u8>>, config: &RenderConfig) -> bool {
+        Arc::ptr_eq(&self.bytes, bytes) && self.password == config.password && self.layers == config.layers
+    }
 }
 
 /// What the worker needs of a document.
@@ -56,15 +64,15 @@ struct Source {
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
     pages: usize,
-    cached: Option<DocIndex>,
+    cached: Option<Arc<DocIndex>>,
 }
 
 /// The worker's result: the question's vector, each document's index, and the documents cut at
 /// [`MAX_PAGES_PER_DOC`].
 struct Found {
     query: Vec<f32>,
-    docs: Vec<(DocId, DocIndex)>,
-    cut: Vec<String>,
+    docs: Vec<(DocId, Arc<DocIndex>)>,
+    cut: Vec<(DocId, String)>,
 }
 
 /// A search under way.
@@ -81,16 +89,16 @@ pub(crate) struct MeaningSearch {
     query: String,
     /// The field takes the keyboard next pass.
     focus: bool,
-    /// The question the results answer, and the documents searched for it (id, name) in tab order.
+    /// The question the results answer, and the documents searched for it (id, name, bytes) in tab order.
     asked: String,
-    searched: Vec<(DocId, String)>,
-    indexes: HashMap<DocId, DocIndex>,
+    searched: Vec<(DocId, String, Arc<Vec<u8>>)>,
+    indexes: HashMap<DocId, Arc<DocIndex>>,
     job: Option<Job>,
     /// Best first.
     hits: Vec<Hit>,
     current: Option<usize>,
     error: Option<String>,
-    cut: Vec<String>,
+    cut: Vec<(DocId, String)>,
     explain_rx: Option<Receiver<Result<String, String>>>,
     explanation: Option<Result<String, String>>,
 }
@@ -114,8 +122,19 @@ impl MeaningSearch {
         self.explain_rx = None;
     }
 
+    fn clear_results(&mut self) {
+        self.asked.clear();
+        self.searched.clear();
+        self.hits.clear();
+        self.current = None;
+        self.error = None;
+        self.cut.clear();
+        self.explain_rx = None;
+        self.explanation = None;
+    }
+
     /// Take in finished work (each pass while the panel shows).
-    fn poll(&mut self, ctx: &egui::Context, explain: Option<&meaning::Explainer>) {
+    fn poll(&mut self, ctx: &egui::Context, open: &[(DocId, String, Arc<Vec<u8>>)], explain: Option<&meaning::Explainer>) {
         if let Some(job) = self.job.as_ref() {
             ctx.request_repaint_after(Duration::from_millis(150));
             let answer = match job.rx.try_recv() {
@@ -126,11 +145,13 @@ impl MeaningSearch {
             if let Some(answer) = answer {
                 self.job = None;
                 match answer {
-                    Ok(found) => self.found(ctx, found, explain),
+                    Ok(found) => self.found(ctx, open, found, explain),
                     Err(e) if e == meaning::CANCELLED => {}
                     Err(e) => {
-                        announce(ctx, e.clone(), Politeness::Assertive);
-                        self.error = Some(e);
+                        if self.query.trim() == self.asked {
+                            announce(ctx, e.clone(), Politeness::Assertive);
+                            self.error = Some(e);
+                        }
                     }
                 }
             }
@@ -144,20 +165,37 @@ impl MeaningSearch {
             };
             if let Some(answer) = answer {
                 self.explain_rx = None;
-                match &answer {
-                    Ok(text) => announce(ctx, text.clone(), Politeness::Polite),
-                    Err(e) => announce(ctx, e.clone(), Politeness::Assertive),
+                if self.query.trim() == self.asked {
+                    match &answer {
+                        Ok(text) => announce(ctx, text.clone(), Politeness::Polite),
+                        Err(e) => announce(ctx, e.clone(), Politeness::Assertive),
+                    }
+                    self.explanation = Some(answer);
                 }
-                self.explanation = Some(answer);
             }
         }
     }
 
     /// Rank the passages of the documents searched, then ask for the answer.
-    fn found(&mut self, ctx: &egui::Context, found: Found, explain: Option<&meaning::Explainer>) {
-        self.cut = found.cut;
-        self.indexes.extend(found.docs);
-        let order: Vec<DocId> = self.searched.iter().map(|(id, _)| *id).collect();
+    fn found(&mut self, ctx: &egui::Context, open: &[(DocId, String, Arc<Vec<u8>>)], found: Found, explain: Option<&meaning::Explainer>) {
+        let same_open = |id: &DocId, bytes: &Arc<Vec<u8>>| open.iter().any(|(o, _, b)| o == id && Arc::ptr_eq(b, bytes));
+        for (id, ix) in found.docs {
+            if same_open(&id, &ix.bytes) {
+                self.indexes.insert(id, ix);
+            }
+        }
+        // The user already edited the field while the search ran: keep the cached indexes, skip stale results.
+        if self.query.trim() != self.asked {
+            self.clear_results();
+            return;
+        }
+        self.searched.retain(|(id, _, bytes)| same_open(id, bytes));
+        if self.searched.is_empty() {
+            self.clear_results();
+            return;
+        }
+        self.cut = found.cut.into_iter().filter(|(id, _)| self.searched.iter().any(|(s, _, _)| s == id)).collect();
+        let order: Vec<DocId> = self.searched.iter().map(|(id, _, _)| *id).collect();
         let indexes = &self.indexes;
         let pages = order
             .iter()
@@ -191,8 +229,8 @@ impl MeaningSearch {
             .filter_map(|h| {
                 let text = &self.indexes.get(&h.doc)?.pages.iter().find(|(p, _)| *p == h.page)?.1.text;
                 let page = format!("page {}", h.page.saturating_add(1));
-                let from = match self.searched.iter().find(|(id, _)| *id == h.doc).filter(|_| many) {
-                    Some((_, name)) => format!("{name}, {page}"),
+                let from = match self.searched.iter().find(|(id, _, _)| *id == h.doc).filter(|_| many) {
+                    Some((_, name, _)) => format!("{name}, {page}"),
                     None => page,
                 };
                 Some((from, text.text_of(h.range.clone())))
@@ -212,14 +250,29 @@ impl MeaningSearch {
         let _ = (explain, question, best, tx);
     }
 
-    /// Forget documents no longer open.
-    fn retain_open(&mut self, open: &[(DocId, String)]) {
-        let is_open = |id: &DocId| open.iter().any(|(o, _)| o == id);
-        self.indexes.retain(|id, _| is_open(id));
-        if !self.hits.iter().all(|h| is_open(&h.doc)) {
-            self.hits.retain(|h| is_open(&h.doc));
+    /// Forget documents that closed or changed since they were indexed.
+    fn retain_open(&mut self, open: &[(DocId, String, Arc<Vec<u8>>)]) {
+        let same_open = |id: &DocId, bytes: &Arc<Vec<u8>>| open.iter().any(|(o, _, b)| o == id && Arc::ptr_eq(b, bytes));
+        self.indexes.retain(|id, ix| same_open(id, &ix.bytes));
+        let had_searched = !self.searched.is_empty();
+        if self.searched.iter().any(|(id, _, b)| !same_open(id, b)) {
+            self.searched.retain(|(id, _, b)| same_open(id, b));
+            self.cut.retain(|(id, _)| self.searched.iter().any(|(s, _, _)| s == id));
+        }
+        let still_searched = |doc: &DocId| self.searched.iter().any(|(id, _, _)| id == doc);
+        if self.hits.iter().any(|h| !still_searched(&h.doc)) {
+            self.hits.retain(|h| still_searched(&h.doc));
             // Indices moved: nothing is current until the next click.
             self.current = None;
+            // The written answer may cite a document that closed or changed.
+            self.explain_rx = None;
+            self.explanation = None;
+        }
+        if open.is_empty() || (had_searched && self.searched.is_empty() && self.job.is_none()) {
+            if open.is_empty() {
+                self.stop();
+            }
+            self.clear_results();
         }
     }
 }
@@ -239,36 +292,43 @@ fn work(embed: &Embedder, question: String, sources: Vec<Source>, cancel: &Atomi
     let mut docs = Vec::with_capacity(sources.len());
     let mut cut = Vec::new();
     for s in sources {
-        let mut ix = s.cached.filter(|c| Arc::ptr_eq(&c.bytes, &s.bytes)).unwrap_or_else(|| DocIndex { bytes: s.bytes.clone(), pages: Vec::new() });
+        if cancel.load(Ordering::Relaxed) {
+            return Err(meaning::CANCELLED.into());
+        }
         let limit = s.pages.min(MAX_PAGES_PER_DOC);
         if s.pages > limit {
-            cut.push(s.name.clone());
+            cut.push((s.id, s.name.clone()));
         }
-        let have: HashSet<usize> = ix.pages.iter().map(|(p, _)| *p).collect();
+        if let Some(cached) = s.cached.filter(|c| c.matches(&s.bytes, &s.config)) {
+            read.fetch_add(limit, Ordering::Relaxed);
+            docs.push((s.id, cached));
+            continue;
+        }
         let mut renderer = None;
         let mut texts = Vec::new();
         for page in 0..limit {
             if cancel.load(Ordering::Relaxed) {
                 return Err(meaning::CANCELLED.into());
             }
-            if !have.contains(&page) {
-                let r = renderer.get_or_insert_with(|| PageRenderer::new(s.bytes.clone(), s.config.clone()));
-                // A page whose text cannot be read is not searched, as in a search for words.
-                if let Some(text) = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text {
-                    texts.push((page, text));
-                }
+            let r = renderer.get_or_insert_with(|| PageRenderer::new(s.bytes.clone(), s.config.clone()));
+            // A page whose text cannot be read is not searched, as in a search for words.
+            if let Some(text) = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text {
+                texts.push((page, text));
             }
             read.fetch_add(1, Ordering::Relaxed);
         }
-        ix.pages.extend(meaning::index(embed, texts, cancel)?);
-        docs.push((s.id, ix));
+        let pages = meaning::index(embed, texts, cancel)?;
+        docs.push((s.id, Arc::new(DocIndex { bytes: s.bytes, password: s.config.password, layers: s.config.layers, pages })));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(meaning::CANCELLED.into());
     }
     let query = embed(&[question], true)?.into_iter().next().ok_or_else(|| tl!("The search model gave no answer.").to_string())?;
     Ok(Found { query, docs, cut })
 }
 
 /// Search the question in every open document (Enter).
-fn ask(app: &mut PdfCraftApp, open: &[(DocId, String)]) {
+fn ask(app: &mut PdfCraftApp, open: &[(DocId, String, Arc<Vec<u8>>)]) {
     let Some(embed) = app.meaning_source.clone() else { return };
     let ms = &mut app.meaning_search;
     let question = ms.query.trim().to_owned();
@@ -279,15 +339,15 @@ fn ask(app: &mut PdfCraftApp, open: &[(DocId, String)]) {
     let scope = open.to_vec();
     let sources: Vec<Source> = scope
         .iter()
-        .filter_map(|(id, name)| {
+        .filter_map(|(id, name, bytes)| {
             let doc = app.session.get(*id)?;
             Some(Source {
                 id: *id,
                 name: name.clone(),
-                bytes: doc.display.clone(),
+                bytes: bytes.clone(),
                 config: app.session.render_config(*id).unwrap_or_default(),
                 pages: doc.info.pages.len(),
-                cached: ms.indexes.remove(id),
+                cached: ms.indexes.get(id).cloned(),
             })
         })
         .collect();
@@ -325,6 +385,10 @@ fn bring_forward(app: &mut PdfCraftApp, doc: DocId) -> Option<usize> {
     let index = shown.or_else(|| app.views.iter().position(|v| v.id == doc))?;
     app.active = Some(index);
     app.combine_tab.focused = false;
+    app.ocr_verify.open = false;
+    if let Some(view) = app.views.get_mut(index) {
+        view.organize = false;
+    }
     Some(index)
 }
 
@@ -362,12 +426,12 @@ impl ItemSource<Item> for Results {}
 /// Draw the Search sidebar: the field, then the open files, or what the last search found while the field holds it.
 pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // Each document once, in tab order (split view can show one document twice).
-    let mut open: Vec<(DocId, String)> = Vec::new();
+    let mut open: Vec<(DocId, String, Arc<Vec<u8>>)> = Vec::new();
     for v in &app.views {
         if !open.iter().any(|(id, ..)| *id == v.id)
             && let Some(doc) = app.session.get(v.id)
         {
-            open.push((v.id, doc.display_name()));
+            open.push((v.id, doc.display_name(), doc.display.clone()));
         }
     }
     let ctx = ui.ctx().clone();
@@ -375,7 +439,7 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let explain = app.explain_source.clone();
     let ms = &mut app.meaning_search;
     ms.retain_open(&open);
-    ms.poll(&ctx, explain.as_ref());
+    ms.poll(&ctx, &open, explain.as_ref());
 
     let hint = if can_ask { tl!("Find a file or ask a question") } else { tl!("Find a file") };
     let field = TextField::search(tl!("Search files").to_string(), Bind::bound(&mut ms.query)).placeholder(hint).submits().show(ui);
@@ -409,15 +473,15 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         for doc in &docs {
             if let Some(at) = open.iter().position(|(id, ..)| id == doc) {
                 rows.push(Item::Doc(at));
+                rows.extend(ms.hits.iter().enumerate().filter(|(_, h)| h.doc == *doc).map(|(i, _)| Item::Hit(i)));
             }
-            rows.extend(ms.hits.iter().enumerate().filter(|(_, h)| h.doc == *doc).map(|(i, _)| Item::Hit(i)));
         }
     } else {
         let needle = typed.to_lowercase();
         if needle.is_empty() {
             rows.push(Item::Open);
         }
-        rows.extend(open.iter().enumerate().filter(|(_, (_, name))| name.to_lowercase().contains(&needle)).map(|(at, _)| Item::File(at)));
+        rows.extend(open.iter().enumerate().filter(|(_, (_, name, _))| name.to_lowercase().contains(&needle)).map(|(at, _)| Item::File(at)));
         if open.is_empty() {
             Text::new(tl!("No PDFs are open.").to_string()).show(ui);
         } else if rows.is_empty() {
@@ -449,9 +513,9 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .show_items(ui, &list, &mut |key, _| match key {
             Item::Open => ListRow::new(tl!("Open a file…").to_string()).icon(IconSpec::svg(IconId::new("folder_open"))),
             Item::File(at) => {
-                ListRow::new(open.get(*at).map_or_else(String::new, |(_, name)| name.clone())).icon(IconSpec::svg(IconId::new("file-text")))
+                ListRow::new(open.get(*at).map_or_else(String::new, |(_, name, _)| name.clone())).icon(IconSpec::svg(IconId::new("file-text")))
             }
-            Item::Doc(at) => ListRow::new(open.get(*at).map_or_else(String::new, |(_, name)| name.clone())).section_heading(),
+            Item::Doc(at) => ListRow::new(open.get(*at).map_or_else(String::new, |(_, name, _)| name.clone())).section_heading(),
             Item::Hit(i) => {
                 let Some(h) = hits.get(*i) else { return ListRow::new(Label::Empty) };
                 let page = crate::i18n::fmt(tl!("Page {label}"), &[("label", &h.page.saturating_add(1).to_string())]);
@@ -463,7 +527,7 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     match picked {
         Some(Item::Hit(i)) => go(app, i),
         Some(Item::File(at)) => {
-            if let Some((id, _)) = open.get(at) {
+            if let Some((id, _, _)) = open.get(at) {
                 bring_forward(app, *id);
             }
         }
@@ -489,7 +553,7 @@ fn status(ui: &mut egui::Ui, ms: &MeaningSearch) {
     } else if ms.hits.is_empty() {
         Text::new(tl!("No matches").to_string()).show(ui);
     }
-    for name in &ms.cut {
+    for (_, name) in &ms.cut {
         let n = MAX_PAGES_PER_DOC.to_string();
         Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Only the first {n} pages of {name} were searched."), &[("n", &n), ("name", name)])).show(ui);
     }
