@@ -33,8 +33,8 @@ use egui::{Color32, CornerRadius, Pos2, Rect};
 use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
 use pdfcraft_render::DocInfo;
 
-use crate::canvas::PageSession;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
+use crate::canvas::{PageGeometry, PageSession};
 use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// The first character of a draft that can't be drawn, as the engine decides it (it refuses
@@ -535,35 +535,26 @@ pub(crate) struct AddTextTool<'a> {
     pages: &'a [PlacedPage],
     style: &'a AddedText,
     font_page: Option<(pdfcraft_engine::DocId, usize)>,
+    geo: PageGeometry<'a>,
 }
 
 impl<'a> AddTextTool<'a> {
     /// The tool over the session's content, writing the text kept by a click to `session.pending_edit`, with
-    /// `pages` as the body placed them and `style` for the new text.
+    /// `pages` as the body placed them, `style` for the new text and `geo` for the view's rotation.
     pub(crate) fn new(
         session: &'a mut PageSession,
         doc: &'a Document,
         pages: &'a [PlacedPage],
         style: &'a AddedText,
         font_page: Option<(pdfcraft_engine::DocId, usize)>,
+        geo: PageGeometry<'a>,
     ) -> Self {
-        AddTextTool { session, doc, pages, style, font_page }
+        AddTextTool { session, doc, pages, style, font_page, geo }
     }
 
-    /// The box a click at `at` (screen) on `page` starts.
-    fn start_box(&mut self, page: usize, at: Pos2) {
-        let Some(frame) = PageFrame::of_page(self.pages, &self.doc.info, page) else { return };
-        let added = self.doc.added();
-        let cv = &mut self.session.content;
-        // Text that can't be drawn stays where it is being typed (#125).
-        if cv.hold_blocked() {
-            return;
-        }
-        // A click elsewhere keeps the text being typed and starts a new box (#74). The editor ends its
-        // session on the same background press, so whichever runs first finds the other done.
-        let typed = cv.finish_draft(added);
-        // The Format panel styles the new text, not the box just kept.
-        (cv.selected, cv.select_added) = (None, None);
+    /// The empty box, in the Add text style, that a click at `at` (screen) on `page` starts.
+    fn new_box(&self, page: usize, at: Pos2) -> Option<TextDraft> {
+        let frame = PageFrame::of_page(self.pages, &self.doc.info, page)?;
         let at = frame.display(at);
         let mut style = self.style.clone();
         if self.font_page != Some((self.doc.id, page)) {
@@ -575,10 +566,66 @@ impl<'a> AddTextTool<'a> {
         style.rect = rect;
         let mut draft = TextDraft::new(page, None, rect, String::new(), style);
         draft.focus = true;
+        Some(draft)
+    }
+
+    /// The box a click at `at` (screen) on `page` starts.
+    fn start_box(&mut self, page: usize, at: Pos2) {
+        let Some(draft) = self.new_box(page, at) else { return };
+        let added = self.doc.added();
+        let cv = &mut self.session.content;
+        // Text that can't be drawn stays where it is being typed (#125).
+        if cv.hold_blocked() {
+            return;
+        }
+        // A click elsewhere keeps the text being typed and starts a new box (#74). The editor ends its
+        // session on the same background press, so whichever runs first finds the other done.
+        let typed = cv.finish_draft(added);
+        // The Format panel styles the new text, not the box just kept.
+        (cv.selected, cv.select_added) = (None, None);
         cv.draft = Some(draft);
         if typed.is_some() {
             self.session.pending_edit = typed;
         }
+    }
+
+    /// A press at `at` (screen) on grouped artwork with text on `placed`'s page, such as a scan
+    /// whose recognized words are drawn inside the same Form XObject: the page's grouped text is
+    /// prepared and the paragraph pressed opens, as it does under Edit text & images, instead of a
+    /// new box starting over text already there. Where the prepared page has no paragraph at that
+    /// point, the box the press would have started starts there. A box being typed is kept first,
+    /// a paragraph open is closed by the same press, and an edit waiting is let finish: that press
+    /// does only that, and the next opens the grouped text, as under Edit text & images. Whether
+    /// the press was taken.
+    fn open_grouped_text(&mut self, placed: &PlacedPage, at: Pos2) -> bool {
+        let (x, y) = crate::edit_text_ui::screen_to_user(&self.geo.xform_of(placed), &self.doc.info, placed.page, at);
+        let user = [x, y];
+        if !crate::edit_text_ui::grouped_text_under(self.doc, placed.page, user) {
+            return false;
+        }
+        if self.session.pending_edit.is_some() {
+            return true;
+        }
+        let Some(new_box) = self.new_box(placed.page, at) else { return false };
+        let cv = &mut self.session.content;
+        if cv.hold_blocked() {
+            return true;
+        }
+        let typed = cv.finish_draft(self.doc.added());
+        (cv.selected, cv.select_added) = (None, None);
+        if typed.is_some() {
+            self.session.pending_edit = typed;
+            return true;
+        }
+        if self.session.line_editor.is_some() {
+            self.session.close_paragraph = true;
+            return true;
+        }
+        self.session.image_selection = None;
+        self.session.grouped_text_click =
+            Some(crate::canvas::GroupedTextClick { page: placed.page, at: user, tool: crate::QuickTool::AddText, new_box: Some(new_box) });
+        self.session.pending_edit = Some(Edit::PrepareText { page: placed.page });
+        true
     }
 }
 
@@ -592,6 +639,9 @@ impl PageFrame {
 impl CanvasTool for AddTextTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(placed) = self.pages.iter().find(|p| p.rect.contains(pointer.pos)) else { return ToolAction::Ignored };
+        if self.open_grouped_text(placed, pointer.pos) {
+            return ToolAction::Done;
+        }
         self.start_box(placed.page, pointer.pos);
         ToolAction::Done
     }
@@ -1931,5 +1981,28 @@ mod tests {
         // Page width = width + 10 (spacing after the last character) > width + 5: the page wraps.
         assert_eq!(rows(width + 5.0), 2, "the saved text wraps here, so the editor must too");
         assert_eq!(rows(width + 10.0), 1, "and keeps the line when the spacing fits");
+    }
+
+    /// A font taken from the page's own PDF names a resource of that page. The box Add text starts,
+    /// on bare paper or on grouped artwork without text at the press, has it on the page it came
+    /// from only.
+    #[test]
+    fn a_new_box_has_the_pages_own_font_on_that_page_only() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        let id = app.views[0].id;
+        let doc = app.session.get(id).unwrap();
+        let size = egui::vec2(doc.info.pages[0].width, doc.info.pages[0].height);
+        let pages = [PlacedPage::new(0, egui::Rect::from_min_size(Pos2::ZERO, size), 1.0, (0.0, size.y))];
+        let style = AddedText { font_resource: Some("F1".into()), ..default_style() };
+        let sizes = [(size.x, size.y)];
+        let mut font_on = |font_page| {
+            let geo = PageGeometry { sizes: &sizes, rotation: 0, viewport: pages[0].rect };
+            let tool = AddTextTool::new(&mut app.views[0].session, doc, &pages, &style, font_page, geo);
+            tool.new_box(0, Pos2::new(100.0, 100.0)).expect("the page is placed").style.font_resource
+        };
+        assert_eq!(font_on(Some((id, 0))).as_deref(), Some("F1"), "the page the font is from");
+        assert_eq!(font_on(Some((id, 1))), None, "another page's font");
+        assert_eq!(font_on(None), None, "a font from no page in particular");
     }
 }
