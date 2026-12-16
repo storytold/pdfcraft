@@ -43,6 +43,7 @@ mod apple_events;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+mod compatibility_frame;
 mod compositor_gpu;
 #[cfg(target_os = "windows")]
 mod desktop_monitors;
@@ -417,18 +418,31 @@ fn main() -> eframe::Result {
         });
         (title_bar, saved.behavior.language.clone())
     };
-    let frame = craft::window::policy::decide_for(craft::window::Prefix::new("PDFCRAFT"), craft::window::policy::Backend::from_env(), title_bar);
     let lang = startup_lang(saved_lang.as_deref(), &options);
     let choice = renderer_choice(std::env::var("PDFCRAFT_RENDERER").ok().as_deref());
-    let launch =
-        Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch: nightly_watch.clone() };
+    let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
+    let windows_build = compatibility_frame::windows_build();
+    let frame_for = |renderer| compatibility_frame::frame_for(windows_build, renderer, title_bar, craft::window::policy::Backend::from_env());
+    let (frame, requires_native_frame) = frame_for(first);
+    let mut launch = Launch {
+        startup_time,
+        files,
+        options,
+        control,
+        create_images,
+        combine,
+        frame,
+        requires_native_frame,
+        lang,
+        two_paged,
+        nightly_watch: nightly_watch.clone(),
+    };
     // Finder, Open With and the Dock deliver files as Apple events, not arguments; catch the one
     // that launched us as well as later ones. Lives until the event loop returns.
     #[cfg(target_os = "macos")]
     let apple_events = apple_events::AppleEvents::install();
     // Set once the app is created, which is after the renderer has started.
     let started = Rc::new(Cell::new(false));
-    let first = if choice == RendererChoice::Gl { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu };
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
         app_title(),
@@ -448,6 +462,7 @@ fn main() -> eframe::Result {
             // Old or unusual GPUs and drivers (#461, #435, #392) can't give wgpu a device; OpenGL
             // usually still works there, so that's better than quitting.
             log::error!("the GPU renderer (wgpu) didn't start: {e}. Starting with OpenGL instead; set PDFCRAFT_RENDERER=gl to skip wgpu.");
+            (launch.frame, launch.requires_native_frame) = frame_for(eframe::Renderer::Glow);
             startup_stage(startup_time, "retrying with OpenGL");
             eframe::run_native(
                 app_title(),
@@ -593,6 +608,7 @@ struct Launch {
     combine: bool,
     /// Who draws the root window's frame.
     frame: craft::window::policy::Decision,
+    requires_native_frame: bool,
     /// The language the interface starts in, whose fonts are installed with the runtime.
     lang: pdfcraft_ui_egui::i18n::Lang,
     two_paged: bool,
@@ -683,7 +699,8 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, lang, two_paged, nightly_watch } = launch;
+    let Launch { startup_time, files, options, control, create_images, combine, frame, requires_native_frame, lang, two_paged, nightly_watch } =
+        launch;
     // Whether the app's own bar is the title bar, so the window is undecorated.
     #[cfg(target_os = "windows")]
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
@@ -705,6 +722,7 @@ fn app_creator<'a>(
         let apple_events_poll = apple_events.connect(intake.sender(), &cc.egui_ctx);
         startup_stage(startup_time, "initializing application and recovery");
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
+        app.requires_native_frame = requires_native_frame;
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
             use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};

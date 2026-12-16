@@ -8,10 +8,11 @@ use pdfcraft_engine::DocId;
 
 impl PdfCraftApp {
     /// Follow Use system title bar at once: the window gets the frame the policy decides for `pref`
-    /// (or loses it again). The backend is the one winit opens by default, as at start-up; the
-    /// host sends nothing when the decision is unchanged.
+    /// (or loses it again), with the native frame forced when the driver needs it. The backend is the
+    /// one winit opens by default, as at start-up; the host sends nothing when the decision is
+    /// unchanged.
     pub fn set_title_bar_choice(&self, ctx: &egui::Context, pref: TitleBarPref) {
-        let decision = policy::decide_for(Prefix::new("PDFCRAFT"), Backend::from_env(), pref);
+        let decision = crate::window_frame::root_frame(self.requires_native_frame, pref, Backend::from_env());
         // Flip the flag before the window is reframed: the next frame's borderless guard must match
         // the frame the user just chose, in either direction (#9619).
         #[cfg(target_os = "windows")]
@@ -25,6 +26,9 @@ impl PdfCraftApp {
     /// was framed for another frame for each setting. It doesn't on the web, on a tiling
     /// compositor, or where `PDFCRAFT_TITLEBAR` decides; nor before the window's frame is known.
     pub(crate) fn system_title_bar_available(&self, ctx: &egui::Context) -> bool {
+        if self.requires_native_frame {
+            return false;
+        }
         let Some(desktop) = WindowHost::of(ctx).desktop() else { return false };
         let env = std::env::var(Prefix::new("PDFCRAFT").var_name()).or_else(|_| std::env::var(Prefix::default().var_name())).ok();
         let frame = |pref| {
