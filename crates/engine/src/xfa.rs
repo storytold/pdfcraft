@@ -979,6 +979,16 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::SetAccess { som, access } => {
+                    // The document keeps only so many access changes: one more would change the
+                    // form in memory but not the one laid out and saved, nor the drawn paths.
+                    if !self.ov.access.contains_key(som) && self.ov.access.len() >= pdfcraft_xfa::MAX_OVERRIDES {
+                        let note = format!(
+                            "{som}: the form already holds {} access changes, the most it keeps; this one is ignored",
+                            pdfcraft_xfa::MAX_OVERRIDES
+                        );
+                        self.console([note]);
+                        continue;
+                    }
                     if self.ov.access.insert(som.clone(), access.clone()).as_ref() != Some(access) {
                         self.ov_dirty = true;
                         self.drawn.set_access(som, access);

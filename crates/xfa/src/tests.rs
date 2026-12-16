@@ -1831,13 +1831,15 @@ fn drawn_paths_follow_a_scripts_access() {
 
 /// The drawn paths kept up to date one access change at a time agree with those of the
 /// template the layout draws (`apply_overrides`), whatever order the changes come in: fields
-/// sharing a data path, fields inside unnamed subforms and named areas, and page-master
-/// content, which overrides do not reach.
+/// sharing a data path, two fields sharing one SOM path (one in an unnamed subform), fields
+/// inside unnamed subforms and named areas, and page-master content, which overrides do not
+/// reach.
 #[test]
 fn drawn_paths_kept_one_change_at_a_time_match_the_laid_out_template() {
     let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
  <pageSet><pageArea name="front"><field name="stamp" access="nonInteractive"><ui><textEdit/></ui></field><field name="mark"><ui><textEdit/></ui></field></pageArea></pageSet>
  <field name="copy"><ui><textEdit/></ui></field>
+ <subform><field name="copy" access="nonInteractive"><ui><textEdit/></ui></field></subform>
  <field name="dup" access="nonInteractive"><ui><textEdit/></ui></field>
  <field name="dup"><ui><textEdit/></ui></field>
  <subform><field name="inner"><ui><numericEdit/></ui></field></subform>

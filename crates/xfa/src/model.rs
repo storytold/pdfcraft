@@ -939,9 +939,18 @@ pub struct DrawnFields {
     /// with the access the template gives them. Paths none draws are left out.
     pub(crate) counts: std::collections::BTreeMap<Vec<String>, usize>,
     /// The fields an access override can reach ([`crate::apply_overrides`]) that draw their
-    /// data as text when non-interactive, by the SOM path an override names them by: each one's
-    /// data path and the access the template gives it.
-    pub(crate) by_som: std::collections::BTreeMap<String, Vec<(Vec<String>, Access)>>,
+    /// data as text when non-interactive, by the SOM path an override names them by (several
+    /// fields share one inside unnamed subforms, and with it a data path).
+    pub(crate) by_som: std::collections::BTreeMap<String, DrawnSom>,
+}
+
+/// The fields at one SOM path that draw their data as text when non-interactive.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DrawnSom {
+    /// How many there are.
+    pub(crate) fields: usize,
+    /// How many of them the template makes non-interactive.
+    pub(crate) non_interactive: usize,
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

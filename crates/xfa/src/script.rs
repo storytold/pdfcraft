@@ -25,7 +25,8 @@ pub(crate) const MAX_LIVE_FORM_BYTES: usize = 64 << 20;
 /// Most objects of the live form built (the scripting engine's snapshot holds as many):
 /// nested repeating subforms multiply, so the walk stops here and says so.
 pub const MAX_FORM_NODES: usize = 200_000;
-const MAX_OVERRIDES: usize = 10_000;
+/// The most presence or access overrides of each kind a document keeps ([`set_overrides`]).
+pub const MAX_OVERRIDES: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -641,11 +642,13 @@ pub(crate) fn drawn_fields(tpl: &Template) -> crate::model::DrawnFields {
         if !f.draws_data_when_non_interactive() {
             continue;
         }
-        let path = name_path(&som);
-        if f.draws_data_as_text() {
-            *out.counts.entry(path.clone()).or_default() += 1;
+        let non_interactive = f.draws_data_as_text();
+        if non_interactive {
+            *out.counts.entry(name_path(&som)).or_default() += 1;
         }
-        out.by_som.entry(som).or_default().push((path, f.access));
+        let at = out.by_som.entry(som).or_default();
+        at.fields += 1;
+        at.non_interactive += usize::from(non_interactive);
     }
     // The fields no override reaches (page-master content) draw with the template's access.
     for (som, f) in crate::data::fields_with_som(tpl) {
@@ -912,44 +915,61 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
 /// copy of the template.
 #[derive(Clone, Debug)]
 pub struct DrawnPaths<'t> {
-    fields: &'t crate::model::DrawnFields,
+    tpl: &'t Template,
     /// The template's counts with the overrides applied: borrowed until one changes a count.
     counts: std::borrow::Cow<'t, BTreeMap<Vec<String>, usize>>,
-    /// The access the overrides give the SOM paths of `fields.by_som`.
+    /// The access the overrides give the SOM paths of [`Template::drawn`]'s `by_som`.
     access: HashMap<String, Access>,
+    /// The data paths of those SOM paths, found when an override first changes a count there.
+    paths: HashMap<String, Vec<String>>,
 }
 
 impl<'t> DrawnPaths<'t> {
     /// The drawn paths of `tpl` with `ov`'s access applied.
     pub fn new(tpl: &'t Template, ov: &Overrides) -> Self {
-        let mut out = DrawnPaths { fields: &tpl.drawn, counts: std::borrow::Cow::Borrowed(&tpl.drawn.counts), access: HashMap::new() };
-        for (som, access) in &ov.access {
+        let mut out = DrawnPaths { tpl, counts: std::borrow::Cow::Borrowed(&tpl.drawn.counts), access: HashMap::new(), paths: HashMap::new() };
+        // The overrides the document keeps (see [`set_overrides`]).
+        for (som, access) in ov.access.iter().take(MAX_OVERRIDES) {
             out.set_access(som, access);
         }
         out
     }
 
     /// An override gives the object at `som` the access `access` (as [`Overrides::access`] holds
-    /// it), replacing any earlier one.
+    /// it), replacing any earlier one. Costs a lookup, and a data path the first time the
+    /// change moves a count at `som`.
     pub fn set_access(&mut self, som: &str, access: &str) {
-        let fields = self.fields;
-        let Some(entries) = fields.by_som.get(som) else { return };
+        let tpl = self.tpl;
+        let Some(at) = tpl.drawn.by_som.get(som) else { return };
         let new = override_access(access);
-        let old = self.access.insert(som.to_string(), new);
-        for (path, written) in entries {
-            let (was, is) = (old.unwrap_or(*written) == Access::NonInteractive, new == Access::NonInteractive);
-            if was == is {
-                continue;
-            }
-            let counts = self.counts.to_mut();
-            if is {
-                *counts.entry(path.clone()).or_default() += 1;
-            } else if let Some(n) = counts.get_mut(path) {
-                *n = n.saturating_sub(1);
+        let old = match self.access.get_mut(som) {
+            Some(a) => Some(std::mem::replace(a, new)),
+            None => self.access.insert(som.to_string(), new),
+        };
+        // How many fields at `som` draw their data as text with the access `a` gives them.
+        let drawing = |a: Option<Access>| match a {
+            None => at.non_interactive,
+            Some(Access::NonInteractive) => at.fields,
+            Some(_) => 0,
+        };
+        let (was, is) = (drawing(old), drawing(Some(new)));
+        if was == is {
+            return;
+        }
+        let path = self.paths.entry(som.to_string()).or_insert_with(|| data_path(tpl, som).into_iter().map(|(name, _)| name).collect());
+        let counts = self.counts.to_mut();
+        // The count holds `was` for these fields: `n + is - was` never goes below zero.
+        match counts.get_mut(path) {
+            Some(n) => {
+                *n = (*n + is).saturating_sub(was);
                 if *n == 0 {
                     counts.remove(path);
                 }
             }
+            None if is > was => {
+                counts.insert(path.clone(), is - was);
+            }
+            None => {}
         }
     }
 
