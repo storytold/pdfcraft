@@ -348,11 +348,13 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let rect = nums(b"Rect").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite()))?;
     let rect = [rect[0], rect[1], rect[2], rect[3]];
     // A callout re-fits its text box (`/Rect` inset by `/RD`); the leader line keeps its place.
-    // So does a text box inside an oval or a circle.
+    // So does a text box inside an oval or a circle. As `draw_free_text` lays it out, any `/CL`
+    // insets the box by `/RD`, none when `/RD` is missing (a text box that keeps a `/CL` it
+    // doesn't draw loses its `/RD` once placed, `place_text_box`).
     let callout = d.contains(b"CL");
     let existing = if callout { None } else { text_box_of(&d) };
     let tb = if callout {
-        let rd = nums(b"RD").filter(|v| v.len() == 4 && v.iter().all(|x| *x >= 0.0))?;
+        let rd = appearance::callout_rd(&d)?;
         [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]]
     } else {
         existing.unwrap_or(rect)
@@ -1044,8 +1046,8 @@ fn apply_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], meta: &Meta, ne
 }
 
 /// Whether the saved annotation `d` is a callout, whose leader line (`/CL`) is drawn and can be
-/// edited: [`appearance::is_callout`], its `/Subtype` and `/IT` read through references as the
-/// drawing reads them. A text box or typewriter text that carries a `/CL` is none.
+/// edited: [`appearance::is_callout`], its `/Subtype` and `/IT` read through references as
+/// `draw_free_text` reads them. A text box or typewriter text that carries a `/CL` is none.
 pub(crate) fn is_callout(doc: &Document, d: &Dict) -> bool {
     let name = |key: &[u8]| d.get(key).and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec));
     pdfcraft_geom::callout::is_callout(name(b"Subtype").as_deref(), name(b"IT").as_deref(), d.contains(b"CL"))

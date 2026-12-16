@@ -41,7 +41,9 @@ pub struct Summary {
     /// (`/Vertices`), or a callout's arrow point and knee (`/CL` without its end, which follows
     /// the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
-    /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
+    /// A callout's text box (`/Rect` inset by `/RD`), in user space; also that of a text box or
+    /// typewriter text drawn inset by its `/RD` because it carries a `/CL` (which it doesn't
+    /// draw); `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`), when it has one.
     pub popup: Option<PopupInfo>,
@@ -200,19 +202,21 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 .unwrap_or_default();
             // Keep in step with `pdfcraft_render::inspect`: a callout gives its points only with a
             // readable text box, without which they can't be changed either. A text box or
-            // typewriter text that carries a `/CL` draws no leader line, so it has none to give.
-            let callout = is_callout(doc, d).then(|| callout_line(doc, d).zip(callout_text_box(doc, d))).flatten();
+            // typewriter text that carries a `/CL` is drawn inset by `/RD` like one, so it gives
+            // that text box, but it draws no leader line, so it has no points to give.
+            let boxed = (subtype == "FreeText").then(|| callout_line(doc, d).zip(callout_text_box(doc, d))).flatten();
             let points = match subtype.as_str() {
                 "Line" => Some(nums(b"L")).filter(|l| l.len() == 4).map(|l| l.as_chunks::<2>().0.to_vec()).unwrap_or_default(),
                 "PolyLine" | "Polygon" => nums(b"Vertices").as_chunks::<2>().0.to_vec(),
-                "FreeText" => callout
+                "FreeText" => boxed
                     .as_ref()
+                    .filter(|_| is_callout(doc, d))
                     .and_then(|(line, _)| line.split_last())
                     .map(|(_, lead)| lead.iter().map(|p| [p[0] as f32, p[1] as f32]).collect())
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let text_box = callout.map(|(_, t)| t.map(|v| v as f32));
+            let text_box = boxed.map(|(_, t)| t.map(|v| v as f32));
             let irt = d.get(b"IRT").map(|o| o.as_ref().map_or_else(|| doc.resolve(o), |r| doc.get(final_ref(doc, r))));
             let in_reply_to = irt.and_then(|o| o.as_dict().cloned()).and_then(|p| text_value(doc, &p, b"NM"));
             let parent = d.get(b"IRT").and_then(Object::as_ref).and_then(|r| slots.get(&final_ref(doc, r)).copied());

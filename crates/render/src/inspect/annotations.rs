@@ -285,13 +285,14 @@ impl<'a> Inspector<'a> {
                 _ => Vec::new(),
             };
             // A callout: its arrow point and knee, and its text box (keep in step with
-            // `pdfcraft_annot::summaries`). A text box or typewriter text that carries a `/CL`
-            // draws no leader line, so it has none to drag.
+            // `pdfcraft_annot::summaries`). A text box or typewriter text that carries a `/CL` is
+            // drawn inset by `/RD` like one, so it gives that text box, but it draws no leader
+            // line, so it has no points to drag.
             let intent = self.name(d, b"IT");
             let callout = pdfcraft_geom::callout::is_callout(Some(subtype.as_bytes()), intent.as_deref().map(str::as_bytes), d.has(b"CL"));
-            let (points, text_box) = match callout.then(|| self.callout(d, rect)).flatten() {
-                Some((lead, text_box)) => (lead, Some(text_box)),
-                None => (points, None),
+            let (points, text_box) = match self.callout(d, rect) {
+                Some((lead, text_box)) if subtype == "FreeText" => (if callout { lead } else { Vec::new() }, Some(text_box)),
+                _ => (points, None),
             };
             // Only the comment's own pop-up: a pop-up annotation whose /Parent, if any, is a
             // reference to this comment (keep in step with `pdfcraft_annot::summaries`).

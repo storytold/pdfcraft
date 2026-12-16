@@ -4810,6 +4810,25 @@ fn summaries_give_no_callout_points_without_a_text_box() {
     }
 }
 
+/// #10170 review: a text box that keeps a `/CL` it doesn't draw loses its `/RD` once resized
+/// (its `/Rect` is then its box, as the drawing reads a missing `/RD`), and still grows to fit
+/// more lines of text afterwards.
+#[test]
+fn a_text_box_carrying_a_callout_line_still_fits_its_text_after_a_resize() {
+    let (mut doc, c) = callout_fixture();
+    let (_, r) = annot_ref(&mut doc, 0, c).unwrap();
+    doc.update_dict(r, |d| {
+        d.remove(b"IT");
+    })
+    .unwrap();
+    set_rect(&mut doc, 0, c, [320.0, 580.0, 540.0, 640.0], &meta("r")).unwrap();
+    let before = rect(&list(&doc, 0)[c]);
+    set_contents(&mut doc, 0, c, "one\ntwo\nthree\nfour\nfive\nsix", &meta("t")).unwrap();
+    let after = rect(&list(&doc, 0)[c]);
+    assert!(after[3] - after[1] > before[3] - before[1], "the box grows for six lines: {before:?} -> {after:?}");
+    assert!(list(&doc, 0)[c].get(b"CL").is_some(), "and keeps its /CL");
+}
+
 /// #10170: `/CL` is "meaningful only if IT is FreeTextCallout" (ISO 32000-2 Table 177), so a text
 /// box or typewriter text that carries one, which draws no leader line (#7488), has none to edit
 /// either. The summaries give it no arrow point, knee or callout text box, it offers and takes no
@@ -4834,7 +4853,9 @@ fn a_text_box_carrying_a_callout_line_has_no_leader_line_to_edit() {
         let (mut doc, c) = callout_fixture();
         set_intent(&mut doc, c, it);
         let s = summaries(&doc).into_iter().find(|s| s.index == c).unwrap();
-        assert_eq!((s.points.len(), s.text_box), (0, None), "{what}: no arrow point, knee or callout text box");
+        assert!(s.points.is_empty(), "{what}: no arrow point or knee");
+        let drawn = callout_box_of(&list(&doc, 0)[c]).map(|v| v as f32);
+        assert_eq!(s.text_box, Some(drawn), "{what}: the text box, which is drawn inset by /RD");
         assert_eq!(props(&doc, 0, c).unwrap().endings, None, "{what}: no line ending is offered");
         let ending = StyleChange::new(None, None, None, Some(vec![LineEnding::Circle]));
         assert!(set_style(&mut doc, 0, c, ending, &meta("e")).is_err(), "{what}: nor taken");

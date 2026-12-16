@@ -1265,9 +1265,10 @@ fn comment_colours_are_listed_as_drawn() {
     }
 }
 
-/// #10170: only a callout (`/IT /FreeTextCallout`, given by reference too) lists its arrow point,
-/// knee and text box, as pdfcraft-annot draws and lists it: a text box or typewriter text that
-/// carries a `/CL` and `/RD` draws no leader line (ISO 32000-2 Table 177), so it has none to drag.
+/// #10170: only a callout (`/IT /FreeTextCallout`, given by reference too) lists its arrow point
+/// and knee, as pdfcraft-annot draws and lists it: a text box or typewriter text that carries a
+/// `/CL` and `/RD` draws no leader line (ISO 32000-2 Table 177), so it has none to drag. Its text
+/// box is still drawn inset by `/RD`, so it lists that box, as a callout does.
 #[test]
 fn only_a_callout_lists_its_leader_line_and_text_box() {
     let pdf = "%PDF-1.7
@@ -1296,7 +1297,10 @@ fn only_a_callout_lists_its_leader_line_and_text_box() {
         }
         for plain in ["typewriter", "text box"] {
             let a = of(plain);
-            assert_eq!((a.points.len(), a.text_box), (0, None), "{plain}: no leader line to drag");
+            assert!(a.points.is_empty(), "{plain}: no leader line to drag");
+            // Drawn inset by its /RD, as a callout's box is: the frame goes around what is drawn.
+            let tb = a.text_box.expect(plain);
+            assert!(tb[0] > a.rect[0] && tb[2] <= a.rect[2] && tb[1] >= a.rect[1] && tb[3] <= a.rect[3], "{plain}: {tb:?} inside {:?}", a.rect);
         }
     }
 }
