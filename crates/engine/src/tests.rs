@@ -14402,6 +14402,33 @@ fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
     assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
 }
 
+/// A field a script makes non-interactive (an access override, not the template's own access)
+/// is drawn as text too, so a later calculated value lays the form out again (#10010).
+#[test]
+fn a_field_a_script_makes_non_interactive_draws_its_later_calculations() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>old</text></value></field>
+ <field name="Copy" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <event activity="initialize"><script contentType="application/x-javascript">this.access = "nonInteractive";</script></event>
+  <calculate><script contentType="application/x-javascript">"copy " + Who.rawValue</script></calculate></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("access.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("copy old"), "the calculation's first value is drawn: {}", text(&s));
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("new".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("copy new") && !after.contains("copy old"), "the recalculated value is drawn: {after}");
+}
+
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
 /// only the first, and each row's text shows it.
 #[test]

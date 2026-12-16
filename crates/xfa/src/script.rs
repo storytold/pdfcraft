@@ -853,10 +853,22 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
+/// The data paths of the fields the page draws as text ([`Template::drawn_paths`]) with the
+/// access `ov` gives them, applied as the layout applies it ([`apply_overrides`]): a field a
+/// script made non-interactive is drawn as text too, and one a script opened is not.
+pub fn drawn_paths<'t>(tpl: &'t Template, ov: &Overrides) -> std::borrow::Cow<'t, std::collections::BTreeSet<Vec<String>>> {
+    if ov.access.is_empty() {
+        std::borrow::Cow::Borrowed(&tpl.drawn_paths)
+    } else {
+        std::borrow::Cow::Owned(crate::parse::drawn_paths_of(&apply_overrides(tpl, ov)))
+    }
+}
+
 /// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
-/// in any instance of a repeating subform? A new value there needs the form laid out again.
-pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
-    !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+/// in any instance of a repeating subform? `drawn` is what [`drawn_paths`] gives for the form's
+/// overrides. A new value there needs the form laid out again.
+pub fn path_is_drawn(drawn: &std::collections::BTreeSet<Vec<String>>, path: &crate::DataPath) -> bool {
+    !drawn.is_empty() && drawn.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
 /// Give the field at `som` in `live`, and every other field bound to the same data node (a

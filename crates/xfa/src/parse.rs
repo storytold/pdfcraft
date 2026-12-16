@@ -1413,24 +1413,25 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         cache: Default::default(),
     };
     let mut paths = std::collections::BTreeSet::new();
-    let mut drawn = std::collections::BTreeSet::new();
-    // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
-        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        if !embedded && !f.draws_data_as_text() {
-            continue;
-        }
-        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
-        if embedded {
-            paths.insert(path.clone());
-        }
-        if f.draws_data_as_text() {
-            drawn.insert(path);
+        if f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id)) {
+            paths.insert(crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect());
         }
     }
     tpl.embedded_paths = paths;
-    tpl.drawn_paths = drawn;
+    tpl.drawn_paths = drawn_paths_of(&tpl);
     Ok((tpl, warnings))
+}
+
+/// The data paths of the fields of `tpl` whose data the page draws as text
+/// ([`Field::draws_data_as_text`]), by name alone: [`Template::drawn_paths`].
+pub(crate) fn drawn_paths_of(tpl: &Template) -> std::collections::BTreeSet<Vec<String>> {
+    // Every field, not only those with an `id`: a field drawn as text needs none.
+    crate::data::fields_with_som(tpl)
+        .into_iter()
+        .filter(|(_, f)| f.draws_data_as_text())
+        .map(|(som, _)| crate::data::data_path(tpl, &som).into_iter().map(|(name, _)| name).collect())
+        .collect()
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {

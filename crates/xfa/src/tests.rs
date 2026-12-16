@@ -1805,6 +1805,35 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
+/// Which fields count as drawn as text follows the access a script gave them, as the layout
+/// does: one made non-interactive is drawn, one opened is not, and other overrides change
+/// nothing (#10010).
+#[test]
+fn drawn_paths_follow_a_scripts_access() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
+ <field name="copy"><ui><textEdit/></ui></field>
+ <field name="locked"><ui><textEdit/></ui></field>
+ <field name="gone"><ui><textEdit/></ui></field>
+ <field name="total" access="nonInteractive"><ui><textEdit/></ui></field>
+ <field name="opened" access="nonInteractive"><ui><textEdit/></ui></field>
+</subform></template></xdp:xdp>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let mut ov = Overrides::default();
+    ov.access.insert("form[0].copy[0]".into(), "nonInteractive".into());
+    ov.access.insert("form[0].locked[0]".into(), "readOnly".into());
+    ov.access.insert("form[0].opened[0]".into(), "open".into());
+    ov.presence.insert("form[0].gone[0]".into(), "hidden".into());
+    let drawn =
+        |ov: &Overrides, name: &str| crate::path_is_drawn(&crate::drawn_paths(&tpl, ov), &crate::data_path(&tpl, &format!("form[0].{name}[0]")));
+    let none = Overrides::default();
+    assert!(!drawn(&none, "copy") && drawn(&ov, "copy"), "a script made it non-interactive");
+    assert!(drawn(&none, "total") && drawn(&ov, "total"), "the template's own access, untouched");
+    assert!(drawn(&none, "opened") && !drawn(&ov, "opened"), "a script opened it: its widget shows the value");
+    for name in ["locked", "gone"] {
+        assert!(!drawn(&ov, name), "{name}: not drawn as text");
+    }
+}
+
 /// An interactive `match="none"` field's widget still shows the same-named data, so it grows
 /// to hold those lines, not only the template's default.
 #[test]

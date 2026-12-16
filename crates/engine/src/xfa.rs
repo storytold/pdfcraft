@@ -519,6 +519,9 @@ struct Runner<'a, 'b> {
     data: Option<pdfcraft_xfa::DataNode>,
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
+    /// The data paths of fields the page draws as text with `ov`'s access applied
+    /// ([`pdfcraft_xfa::drawn_paths`]); `None` once a script changed an access, until asked for.
+    drawn: Option<std::borrow::Cow<'a, std::collections::BTreeSet<Vec<String>>>>,
     pending: Vec<pdfcraft_xfa::DataOp>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
@@ -570,6 +573,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             data,
             ov,
             ov_dirty: false,
+            drawn: None,
             pending: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
@@ -714,6 +718,13 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.invalidate();
     }
 
+    /// Does `path` hold the data of a field the page draws as text, with the access the scripts
+    /// gave so far?
+    fn is_drawn(&mut self, path: &pdfcraft_xfa::DataPath) -> bool {
+        let drawn = self.drawn.get_or_insert_with(|| pdfcraft_xfa::drawn_paths(self.tpl, &self.ov));
+        pdfcraft_xfa::path_is_drawn(drawn, path)
+    }
+
     /// Give the object at `som` the value `value`: in the data, and in every widget bound to
     /// that data node (each valued by its own kind: a check box by its on state, a list box by
     /// lines). Returns whether anything changed.
@@ -724,7 +735,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || self.is_drawn(&path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -924,7 +935,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || self.is_drawn(&path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -977,6 +988,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::SetAccess { som, access } => {
                     if self.ov.access.insert(som.clone(), access.clone()).as_ref() != Some(access) {
                         self.ov_dirty = true;
+                        self.drawn = None;
                         self.changes.visibility += 1;
                         self.invalidate();
                         relayout = true;
@@ -1308,10 +1320,11 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
+    let drawn = pdfcraft_xfa::drawn_paths(&template, &pdfcraft_xfa::overrides(current));
     let reflow = changed.any(|som| {
         pdfcraft_xfa::field_grows_with_text(&template, &som)
             || pdfcraft_xfa::field_is_embedded(&template, &som)
-            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+            || pdfcraft_xfa::path_is_drawn(&drawn, &pdfcraft_xfa::data_path(&template, &som))
     });
     drop(changed);
     if !reflow {
