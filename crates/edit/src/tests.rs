@@ -263,6 +263,26 @@ fn a_too_wide_header_names_a_drawn_line_never_a_blank_one() {
 }
 
 #[test]
+fn a_header_or_footer_pushed_off_the_page_names_the_line_that_leaves_it() {
+    let doc = fixture();
+    // The 800 pt page: a 795 pt top margin hangs the header's first line below the bottom edge;
+    // a footer's lines stack up from its margin, so its top line is the one to pass the top.
+    let header = HeaderFooter {
+        text: [String::new(), "Top".into(), String::new(), String::new(), String::new(), String::new()],
+        margins: [795.0, 36.0, 72.0, 72.0],
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header_footer_off_page(&doc, &[0], &header, &cx()).unwrap().map(|o| o.line), Some("Top".into()));
+    let footer = HeaderFooter {
+        text: [String::new(), String::new(), String::new(), String::new(), "High\nLow".into(), String::new()],
+        margins: [36.0, 790.0, 72.0, 72.0],
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header_footer_off_page(&doc, &[0], &footer, &cx()).unwrap().map(|o| o.line), Some("High".into()));
+    assert_eq!(header_footer_off_page(&doc, &[0], &HeaderFooter { margins: [36.0; 4], ..footer }, &cx()).unwrap(), None);
+}
+
+#[test]
 fn header_start_number_that_would_wrap_is_refused_without_drawing() {
     // u32::MAX is a valid start_number on its own, but there is no room for a second page
     // number after it. The old code wrapped the second page to zero; now the whole run is
