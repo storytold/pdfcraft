@@ -21,6 +21,9 @@
 //! 1. craft-i18n gets `locales/<code>/pdfcraft.tsv` with its `@id language.name` row.
 //! 2. Add one row to [`LANGUAGES`] (code, right to left), and its English name to
 //!    [`Lang::english_name`].
+//! 3. Add its BCP 47 code to `CFBundleLocalizations` in `packaging/macos/Info.plist.in`, so
+//!    AppKit can select the language for its native file panels (checked by
+//!    `tests/it/macos_localizations.rs`).
 //!
 //! The Preferences dropdown and the system-locale match pick it up from there.
 //!
@@ -42,14 +45,18 @@ include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
 
 /// The embedded catalogs, offering exactly the languages in [`LANGUAGES`]. Built on first use; a
 /// locale is parsed on its first lookup.
-static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
+static I18N: LazyLock<Arc<I18n>> = LazyLock::new(host_catalogs);
+
+/// A catalog instance for one app host. Its date format follows that app's preferences without
+/// changing another app's date format, or the process-wide catalogs used for app text.
+pub fn host_catalogs() -> Arc<I18n> {
     let offered: Vec<&str> = LANGUAGES.iter().map(|l| l.code).collect();
     let (i18n, problems) = I18n::new(CRAFT_I18N, &offered);
     for problem in problems {
         log::warn!("interface catalogs: {problem}");
     }
     Arc::new(i18n)
-});
+}
 
 /// The embedded catalogs, shared with the framework's host.
 pub fn shared() -> Arc<I18n> {
@@ -61,6 +68,7 @@ pub fn shared() -> Arc<I18n> {
 pub fn english_name_for_code(code: &str) -> &str {
     match code {
         "en" => "English",
+        "he" => "Hebrew",
         "ja" => "Japanese",
         "zh-hans" => "Simplified Chinese",
         "zh-hant" => "Traditional Chinese",
@@ -115,11 +123,13 @@ pub struct LangInfo {
 }
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 36;
+const LANGUAGE_COUNT: usize = 37;
 
 /// The languages PdfCraft offers. English first: it is the fallback and the source language.
 pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "en", rtl: false },
+    // Hebrew; every `he-*` locale resolves here. Right to left like Arabic: see `LangInfo::rtl`.
+    LangInfo { code: "he", rtl: true },
     LangInfo { code: "ja", rtl: false },
     // Simplified Chinese; `zh`, `zh-CN`, `zh-SG` and `zh-Hans-*` locales resolve here (see `candidates`).
     LangInfo { code: "zh-hans", rtl: false },
@@ -268,7 +278,7 @@ impl Lang {
     /// Every registered language in the order a picker lists them: English first (the source
     /// language and the fallback), then the rest by their own name with accents folded, so
     /// Čeština sits under C rather than after Z. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Arabic, then the CJK languages.
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, then the CJK languages.
     pub fn for_picker() -> Vec<Lang> {
         Self::for_picker_by(Lang::name)
     }

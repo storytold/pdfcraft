@@ -1,8 +1,11 @@
 use super::{
-    Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImageResolution, LOW_RESOLUTION_PRINT_DPI,
-    OptimizeReport, SaveOptions, Session, SourceKind, SplitPart, decode_text, guard, office_to_pdf, open_source, open_source_with, optimize, print,
-    print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
+    Arc, CombineSource, Combined, DataFormat, DocId, EditError, Hairlines, HairlinesFixed, Hidden, ImagePage, ImageResolution,
+    LOW_RESOLUTION_PRINT_DPI, OptimizeReport, SaveOptions, Session, SourceKind, SplitPart, decode_text, guard, office_to_pdf, open_source,
+    open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
 };
+
+/// Why printer's marks were refused for a print that goes as pictures.
+const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 
 /// Whether a conversion may run LibreOffice for an Office document (seconds, in another
 /// process) or must refuse it because the caller is on the frame thread.
@@ -30,7 +33,18 @@ impl Session {
 
     /// Create image pages at embedded resolution or a fixed dpi, without resampling.
     pub fn create_from_images_with_resolution(&self, images: &[(String, Vec<u8>)], resolution: ImageResolution) -> Result<Arc<Vec<u8>>, EditError> {
-        self.write_new(&pdfcraft_create::from_images_with_resolution(images, resolution)?)
+        self.create_from_images_with(images, resolution, ImagePage::Image)
+    }
+
+    /// Create image pages at a resolution, each on its own size or on one fixed sheet (scaled to
+    /// fit and centred). Pixels are never resampled either way.
+    pub fn create_from_images_with(
+        &self,
+        images: &[(String, Vec<u8>)],
+        resolution: ImageResolution,
+        page: ImagePage,
+    ) -> Result<Arc<Vec<u8>>, EditError> {
+        self.write_new(&pdfcraft_create::from_images_with(images, resolution, page)?)
     }
 
     /// A new document from plain text (US Letter, 11 pt Helvetica, or the bundled Inter face for
@@ -54,17 +68,23 @@ impl Session {
     /// An Office document runs LibreOffice ([`office_to_pdf`]), which takes seconds: keep it off
     /// the frame thread ([`Self::convert_to_pdf_inline`] there).
     pub fn convert_to_pdf(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Convert)
+        self.convert(name, bytes, Office::Convert, ImagePage::Image)
+    }
+
+    /// [`Self::convert_to_pdf`], putting an image source on `page`. A PDF, text or Office source is
+    /// unaffected: only an image is laid onto a sheet of a chosen size.
+    pub fn convert_to_pdf_with(&self, name: &str, bytes: &Arc<Vec<u8>>, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+        self.convert(name, bytes, Office::Convert, page)
     }
 
     /// [`Self::convert_to_pdf`] for a caller on the frame thread, which must not wait seconds for
     /// LibreOffice: an Office document is refused, pointing to File ▸ Open, which converts it in
     /// the background.
     pub fn convert_to_pdf_inline(&self, name: &str, bytes: &Arc<Vec<u8>>) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
-        self.convert(name, bytes, Office::Refuse)
+        self.convert(name, bytes, Office::Refuse, ImagePage::Image)
     }
 
-    fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
+    fn convert(&self, name: &str, bytes: &Arc<Vec<u8>>, office: Office, page: ImagePage) -> Result<(SourceKind, Arc<Vec<u8>>), EditError> {
         let Some(kind) = source_kind(name, bytes) else {
             return Err(EditError::Source(format!(
                 "{name}: this file type can't be converted; use a PDF, an image, a .txt file or a Word, Excel or PowerPoint file"
@@ -79,7 +99,7 @@ impl Session {
         // Image decoders read untrusted bytes: a panic in one must not take the app down.
         let created = guard(|| match kind {
             SourceKind::Pdf => open_source(name, bytes).map(|_| bytes.clone()),
-            SourceKind::Image => self.create_from_images(&[(name.to_string(), bytes.to_vec())]),
+            SourceKind::Image => self.create_from_images_with(&[(name.to_string(), bytes.to_vec())], ImageResolution::Embedded, page),
             SourceKind::Text => self.create_from_text(title, &decode_text(bytes)),
             SourceKind::Office => office_to_pdf(name, bytes),
         })
@@ -105,7 +125,7 @@ impl Session {
 
     fn insert_source_with(&self, dest: DocId, name: &str, bytes: &Arc<Vec<u8>>, office: Office) -> Result<(usize, Arc<Vec<u8>>), EditError> {
         if !matches!(source_kind(name, bytes), Some(SourceKind::Pdf)) {
-            let (_, pdf) = self.convert(name, bytes, office)?;
+            let (_, pdf) = self.convert(name, bytes, office, ImagePage::Image)?;
             return Ok((self.page_count_of(name, &pdf)?, pdf));
         }
         let src = crate::sources::open_source_into(name, bytes, self.cos(dest)?)?;
@@ -138,7 +158,7 @@ impl Session {
             Some(SourceKind::Image | SourceKind::Text | SourceKind::Office) => false,
             None => name.to_ascii_lowercase().ends_with(".pdf"),
         };
-        if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, office).map(|(_, pdf)| pdf) }
+        if pdf { Ok(bytes.clone()) } else { self.convert(name, bytes, office, ImagePage::Image).map(|(_, pdf)| pdf) }
     }
 
     /// Reduce File Size: Acrobat's defaults (colour and grey images above 225 ppi to 150 ppi,
@@ -175,6 +195,9 @@ impl Session {
         if format == DataFormat::Xdp && !xfa {
             return Err(EditError::Invalid("XDP holds XFA form data; this document is not an XFA form (use .xml, .csv or .txt)".into()));
         }
+        // Comments and form data, the XFA datasets whole, are the document's content copied out
+        // of it (Table 22, bit 5), as the text exports are.
+        doc.check_copying()?;
         guard(|| match format {
             DataFormat::Xfdf => Ok(pdfcraft_xfdf::export_xfdf(&cos, comments, fields, &doc.name).into_bytes()),
             DataFormat::Fdf => pdfcraft_xfdf::export_fdf(&cos, comments, fields, &doc.name).map_err(|e| e.to_string()),
@@ -202,7 +225,20 @@ impl Session {
         };
         // The preview runs the image decoders over the document's own bytes; a panic in one is
         // a count of nothing, not a crash.
-        guard(|| pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()).unwrap_or_default()
+        crate::doc_state::guard_logged("previewing the colour conversion", || {
+            pdfcraft_edit::convert_colours(&mut cos, pages, settings, &mut recolour).unwrap_or_default()
+        })
+        .unwrap_or_default()
+    }
+
+    /// What Convert spots to process would change in `id` for `inks`, and what it would refuse,
+    /// without changing the document.
+    pub fn count_spots_to_process(&self, id: DocId, inks: &[String]) -> Result<pdfcraft_edit::SpotsConverted, String> {
+        let doc = self.get(id).ok_or("no such document")?;
+        let editor = doc.editor.as_ref().ok_or("the document is not editable")?;
+        let mut cos = editor.cos.clone();
+        // The preview decodes the document's own images; a panic in a decoder is an error here.
+        guard(|| pdfcraft_edit::convert_spots_to_process(&mut cos, inks))?.map_err(|e| e.to_string())
     }
 
     /// How many hairlines [`Edit::FixHairlines`] would change on `pages` of `id`, and on how many
@@ -212,6 +248,15 @@ impl Session {
         let Some(editor) = doc.editor.as_ref() else { return HairlinesFixed::default() };
         let mut cos = editor.cos.clone();
         pdfcraft_edit::fix_hairlines(&mut cos, pages, settings).unwrap_or_default()
+    }
+
+    /// What [`Edit::RenameInk`] would change in `id`, without changing the document; an error
+    /// when the names are refused or the document isn't open for editing.
+    pub fn count_ink_rename(&self, id: DocId, from: &str, to: &str) -> Result<pdfcraft_edit::InkRenamed, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        let mut cos = editor.cos.clone();
+        pdfcraft_edit::rename_ink(&mut cos, from, to).map_err(EditError::Edit)
     }
 
     /// XFDF with these comments (0-based page, position in the page's `/Annots`) and their
@@ -229,6 +274,38 @@ impl Session {
 
     /// The print-ready PDF for `settings` (sheets laid out for the paper; see `pdfcraft-print`).
     pub fn print_pdf(&self, id: DocId, settings: &print::Settings) -> Result<Vec<u8>, EditError> {
+        self.print_pdf_marked(id, settings, None)
+    }
+
+    /// Whether printer's marks fit around `pages` (0-based): [`pdfcraft_edit::add_printer_marks`]
+    /// run on a scratch copy, so a page the marks would widen past the largest page a PDF can
+    /// have is refused before anything (the Will Print actions) changes the document. Returns
+    /// every page's displayed size on that copy, the pages [`Session::print_pdf_marked`] lays
+    /// out, so a print job can be told which way its marked sheets run. The copy is dropped;
+    /// [`Session::print_pdf_marked`] adds the marks again on the print copy.
+    pub fn check_printer_marks(&self, id: DocId, pages: &[usize], marks: &crate::PrinterMarks) -> Result<Vec<(f64, f64)>, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let mut cos = match doc.editor.as_ref() {
+            Some(e) => e.cos.clone(),
+            None => {
+                pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Write(e.to_string()))?
+            }
+        };
+        let mut pages = pages.to_vec();
+        pages.sort_unstable();
+        pages.dedup();
+        pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
+        Ok(pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect())
+    }
+
+    /// [`Session::print_pdf`] with printer's marks (Acrobat's Marks and Bleeds) drawn around each
+    /// printed page on the print copy only: the document itself gets none. A page is widened for
+    /// them as [`pdfcraft_edit::add_printer_marks`] widens it, and marks the document already
+    /// carries are replaced, so a page never prints two sets. With form fields only, the fields
+    /// and the marks print and the page content doesn't. The pages print as they are, so
+    /// marks can't go with a print as pictures (Print as image, app-managed colour, or a document
+    /// that allows only low-resolution printing).
+    pub fn print_pdf_marked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
@@ -238,11 +315,15 @@ impl Session {
         let low_res = doc.permissions().is_some_and(|p| !p.print_high_quality()).then(|| print::Raster {
             dpi: settings.raster.as_ref().map_or(LOW_RESOLUTION_PRINT_DPI, |r| r.dpi.min(LOW_RESOLUTION_PRINT_DPI)),
             grayscale: settings.raster.as_ref().is_some_and(|r| r.grayscale),
+            black_only: settings.raster.as_ref().is_some_and(|r| r.black_only),
             colour: settings.raster.as_ref().and_then(|r| r.colour.clone()),
         });
         // Print as image: the pages used become pictures first, then the picture document is
         // imposed in their place (its page k is the k-th distinct source page used).
         if let Some(raster) = low_res.as_ref().or(settings.raster.as_ref()) {
+            if marks.is_some() {
+                return Err(EditError::Print(MARKS_AS_PICTURES.into()));
+            }
             let mut distinct: Vec<usize> = Vec::new();
             for &p in &settings.pages {
                 if !distinct.contains(&p) {
@@ -269,7 +350,7 @@ impl Session {
         // as Image already printed them): the vector print drew only appearance streams, so a
         // text box without one was on screen but not on paper. ISO 32000-2 §12.5.3: an
         // annotation with the Print flag is printed.
-        if let Some(displayed) = guard(|| crate::document::as_displayed(&cos)).ok().flatten() {
+        if let Some(displayed) = crate::doc_state::guard_logged("drawing the print copy", || crate::document::as_displayed(&cos)).flatten() {
             cos = displayed;
         }
         // #3046: the layers print as they are shown. Once the Layers panel (or a set-layer
@@ -286,6 +367,21 @@ impl Session {
         // written. This copy is only printed, never saved.
         if doc.signatures.iter().any(|s| s.verdict_shown) {
             let _ = pdfcraft_sign::show_status_layers(&mut cos, &mut doc.signatures.to_vec(), &doc.captions);
+        }
+        let marked;
+        let mut settings = settings;
+        if let Some(marks) = marks {
+            // Form fields only prints no page content, so the page content goes before the
+            // marks are added, and the marks then print as the page content does.
+            if settings.content == print::Content::FormFieldsOnly {
+                pdfcraft_print::keep_printed(&mut cos, print::Content::FormFieldsOnly);
+                marked = print::Settings { content: print::Content::Document, ..settings.clone() };
+                settings = &marked;
+            }
+            let mut pages = settings.pages.clone();
+            pages.sort_unstable();
+            pages.dedup();
+            pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
         }
         pdfcraft_print::impose(&cos, settings).map_err(|e| EditError::Print(e.to_string()))
     }
@@ -476,6 +572,15 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page
+    /// clipboard), authenticated with `password` if encrypted and enforcing document assembly
+    /// permissions.
+    pub fn extract_from_bytes(&self, name: &str, bytes: &Arc<Vec<u8>>, password: Option<&str>, pages: &[usize]) -> Result<Arc<Vec<u8>>, EditError> {
+        let src = open_source_with(name, bytes, password)?;
+        let out = pdfcraft_organize::extract_pages(&src, pages)?;
+        self.write_new(&out)
+    }
+
     /// Split the document into several new PDFs.
     pub fn split(&self, id: DocId, by: &pdfcraft_organize::SplitBy) -> Result<Vec<SplitPart>, EditError> {
         let src = self.cos(id)?;
@@ -514,8 +619,11 @@ impl Session {
         self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
+    /// The document's object model, for copying its pages out: refused when its page tree is not
+    /// the one shown ([`crate::document::Document::check_page_tree`]).
     fn cos(&self, id: DocId) -> Result<&pdfcraft_cos::Document, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        doc.check_page_tree()?;
         doc.editor.as_ref().map(|e| &e.cos).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))
     }
 
