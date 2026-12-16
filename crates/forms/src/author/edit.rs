@@ -121,6 +121,30 @@ pub(crate) fn set_props_object(doc: &mut Document, name: &str, object: ObjRef, p
     set_props_target(doc, name, Some(object), props)
 }
 
+/// Whether `props` changes what a widget's appearance is drawn from (font, colours, alignment,
+/// flags, size), as a tooltip or a name does not.
+fn restyles(props: &FieldProps) -> bool {
+    props.font_size.is_some()
+        || props.look.is_some()
+        || props.appearance.is_some()
+        || props.format.is_some()
+        || props.quadding.is_some()
+        || props.multiline.is_some()
+        || props.max_len.is_some()
+        || props.rect.is_some()
+        || props.rotation.is_some()
+        || !props.flags.is_empty()
+}
+
+/// A value the reading didn't reach would be drawn blank: an edit of the look is refused before
+/// anything is written, not returned as done with the old appearance left.
+fn refuse_look_of_unread_value(f: &Field, props: &FieldProps) -> Result<(), FormError> {
+    if f.unread.value && restyles(props) && matches!(f.kind, FieldKind::Text | FieldKind::Combo | FieldKind::List) {
+        return Err(FormError::Incomplete { omitted: vec![f.name.clone()] });
+    }
+    Ok(())
+}
+
 fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
@@ -139,6 +163,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     }
     let all = fields(doc);
     let f = all.iter().find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj)).ok_or_else(|| FormError::NoSuchField(name.into()))?.clone();
+    refuse_look_of_unread_value(&f, props)?;
     let export_options = props.export_value.as_ref().map(|(index, value)| button_export_options(&f, *index, value)).transpose()?;
     if props.export_value.is_some() && props.options.is_some() {
         return invalid("give export_value or options, not both");
@@ -380,7 +405,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     }
     let only = apply_late_widget_props(doc, &f, props, &new_da)?;
     scroll_list(doc, f.obj, list_picked)?;
-    redraw_or_join(doc, &f, name, &new_name, join.as_ref(), only)?;
+    redraw_or_join(doc, &f, name, &new_name, join.as_ref(), only, restyles(props))?;
     if props.calculate.is_some() {
         crate::recalculate(doc)?;
     }
@@ -515,9 +540,17 @@ fn apply_widget_style_props(doc: &mut Document, f: &Field, name: &str, props: &F
 /// Redraw the edited widgets. A button joining another group (`join`) is redrawn under its
 /// old name `name` first; then its buttons move, and only they are redrawn as `new_name`, so the
 /// group's own buttons keep their appearances.
-fn redraw_or_join(doc: &mut Document, f: &Field, name: &str, new_name: &str, join: Option<&Field>, only: Option<usize>) -> Result<(), FormError> {
+fn redraw_or_join(
+    doc: &mut Document,
+    f: &Field,
+    name: &str,
+    new_name: &str,
+    join: Option<&Field>,
+    only: Option<usize>,
+    restyled: bool,
+) -> Result<(), FormError> {
     if let Some(group) = join {
-        redraw_widgets(doc, name, only)?;
+        redraw_widgets(doc, name, only, restyled)?;
         // Field Properties can change the export value in the same edit as the name.
         // Read the resulting options and appearance states before moving these widgets.
         let updated = fields(doc).into_iter().find(|field| field.obj == f.obj).ok_or_else(|| FormError::NoSuchField(name.into()))?;
@@ -528,11 +561,11 @@ fn redraw_or_join(doc: &mut Document, f: &Field, name: &str, new_name: &str, joi
             .map(|g| g.widgets.iter().enumerate().filter(|(_, w)| f.widgets.iter().any(|m| m.obj == w.obj)).map(|(i, _)| i).collect())
             .unwrap_or_default();
         for index in moved {
-            redraw_widgets(doc, new_name, Some(index))?;
+            redraw_widgets(doc, new_name, Some(index), restyled)?;
         }
         Ok(())
     } else {
-        super::look::redraw_widgets_target(doc, new_name, Some(f.obj), only)
+        super::look::redraw_widgets_target(doc, new_name, Some(f.obj), only, restyled)
     }
 }
 
