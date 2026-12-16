@@ -141,6 +141,11 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
   its priority. The document only changes in order on one thread, and what a picture costs is paid
   in that order, so the file written, and the pictures the run's decoding allowance refuses, are
   the same with any number.
+- **Fonts** (`slim_fonts`; off by default, on in the Mobile preset): embedded TrueType fonts
+  lose the tables no PDF reader uses (`GSUB`, `GPOS`, `GDEF`, `BASE`, `JSTF`, `kern`, `DSIG`).
+  When every font using one has a `/ToUnicode` map, its Unicode `cmap` subtables and version 2
+  `post` also lose the entries of glyphs the subset left empty, keeping blank characters.
+  Collections, CFF fonts and anything not read with certainty stay as they are.
 - **Discard objects:** thumbnails, alternate images, document tags, print settings, and form
   submission, import and reset actions (`/SubmitForm`, `/ImportData`, `/ResetForm`, off by
   default). The fields, links, bookmarks and pages that ran a removed action keep their other

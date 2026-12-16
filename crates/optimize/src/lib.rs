@@ -40,6 +40,7 @@
 
 mod audit;
 mod external_refs;
+mod fonts;
 mod form_actions;
 pub mod fragments;
 mod images;
@@ -245,6 +246,10 @@ pub struct Settings {
     pub remove_invalid_links: bool,
     /// Clean Up: remove named destinations nothing refers to.
     pub remove_unreferenced_dests: bool,
+    /// Take out of embedded TrueType fonts the tables no PDF reader uses (layout and signature),
+    /// and the character map and glyph name entries of glyphs their subset left empty (the
+    /// `fonts` step).
+    pub slim_fonts: bool,
     /// Discard User Data: take `GoToR`, `GoToE`, `Launch` and `ImportData` actions, and `Thread`
     /// actions with an `/F`, out of links and bookmarks; a link left with nothing to do is
     /// removed. Links within the document and web links stay.
@@ -281,6 +286,7 @@ impl Default for Settings {
             lzw_to_flate: true,
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
+            slim_fonts: false,
             discard_external_refs: false,
         }
     }
@@ -313,7 +319,7 @@ impl Preset {
     pub fn settings(self) -> Settings {
         match self {
             Preset::Standard => Settings::default(),
-            Preset::Mobile => Settings { color: ImageSettings::MOBILE, gray: ImageSettings::MOBILE, ..Settings::default() },
+            Preset::Mobile => Settings { color: ImageSettings::MOBILE, gray: ImageSettings::MOBILE, slim_fonts: true, ..Settings::default() },
         }
     }
 
@@ -362,6 +368,10 @@ pub struct Report {
     pub external_bookmarks: usize,
     /// Images and forms the pages listed but never drew, dropped (Clean Up).
     pub unused_xobjects: usize,
+    /// Embedded TrueType fonts slimmed, and their stored bytes before and after.
+    pub fonts_slimmed: usize,
+    pub font_bytes_before: usize,
+    pub font_bytes_after: usize,
 }
 
 /// The minimum PDF version required by `doc`'s active security handler, when it uses features
@@ -402,6 +412,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
         fragments::run(doc, &pages, &mut report, progress, &mut budget)?;
     }
     images::run(doc, &pages, settings, &mut report, progress, &mut budget)?;
+    fonts::run(doc, settings, &mut report, progress)?;
     if !progress(Stage::CleanUp) {
         return Err(OptimizeError::Cancelled);
     }

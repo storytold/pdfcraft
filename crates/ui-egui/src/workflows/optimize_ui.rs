@@ -80,7 +80,7 @@ struct Toggle {
     effect: Effect,
 }
 
-static TOGGLES: [Toggle; 20] = [
+static TOGGLES: [Toggle; 21] = [
     Toggle {
         tab: 1,
         key: "linksactionsscripts",
@@ -155,6 +155,12 @@ static TOGGLES: [Toggle; 20] = [
         key: "remove_unreferenced_dests",
         label: "Remove unreferenced named destinations",
         effect: Effect::Setting(|s| s.remove_unreferenced_dests, |s, on| s.remove_unreferenced_dests = on),
+    },
+    Toggle {
+        tab: 3,
+        key: "slim_fonts",
+        label: "Remove font data readers never use",
+        effect: Effect::Setting(|s| s.slim_fonts, |s, on| s.slim_fonts = on),
     },
 ];
 

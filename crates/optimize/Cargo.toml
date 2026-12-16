@@ -29,4 +29,6 @@ thread-priority = "3.1"
 
 [dev-dependencies]
 pdfcraft-render = { workspace = true }
+# An independent reader of the slimmed fonts; the same skrifa pdfcraft-fonts already uses.
+skrifa = "0.44"
 proptest.workspace = true
