@@ -439,6 +439,7 @@ impl DockSpecs {
         } else {
             // The panel is headed by what it shows: the tool's name, or All tools (production's heading).
             match app.left {
+                LeftPanel::Search => crate::i18n::t("Search files"),
                 LeftPanel::Tool(id) => super::catalog::group(id).map_or_else(|| crate::i18n::t("All tools"), |g| crate::i18n::t(g.label)),
                 _ => crate::i18n::t("All tools"),
             }

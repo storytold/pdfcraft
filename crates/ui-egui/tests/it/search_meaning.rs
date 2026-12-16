@@ -1,4 +1,4 @@
-//! Search by meaning (the Search panel's Meaning mode) over two open documents, with a stand-in
+//! The Search tab's sidebar over two open documents: it lists and filters them by name, and searches by meaning, with a stand-in
 //! model: the best passage is found in the document not shown, the answer cites that file, and
 //! clicking the result brings that document forward with the passage as the current match.
 
@@ -7,6 +7,7 @@ use std::sync::Arc;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
+use pdfcraft_ui_egui::PdfCraftApp;
 
 /// A one-page PDF with `lines` of Helvetica text, a paragraph each.
 fn fixture(lines: &[&str]) -> Vec<u8> {
@@ -58,20 +59,31 @@ fn finds_the_passage_in_another_open_document_and_goes_there() {
         app.open_bytes(&ctx, "house-rules.pdf", None, fixture(&["Quiet hours start at ten.", "No dogs or cats without consent."])).expect("opens");
         app.meaning_source = Some(embedder());
         app.explain_source = Some(Arc::new(|_, passages| Ok(format!("Only with consent ({}).", passages[0].0))));
-        app.choose_right_panel(Some(pdfcraft_ui_egui::RightPanel::Search));
         app
     });
     h.run_steps(6);
     h.state_mut().active = Some(0);
     h.run_steps(4);
 
-    h.get_by_role_and_label(Role::RadioButton, "Meaning").click();
+    h.get_by_role_and_label(Role::Tab, "Search files").click();
     h.run_steps(4);
-    h.get_by_role_and_label(Role::RadioButton, "All open documents (2)").click();
-    h.run_steps(2);
-    let field = h.get_by_role_and_label(Role::TextInput, "Question");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Search, "the Search tab shows the Search sidebar");
+    let files =
+        |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role(Role::ListItem).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>();
+    assert!(files(&h).iter().any(|l| l.contains("lease.pdf")) && files(&h).iter().any(|l| l.contains("house-rules.pdf")), "{:?}", files(&h));
+
+    // Typing filters the open files by name; Enter searches inside all of them.
+    h.get_by_role_and_label(Role::TextInput, "Search open files").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Search open files").type_text("house");
+    h.run_steps(3);
+    assert!(!files(&h).iter().any(|l| l.contains("lease.pdf")), "the list keeps the files whose name matches: {:?}", files(&h));
+    let field = h.get_by_role_and_label(Role::TextInput, "Search open files");
     field.click();
-    field.type_text("may I keep a pet");
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Search open files").type_text("may I keep a pet");
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     assert!(crate::support::step_until(&mut h, |h| h.query_by_label_contains("Only with consent").is_some()), "an answer appears");

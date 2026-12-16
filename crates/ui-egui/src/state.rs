@@ -34,6 +34,8 @@ pub enum LeftPanel {
     Tool(&'static str),
     /// Prepare a form ▸ Calculation order, a page of its own; Back returns to Prepare a form.
     CalculationOrder,
+    /// The Search tab: the open files, and a search inside them by meaning (`panels/search_meaning.rs`).
+    Search,
 }
 
 /// Right-hand panels, opened from the rail.

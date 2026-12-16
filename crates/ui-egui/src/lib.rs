@@ -580,8 +580,8 @@ pub struct PdfCraftApp {
     /// The mode full screen mode (⌘L) was entered from, given back on leaving it, so a window
     /// already full screen with its menu bar (F11) stays so.
     screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
-    /// Search by meaning in the Search panel: passage vectors and answers from models on this computer (the
-    /// desktop app sets them; see [`meaning`]). Without an embedder the panel searches for words only.
+    /// Search by meaning in the Search sidebar: passage vectors and answers from models on this computer (the
+    /// desktop app sets them; see [`meaning`]). Without an embedder the sidebar only filters the open files by name.
     pub meaning_source: Option<meaning::Embedder>,
     pub explain_source: Option<meaning::Explainer>,
     pub(crate) meaning_search: panels::search_meaning::MeaningSearch,
