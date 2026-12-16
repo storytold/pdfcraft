@@ -67,7 +67,8 @@ fn the_footer_check_follows_form_fields_only() {
     let mut s = Session::new();
     let id = s.open("deep.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
     let running = footer("Proof copy");
-    assert!(s.check_header_footer(id, &[0], &running, print::Content::Document).is_err(), "the page content is refused");
+    let refused = s.check_header_footer(id, &[0], &running, print::Content::Document);
+    assert!(matches!(refused, Err(RunningRefusal::Other(_))), "the page content is refused, not as too wide: {refused:?}");
     assert!(s.check_header_footer(id, &[0], &running, print::Content::FormFieldsOnly).is_ok(), "the fields alone are not");
 }
 
@@ -92,9 +93,11 @@ fn a_footer_line_wider_than_the_page_is_refused() {
     for slot in [3, 4, 5] {
         let mut hf = HeaderFooter { text: Default::default(), ..long.clone() };
         hf.text[slot] = long.text[4].clone();
-        let refused = |r: Result<_, EditError>| matches!(r, Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(m))) if m.contains("page 2") && m.contains("wide"));
-        assert!(refused(s.check_header_footer(id, &[1], &hf, print::Content::Document)), "slot {slot}: checked");
-        assert!(refused(s.print_pdf_with(id, &actual(vec![1]), None, Some(&hf)).map(|_| ())), "slot {slot}: printed");
+        let wide = |m: &str| m.contains("page 2") && m.contains("wide");
+        let checked = s.check_header_footer(id, &[1], &hf, print::Content::Document);
+        assert!(matches!(&checked, Err(RunningRefusal::TooWide(m)) if wide(m)), "slot {slot}: checked as too wide: {checked:?}");
+        let printed = s.print_pdf_with(id, &actual(vec![1]), None, Some(&hf)).map(|_| ());
+        assert!(matches!(printed, Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(m))) if wide(&m)), "slot {slot}: printed");
         assert!(s.print_pdf_with(id, &actual(vec![0]), None, Some(&hf)).is_ok(), "slot {slot}: fits the wide page");
     }
     let doc = s.get(id).unwrap();
