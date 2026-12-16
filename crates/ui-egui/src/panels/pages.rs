@@ -42,8 +42,6 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let grid_id = crate::canvas::organize::pages_panel_grid_id(view);
     let dragging = craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<usize>>(ui.ctx()).is_some_and(|drag| drag.list == grid_id);
     let reveal = (!dragging && (view.panel_followed != Some(current) || view.panel_zoom_followed != before)).then_some(current);
-    view.panel_followed = Some(current);
-    view.panel_zoom_followed = before;
     let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
         .id(grid_id)
         .picks_beside_current(true)
@@ -52,6 +50,12 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .size(&mut zoom)
         .size_row_sizing(Sizing::FillWidth)
         .show(ui);
+    // The dock also runs the body to measure the header. Only the visible pass consumes a pending reveal or updates the drop target.
+    if craft::ui::runtime::measure::active(ui.ctx()) {
+        return result;
+    }
+    view.panel_followed = Some(current);
+    view.panel_zoom_followed = before;
     let zoom = zoom as f32;
     if zoom != before {
         view.set_thumbnail_zoom(zoom);
