@@ -319,9 +319,10 @@ pub fn check(root: &Path, m: &Manifest, repo_files: &[String], lock: &BTreeSet<(
 /// Download (if needed) and verify every `[[fetched]]` entry of `kind` into `dir`, with its licence
 /// text. Returns the paths of the fetched files. Uses `curl`, present on macOS, Windows 10+ and Linux.
 ///
-/// A build box without network sets `PDFCRAFT_ASSET_CACHE` to a directory seeded on a connected
-/// machine (`cargo xtask models "$PDFCRAFT_ASSET_CACHE"` lays it out exactly right): a file found
-/// there under the same name is copied instead of downloaded, once its SHA-256 matches the manifest.
+/// A build box without network sets `PDFCRAFT_ASSET_CACHE` to the absolute path of a directory
+/// seeded on a connected machine (`cargo xtask models "$PDFCRAFT_ASSET_CACHE"` lays it out exactly
+/// right): a file found there under the same name is copied instead of downloaded, once its
+/// SHA-256 matches the manifest.
 pub fn fetch_all(m: &Manifest, dir: &Path, kind: &str) -> Result<Vec<PathBuf>> {
     let cache = asset_cache(std::env::var_os("PDFCRAFT_ASSET_CACHE"));
     std::fs::create_dir_all(dir)?;
@@ -357,10 +358,17 @@ fn fetch_verified(url: &str, path: &Path, sha256: &str, cache: Option<&Path>) ->
             cached.display().to_string()
         }
         None => {
-            println!("assets: fetching {url}");
+            // A relative cache path is taken from the directory the xtask runs in (the repository
+            // root, from the packaging scripts), so a miss names the directory that was searched.
+            let missed = cache
+                .map(|c| format!("; not found in PDFCRAFT_ASSET_CACHE, {}", std::path::absolute(c).unwrap_or_else(|_| c.to_path_buf()).display()));
+            let missed = missed.unwrap_or_default();
+            println!("assets: fetching {url}{missed}");
             let status = Command::new("curl").args(["-sSfL", "--retry", "3", "-o"]).arg(&tmp).arg(url).status().context("running curl")?;
             if !status.success() {
-                bail!("download failed: {url} (no network? seed PDFCRAFT_ASSET_CACHE on a connected machine with `cargo xtask models DIR`)");
+                bail!(
+                    "download failed: {url}{missed} (no network? seed PDFCRAFT_ASSET_CACHE, an absolute path, on a connected machine with `cargo xtask models DIR`)"
+                );
             }
             url.to_string()
         }
