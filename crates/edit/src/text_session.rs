@@ -5,7 +5,7 @@
 
 use super::{
     BlockKey, BlockStyle, Document, EditError, LineEdit, MAX_TYPE3_GLYPHS, TextBlock, TextEditLayout, TextLine, block_overlapping, group_blocks,
-    layout_draft, rewrite_block_from, text_blocks, text_lines, translate_blocks,
+    layout_draft, page_dict, rewrite_block_from, text_blocks, text_lines, translate_blocks,
 };
 
 /// One paragraph being edited: the document as it was opened, and the page's lines then.
@@ -108,8 +108,9 @@ fn row_step(block: &TextBlock, lines: &[TextLine]) -> f64 {
 /// keeps its place.
 ///
 /// Only upright, visible paragraphs move: the words of a scan's invisible text layer must stay
-/// over the image. When a paragraph can't be moved (text drawn as a clip, say), nothing under
-/// the edited paragraph moves and the edit stays as written.
+/// over the image. Moving is all or none: when a paragraph that would move can't (text drawn as a
+/// clip, one the edit regrouped, or one that would go past the page's bottom), nothing under the
+/// edited paragraph moves and the edit stays as written.
 fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], block: usize, moved_up: f64) {
     let before = group_blocks(lines);
     let Some(old) = before.get(block).filter(|b| !b.invisible && upright(b)) else { return };
@@ -117,7 +118,7 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
     let mut under: Vec<(usize, &TextBlock, f64)> = before
         .iter()
         .enumerate()
-        .filter(|(i, b)| *i != block && !b.invisible && !b.clips && upright(b) && (b.rect[1] + b.rect[3]) / 2.0 < old.rect[1])
+        .filter(|(i, b)| *i != block && !b.invisible && upright(b) && (b.rect[1] + b.rect[3]) / 2.0 < old.rect[1])
         .filter_map(|(i, b)| Some((i, b, baseline(b, lines, 0)?)))
         .collect();
     let step = row_step(old, lines);
@@ -137,17 +138,21 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
     under.sort_by(|(_, a, _), (_, b, _)| b.rect[3].total_cmp(&a.rect[3]));
     let mut reaching = vec![(grown.rect, old_last, step)];
     let mut moved = Vec::new();
+    let Ok(bottom) = page_dict(doc, page).map(|p| p.crop(doc)[1]) else { return };
     for (hint, b, first) in under {
         let r = b.rect;
         let reached = reaching
             .iter()
             .any(|(o, last, step)| o[0] < r[2] && r[0] < o[2] && o[1] < r[3] - REACH_TOLERANCE && last - first < 2.0 * step - REACH_TOLERANCE);
-        // A paragraph the edit changed can't be found as it was; it isn't moved.
-        if let Some(index) = reached.then(|| BlockKey::of(b).find(&after, hint)).flatten() {
-            let last = baseline(b, lines, -1).unwrap_or(first);
-            reaching.push(([r[0], r[1] - drop, r[2], r[3] - drop], last, row_step(b, lines)));
-            moved.push(index);
+        if !reached {
+            continue;
         }
+        // It must be found as it was, and still be visible text that can move, onto the page.
+        let index = BlockKey::of(b).find(&after, hint).filter(|i| after.get(*i).is_some_and(|a| !a.invisible && !a.clips));
+        let Some(index) = index.filter(|_| !b.clips && r[1] - drop >= bottom) else { return };
+        let last = baseline(b, lines, -1).unwrap_or(first);
+        reaching.push(([r[0], r[1] - drop, r[2], r[3] - drop], last, row_step(b, lines)));
+        moved.push(index);
     }
     if moved.is_empty() {
         return;

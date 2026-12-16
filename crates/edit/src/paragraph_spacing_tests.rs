@@ -239,3 +239,33 @@ fn a_pushed_paragraph_pushes_the_next_one() {
         assert!((gap_now - gap_was).abs() < 0.5, "paragraph {}: the gap was {gap_was} and is {gap_now}", i + 1);
     }
 }
+
+/// Moving is all or none: when a paragraph that would be pushed can't move (here text drawn as a
+/// clip), the one above it that could stays too, rather than being pushed onto it.
+#[test]
+fn a_paragraph_that_cannot_move_keeps_the_others_in_place() {
+    let mut doc = page(
+        "BT /F1 10 Tf 13.5 TL 72 700 Td (First body row spans the column.) Tj T* (Short end.) Tj ET \
+         BT /F1 10 Tf 13.5 TL 72 670 Td (Other body row spans the column.) Tj T* (Other end.) Tj ET \
+         BT /F1 10 Tf 13.5 TL 4 Tr 72 640 Td (Third body row spans the column.) Tj T* (Third end.) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert!(blocks.len() == 3 && blocks[2].clips, "{blocks:?}");
+    let (_, second) = saved_rows(&doc);
+    grow_first(&mut doc);
+    let (_, kept) = saved_rows(&doc);
+    assert_eq!(kept, second);
+}
+
+/// A paragraph that would be pushed past the page's bottom keeps its place, and so does the rest.
+#[test]
+fn a_paragraph_is_not_pushed_off_the_page() {
+    let mut doc = page(
+        "BT /F1 10 Tf 13.5 TL 72 50 Td (First body row spans the column.) Tj T* (Short end.) Tj ET \
+         BT /F1 10 Tf 13.5 TL 72 20 Td (Other body row spans the column.) Tj T* (Other end.) Tj ET",
+    );
+    let (_, second) = saved_rows(&doc);
+    grow_first(&mut doc);
+    let (_, kept) = saved_rows(&doc);
+    assert_eq!(kept, second);
+}
