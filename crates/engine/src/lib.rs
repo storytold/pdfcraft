@@ -16,6 +16,8 @@ pub mod actions;
 pub mod autotag;
 mod bates_files;
 pub use bates_files::{BATES_AFFIX_CHARS, BATES_MAX_BYTES, BATES_MAX_DIGITS, BATES_MAX_FILES, BatesError, BatesFormat, BatesSpan};
+mod header_footer_files;
+pub use header_footer_files::{HEADER_FOOTER_MAX_BYTES, HEADER_FOOTER_MAX_FILES, HeaderFooterBatchError, check_header_footer_batch};
 mod bookmarks;
 pub mod build_info;
 pub mod camera;

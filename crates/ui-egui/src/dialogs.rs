@@ -11,6 +11,7 @@ pub(super) mod comment_props;
 pub(super) mod convert_colours_ui;
 pub(crate) mod duplicate_field;
 pub(super) mod hairlines_ui;
+pub(super) mod header_footer_files_ui;
 pub(crate) mod host;
 pub(super) mod marks_picture;
 pub(super) mod marks_ui;

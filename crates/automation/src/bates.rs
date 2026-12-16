@@ -198,7 +198,7 @@ impl Automation {
     }
 }
 
-fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<()> {
+pub(super) fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<()> {
     if targets.len() < 2 {
         return Ok(());
     }
@@ -226,6 +226,9 @@ fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<
     }
 
     for (_, (parent, names)) in groups {
+        if names.len() < 2 {
+            continue;
+        }
         match tempfile::tempdir_in(&parent) {
             Ok(probes) => {
                 for (name, probe_name) in names {
@@ -241,6 +244,14 @@ fn check_unique_outputs(targets: &[(String, PathBuf)], dry_run: bool) -> Result<
             }
             #[cfg(windows)]
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => probe_files_for_resolved_outputs(&parent, names)?,
+            #[cfg(not(windows))]
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                for (index, (name, candidate)) in names.iter().enumerate() {
+                    if names.iter().take(index).any(|(_, prior)| same_output_name(prior, candidate)) {
+                        return Err(failed(format!("two files use the same output path: {name}")));
+                    }
+                }
+            }
             Err(error) => return Err(failed(error)),
         }
     }

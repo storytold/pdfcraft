@@ -23,6 +23,7 @@ mod conventions;
 pub mod file_access;
 mod forms;
 mod hairlines;
+mod header_footer_files;
 mod layers;
 mod links;
 #[cfg(feature = "mcp")]
