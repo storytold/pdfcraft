@@ -590,6 +590,53 @@ fn a_custom_calculation_script_is_kept_as_written() {
     assert_eq!(calculate(&c, &|_| vec!["2".into()]), None);
 }
 
+/// `AFSimple_Calculate` reads its first two arguments and takes each item of its field list as a
+/// name, as the JavaScript engine's helper does. An extra argument or an item that is not a
+/// string still leaves a calculation the form works out (#9885), not one left unread.
+#[test]
+fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculated() {
+    let vals = |name: &str| -> Vec<String> {
+        match name {
+            "a" => vec!["2".into()],
+            "b" => vec!["3.5".into()],
+            "7" | "true" | "1e+300" => vec!["10".into()],
+            _ => vec![],
+        }
+    };
+    let total = |js: &str| parse_calculate(js).and_then(|c| calculate(&c, &vals));
+    let plain = total("AFSimple_Calculate(\"SUM\", \"a, b\");");
+    assert!(plain.is_some());
+    for js in [
+        "AFSimple_Calculate(\"SUM\", \"a, b\", 0);",
+        "AFSimple_Calculate(\"SUM\", new Array(\"a\", \"b\"), true);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"], [\"c\"], \"d\");",
+    ] {
+        assert_eq!(total(js), plain, "{js}");
+    }
+    // An item that isn't a string names the field its JavaScript text names.
+    for (js, as_text) in [
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 7]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", new Array(\"a\", 7.0));", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", true]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"true\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e300]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+300\"]);"),
+    ] {
+        assert!(total(js).is_some(), "{js}");
+        assert_eq!(total(js), total(as_text), "{js}");
+        assert_ne!(total(js), total("AFSimple_Calculate(\"SUM\", [\"a\"]);"), "{js} reads its second field");
+    }
+    // What can't be read here still isn't: a missing field list, an unknown operation, or an
+    // argument that is not a literal (its value is known only when the script runs).
+    for js in [
+        "AFSimple_Calculate(\"SUM\");",
+        "AFSimple_Calculate(\"TOTAL\", \"a, b\");",
+        "AFSimple_Calculate(\"SUM\", \"a, b\", extra);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", b]);",
+    ] {
+        assert_eq!(parse_calculate(js), None, "{js}");
+    }
+}
+
 #[test]
 fn simple_calculations_fold_a_repeated_group_without_collecting_it() {
     let group = |_: &str| vec!["2".to_string(); 3];

@@ -30,6 +30,26 @@ impl Arg {
         }
     }
 
+    /// The text JavaScript's `String()` gives the literal: a list joins its items with commas.
+    /// Nesting is bounded by the parser's [`MAX_NESTING`].
+    fn js_text(&self) -> String {
+        match self {
+            Arg::Str(s) => s.clone(),
+            // Exponent form outside [1e-6, 1e21), as JavaScript prints it, which also keeps a
+            // short literal such as `1e300` from spelling out hundreds of digits.
+            Arg::Num(n) if *n != 0.0 && !(1e-6..1e21).contains(&n.abs()) => {
+                let text = format!("{n:e}");
+                match text.split_once('e') {
+                    Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
+                    _ => text,
+                }
+            }
+            Arg::Num(n) => super::format::js_number(*n),
+            Arg::Bool(b) => b.to_string(),
+            Arg::List(l) => l.iter().map(Arg::js_text).collect::<Vec<_>>().join(","),
+        }
+    }
+
     fn truthy(&self) -> bool {
         match self {
             Arg::Bool(b) => *b,
@@ -333,10 +353,8 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
     {
         return Some(Calculate::Notation(notation_text(js.get(range)?).to_string()));
     }
+    // Like the other AF helpers, an argument past the ones it reads is ignored.
     let args = call(js, "AFSimple_Calculate")?;
-    if args.len() != 2 {
-        return None;
-    }
     let op = match args.first().and_then(|a| match a {
         Arg::Str(s) => Some(s.as_str()),
         _ => None,
@@ -349,13 +367,8 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
         _ => return None,
     };
     let fields = match args.get(1)? {
-        Arg::List(l) => l
-            .iter()
-            .map(|a| match a {
-                Arg::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?,
+        // Each item names a field by its text, as `getField` reads a number or `true`.
+        Arg::List(l) => l.iter().map(Arg::js_text).collect(),
         Arg::Str(s) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         _ => return None,
     };
@@ -551,7 +564,10 @@ mod tests {
             parse_calculate("AFSimple_Calculate(\"SUM\", new\t/* gap */ Array(\"a\", \"b\"));"),
             Some(Calculate::Simple { op: CalcOp::Sum, fields: vec!["a".to_owned(), "b".to_owned()] })
         );
-        assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", [\"a\", 123]);"), None);
+        assert_eq!(
+            parse_calculate("AFSimple_Calculate(\"SUM\", [\"a\", 123]);"),
+            Some(Calculate::Simple { op: CalcOp::Sum, fields: vec!["a".to_owned(), "123".to_owned()] })
+        );
         assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", \"a, b\", extra);"), None);
     }
 }
