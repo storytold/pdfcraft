@@ -432,6 +432,8 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
     // A missing /Annots means no marks; a malformed one fails the audit.
     let Some(items) = resolved.as_array() else { return Err(AuditError::BadAnnots) };
     let mut out = Vec::new();
+    // Made on the first appearance stream that has to be read, for the whole page.
+    let mut appearances: Option<cover::AppearanceCheck> = None;
     for a in items {
         // Borrowed from the resolved object: one large dictionary listed many times is not
         // copied once per listing.
@@ -448,9 +450,8 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
         let flags = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
         let drawn = flags & (2 | 32) == 0;
         // The color the annotation paints opaquely: a highlight's `/C`, a square's interior `/IC`.
-        // `None`: no color (drawn transparent), or `/CA` below 1.
-        let opaque = |key: &[u8]| -> Option<[f64; 3]> {
-            let alpha = dict.get(b"CA").and_then(|a| doc.resolve(a).as_f64()).unwrap_or(1.0);
+        // `None`: no color (drawn transparent), or `alpha` below 1.
+        let opaque = |key: &[u8], alpha: f64| -> Option<[f64; 3]> {
             let rgb = match nums(key).as_slice() {
                 [g] => [*g, *g, *g],
                 [r, g, b] => [*r, *g, *b],
@@ -462,16 +463,29 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
             }
             Some(rgb.map(|v| v.clamp(0.0, 1.0)))
         };
+        let alpha = |key: &[u8]| dict.get(key).and_then(|a| doc.resolve(a).as_f64());
         let kind = match subtype(doc, dict)?.as_deref() {
             Some(b"Redact") => Mark::Redact,
-            Some(b"Highlight") => match opaque(b"C") {
+            Some(b"Highlight") => match opaque(b"C", alpha(b"CA").unwrap_or(1.0)) {
                 Some(rgb) if drawn => Mark::Highlight(rgb),
                 _ => continue,
             },
-            Some(b"Square") => match opaque(b"IC") {
-                Some(rgb) if drawn => Mark::Square(rgb),
-                _ => continue,
-            },
+            Some(b"Square") => {
+                // With an appearance stream, what that paints is what shows: its own opacity
+                // decides, not the annotation's keys. Without one, the fill's opacity is `/ca`,
+                // or `/CA` when `/ca` is absent; `/CA` alone is then for the border (as
+                // pdfcraft-annot reads the pair).
+                let fill_alpha = if dict.get(b"AP").is_some() {
+                    let checker = appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc));
+                    if checker.paints_opaque(doc, dict) { 1.0 } else { 0.0 }
+                } else {
+                    alpha(b"ca").or_else(|| alpha(b"CA")).unwrap_or(1.0)
+                };
+                match opaque(b"IC", fill_alpha) {
+                    Some(rgb) if drawn => Mark::Square(rgb),
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
         let v = nums(b"Rect");

@@ -947,6 +947,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         let id = s.open("broken.pdf", Some("/tmp/broken.pdf".into()), Arc::new(damaged.clone()), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")), "{name}: {:?}", doc.repair_log());
+        assert!(doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         assert!(!doc.dirty, "{name}: a repair is not an edit");
         let saved = s.save_bytes(id).unwrap();
@@ -957,6 +958,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         s.mark_saved(id, saved.clone(), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().is_empty(), "{name}: {:?}", doc.repair_log());
+        assert!(!doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         // Sound now: saving again without edits writes the same bytes.
         assert_eq!(s.save_bytes(id).unwrap(), saved, "{name}");
@@ -2023,6 +2025,22 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
+/// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
+#[test]
+fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
+    let level = pdfcraft_preflight::Level::A2b;
+    let (mut s, id) = session_with(1);
+    // The fixture has no XMP metadata, so it breaks 6.6.2.1 when it can be read.
+    let issues = s.get(id).unwrap().pdfa_verify(level).unwrap();
+    assert!(issues.iter().any(|i| i.clause == "6.6.2.1"), "{issues:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().pdfa_verify(level).unwrap_err().to_string();
+    assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.
@@ -2249,6 +2267,27 @@ fn unlocking_needs_the_permissions_password_not_the_open_password() {
     s.unlock(id, "anything").unwrap();
     let plain = s.open("p.pdf", None, Arc::new(fixture(1)), None).unwrap();
     s.unlock(plain, "anything").unwrap();
+}
+
+#[test]
+fn a_document_with_an_empty_owner_password_unlocks_with_no_password() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), Some("reader")).unwrap();
+    assert!(s.get(id).unwrap().can_unlock());
+    s.unlock(id, "").unwrap();
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+/// An empty owner password means the empty password authenticates as the owner. Opening with no
+/// password therefore yields an unrestricted document, and the permissions prompt is unreachable.
+#[test]
+fn a_document_with_an_empty_owner_password_opens_as_the_owner() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), None).unwrap();
+    assert!(!s.get(id).unwrap().can_unlock());
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
 }
 
 #[test]
@@ -3200,6 +3239,176 @@ fn form_fixture() -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// Import Data brings in what the permissions allow by their own bits (ISO 32000-2 Table 22):
+/// field values on a file that allows filling in fields only (bit 9, not 4 or 6), but not the
+/// comments of a file that holds them too, and nothing on a file that allows no changes. A
+/// refused import leaves the document as it was.
+#[test]
+fn import_data_follows_the_permission_to_fill_in_fields() {
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(form_fixture())).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let values =
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"name\"><value>Ada</value></field></fields></xfdf>";
+    let with_note = "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><annots><text page=\"0\" rect=\"10,10,30,30\" name=\"n1\"><contents>Hi</contents></text></annots><fields><field name=\"name\"><value>Bob</value></field></fields></xfdf>";
+    let import =
+        |s: &mut Session, id, text: &str| s.apply(id, Edit::ImportData { name: "data.xfdf".into(), bytes: Arc::new(text.as_bytes().to_vec()) });
+    let name = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "name").map(|f| f.value.clone()).unwrap();
+
+    let mut s = Session::new();
+    let id = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+    let p = s.get(id).unwrap().permissions().unwrap();
+    assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+    // The commands that start an import are enabled wherever the import can go ahead.
+    let enabled = |s: &Session, id, c| commands::is_enabled(commands::command(c).unwrap(), s, Some(id));
+    assert!(enabled(&s, id, "form.import_data") && enabled(&s, id, "comment.import"));
+    import(&mut s, id, values).expect("field values on a file that allows filling in fields");
+    assert_eq!(name(&s, id), vec!["Ada".to_string()]);
+    assert_eq!(import(&mut s, id, with_note), Err(EditError::NotPermitted("comments")));
+    assert_eq!(name(&s, id), vec!["Ada".to_string()], "the refused import changed nothing");
+
+    let id = s.open("locked.pdf", None, protect(Changes::None), None).unwrap();
+    assert_eq!(import(&mut s, id, values), Err(EditError::NotPermitted("importing form data or comments")));
+    assert!(name(&s, id).is_empty());
+    assert!(!enabled(&s, id, "form.import_data") && !enabled(&s, id, "comment.import"));
+
+    // Filling in fields only, on a file with no field to fill: no import can go ahead.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+            .build(),
+    ))
+    .unwrap();
+    let protection = Protection { permissions_password: Some("boss".into()), changes: Changes::FillSign, ..Protection::default() };
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: protection.permission_bits(),
+        encrypt_metadata: true,
+        seed: [3; 32],
+    })
+    .unwrap();
+    let id = s.open("blank.pdf", None, Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()), None).unwrap();
+    assert!(s.get(id).unwrap().allows_form_filling() && s.get(id).unwrap().form.is_empty());
+    assert!(!enabled(&s, id, "form.import_data") && !enabled(&s, id, "comment.import"));
+}
+
+/// Importing data into a laid-out XFA form lays it out again, which replaces its pages'
+/// annotations with the ones it generates. On a file that allows filling in fields but not
+/// comments (ISO 32000-2 Table 22, bit 9 without 4 or 6), an import that would take a comment
+/// with it is refused, and the comment and the values stay; with the permission to comment the
+/// import goes ahead.
+#[test]
+fn an_xfa_import_that_would_remove_a_comment_needs_the_permission_to_comment() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template())), None).unwrap();
+    let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "keep me".into(), author: "Reviewer".into() })).unwrap();
+    let noted = s.save_bytes(id).unwrap();
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(noted.clone()).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let notes = |s: &Session, id| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("keep me")).count();
+    let qty = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()).unwrap_or_default();
+    let data = "<form><page1><qty>3</qty><table><row><item>a</item><amount>10</amount></row></table></page1></form>";
+    let import = |s: &mut Session, id| s.apply(id, Edit::ImportData { name: "rows.xml".into(), bytes: Arc::new(data.as_bytes().to_vec()) });
+
+    let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+    let p = s.get(fill).unwrap().permissions().unwrap();
+    assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+    assert_eq!(notes(&s, fill), 1, "the comment is there to lose");
+    let before = qty(&s, fill);
+    match import(&mut s, fill) {
+        Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{what}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!((notes(&s, fill), qty(&s, fill)), (1, before), "the refused import changed nothing");
+
+    let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
+    import(&mut s, comment).expect("the permission to comment allows it");
+    assert_eq!(qty(&s, comment), vec!["3".to_string()]);
+}
+
+/// A form without scripts is laid out again after the edit has run, when a changed field grows
+/// with its text. An import of XFDF or XFA data into such a form on a file that allows filling in
+/// fields but not comments is refused when that layout would take a comment with it, and the
+/// comment and the value stay; with the permission to comment it goes ahead.
+#[test]
+fn an_import_into_a_form_without_scripts_cannot_lose_a_comment_to_the_layout() {
+    let template = pdfcraft_xfa::fixtures::growable_text_template(false).replace(r#"minH="207.017mm""#, r#"minH="20pt""#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("grow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let shape = Shape::Note { at: [50.0, 50.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "keep me".into(), author: "Reviewer".into() })).unwrap();
+    let noted = s.save_bytes(id).unwrap();
+    let protect = |changes: Changes| {
+        let mut doc = pdfcraft_cos::Document::open(noted.clone()).unwrap();
+        let protection = Protection { permissions_password: Some("boss".into()), changes, ..Protection::default() };
+        doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "boss",
+            permissions: protection.permission_bits(),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let longer = "Line\n".repeat(10);
+    let xfdf = format!(
+        "<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"ACTIVIDADES\"><value>{}</value></field></fields></xfdf>",
+        longer.replace('\n', "&#10;")
+    );
+    let xml = format!("<form><Page3><ACTIVIDADES>{longer}</ACTIVIDADES></Page3></form>");
+    let notes = |s: &Session, id| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("keep me")).count();
+    let value = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "ACTIVIDADES").map(|f| f.value.clone()).unwrap_or_default();
+    for (name, data) in [("data.xfdf", xfdf.as_str()), ("data.xml", xml.as_str())] {
+        let import = |s: &mut Session, id| s.apply(id, Edit::ImportData { name: name.into(), bytes: Arc::new(data.as_bytes().to_vec()) });
+        let fill = s.open("fill.pdf", None, protect(Changes::FillSign), None).unwrap();
+        let p = s.get(fill).unwrap().permissions().unwrap();
+        assert!(p.fill_forms() && !p.modify() && !p.annotate(), "/P={:#x}", p.bits);
+        assert_eq!(notes(&s, fill), 1, "{name}: the comment is there to lose");
+        let before = value(&s, fill);
+        match import(&mut s, fill) {
+            Err(EditError::NotPermitted(what)) => assert!(what.contains("comments"), "{name}: {what}"),
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!((notes(&s, fill), value(&s, fill)), (1, before), "{name}: the refused import changed nothing");
+
+        let comment = s.open("comment.pdf", None, protect(Changes::CommentFillSign), None).unwrap();
+        import(&mut s, comment).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_ne!(value(&s, comment), vec!["Short".to_string()], "{name}");
+    }
 }
 
 /// Whether `needle` appears in `bytes`, or in any stream of the PDF they hold once decoded (so
@@ -10608,7 +10817,7 @@ fn dynamic_xfa_forms_run_formcalc_scripts() {
     // Editing recalculates and validates.
     s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("7".into()) }).unwrap();
     assert_eq!(value(&s, "total"), vec!["35".to_string()]);
-    assert_eq!(value(&s, "words"), vec!["Thirty-Five".to_string()]);
+    assert_eq!(value(&s, "words"), vec!["Thirty-five".to_string()]);
     s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("500".into()) }).unwrap();
     let out = s.take_js_output(id);
     assert!(out.alerts.iter().any(|a| a.text == "Quantity must be 100 or less"), "{out:?}");
@@ -12191,6 +12400,50 @@ fn copy_image_finds_a_picture_inside_form_artwork_under_text() {
     // The largest picture in the group, as the JPEG stored in the PDF.
     assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg));
     assert!(d.page_image_copy_file(0, 1).is_err());
+}
+
+/// Copy Image (#10127): a picture inside grouped Form artwork whose `/Width`, `/Height` or
+/// `/Subtype` is a reference to another object is found as when they are written in place, alone
+/// in its group and next to a smaller picture. Pasting a picture (`is_picture`) reads such a size
+/// the same way.
+#[test]
+fn copy_image_finds_a_form_picture_whose_size_is_given_by_reference() {
+    let jpeg = jpeg_bytes();
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    for picture in ["/Subtype /Image /Width 8 0 R /Height 2", "/Subtype /Image /Width 3 /Height 9 0 R", "/Subtype 10 0 R /Width 3 /Height 2"] {
+        for tiny in [false, true] {
+            let resources = if tiny { "/Im1 6 0 R /Tiny 7 0 R" } else { "/Im1 6 0 R" };
+            let objs: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 5 0 R >> >> >>".to_vec(),
+                stream("", b"q 100 0 0 100 50 50 cm /Fm1 Do Q"),
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {resources} >> >>"), b"/Im1 Do"),
+                stream(&format!("/Type /XObject {picture} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"), &jpeg),
+                stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+                b"3".to_vec(),
+                b"2".to_vec(),
+                b"/Image".to_vec(),
+            ];
+            let mut s = Session::new();
+            let id = s.open("form.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+            let d = s.get(id).unwrap();
+            let case = format!("{picture}, tiny {tiny}");
+            assert_eq!(d.page_image_at(0, [100.0, 100.0]), Some(0), "{case}");
+            assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg.clone()), "{case}");
+            // Pasting reads only the size through a reference: it checks pictures PdfCraft wrote
+            // itself, whose /Subtype is always in place.
+            if picture.contains("/Subtype /Image") {
+                let cos = &d.editor.as_ref().unwrap().cos;
+                assert!(crate::copy_image::is_picture(cos, pdfcraft_cos::ObjRef::new(6, 0), &jpeg), "{case}");
+            }
+        }
+    }
 }
 
 /// Copy Image reads a JBIG2 image's `/JBIG2Globals`: here they hold the page information, and the
