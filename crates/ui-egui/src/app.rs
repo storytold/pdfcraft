@@ -469,6 +469,7 @@ impl PdfCraftApp {
             compare_pages: String::new(),
             compare_file: None,
             compare_loaded: None,
+            compare_dialog_new: None,
             compare: None,
             js_console: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]

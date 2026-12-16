@@ -80,6 +80,7 @@ fn option_key(id: DocId) -> String {
 pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some((active_i, new)) = app.active_ids() else { return };
     app.compare_file = None;
+    app.compare_dialog_new = Some(new);
     let others: Vec<(String, String)> =
         app.views.iter().filter(|v| v.id != new).filter_map(|v| app.session.get(v.id).map(|d| (option_key(d.id), d.name.clone()))).collect();
     let old = app.compare_old.map(option_key).filter(|key| others.iter().any(|(k, _)| k == key)).or_else(|| others.first().map(|(k, _)| k.clone()));
@@ -160,6 +161,14 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
         }
     }
     let Some(confirmed) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(|d| d.take_ok()) else { return };
+    // The newer version is the one the dialog shows: another active tab (or none) is refused
+    // before anything is loaded.
+    if app.compare_dialog_new.is_none() || app.active_ids().map(|(_, active)| active) != app.compare_dialog_new {
+        if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            dialog.answer_ok(Err(tl!("The active file changed. Cancel and open Compare Files again.").into()));
+        }
+        return;
+    }
     let file = confirmed.fields.text("file").unwrap_or_default().to_owned();
     let from_disk = !file.trim().is_empty();
     let old = if from_disk {

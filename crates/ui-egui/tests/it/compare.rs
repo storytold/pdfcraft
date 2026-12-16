@@ -494,3 +494,49 @@ fn compare_files_takes_the_browsed_file_over_an_open_document() {
     assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1.pdf");
     assert_eq!(h.state().views.len(), tabs);
 }
+
+/// #10095: the newer version is the one the dialog shows. When another tab became active while
+/// it was open, OK is refused in the dialog and nothing is loaded or compared.
+#[test]
+fn compare_files_refuses_when_the_active_document_changed() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h =
+        versions_open_answering(vec![("v1-open.pdf", "Delivery within a week.")], vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)])]);
+    let docs = h.state().session.docs().len();
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files");
+    assert!(h.state().compare.is_none());
+    assert_eq!(h.state().session.docs().len(), docs, "nothing is loaded");
+}
+
+/// #10095: with no active document when OK comes, nothing is loaded, and the file loaded for the
+/// last comparison is still the one that gets closed with it.
+#[test]
+fn compare_files_refuses_without_an_active_document() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let v0 = Session::new().create_from_text("t", "Delivery within a month.").unwrap().to_vec();
+    let picks = vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)]), craft::host::Picked::Contents(vec![("v0.pdf".into(), v0)])];
+    let mut h = only_the_new_version_answering(picks);
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    let first = h.state().compare.as_ref().unwrap().old;
+    assert!(h.execute("doc.compare"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Browse…").click();
+    h.run_steps(3);
+    let docs = h.state().session.docs().len();
+    h.state_mut().active = None;
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.docs().len(), docs, "nothing is loaded");
+    assert_eq!(h.state().compare.as_ref().map(|c| c.old), Some(first), "the first comparison stands");
+    h.state_mut().active = Some(0);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Cancel").click();
+    h.run_steps(2);
+    h.get_by_label("Clear").click();
+    h.run_steps(2);
+    assert!(h.state().session.get(first).is_none(), "Clear still closes the first file");
+}
