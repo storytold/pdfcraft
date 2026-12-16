@@ -190,6 +190,20 @@ fn moving_a_paragraph_down_leaves_the_neighbour() {
     assert_eq!(kept, neighbour);
 }
 
+/// A paragraph moved down that also gains a row pushes its neighbour by the growth only: the gap
+/// between them shrinks by the move and no more.
+#[test]
+fn a_moved_paragraph_that_grows_pushes_by_its_growth() {
+    let mut doc = two_paragraphs(3.0, 0.0);
+    let (was, neighbour) = saved_rows(&doc);
+    let down = text::BlockStyle { offset: Some([0.0, -5.0]), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("First body row spans the column. Now a second row spans it. Short end."), &down).unwrap();
+    let (grown, moved) = saved_rows(&doc);
+    assert!(grown.len() > was.len(), "the first paragraph gained a row");
+    let (gap_was, gap_now) = (bottom(&was) - top(&neighbour), bottom(&grown) - top(&moved));
+    assert!((gap_now - (gap_was - 5.0)).abs() < 0.5, "the gap was {gap_was} and is {gap_now}");
+}
+
 /// Paragraphs a row or more apart keep their place: the new row fits in the space between them.
 #[test]
 fn growing_a_paragraph_into_a_wide_gap_leaves_the_neighbour() {

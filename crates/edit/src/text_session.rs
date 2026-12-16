@@ -69,8 +69,7 @@ impl TextSession {
         }
         let edit = rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)?;
         // A move the style asks for is not growth: only the rows the edit added push.
-        let moved_up = style.offset.map_or(0.0, |[_, dy]| dy);
-        push_reached_paragraphs(doc, self.page, &self.lines, self.block, moved_up);
+        push_reached_paragraphs(doc, self.page, &self.lines, self.block, style.offset.unwrap_or([0.0, 0.0]));
         Ok(edit)
     }
 }
@@ -98,8 +97,8 @@ fn row_step(block: &TextBlock, lines: &[TextLine]) -> f64 {
 
 /// Moves the paragraphs under paragraph `block` down by as much as the edit grew it, when its new
 /// rows reach them and they were less than a row apart (#9923). `lines` are the page's lines
-/// before the edit; `moved_up` is how far the edit's style moved the paragraph up (negative:
-/// down), which is not growth.
+/// before the edit; `offset` is how far the edit's style moved the paragraph (`[dx, dy]`, up
+/// positive), which is not growth.
 ///
 /// Paragraphs less than a row apart used to be read as one, so a rewrite reflowed both. Read
 /// apart (#9692), rewriting one changes only its own text, and a row it gains would be drawn over
@@ -111,7 +110,7 @@ fn row_step(block: &TextBlock, lines: &[TextLine]) -> f64 {
 /// over the image. Moving is all or none: when a paragraph that would move can't (text drawn as a
 /// clip, one the edit regrouped, or one that would go past the page's bottom), nothing under the
 /// edited paragraph moves and the edit stays as written.
-fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], block: usize, moved_up: f64) {
+fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], block: usize, offset: [f64; 2]) {
     let before = group_blocks(lines);
     let Some(old) = before.get(block).filter(|b| !b.invisible && upright(b)) else { return };
     let Some(old_last) = baseline(old, lines, -1) else { return };
@@ -128,8 +127,11 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
         return;
     }
     let Ok(after) = text_blocks(doc, page) else { return };
-    let Some(grown) = block_overlapping(&after, old.rect).and_then(|i| after.get(i)) else { return };
-    let drop = old.rect[1] + moved_up - grown.rect[1];
+    // The paragraph is found where the style moved it.
+    let [dx, dy] = offset;
+    let moved_box = [old.rect[0] + dx, old.rect[1] + dy, old.rect[2] + dx, old.rect[3] + dy];
+    let Some(grown) = block_overlapping(&after, moved_box).and_then(|i| after.get(i)) else { return };
+    let drop = moved_box[1] - grown.rect[1];
     if !(drop.is_finite() && drop > REACH_TOLERANCE) {
         return;
     }
