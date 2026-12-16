@@ -179,7 +179,11 @@ fn landscape(width: f64, height: f64, rotate: u32) -> bool {
 fn paper_and_orientation(pages: &Pages) -> (String, String) {
     let Pages::Read(pages) = pages else { return (tl!("Not recorded").to_string(), tl!("Not recorded").to_string()) };
     let Some(first) = pages.first() else { return (tl!("No pages").to_string(), tl!("No pages").to_string()) };
-    let size = |p: &pdfcraft_engine::print::record::Page| (p.width_mm.round(), p.height_mm.round());
+    // A page turned on the same paper is the same size: compare the short side, then the long.
+    let size = |p: &pdfcraft_engine::print::record::Page| {
+        let (w, h) = (p.width_mm.round(), p.height_mm.round());
+        (w.min(h), w.max(h))
+    };
     let mixed = pages.iter().any(|p| size(p) != size(first));
     let first_size = format!("{:.0} × {:.0} mm", first.width_mm, first.height_mm);
     let paper = if mixed { crate::i18n::fmt(tl!("{size} and other sizes"), &[("size", &first_size)]) } else { first_size };

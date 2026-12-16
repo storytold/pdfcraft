@@ -29,8 +29,9 @@ fn a_job_to_the_recording_printer_opens_its_recording() {
     let SheetPlan::Planned(sheets) = &dialog.recording.sheets else { panic!("the sheets are planned") };
     assert_eq!(sheets.len(), 2, "three pages fill two sheets");
     assert!(matches!(sheets.last().map(|s| s.back), Some(Back::Blank)), "the odd page's back is blank");
-    let (_, orientation) = paper_and_orientation(&dialog.recording.pages);
+    let (paper, orientation) = paper_and_orientation(&dialog.recording.pages);
     assert!(orientation.contains("2 portrait") && orientation.contains("1 landscape"), "{orientation}");
+    assert!(!paper.contains("other sizes"), "a turned A4 page is still A4: {paper}");
     let ctx = egui::Context::default();
     let said = crate::notices::texts(&mut app, &ctx);
     assert!(said.iter().any(|m| m.contains("nothing was sent")), "{said:?}");

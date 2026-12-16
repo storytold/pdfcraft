@@ -783,7 +783,8 @@ fn two_sided_support_is_read_only_for_the_printer_picked() {
     h.open();
     h.settle();
     assert!(h.state().print_draft.two_sided.contains_key("Office PCL"));
-    assert_eq!(h.hosted().state().printers.len(), 3);
+    // The three listed, and the recording printer after them.
+    assert_eq!(h.hosted().state().printers.len(), 4);
     assert!(!h.has_note(TWO_SIDED_NOTE), "a driver that prints two-sided as asked");
     h.pick(Some("Office PS"));
     h.settle();
