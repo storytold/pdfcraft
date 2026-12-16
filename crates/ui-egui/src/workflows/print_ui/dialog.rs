@@ -115,6 +115,8 @@ impl PdfCraftApp {
             running_header: fresh.running_header,
             running_footer: fresh.running_footer,
             running_align: fresh.running_align,
+            // A width refusal is about the document it was given for: another one may be wide enough.
+            running_too_wide: fresh.running_too_wide,
             ..keep
         };
         if changed {

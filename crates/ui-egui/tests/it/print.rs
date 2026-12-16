@@ -2151,6 +2151,40 @@ trailer << /Root 1 0 R >>
     assert!(!h.is_open(), "page 1 alone prints");
 }
 
+/// A width refusal belongs to the Print dialog it was given in: Print opened again on another
+/// document, wide enough for the same footer, shows no old reason.
+#[test]
+fn a_width_refusal_does_not_follow_print_to_another_document() {
+    let page = |size: &str| {
+        format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF"
+        )
+        .into_bytes()
+    };
+    let narrow = page("120 300");
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "narrow.pdf", None, narrow).expect("opens");
+    });
+    let footer = json!("Confidential proof copy for review, page <<Page 1 of n>>");
+    h.open();
+    h.settle();
+    h.set("running_footer", footer.clone());
+    h.pick(None);
+    h.ok();
+    assert!(h.is_open(), "the narrow page refuses the footer");
+    h.settle();
+    assert!(h.has_note("note.running_too_wide"));
+    h.close();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "wide.pdf", None, page("612 792")).unwrap();
+    h.open();
+    h.settle();
+    h.set("running_footer", footer);
+    h.pick(None);
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "the narrow document's reason is not shown for the wide one");
+}
+
 /// A refusal that isn't about width, such as page content marked too deeply to stamp over, is
 /// returned by Print but not kept under Header & Footer as a width reason.
 #[test]
