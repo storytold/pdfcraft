@@ -6649,14 +6649,6 @@ fn comb_fields_place_their_text_by_their_quadding() {
     assert_eq!(cells_of("full"), from("ABCDEFGHIJ", 0));
     assert_eq!(cells_of("long"), from("ABCDEFGHIJ", 0), "past MaxLen is not drawn");
     assert!(cells_of("empty").is_empty());
-    // The field editor places typing by `comb_first_cell`: it names the comb the appearance
-    // draws the first character in, for every quadding and length.
-    for (name, q, max, v) in rows.iter().filter(|r| r.2 > 0 && !r.3.is_empty()) {
-        let q = q.strip_prefix("/Q ").map_or(0, |q| q.parse::<i64>().unwrap_or(0));
-        let cells = usize::try_from(*max).unwrap_or(0);
-        let first = appearance::comb_first_cell(q, cells, v.chars().count().min(cells));
-        assert_eq!(cells_of(name).first().map(|c| c.1), Some(first), "{name}");
-    }
     // MaxLen 0: no combs, the value drawn whole.
     let zero = saved_look(&doc, "zero");
     assert!(zero.contains("(ABC) Tj"), "{zero}");

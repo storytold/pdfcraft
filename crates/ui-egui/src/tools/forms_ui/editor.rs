@@ -465,36 +465,39 @@ mod tests {
         }
     }
 
-    /// Lay `f`'s value out as the editor does, with the caret at its end, and read it with `read`.
-    fn laid_out<R>(f: &FormField, read: impl FnOnce(&FieldLayout) -> R) -> R {
+    /// The comb of `cell` points, counted from `left`, that `x` falls in.
+    fn comb_at(left: f32, cell: f32, x: f32) -> usize {
+        ((x - left) / cell).floor() as usize
+    }
+
+    /// Lay out and paint `f`'s value as the editor does, with the caret at its end. For each
+    /// char: the comb the caret before it stands at, the comb its painted glyph is centred in,
+    /// and the offset a click a quarter into that comb lands on.
+    fn editor_combs(f: &FormField) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
         let ctx = egui::Context::default();
-        let mut read = Some(read);
         let mut out = None;
         let pass = ctx.run_pass(egui::RawInput::default(), |ctx| {
             let frame = TextFrame::new(Rect::from_min_max(pos2(20.0, 20.0), pos2(220.0, 120.0)), 0, 0, 0);
             let text = &f.value[0];
             let laid = FieldLayout::build(ctx, f, &f.widgets[0], Geometry { frame, zoom: 1.0 }, text, text.chars().count());
-            if let Some(read) = read.take() {
-                out = Some(read(&laid));
-            }
-        });
-        pass.drop_without_applying_deltas();
-        out.expect("laid out in the pass")
-    }
-
-    /// For each char of `f`'s value, the comb the editor puts it in: where the caret before it
-    /// stands and where its glyph is centred. And for each, the offset a click a quarter into
-    /// that comb lands on.
-    fn editor_combs(f: &FormField) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
-        laid_out(f, |laid| {
+            laid.paint(&ctx.layer_painter(egui::LayerId::background()));
             let cell = laid.cell.expect("a comb field lays its text out in combs");
-            let comb_at = |x: f32| ((x - laid.origin.x) / cell).floor() as usize;
-            let count = laid.shown.chars().count();
-            let carets = (0..count).map(|i| comb_at(laid.x_of(i, 0) + cell / 2.0)).collect();
-            let glyphs = (0..count).map(|i| comb_at(laid.cell_x(i) + cell / 2.0)).collect();
+            let (left, count) = (laid.origin.x, laid.shown.chars().count());
+            let carets = (0..count).map(|i| comb_at(left, cell, laid.x_of(i, 0) + cell / 2.0)).collect();
             let clicks = (0..count).map(|i| laid.hit_box(pos2(laid.x_of(i, 0) + cell / 4.0, laid.origin.y + 1.0)).0).collect();
-            (carets, glyphs, clicks)
-        })
+            out = Some((left, cell, carets, clicks));
+        });
+        let (left, cell, carets, clicks) = out.expect("laid out in the pass");
+        let glyphs = pass
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(comb_at(left, cell, t.visual_bounding_rect().center().x)),
+                _ => None,
+            })
+            .collect();
+        pass.drop_without_applying_deltas();
+        (carets, glyphs, clicks)
     }
 
     /// #10156: the editor puts each typed character, and the caret before it, in the comb the
