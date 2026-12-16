@@ -128,6 +128,9 @@ impl PdfCraftApp {
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
         while let Some(done) = self.text_copies.try_recv() {
             if !copied && open(&self.views, &done.key) && !done.result.is_empty() {
+                if let Some(clip) = &mut self.page_clipboard {
+                    clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(done.result.clone()));
+                }
                 self.put_text(&done.result);
             }
         }
@@ -492,6 +495,9 @@ impl PdfCraftApp {
         let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };
         if !self.may_copy(id) {
             return false;
+        }
+        if let Some(clip) = &mut self.page_clipboard {
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
         }
         let html = self
             .views

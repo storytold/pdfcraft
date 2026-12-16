@@ -10,7 +10,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::style::DataColor;
-use craft::ui::tile_grid::ThumbnailSlider;
+use craft::ui::tile_grid::ZoomStep;
 
 /// What `organize_grid` is shown with: the `Ui` it fills and the app's own settings it reads and writes.
 // PLAN: assumed this struct is the `cx` of the call `organize_grid(view, doc, cx)` (pdf-canvas-w8); it carries `app.organize_zoom` and
@@ -163,7 +163,24 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     let zoom = &mut *cx.zoom;
     Bar::new(tl!("Organize pages"), BarKind::Tool)
         .trailing(|ui, _| {
-            ThumbnailSlider::new(tl!("Page size"), Bind::bound(&mut *zoom), ORGANIZE_ZOOM).show(ui);
+            let smaller = ORGANIZE_ZOOM.step(*zoom, ZoomStep::Out);
+            if IconButton::new(IconId::new("zoom_out")).label(tl!("Smaller Thumbnails")).enabled(smaller < *zoom).show(ui).clicked() {
+                *zoom = smaller;
+            }
+            if Button::new(format!("{:.0}%", *zoom * 100.0))
+                .id_salt("organize-zoom-reset")
+                .variant(Variant::GHOST)
+                .description(tl!("Reset page size"))
+                .tooltip(tl!("Reset page size"))
+                .show(ui)
+                .clicked()
+            {
+                *zoom = ORGANIZE_ZOOM.default_value();
+            }
+            let larger = ORGANIZE_ZOOM.step(*zoom, ZoomStep::In);
+            if IconButton::new(IconId::new("zoom_in")).label(tl!("Larger Thumbnails")).enabled(larger > *zoom).show(ui).clicked() {
+                *zoom = larger;
+            }
             // What the grid shows is what is saved.
             // PLAN: assumed `Props::tooltip(impl Into<Tooltip>)` and `TooltipSpec -> Tooltip`.
             let hint = craft::ui::contract::TooltipSpec::new(tl!("Save these pages as one PDF")).disabled_text(tl!("No changes to save"));

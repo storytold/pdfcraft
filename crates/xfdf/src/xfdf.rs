@@ -337,7 +337,7 @@ fn xfdf_annot_children(doc: &Document, out: &mut String, d: &Dict, pi: usize, ap
     if let Some(pd) = d.get(b"Popup").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
         let r = nums_of(doc, pd.get(b"Rect"));
         if r.len() == 4 {
-            let open = matches!(pd.get(b"Open"), Some(Object::Bool(true)));
+            let open = pd.get(b"Open").is_some_and(|o| matches!(&*doc.resolve(o), Object::Bool(true)));
             let _ = write!(
                 out,
                 "<popup page=\"{pi}\" rect=\"{},{},{},{}\" open=\"{}\"/>",
@@ -694,6 +694,26 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
     bounds
 }
 
+/// Each comment's rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
+/// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
+/// rect (#7684).
+pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    let mut out = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_some() {
+            return;
+        }
+        if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
+            && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+        {
+            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
+            out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
+        }
+    });
+    out
+}
+
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
 /// line ends and callout leader (what a copy placed elsewhere needs).
 fn translate(d: &mut Dict, dx: f64, dy: f64) {
@@ -732,6 +752,78 @@ pub fn export_xfdf(doc: &Document, comments: bool, fields: bool, file: &str) -> 
 
 // ── import ──────────────────────────────────────────────────────────────────────────────────
 
+/// A multi-select list's cell split back into its choices. The cell is split at every ", " as
+/// before; if each piece is an option (export value or display text, as `set_value` accepts), that
+/// is the result. Otherwise an option can hold ", " itself ("Smith, John"), so the cell is read as
+/// a run of the field's options separated by ", "; a cell that isn't one, or is one in more than
+/// one way, is split at every ", " (and the unknown parts are refused).
+pub(crate) fn split_choices(cell: &str, options: &[(String, String)]) -> Vec<String> {
+    let is_option = |v: &str| options.iter().any(|(e, d)| e == v || d == v);
+    let plain: Vec<String> = cell.split(", ").filter(|v| !v.is_empty()).map(str::to_string).collect();
+    if plain.iter().all(|v| is_option(v)) {
+        return plain;
+    }
+    // A selection is a set of option indices (/I), so a cell export_data writes holds each option
+    // at most once: a longer cell isn't a run of options, and the per-byte table below would be
+    // sized and scanned by the input alone.
+    let longest_run = options
+        .iter()
+        .fold(0usize, |n, (e, d)| n.saturating_add(e.len().max(d.len())))
+        .saturating_add(options.len().saturating_sub(1).saturating_mul(2));
+    if cell.len() > longest_run {
+        return plain;
+    }
+    // prev[s] = the start of the choice that ends just before the ", " at s - 2, and whether
+    // more than one run of choices ends there; done = the same for the last choice, which ends
+    // the cell
+    let mut prev: Vec<Option<(usize, bool)>> = vec![None; cell.len() + 1];
+    let mut done = None;
+    // Choices from two different starts that end at the same place are two readings.
+    let reach = |slot: &mut Option<(usize, bool)>, s: usize, twice: bool| match slot {
+        None => *slot = Some((s, twice)),
+        Some((from, again)) => *again |= *from != s,
+    };
+    for s in 0..cell.len() {
+        let twice = match prev.get(s).copied().flatten() {
+            Some((_, twice)) => twice,
+            None if s == 0 => false,
+            None => continue,
+        };
+        for e in options.iter().flat_map(|(e, d)| [e, d]).filter(|e| !e.is_empty()) {
+            if !cell.get(s..).is_some_and(|rest| rest.starts_with(e.as_str())) {
+                continue;
+            }
+            let end = s + e.len();
+            if end == cell.len() {
+                reach(&mut done, s, twice);
+            } else if cell.get(end..).is_some_and(|rest| rest.starts_with(", "))
+                && let Some(slot) = prev.get_mut(end + 2)
+            {
+                reach(slot, s, twice);
+            }
+        }
+    }
+    // A cell with two readings isn't guessed at.
+    let Some((mut start, false)) = done else {
+        return plain;
+    };
+    let mut end = cell.len();
+    let mut out = Vec::new();
+    loop {
+        out.push(cell.get(start..end).unwrap_or_default().to_string());
+        if start == 0 {
+            break;
+        }
+        end = start.saturating_sub(2);
+        match prev.get(start).copied().flatten() {
+            Some((p, _)) => start = p,
+            None => break,
+        }
+    }
+    out.reverse();
+    out
+}
+
 /// Set the values of fields named in `values` (full names), counting what took.
 pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)], report: &mut Report) {
     let all = pdfcraft_forms::fields(doc);
@@ -748,9 +840,10 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
             FieldKind::CheckBox => f.check_box_value(Some(first.as_str())),
             FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then_some(first)),
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
-            // (as export_data writes them); split it unless the whole cell is one option.
+            // (as export_data writes them); split it into the field's options unless the whole
+            // cell is one option.
             FieldKind::List if f.has(pdfcraft_forms::flags::MULTI_SELECT) && vals.len() == 1 && !f.options.iter().any(|(e, _)| *e == first) => {
-                FieldValue::Choice(first.split(", ").filter(|v| !v.is_empty()).map(str::to_string).collect())
+                FieldValue::Choice(split_choices(&first, &f.options))
             }
             FieldKind::Combo | FieldKind::List => FieldValue::Choice(vals.iter().filter(|v| !v.is_empty()).cloned().collect()),
             FieldKind::PushButton | FieldKind::Signature => continue,
@@ -808,7 +901,7 @@ fn annot_from_xml(node: &craft_xml::El, ns: &[(String, String)], subtype: &str, 
     if let Some(c) = node.attr("interior-color").and_then(parse_hex) {
         d.set(b"IC".to_vec(), arr(&c));
     }
-    if let Some(o) = node.attr("opacity").and_then(|o| o.parse::<f64>().ok()) {
+    if let Some(o) = node.attr("opacity").and_then(|o| o.parse::<f64>().ok()).filter(|o| o.is_finite()) {
         d.set(b"CA".to_vec(), Object::Real(o.clamp(0.0, 1.0)));
     }
     read_format(node, &mut d);

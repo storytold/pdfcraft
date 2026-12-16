@@ -634,6 +634,28 @@ fn a_3d_model_needs_the_comments_permission_and_changes_the_comments() {
     assert_eq!(crate::history::scope_of(&edit), crate::history::Scope::Comments);
 }
 
+#[test]
+fn remove_bates_needs_modify_permission_and_re_inspects_content_only() {
+    let p = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Err(EditError::NotPermitted("changes to the document")));
+    let p = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&Edit::RemoveBates, &p), Ok(()));
+    assert_eq!(crate::history::scope_of(&Edit::RemoveBates), crate::history::Scope::Content);
+}
+
+/// Converting spots changes the appearances of comments and form fields, so it needs the
+/// comments permission as well as the content one.
+#[test]
+fn converting_spots_needs_the_comments_permission() {
+    let edit = Edit::ConvertSpotsToProcess { inks: Vec::new() };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &both), Ok(()));
+    let neither = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert_eq!(check_permission(&edit, &neither), Err(EditError::NotPermitted("changes to the document")));
+}
+
 pub(crate) fn page_texts(s: &Session, id: DocId) -> Vec<String> {
     let doc = s.get(id).unwrap();
     let config = pdfcraft_render::RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() };
@@ -925,6 +947,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         let id = s.open("broken.pdf", Some("/tmp/broken.pdf".into()), Arc::new(damaged.clone()), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")), "{name}: {:?}", doc.repair_log());
+        assert!(doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         assert!(!doc.dirty, "{name}: a repair is not an edit");
         let saved = s.save_bytes(id).unwrap();
@@ -935,6 +958,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         s.mark_saved(id, saved.clone(), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().is_empty(), "{name}: {:?}", doc.repair_log());
+        assert!(!doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         // Sound now: saving again without edits writes the same bytes.
         assert_eq!(s.save_bytes(id).unwrap(), saved, "{name}");
@@ -2001,6 +2025,22 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
+/// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
+#[test]
+fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
+    let level = pdfcraft_preflight::Level::A2b;
+    let (mut s, id) = session_with(1);
+    // The fixture has no XMP metadata, so it breaks 6.6.2.1 when it can be read.
+    let issues = s.get(id).unwrap().pdfa_verify(level).unwrap();
+    assert!(issues.iter().any(|i| i.clause == "6.6.2.1"), "{issues:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().pdfa_verify(level).unwrap_err().to_string();
+    assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.
@@ -2029,7 +2069,7 @@ fn low_resolution_printing_prints_pictures_of_at_most_150_dpi() {
     let low = s.open("low.pdf", None, bytes.clone(), None).unwrap();
     let width = f64::from(s.get(low).unwrap().info.pages[0].width);
     let actual = print::Settings { pages: vec![0], layout: print::Layout::Size(print::SizeMode::Actual), ..Default::default() };
-    for raster in [None, Some(print::Raster { dpi: 600.0, grayscale: false, colour: None })] {
+    for raster in [None, Some(print::Raster { dpi: 600.0, grayscale: false, black_only: false, colour: None })] {
         let printed = s.print_pdf(low, &print::Settings { raster: raster.clone(), ..actual.clone() }).unwrap();
         let mut s2 = Session::new();
         let id2 = s2.open("print.pdf", None, Arc::new(printed.clone()), None).unwrap();
@@ -2227,6 +2267,27 @@ fn unlocking_needs_the_permissions_password_not_the_open_password() {
     s.unlock(id, "anything").unwrap();
     let plain = s.open("p.pdf", None, Arc::new(fixture(1)), None).unwrap();
     s.unlock(plain, "anything").unwrap();
+}
+
+#[test]
+fn a_document_with_an_empty_owner_password_unlocks_with_no_password() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), Some("reader")).unwrap();
+    assert!(s.get(id).unwrap().can_unlock());
+    s.unlock(id, "").unwrap();
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+/// An empty owner password means the empty password authenticates as the owner. Opening with no
+/// password therefore yields an unrestricted document, and the permissions prompt is unreachable.
+#[test]
+fn a_document_with_an_empty_owner_password_opens_as_the_owner() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), None).unwrap();
+    assert!(!s.get(id).unwrap().can_unlock());
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
 }
 
 #[test]
@@ -4189,7 +4250,7 @@ fn printing_applies_the_print_auto_state() {
     }
     // Hidden in the panel, View entry (no Print recommendation) leaves the preview too.
     assert!(printed_blue[1] * 4 < printed_blue[0] * 3, "the preview follows the panel: {printed_blue:?} blue");
-    for raster in [None, Some(print::Raster { dpi: 72.0, grayscale: false, colour: None })] {
+    for raster in [None, Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None })] {
         let bytes = Arc::new(s.print_pdf(id, &print::Settings { pages: vec![0], raster: raster.clone(), ..Default::default() }).unwrap());
         let mut out = Session::new();
         let printed = out.open("print.pdf", None, bytes.clone(), None).unwrap();
@@ -4901,10 +4962,12 @@ fn an_optimize_job_reports_its_stages_and_can_be_cancelled() {
     // Discarding says so when something is. This document has no metadata, which only stops it after
     // the stage is reported.
     let mut with_discard = Vec::new();
-    let _ = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
+    let discarded = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
         with_discard.push(st);
         true
     });
+    let (_, report) = discarded.unwrap();
+    assert!(report.discarded.is_empty(), "no metadata to discard: {report:?}");
     assert_eq!(with_discard.first(), Some(&OptimizeStage::Discarding));
 
     // Cancelled at the merge: nothing is written, the open document is untouched.
@@ -6184,7 +6247,7 @@ fn assert_signature_artwork_survives_trust(mut cos: pdfcraft_cos::Document, expe
     }
     let mut settings = print::Settings { pages: vec![0], paper: (200.0, 200.0), ..Default::default() };
     let original_vector_print = printed_pixels(session.print_pdf(id, &settings).unwrap());
-    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, colour: None });
+    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None });
     let original_raster_print = printed_pixels(session.print_pdf(id, &settings).unwrap());
     session.set_trusted_certificates(vec![anchor.clone()]);
     let doc = session.get(id).unwrap();
@@ -6549,7 +6612,7 @@ fn named_layer_states_reach_exports_and_both_print_modes() {
     assert!(text.contains("Signature valid") && !text.contains("Not Verified"), "{text:?}");
     let mut settings = print::Settings { pages: vec![0], paper: (400.0, 300.0), ..Default::default() };
     let (_, _, vector) = printed_pixels(s.print_pdf(id, &settings).unwrap());
-    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, colour: None });
+    settings.raster = Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None });
     let (_, _, raster) = printed_pixels(s.print_pdf(id, &settings).unwrap());
     for (mode, pixels) in [("vector", &vector), ("raster", &raster)] {
         assert!(pixels_near(pixels, VALID_GREEN) > 500, "{mode} print draws the valid state");
@@ -7382,15 +7445,15 @@ fn calculate_now_uses_calculation_order_and_bounds_recursion() {
     assert_eq!(field("qty"), ["11"]);
     assert_eq!(field("total"), ["12"]);
 
+    // A calculate script that calls calculateNow() itself (forms made in Acrobat do) joins the
+    // pass under way instead of starting another, so it neither recurses nor is refused.
     let recursive =
         Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("calculateNow(); event.value = 12;".into()) };
-    let refused = s.apply(id, recursive.clone()).unwrap_err();
-    assert!(refused.to_string().contains("calculateNow recursion limit exceeded"), "{refused:?}");
-    s.set_javascript(false);
     s.apply(id, recursive).unwrap();
-    s.set_javascript(true);
-    let error = s.run_javascript(id, "calculateNow();", None).unwrap_err();
-    assert!(error.to_string().contains("calculateNow recursion limit exceeded"), "{error:?}");
+    let out = s.run_javascript(id, "calculateNow(); console.println(getField('total').value);", None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.console, ["12"]);
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().value, ["12"]);
     s.set_javascript(false);
     assert!(s.run_javascript(id, "calculateNow();", None).is_err());
     s.set_javascript(true);
@@ -8089,6 +8152,9 @@ fn comparing_two_versions_of_a_document() {
     let vis = s.compare_visual(old, new, 72.0).unwrap();
     assert!(!vis.is_empty() && vis.iter().all(|(p, r)| *p == 0 && r[3] > 600.0), "{vis:?}");
     assert!(s.compare_visual(old, old, 72.0).unwrap().is_empty());
+    // The changed page looks less alike than a page compared with itself.
+    let score = |a, b| s.compare_visual_pages(a, b, 72.0, &[]).unwrap()[0].similarity.unwrap();
+    assert!(score(old, new) < score(old, old), "{} {}", score(old, new), score(old, old));
 
     assert_eq!(s.mark_differences(old, new).unwrap(), 2);
     let d = s.get(new).unwrap();
@@ -8310,6 +8376,44 @@ BT /F1 11 Tf 0 g 72 650 Td (Black body text that is long enough to be the body s
     assert!(pptx.windows(b"ppt/slides/slide1.xml".len()).any(|w| w == b"ppt/slides/slide1.xml"));
     let blocks = &d.export_pages()[0].blocks;
     assert!(blocks.iter().any(|b| b.text == "Annual Report" && b.color == [0.05, 0.23, 0.18]), "{blocks:?}");
+}
+
+/// A regular face whose letters the text matrix leans, a word processor's italic for a face
+/// without one, exports as italic.
+#[test]
+fn exporting_office_files_keeps_letters_the_matrix_leans_italic() {
+    let pdf = one_line_page(
+        "/Font << /F1 4 0 R >>",
+        "BT /F1 12 Tf 72 200 Td (Upright words) Tj ET BT /F1 12 Tf 1 0 0.2679 1 72 150 Tm (Leaning words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("slanted.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let pages = d.export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Upright words"), italic("Leaning words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap();
+    assert!(html.contains("<em>Leaning words</em>") && !html.contains("<em>Upright"), "{html}");
+}
+
+/// An upright face whose descriptor sets only the Italic flag (a THSarabunPSK subset with
+/// `/Flags 96` and `/ItalicAngle 0`) exports upright; a non-zero italic angle exports italic.
+#[test]
+fn exporting_office_files_takes_italic_from_the_angle_not_the_flag_alone() {
+    let font = |flags: u32, angle: i32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /THSarabunPSK /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /THSarabunPSK /Flags {flags} /ItalicAngle {angle} >> >>"
+        )
+    };
+    let pdf = one_line_page(
+        &format!("/Font << /F1 {} /F2 {} >>", font(96, 0), font(32, -12)),
+        "BT /F1 12 Tf 72 200 Td (Flagged words) Tj ET BT /F2 12 Tf 72 150 Td (Angled words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("flagged.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Flagged words"), italic("Angled words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
 }
 
 #[test]
@@ -12115,6 +12219,50 @@ fn copy_image_finds_a_picture_inside_form_artwork_under_text() {
     assert!(d.page_image_copy_file(0, 1).is_err());
 }
 
+/// Copy Image (#10127): a picture inside grouped Form artwork whose `/Width`, `/Height` or
+/// `/Subtype` is a reference to another object is found as when they are written in place, alone
+/// in its group and next to a smaller picture. Pasting a picture (`is_picture`) reads such a size
+/// the same way.
+#[test]
+fn copy_image_finds_a_form_picture_whose_size_is_given_by_reference() {
+    let jpeg = jpeg_bytes();
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    for picture in ["/Subtype /Image /Width 8 0 R /Height 2", "/Subtype /Image /Width 3 /Height 9 0 R", "/Subtype 10 0 R /Width 3 /Height 2"] {
+        for tiny in [false, true] {
+            let resources = if tiny { "/Im1 6 0 R /Tiny 7 0 R" } else { "/Im1 6 0 R" };
+            let objs: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 5 0 R >> >> >>".to_vec(),
+                stream("", b"q 100 0 0 100 50 50 cm /Fm1 Do Q"),
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {resources} >> >>"), b"/Im1 Do"),
+                stream(&format!("/Type /XObject {picture} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"), &jpeg),
+                stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+                b"3".to_vec(),
+                b"2".to_vec(),
+                b"/Image".to_vec(),
+            ];
+            let mut s = Session::new();
+            let id = s.open("form.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+            let d = s.get(id).unwrap();
+            let case = format!("{picture}, tiny {tiny}");
+            assert_eq!(d.page_image_at(0, [100.0, 100.0]), Some(0), "{case}");
+            assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg.clone()), "{case}");
+            // Pasting reads only the size through a reference: it checks pictures PdfCraft wrote
+            // itself, whose /Subtype is always in place.
+            if picture.contains("/Subtype /Image") {
+                let cos = &d.editor.as_ref().unwrap().cos;
+                assert!(crate::copy_image::is_picture(cos, pdfcraft_cos::ObjRef::new(6, 0), &jpeg), "{case}");
+            }
+        }
+    }
+}
+
 /// Copy Image reads a JBIG2 image's `/JBIG2Globals`: here they hold the page information, and the
 /// image's own stream only an extension segment decoders skip, so it has a picture only through
 /// them. Its default pixel is black.
@@ -12281,6 +12429,110 @@ fn a_signed_document_rebuilt_from_object_headers_refuses_edits() {
     assert!(s.get(id).unwrap().editor.as_ref().unwrap().cos.revisions().is_empty(), "the fixture must be rebuilt");
     assert!(matches!(s.apply(id, rect_comment(0, [80.0, 80.0, 120.0, 120.0])), Err(EditError::SignedRewrite(_))));
     assert!(!s.get(id).unwrap().dirty);
+}
+
+/// Whether the first page of document `id`, as displayed, shows the black cover of
+/// [`rebuilt_cover_file`] (at x 10-90, y 10-90 of a 200 pt page; the pixel rows run top down).
+fn shows_the_cover(s: &Session, id: DocId) -> bool {
+    let rgba = displayed_pixels(s, id);
+    rgba.get((150 * 200 + 50) * 4..(150 * 200 + 50) * 4 + 3).is_some_and(|p| p.iter().all(|&c| c < 40))
+}
+
+/// No usable cross-reference data, so the file is rebuilt from object headers. `4 0 obj` draws
+/// a black cover and a later `4 1 obj` something else; the page's `/Contents` is `contents`.
+fn rebuilt_cover_file(contents: &str) -> Vec<u8> {
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+         3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {contents} >>\nendobj\n",
+    );
+    for (generation, content) in [(0, "0 0 0 rg 10 10 80 80 re f"), (1, "1 0 0 rg 120 120 20 20 re f")] {
+        pdf.push_str(&format!("4 {generation} obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n", content.len()));
+    }
+    pdf.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n999999\n%%EOF\n");
+    pdf.into_bytes()
+}
+
+/// #6759: a rebuilt file whose page draws `4 0 R` alone signs as it is, and the signed file
+/// shows the cover the page showed: the later `4 1 obj` nothing reaches changes nothing.
+#[test]
+fn a_rebuilt_file_signs_the_object_its_page_draws() {
+    let (digital_id, _) = test_identity();
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("4 0 R")), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")));
+    assert!(shows_the_cover(&s, id), "the renderer draws 4 0 obj");
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+}
+
+/// #6759: a rebuilt page that draws both `4 0 R` and `4 1 R`, two generations of one number. The
+/// rebuilt graph holds one of them, so Sign refuses the unedited file until it is saved: from
+/// then on the page shows the rewrite that is signed, and the cover is still in it.
+#[test]
+fn a_rebuilt_file_reaching_two_generations_of_a_number_is_saved_before_it_is_signed() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    assert!(s.get(id).unwrap().repair_log().iter().any(|l| l.contains("left out 1 objects")));
+    assert!(shows_the_cover(&s, id), "the renderer draws 4 0 obj");
+    let refused = s.sign(id, &digital_id, opts());
+    assert!(matches!(&refused, Err(EditError::Sign(m)) if m.contains("save it first")), "{refused:?}");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    assert!(shows_the_cover(&s, id), "the saved file keeps the cover the page drew");
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+}
+
+/// A timestamp authority that must not be asked: the refusal comes before any request.
+struct UnaskedTsa;
+
+impl pdfcraft_sign::TimestampAuthority for UnaskedTsa {
+    fn timestamp(&self, _request: &[u8]) -> Result<Vec<u8>, pdfcraft_sign::SignError> {
+        Err(pdfcraft_sign::SignError::Unsupported("the authority was asked".into()))
+    }
+}
+
+/// #9322 review: an edit doesn't lift the refusal. The signing step can make the first edit (a
+/// field typed while the save picker is open, a form script run before signing) with no redraw,
+/// so the page the signer saw is still the damaged file's. Signing with a timestamp and a document
+/// timestamp, which write the same rebuilt graph, refuse too; once the file is saved, all three go
+/// ahead.
+#[test]
+fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_or_stamped() {
+    let (digital_id, _) = test_identity();
+    let opts = || SignOptions { rect: None, ..SignOptions::default() };
+    let refused = |r: Result<Arc<Vec<u8>>, EditError>| matches!(&r, Err(EditError::Sign(m)) if m.contains("save it first"));
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("rebuilt.pdf", None, Arc::new(rebuilt_cover_file("[4 0 R 4 1 R]")), None).unwrap();
+    s.apply(id, rect_comment(0, [150.0, 20.0, 190.0, 60.0])).unwrap();
+    assert!(s.get(id).unwrap().editor.as_ref().unwrap().cos.is_modified(), "the comment is an unsaved edit");
+    assert!(refused(s.sign(id, &digital_id, opts())), "an edit is not a save");
+    assert!(refused(s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa)), "signing with a timestamp");
+    assert!(refused(s.timestamp_document(id, &UnaskedTsa, String::new())), "a document timestamp");
+    let saved = s.save_bytes(id).unwrap();
+    s.check_save(id, &saved).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    let signed = s.sign(id, &digital_id, opts()).unwrap();
+    let mut t = Session::new().with_clock(|| 1_800_000_000);
+    let tid = t.open("signed.pdf", None, signed, None).unwrap();
+    assert!(t.get(tid).unwrap().is_signed());
+    assert!(shows_the_cover(&t, tid), "the signed file shows the cover");
+    // Saved, the timestamp paths go as far as asking the authority.
+    for stamped in [s.sign_with_timestamp(id, &digital_id, opts(), &UnaskedTsa), s.timestamp_document(id, &UnaskedTsa, String::new())] {
+        match stamped {
+            Err(e) => assert!(e.to_string().contains("the authority was asked"), "refused before asking: {e}"),
+            Ok(_) => panic!("the authority that refuses every request answered"),
+        }
+    }
 }
 
 /// A one-page document whose only signature field is signed and named with `len` bytes. The
@@ -12505,7 +12757,7 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     let settings = print::Settings {
         pages: vec![1, 2, 1],
         layout: print::Layout::Size(print::SizeMode::Actual),
-        raster: Some(print::Raster { dpi: 100.0, grayscale: false, colour: None }),
+        raster: Some(print::Raster { dpi: 100.0, grayscale: false, black_only: false, colour: None }),
         ..Default::default()
     };
     let bytes = s.print_pdf(id, &settings).unwrap();
@@ -12527,14 +12779,92 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     assert!((w as f64 - page_size.0 * 100.0 / 72.0).abs() <= 1.0, "{w} px for {} pt", page_size.0);
     assert!(images.iter().all(|d| d.name(b"ColorSpace") == Some(b"DeviceRGB")), "{images:?}");
     // Grayscale renders the pictures grey (the printer is not merely asked for monochrome).
-    let grey =
-        s.print_pdf(id, &print::Settings { raster: Some(print::Raster { dpi: 72.0, grayscale: true, colour: None }), ..settings.clone() }).unwrap();
+    let grey = s
+        .print_pdf(
+            id,
+            &print::Settings { raster: Some(print::Raster { dpi: 72.0, grayscale: true, black_only: false, colour: None }), ..settings.clone() },
+        )
+        .unwrap();
     let mut s3 = Session::new();
     let id3 = s3.open("grey.pdf", None, Arc::new(grey), None).unwrap();
     let mut ex = crate::export::Exporter::new(s3.get(id3).unwrap());
     let png = ex.png(0, 36.0).unwrap();
     let img = image::load_from_memory(&png).unwrap().to_rgba8();
     assert!(img.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "every pixel grey");
+}
+
+/// Print colours as black: the printed pictures are pure black and white. Colour and light grey
+/// print solid black, near-white paper noise prints white, and nothing in between is left for a
+/// printer to screen.
+#[test]
+fn printing_colours_as_black_leaves_only_black_and_white() {
+    let mut s = Session::new();
+    let id = s.open("swatches.pdf", None, Arc::new(swatches_pdf()), None).unwrap();
+    let print = |black_only| print_swatches(&s, id, black_only);
+    let colour = print(false);
+    let (red, grey) = (swatch(&colour, 0), swatch(&colour, 1));
+    assert!(red[0] > 200 && red[1] < 50, "red as drawn: {red:?}");
+    assert!((220..=235).contains(&grey[0]), "light grey as drawn: {grey:?}");
+    let black = print(true);
+    assert_eq!(swatch(&black, 0), [0, 0, 0, 255], "red prints black");
+    assert_eq!(swatch(&black, 1), [0, 0, 0, 255], "light grey prints black");
+    assert_eq!(swatch(&black, 2), [255, 255, 255, 255], "near-white prints as paper");
+    assert!(only_black_and_white(&black), "only black and white");
+}
+
+/// A 216 × 72 pt page of three swatches: red, 90 % grey and 99 % grey.
+fn swatches_pdf() -> Vec<u8> {
+    pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 216 72] /Contents 4 0 R >>")
+        .stream("", "1 0 0 rg 0 0 72 72 re f 0.9 g 72 0 72 72 re f 0.99 g 144 0 72 72 re f")
+        .build()
+}
+
+/// The swatch page printed as 72 dpi pictures at actual size, rendered back.
+fn print_swatches(s: &Session, id: DocId, black_only: bool) -> image::RgbaImage {
+    let settings = print::Settings {
+        pages: vec![0],
+        paper: (216.0, 72.0),
+        layout: print::Layout::Size(print::SizeMode::Actual),
+        raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only, colour: None }),
+        ..Default::default()
+    };
+    let mut out = Session::new();
+    let printed = out.open("print.pdf", None, Arc::new(s.print_pdf(id, &settings).unwrap()), None).unwrap();
+    let png = crate::export::Exporter::new(out.get(printed).unwrap()).png(0, 72.0).unwrap();
+    image::load_from_memory(&png).unwrap().to_rgba8()
+}
+
+/// Swatch `i` of [`swatches_pdf`], sampled at its centre.
+fn swatch(img: &image::RgbaImage, i: u32) -> [u8; 4] {
+    img.get_pixel(img.width() * (2 * i + 1) / 6, img.height() / 2).0
+}
+
+fn only_black_and_white(img: &image::RgbaImage) -> bool {
+    img.pixels().all(|p| p[0] == p[1] && p[1] == p[2] && (p[0] == 0 || p[0] == 255))
+}
+
+/// A document that only allows low-resolution printing still prints colours as black.
+#[test]
+fn low_resolution_printing_keeps_colours_as_black() {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(swatches_pdf())).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let mut s = Session::new();
+    let low = s.open("low.pdf", None, Arc::new(bytes), None).unwrap();
+    let black = print_swatches(&s, low, true);
+    assert_eq!(swatch(&black, 0), [0, 0, 0, 255], "red prints black");
+    assert!(only_black_and_white(&black), "only black and white");
 }
 
 /// #6269: with app-managed colour the printed pictures carry the printer profile's values, not
@@ -12560,7 +12890,7 @@ fn app_managed_colour_converts_the_printed_pictures() {
         let settings = print::Settings {
             pages: vec![0],
             layout: print::Layout::Size(print::SizeMode::Actual),
-            raster: Some(print::Raster { dpi: 72.0, grayscale: false, colour }),
+            raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour }),
             ..Default::default()
         };
         let mut out = Session::new();
@@ -13410,6 +13740,50 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+/// In a two-page XFA form a button's click script sees the bare `event` as another viewer
+/// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
+/// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`
+/// and `Blur`.
+#[test]
+fn xfa_scripts_see_the_field_event_name_type_and_page_count_in_event() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="first" layout="tb">
+  <field name="go" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Go</text></value></caption>
+   <event activity="click"><script contentType="application/x-javascript">log.rawValue = event.name + "|" + event.type + "|" + event.target.numPages + "|" + xfa.layout.pageCount();</script></event></field>
+  <field name="log" w="4in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="typed" w="2in" h="0.3in"><ui><textEdit/></ui>
+   <event activity="change"><script contentType="application/x-javascript">changed.rawValue = event.name + "|" + event.type;</script></event>
+   <event activity="exit"><script contentType="application/x-javascript">left.rawValue = event.name + "|" + event.type;</script></event></field>
+  <field name="changed" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="left" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+ <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
+  <field name="later" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("events.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2, "the form is laid out on two pages");
+    s.take_js_output(id);
+    let value = |s: &Session, n: &str| {
+        s.get(id).unwrap().form.iter().find(|f| f.name == n).map(|f| f.value.clone()).unwrap_or_else(|| panic!("no field {n}"))
+    };
+    let o = s.run_javascript(id, "", Some("go")).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(value(&s, "log"), ["Mouse Up|Field|2|2"], "{o:?}");
+    s.apply(id, Edit::SetFieldValue { name: "typed".into(), value: FieldValue::Text("x".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert_eq!(value(&s, "changed"), ["Keystroke|Field"], "{out:?}");
+    assert_eq!(value(&s, "left"), ["Blur|Field"], "{out:?}");
+}
+
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
 /// it: only a field the script gives the page call's result is numbered by the layout.
 #[test]
@@ -13805,6 +14179,57 @@ fn floating_fields_follow_their_data_whoever_writes_it() {
     assert!(after.contains("Edit: start") && !after.contains("Shared"), "reset: {after}");
     assert!(after.contains("Pick: A"), "a reset drop-down list: {after}");
     assert!(after.contains("Stamp:") && !after.contains("Paid"), "a reset page-area field with no widget: {after}");
+}
+
+/// A non-interactive field draws its data as text, with no widget to update, so the page
+/// shows a new value only once the form is laid out again: a calculation after an edit, a
+/// button's script (#8417), and an edit of a widget that shares its data (a field or a radio
+/// group inside an area, which data paths leave out).
+#[test]
+fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Qty" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>1</text></value></field>
+ <field name="Total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <calculate><script contentType="application/x-javascript">"Total " + (Qty.rawValue * 2)</script></calculate></field>
+ <field name="Note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Note before</text></value></field>
+ <field name="sign" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">Note.rawValue = "Note after";</script></event></field>
+ <area name="entry"><field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui></field></area>
+ <field name="Who" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <area name="pick"><exclGroup name="Size" layout="lr-tb">
+  <field name="s" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeS</text></items></field>
+  <field name="l" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeL</text></items></field>
+ </exclGroup></area>
+ <field name="Size" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Who>Who before</Who><Size>SizeS</Size></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("Total 2"), "the calculation's first value: {}", text(&s));
+    let qty = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("Qty")).map(|f| f.name.clone()).expect("the Qty field");
+    s.apply(id, Edit::SetFieldValue { name: qty, value: FieldValue::Text("21".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Total 42") && !after.contains("Total 2"), "the recalculated total is drawn: {after}");
+    let o = s.run_javascript(id, "", Some("sign")).expect("clicks");
+    assert_eq!(o.error, None, "{o:?}");
+    let after = text(&s);
+    assert!(after.contains("Note after") && !after.contains("Note before"), "a button's value is drawn: {after}");
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("Who after".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Who after") && !after.contains("Who before"), "an edited shared value is drawn: {after}");
+    let size = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Size")).map(|f| f.name.clone()).expect("the Size group");
+    s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
 }
 
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
@@ -14496,7 +14921,7 @@ fn buttons_and_combs_left_to_the_viewer_are_displayed() {
     }
     assert_eq!(count(&shown, (95, 84, 97, 106), &blue), 0, "no line inside a cell");
     // Print as Image: the page as a picture, at 72 dpi so it is the size of the page here.
-    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, colour: None };
+    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None };
     let pictures = crate::print_raster::rasterize(s.get(id).unwrap(), &[0], &raster, pdfcraft_print::Content::Document).unwrap();
     let printed = render(Arc::new(pictures));
     assert!(count(&printed, (24, 154, 56, 186), &red) > 60, "the check box prints");
@@ -14666,7 +15091,7 @@ fn need_appearances_buttons_are_displayed_from_their_captions() {
     let mut s = Session::new();
     let id = s.open("form.pdf", None, Arc::new(pdf(true)), None).unwrap();
     let shown = render(s.get(id).unwrap().display.clone());
-    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, colour: None };
+    let raster = pdfcraft_print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None };
     let pictures = crate::print_raster::rasterize(s.get(id).unwrap(), &[0], &raster, pdfcraft_print::Content::Document).unwrap();
     let printed = render(Arc::new(pictures));
     for (page, how) in [(&shown, "shown"), (&printed, "printed")] {
@@ -15377,6 +15802,73 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
         assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform(matrix) }).is_err());
         assert_eq!(s.get(id).unwrap().bytes, before);
     }
+}
+
+/// Table 22, bit 4 (modify) withheld while forms may be filled in: the console's script may
+/// set values, but not make a field read-only, required or hidden, which the property editor
+/// refuses too; optimizing (a rewrite that removes data) is refused; bookmarks from the
+/// structure copy the headings' text out, so they need copying (bit 5) as the text-style
+/// bookmarks do.
+#[test]
+fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing() {
+    let encrypt = |bytes: Vec<u8>, permissions: i32| {
+        let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        doc.set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+        Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap())
+    };
+    let refused = Err(EditError::NotPermitted("changes to the document"));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
+    assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
+    assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
+    // Not only the flags: installing a script or naming a field changes the form as well.
+    assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
+    assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
+    s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
+    assert_eq!(s.optimize_job(id, &optimize::Settings::default(), &[]).map(|_| ()), refused);
+
+    let id = s.open("tagged.pdf", None, encrypt(tagged_headings_fixture(), -1 ^ 0b1_0000), None).unwrap();
+    assert_eq!(s.apply(id, Edit::BookmarksFromStructure), Err(EditError::NotPermitted("copying text and images")));
+    assert!(s.get(id).unwrap().info.outline.is_empty());
+}
+
+/// Exporting comments or form data (an XFA form's datasets whole, as XML or XDP) copies them out
+/// of the document: one whose security settings withhold copying (Table 22, bit 5) refuses it,
+/// as the text exports do, and the owner password lifts it.
+#[test]
+fn xfa_data_export_needs_copying_permission() {
+    let data = "<form><page1><country>JP</country></page1></form>";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fields_template(data)))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("fields.pdf", None, bytes.clone(), None).unwrap();
+    assert!(s.get(id).unwrap().info.xfa.is_some() && !s.get(id).unwrap().allows_copying());
+    for format in [DataFormat::Xml, DataFormat::Xdp, DataFormat::Xfdf, DataFormat::Fdf] {
+        assert_eq!(s.export_data(id, format, false, true).map(|_| ()), Err(EditError::NotPermitted("copying text and images")));
+    }
+    let oid = s.open("fields.pdf", None, bytes, Some("owner")).unwrap();
+    let xml = String::from_utf8(s.export_data(oid, DataFormat::Xml, false, true).unwrap()).unwrap();
+    assert!(xml.contains("<country>JP</country>"), "{xml}");
 }
 
 /// A PDF used as a watermark or background has a page copied into the document: one whose
@@ -16901,6 +17393,19 @@ fn a_comment_imported_without_its_appearance_is_said_in_the_repair_log() {
     assert_eq!(said(&s, id), 1, "{:?}", s.get(id).unwrap().repair_log());
 }
 
+/// A comment whose action was dropped is said in its own repair-log line, not as one imported
+/// without its appearance.
+#[test]
+fn a_dropped_comment_action_is_said_in_its_own_repair_log_line() {
+    let fdf = b"%FDF-1.2\n1 0 obj\n<< /FDF << /Annots [<< /Subtype /Text /NM (t1) /Page 0 /Rect [10 10 30 30] /Contents (hi) /A << /S /Launch /F (calc.exe) >> >>] >> >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::ImportData { name: "notes.fdf".into(), bytes: Arc::new(fdf.to_vec()) }).unwrap();
+    let log = s.get(id).unwrap().repair_log();
+    let actions: Vec<_> = log.iter().filter(|l| l.contains("actions of 1 comment") && l.contains("t1")).collect();
+    assert_eq!(actions.len(), 1, "{log:?}");
+    assert!(!log.iter().any(|l| l.contains("without the appearance")), "{log:?}");
+}
+
 /// Six comments without their appearances: one line naming five and counting the sixth, a name
 /// holding a line break stays on that line, and a long name is cut short.
 #[test]
@@ -17172,4 +17677,77 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// A page tree the viewer reads one way and the object model another (here an intermediate node
+/// without `/Type /Pages`, as in PDFBOX-2250's attachment: the viewer shows the node as one page,
+/// the walk follows its `/Kids` to two). A page edit, Extract and Split name pages as they are
+/// shown and act on the tree the editor walks, so each would act on another page or leave one out:
+/// they are refused, with nothing changed. Other edits go on.
+#[test]
+fn page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 2 >>")
+        .obj("<< /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("untyped.pdf", None, Arc::new(pdf), None).expect("opens");
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.pages.len(), pdfcraft_model::pages(&d.editor.as_ref().unwrap().cos).len()), (1, 2), "the fixture still diverges");
+    let damaged = |r: Result<String, EditError>| match r {
+        Err(e) => assert!(e.to_string().contains("page tree is damaged: it shows 1 page(s), but its page tree leads to 2"), "{e}"),
+        Ok(what) => panic!("{what} went ahead"),
+    };
+    damaged(s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).map(|_| "rotate".into()));
+    damaged(s.apply(id, Edit::DeletePages { pages: vec![0] }).map(|_| "delete".into()));
+    damaged(s.apply(id, Edit::SpawnTemplate { name: "t".into(), at: 1, rename: false }).map(|_| "template".into()));
+    damaged(s.extract(id, &[0]).map(|_| "extract".into()));
+    damaged(s.split(id, &pdfcraft_organize::SplitBy::PageCount(1)).map(|_| "split".into()));
+    assert!(s.get(id).unwrap().can_undo().is_none(), "nothing was changed");
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Still editable".into() }).expect("other edits go on");
+}
+
+/// An optimized copy is written in full, and a damaged page tree can be rewritten so that it reads
+/// with another number of pages than the one shown: here a page dictionary holds a stray `)`, as in
+/// pdf.js's `issue22011.pdf`. The viewer leaves that page out and shows 1 page; the object layer
+/// reads it, so the rewritten copy reads 2. The copy is refused instead of being handed back with
+/// a page more.
+#[test]
+fn an_optimized_copy_that_reads_with_another_page_count_is_refused() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] ) >>")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("paren.pdf", None, Arc::new(pdf), None).expect("opens");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the fixture still shows 1 page");
+    match s.optimized_bytes(id, &optimize::Settings::default(), &[]) {
+        Err(EditError::Invalid(m)) => {
+            assert!(m.contains("page tree is damaged: it shows 1 page(s), but the optimized copy would show 2"), "{m}");
+            assert!(m.contains("nothing was written") && !m.contains("reopened"), "{m}");
+        }
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok((bytes, _)) => panic!("the copy was handed back, reading {:?} page(s)", pdfcraft_render::page_count(bytes, None)),
+    }
+}
+
+/// Planning the untagged-artifact edit on a read-only document is refused as the edit would be,
+/// not answered with an empty plan.
+#[test]
+fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
+    let (mut s, id) = session_with(1);
+    s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
+    let refused = s.get(id).expect("open").untagged_artifacts(&[]);
+    assert!(matches!(refused, Err(EditError::ReadOnly(_))), "{refused:?}");
+
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let planned = s.get(id).unwrap().untagged_artifacts(&[]);
+    assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
+    assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
