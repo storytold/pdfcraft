@@ -1,14 +1,16 @@
 //! Window composition: the shell's title bar, mode bar, view rail, dock and page area.
 
-use craft::behavior::IconId;
+use craft::behavior::{Cursor, CursorIcon, CursorPriority, IconId};
 use craft::keymap::CommandRef;
 use craft::menu::ThemeChoice;
-use craft::theme::ModeChoice;
+use craft::theme::{ModeChoice, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::windows::{WindowHit, WindowHost};
+use craft::ui::runtime::{cursor, pointer};
 use craft::ui::shell::{AppShell, Slot, TitleBar};
 
 use crate::panes::Place;
@@ -120,6 +122,7 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             // One click to the community, from anywhere in the app (hidden in embedded mode, #2490).
             if !embedded {
                 Button::command("help.discord")
+                    .variant(Variant::GHOST)
                     .label("Discord")
                     .icon(IconId::new("messages-square"))
                     .tooltip(tl!("Join the ArtCraft Discord"))
@@ -143,6 +146,15 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             doc_tabs::strip(app, ui, Place::Main);
         })
         .output;
+    // The current pin can report the move cursor under controls. Reuse the platform hit regions,
+    // which already exclude controls from the move band and identify the resize edges.
+    if let Some(at) = pointer::with_pass_pointer(&ctx, |pass| pass.hover)
+        && out.response.rect.contains(at)
+        && let Some(regions) = WindowHost::of(&ctx).caption_regions(ctx.viewport_id())
+        && !matches!(regions.hit(at), Some(WindowHit::Move | WindowHit::Resize(_)))
+    {
+        cursor::request(&ctx, Cursor::System(CursorIcon::Default), CursorPriority::Part);
+    }
     if out.close_requested {
         app.request_quit(&ctx);
     }
