@@ -28,7 +28,7 @@ pub enum SharedMeasures {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SharedScale {
     pub measure: ObjRef,
-    /// Its `/R` ratio, as written.
+    /// Its `/R` ratio, as written (cut at [`MAX_RATIO_CHARS`] characters).
     pub ratio: Option<String>,
     /// The pages (0-based) whose use of it would be rescaled, and the first
     /// [`MAX_LISTED_PAGES`] of those whose use stays, of `kept_count`.
@@ -248,8 +248,20 @@ fn note_use(doc: &Document, u: &mut Use, r: ObjRef, i: usize, p: Option<Placemen
     }
 }
 
+/// A listed `/R` ratio is cut to this many characters, so the up to [`MAX_MATCHES`] copies a
+/// file's long labels make stay small.
+pub const MAX_RATIO_CHARS: usize = 200;
+
+/// `m`'s `/R` ratio, as written up to [`MAX_RATIO_CHARS`] characters (a longer one is cut and
+/// ends in `…`).
 fn ratio(doc: &Document, m: &Dict) -> Option<String> {
-    m.get(b"R").and_then(|r| doc.resolve(r).as_string().map(|t| t.to_text()))
+    let r = m.get(b"R")?;
+    let r = doc.resolve(r);
+    let text = r.as_string()?.to_text();
+    Some(match text.char_indices().nth(MAX_RATIO_CHARS) {
+        Some((cut, _)) => format!("{}…", text.get(..cut).unwrap_or_default()),
+        None => text,
+    })
 }
 
 /// The scales that scaling `pages` to `request` would rescale on some pages and leave on others,
@@ -388,10 +400,18 @@ pub(super) fn reuse_map(
     Ok(out)
 }
 
-/// The scale at `r`, when a measurement reader can read its factors: each one written is finite
-/// and within 1e-12 to 1e12, as the reader requires. Others are never offered or reused.
+/// The scale at `r`, when a measurement reader can read its factors: none of `/X`, `/Y`, `/D`
+/// and `/A` is written as an empty array, which a reader refuses though an absent `/Y` reads as
+/// `/X`, and each factor written is finite and within 1e-12 to 1e12, as the reader requires.
+/// Others are never offered or reused.
 fn readable(doc: &Document, r: ObjRef) -> Option<Scale> {
-    Scale::read(doc, doc.get(r).as_dict()?).filter(Scale::in_reader_range)
+    let m = doc.get(r);
+    let m = m.as_dict()?;
+    let empty = |key: &[u8]| m.get(key).is_some_and(|a| doc.resolve(a).as_array().is_some_and(|a| a.is_empty()));
+    if [&b"X"[..], b"Y", b"D", b"A"].into_iter().any(empty) {
+        return None;
+    }
+    Scale::read(doc, m).filter(Scale::in_reader_range)
 }
 
 /// One number format (§12.9): its factor, and every other entry (unit and how the value is

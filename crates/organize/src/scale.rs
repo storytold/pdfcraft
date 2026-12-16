@@ -25,7 +25,9 @@ mod measure;
 mod redact;
 #[cfg(test)]
 use measure::rescaled_ratio;
-pub use measure::{MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, ScaleMatch, SharedMeasures, SharedScale, rescaled_measures, shared_measures};
+pub use measure::{
+    MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, MAX_RATIO_CHARS, ScaleMatch, SharedMeasures, SharedScale, rescaled_measures, shared_measures,
+};
 
 /// How content meets a page size whose proportions differ from the page's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -510,16 +512,21 @@ enum Ctx {
     Dest,
     /// The catalog's `/Dests` dictionary, or a node of the `/Dests` name tree.
     Dests,
+    /// A bookmark's action `/A`, whose `/D` readers take as a go-to's when it has no `/S`.
+    BookmarkAction,
 }
 
 /// The context of the value under `key` in a dictionary whose own context is `parent`, and whose
 /// `/S` is `action`: `Some(true)` for GoTo, `Some(false)` for any other action, such as a remote
-/// GoToR. `None` for an application's private data, which isn't looked in.
-fn child(parent: Ctx, action: Option<bool>, key: &[u8]) -> Option<Ctx> {
+/// GoToR. `bookmark` says the dictionary is an outline item (it has a `/Title`). `None` for an
+/// application's private data, which isn't looked in.
+fn child(parent: Ctx, action: Option<bool>, bookmark: bool, key: &[u8]) -> Option<Ctx> {
+    let untyped_go_to = matches!(parent, Ctx::Dest | Ctx::BookmarkAction) && action.is_none();
     Some(match key {
         b"PieceInfo" if parent != Ctx::Dests => return None,
         b"Dest" | b"OpenAction" => Ctx::Dest,
-        b"D" if action == Some(true) || (parent == Ctx::Dest && action.is_none()) => Ctx::Dest,
+        b"A" if bookmark && parent == Ctx::Other => Ctx::BookmarkAction,
+        b"D" if action == Some(true) || untyped_go_to => Ctx::Dest,
         b"Dests" => Ctx::Dests,
         b"Kids" | b"Names" if parent == Ctx::Dests => Ctx::Dests,
         _ if parent == Ctx::Dests => Ctx::Dest,
@@ -540,26 +547,34 @@ struct DestScan<'a> {
 }
 
 impl DestScan<'_> {
+    /// The destination `items` moved with its page, when that page is scaled.
+    fn moved(&mut self, items: &[Object]) -> Option<Vec<Object>> {
+        let page = match items.first()? {
+            Object::Int(i) => usize::try_from(*i).ok().and_then(|i| self.order.get(i)).copied(),
+            o => o.as_ref(),
+        };
+        let p = page.and_then(|r| self.pages.get(&r))?;
+        let out = move_destination(self.doc, items, p)?;
+        self.count += 1;
+        Some(out)
+    }
+
     /// `obj` with the destinations in it moved, or `None` when nothing changed.
     fn walk(&mut self, obj: &Object, ctx: Ctx, depth: usize) -> Option<Object> {
         if depth > MAX_DEST_DEPTH {
             return None;
         }
         match obj {
+            // An indirect destination array may also be a remote go-to's `/D`, naming a page of
+            // another file: the local reference gets a moved copy and the object stays.
+            Object::Ref(r) if ctx == Ctx::Dest && self.doc.get(*r).as_array().is_some_and(|a| is_destination(self.doc, a)) => {
+                self.moved(self.doc.get(*r).as_array()?).map(Object::Array)
+            }
             Object::Ref(r) => {
                 self.pending.push((*r, ctx));
                 None
             }
-            Object::Array(items) if ctx != Ctx::Other && is_destination(self.doc, items) => {
-                let page = match items.first()? {
-                    Object::Int(i) => usize::try_from(*i).ok().and_then(|i| self.order.get(i)).copied(),
-                    o => o.as_ref(),
-                };
-                let p = page.and_then(|r| self.pages.get(&r))?;
-                let out = move_destination(self.doc, items, p)?;
-                self.count += 1;
-                Some(Object::Array(out))
-            }
+            Object::Array(items) if matches!(ctx, Ctx::Dest | Ctx::Dests) && is_destination(self.doc, items) => self.moved(items).map(Object::Array),
             Object::Array(_) if ctx == Ctx::Dest => None,
             Object::Array(items) => {
                 let mut out: Option<Vec<Object>> = None;
@@ -574,9 +589,10 @@ impl DestScan<'_> {
             }
             Object::Dict(d) => {
                 let action = d.get(b"S").map(|s| self.doc.resolve(s).as_name() == Some(b"GoTo"));
+                let bookmark = d.contains(b"Title");
                 let mut out: Option<Dict> = None;
                 for (key, value) in d.iter() {
-                    if let Some(c) = child(ctx, action, key)
+                    if let Some(c) = child(ctx, action, bookmark, key)
                         && let Some(new) = self.walk(value, c, depth + 1)
                     {
                         out.get_or_insert_with(|| d.clone()).set(key.clone(), new);

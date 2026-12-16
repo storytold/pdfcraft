@@ -1315,7 +1315,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "mode": { "type": "string", "enum": ["fit", "fill"] },
                 "orientation": { "type": "string", "enum": ["match", "exact"] },
                 "shared_measures": {
-                    "description": "What scaled pages use for a measuring scale that pages left as they are also use: \"split\" (default) gives them a rescaled copy of their own; a list of { measure, use } object references, each a match page_scale_shared_measures lists, points them at that existing scale instead. Refused, with nothing changed, when a use is not one of the listed matches.",
+                    "description": "What scaled pages use for a measuring scale that pages left as they are also use: \"split\" (default) gives them a rescaled copy of their own; a list of { measure, use } object references, each a match page_scale_shared_measures lists, points them at that existing scale instead. A use is checked as the list checks its matches, so one that reads as the rescaled copy is taken even when the list stopped before it (matches_complete false); one that does not is refused, with nothing changed.",
                     "oneOf": [
                         { "type": "string", "enum": ["split"] },
                         { "type": "array", "items": { "type": "object", "properties": { "measure": obj_ref(), "use": obj_ref() }, "required": ["measure", "use"], "additionalProperties": false } }

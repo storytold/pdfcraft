@@ -471,6 +471,54 @@ fn a_local_destination_naming_its_page_by_index_moves_and_a_remote_one_stays() {
     assert_eq!(remote[2], Object::Int(500), "a page number in another file stays");
 }
 
+/// A destination array a bookmark and a remote go-to share: the bookmark gets a moved copy, and
+/// the remote go-to keeps the page of the other file as it was.
+#[test]
+fn a_destination_shared_with_a_remote_go_to_is_copied_for_the_local_one() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction << /S /GoToR /F (other.pdf) /D 9 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        CONTENT,
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+        "<< /Title (One) /Parent 6 0 R /Dest 9 0 R >>",
+        "null",
+        "[0 /FitH 500]",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let local = doc.resolve(doc.get(obj(7)).as_dict().unwrap().get(b"Dest").unwrap()).as_array().cloned().unwrap();
+    assert!(close(local[2].as_f64().unwrap(), mapped(&doc, 0, 0.0, 500.0).1), "the bookmark goes to the scaled page");
+    assert_eq!(doc.get(obj(9)).as_array().unwrap()[2], Object::Int(500), "the shared array, which the remote go-to reads, stays");
+}
+
+/// Bookmark readers take an action with no `/S` as the go-to its `/D` suggests; a remote go-to's
+/// `/D`, and a `/D` in an untyped action that is not a bookmark's, are left alone.
+#[test]
+fn a_bookmark_action_without_a_type_moves_its_destination() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /AA << /O << /D [3 0 R /FitH 500] >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        CONTENT,
+        "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>",
+        "<< /Title (One) /Parent 6 0 R /A << /D [3 0 R /FitH 500] >> /Next 8 0 R >>",
+        "<< /Title (Two) /Parent 6 0 R /Prev 7 0 R /A << /S /GoToR /F (other.pdf) /D [0 /FitH 500] >> >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let top = |doc: &Document, n: u32| {
+        let a = doc.get(ObjRef::new(n, 0)).as_dict().unwrap().get(b"A").unwrap().as_dict().cloned().unwrap();
+        a.get(b"D").unwrap().as_array().unwrap()[2].as_f64().unwrap()
+    };
+    assert!(close(top(&doc, 7), mapped(&doc, 0, 0.0, 500.0).1), "the untyped bookmark action goes to the scaled page");
+    assert_eq!(top(&doc, 8), 500.0, "a page number in another file stays");
+    let aa = page(&doc, 0).get(b"AA").unwrap().as_dict().unwrap().get(b"O").unwrap().as_dict().cloned().unwrap();
+    assert_eq!(aa.get(b"D").unwrap().as_array().unwrap()[2], Object::Int(500), "a page action's untyped /D is not read as a go-to");
+}
+
 #[test]
 fn shared_viewports_and_measures_read_true_on_every_page() {
     let page_with = |size: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size} {}] /Contents 5 0 R /VP 6 0 R >>", size * 2);
@@ -725,6 +773,34 @@ fn reuse_of_a_scale_that_does_not_match_is_refused_and_nothing_changes() {
     }
 }
 
+/// A long `/R` on a matching scale is listed cut short, once per shared scale it matches; the
+/// match itself and its pages are kept.
+#[test]
+fn a_long_ratio_is_listed_cut_short() {
+    let long = "x".repeat(MAX_RATIO_CHARS * 50);
+    let page =
+        |m: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 8 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>");
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &page(6),
+        &page(6),
+        &page(7),
+        &format!("<< /Type /Measure /Subtype /RL /R (é{long}) /X [<< /U (ft) /C 1 >>] >>"),
+        &format!("<< /Type /Measure /Subtype /RL /R ({long}) /X [<< /U (ft) /C 2 >>] >>"),
+        CONTENT,
+    ]);
+    let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [s] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
+    let [m] = s.matches.as_slice() else { panic!("one match: {s:?}") };
+    assert_eq!((m.measure, m.pages.as_slice(), m.page_count), (obj(7), &[2][..], 1));
+    for r in [&s.ratio, &m.ratio] {
+        let r = r.as_deref().unwrap();
+        assert_eq!(r.chars().count(), MAX_RATIO_CHARS + 1, "cut, with its ellipsis");
+        assert!(r.ends_with('…'));
+    }
+}
+
 /// Pages 1 and 2 share `shared` (obj 6); page 3 uses `candidate` (obj 7). Scaling page 1 by a
 /// half doubles the first `/X` factor of its copy.
 fn pair_doc(shared: &str, candidate: &str) -> Document {
@@ -906,7 +982,7 @@ fn the_pages_listed_with_a_shared_scale_are_bounded() {
     let [s] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
     let [m] = s.matches.as_slice() else { panic!("one match: {s:?}") };
     assert_eq!((s.kept_count, m.page_count), (KEPT, KEPT + 1), "the counts are whole");
-    assert!(s.kept_pages.len() < s.kept_count && m.pages.len() < m.page_count, "the lists are not");
+    assert_eq!((s.kept_pages.len(), m.pages.len()), (MAX_LISTED_PAGES, MAX_LISTED_PAGES), "the lists are cut at the cap");
     assert_eq!(m.pages.first(), Some(&(KEPT + 1)), "the list starts at the first page");
 }
 
@@ -970,6 +1046,9 @@ fn a_scale_a_reader_cannot_read_is_not_offered() {
     assert!(pair_matches(&x("0.000000000001"), &x("0.000000000002")));
     let with_y = |c: &str| format!("{} /Y [<< /U (ft) /C {c} /D 100 >>]", x(c));
     assert!(!pair_matches(&with_y("1"), &with_y("2")), "a /Y without /CYX");
+    // An empty /Y is not an absent one: a reader refuses it.
+    assert!(!pair_matches(&x("1"), &format!("{} /Y []", x("2"))));
+    assert!(pair_matches(&x("1"), &x("2")), "an absent /Y still matches");
 }
 
 /// Plain single-unit decimal scales show areas to the distance format's precision, so an area
