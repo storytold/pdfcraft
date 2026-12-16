@@ -6,6 +6,7 @@ use super::{
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
 };
+use crate::edit::{comments_without_permission, keep_comments};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
 /// Add scan cover and ink to edits of invisible OCR text, returning no edit for an unchanged draft.
@@ -19,7 +20,8 @@ fn prepare_ocr_text_edit(editor: &mut crate::history::Editor, info: &pdfcraft_re
             if style.cover.is_none()
                 && let Some(info) = info.pages.get(page)
                 && let Some(b) = editor.text_blocks(page).ok().and_then(|b| b.get(block).filter(|b| b.invisible).cloned())
-                && let Some((paper, ink)) = guard(|| scan_colours::sample(&editor.cos, info, page, &b)).ok().flatten()
+                && let Some((paper, ink)) =
+                    crate::doc_state::guard_logged("sampling the scan colours", || scan_colours::sample(&editor.cos, info, page, &b)).flatten()
             {
                 style.cover = Some(paper);
                 style.color = style.color.or(Some(ink));
@@ -183,6 +185,15 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
     }
 }
 
+/// Whether `edit`, or an edit it batches, imports a data file.
+fn imports_data(edit: &Edit) -> bool {
+    match edit {
+        Edit::ImportData { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(imports_data),
+        _ => false,
+    }
+}
+
 /// An edit between [`Session::begin_edit`] and [`Session::finish_edit`]: the copy of the
 /// document it runs on (`next`) and its context. Send, so an XFA button click can run on a
 /// worker while the app goes on drawing and asks the click's questions.
@@ -195,6 +206,9 @@ pub(crate) struct BegunEdit {
     signed: bool,
     /// The document's generation it was made from: a changed document doesn't take it.
     generation: u64,
+    /// The comments the file's security does not let an edit take away, when `edit` imports data:
+    /// checked once the last layout is done, before the edit is kept.
+    comments_before: Option<std::collections::HashSet<pdfcraft_cos::ObjRef>>,
 }
 
 impl Session {
@@ -269,8 +283,9 @@ impl Session {
             doc.check_page_tree()?;
         }
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
-        if let Some(p) = editor.cos.permissions() {
-            check_permission(&edit, &p)?;
+        cx.permissions = editor.cos.permissions();
+        if let Some(p) = &cx.permissions {
+            check_permission(&edit, p)?;
         }
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
@@ -279,6 +294,11 @@ impl Session {
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
         }
+        // Laying a form out again replaces its pages' annotations with the ones it generates, so
+        // an import of data can take a comment with it, in the edit itself or in the layout that
+        // follows it. Without the permission to comment (or change the document), the comments
+        // are taken now and checked once the last layout is done, before the edit is kept.
+        let comments_before = if imports_data(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
         let next = editor.cos.clone();
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
@@ -291,7 +311,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation }))
+        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -304,7 +324,7 @@ impl Session {
         checked: Result<(), EditError>,
         record_undo: bool,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation } = begun;
+        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, comments_before } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -454,6 +474,7 @@ impl Session {
                 }
             }
         }
+        keep_comments(comments_before, &next).inspect_err(|_| discard_edit_callbacks(&cx))?;
         // Signed documents are only ever saved incrementally: an edit that needs a full rewrite
         // (applying redactions, changing security, sanitizing) would invalidate the signatures.
         // So does any edit to a file rebuilt from object headers: it has no chain to append to.
@@ -530,6 +551,7 @@ impl Session {
             runtime.sync_field_ids(doc.form.iter().map(|f| crate::js::field_object_id(f.obj)));
         }
         doc.generation += 1;
+        doc.content_generation += 1;
         doc.edit_notices = notices;
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
@@ -585,6 +607,7 @@ impl Session {
         // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
@@ -622,6 +645,7 @@ impl Session {
         // The change whose exit ran is undone (or redone without its scripts): skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Ok(label)
     }
 
@@ -1015,13 +1039,17 @@ fn take_xfa_output(doc: &mut Document, out: js::JsOutput, ran_away: bool) {
 fn edit_notices(edit: &Edit, prev: &pdfcraft_cos::Document, next: &pdfcraft_cos::Document) -> Vec<EditNotice> {
     // What it drew with `?` (a value or comment text its font can't draw, stored as typed).
     let mut notices: Vec<EditNotice> = if matches!(scope_of(edit), Scope::Form | Scope::Comments | Scope::Full) {
-        guard(|| undrawn_notices(prev, next)).unwrap_or_default().into_iter().map(EditNotice::Undrawn).collect()
+        crate::doc_state::guard_logged("listing undrawn text", || undrawn_notices(prev, next))
+            .unwrap_or_default()
+            .into_iter()
+            .map(EditNotice::Undrawn)
+            .collect()
     } else {
         Vec::new()
     };
     // Pages whose own white backdrop Remove background couldn't turn back on.
     if matches!(edit, Edit::RemoveMarks { kind: MarkKind::Background }) {
-        let pages = guard(|| pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
+        let pages = crate::doc_state::guard_logged("listing the backdrops left on", || pdfcraft_edit::backdrops_left_off(next)).unwrap_or_default();
         if !pages.is_empty() {
             notices.push(EditNotice::BackdropsLeftOff { pages });
         }
