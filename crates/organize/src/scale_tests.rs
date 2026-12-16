@@ -1200,3 +1200,39 @@ fn a_plain_scale_matches_areas_to_the_precision_they_are_shown() {
     let comma = "/RD (,)";
     assert!(pair_matches(&scale("1", comma), &scale("2.0000000004", comma)), "an area shown in its own format, to 0.01");
 }
+
+/// A scale accepted under two generations is one scale to reuse: naming either generation
+/// points every viewport that names either at the chosen scale, with no split copy.
+#[test]
+fn reuse_of_a_scale_named_by_two_generations_covers_both() {
+    let leaf = |vp: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 8 0 R /VP [{vp}] >>");
+    let rl = |c: &str| {
+        format!(
+            "<< /Type /Measure /Subtype /RL /R (1 pt = {c} ft) /X [<< /U (ft) /C {c} /D 100 >>] /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 1 >>] >>"
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &leaf("<< /BBox [0 0 100 100] /Measure 6 1 R >> << /BBox [0 0 100 100] /Measure 6 0 R >>"),
+        &leaf("<< /BBox [0 0 100 100] /Measure 6 0 R >>"),
+        &leaf("<< /BBox [0 0 100 100] /Measure 7 0 R >>"),
+        &rl("1"),
+        &rl("2"),
+        CONTENT,
+    ];
+    for named in [ObjRef::new(6, 0), ObjRef::new(6, 1)] {
+        let mut doc = build_with_header_generation(&objs, 6);
+        let choice = SharedMeasures::Reuse(vec![(named, obj(7))]);
+        let report = scale_pages(&mut doc, &[0], ScaleRequest { shared: choice, ..request(150.0, 300.0) }).unwrap();
+        let vps = doc.resolve(page(&doc, 0).get(b"VP").unwrap()).as_array().cloned().unwrap();
+        let scales: Vec<Object> = vps.iter().map(|v| doc.resolve(v).as_dict().unwrap().get(b"Measure").cloned().unwrap()).collect();
+        assert_eq!(scales, vec![Object::Ref(obj(7)); 2], "{named:?}: both viewports reuse 7 0 R");
+        assert_eq!(report.measures, 0, "{named:?}: no split copy");
+    }
+    // Both generations in one request name one scale twice.
+    let mut doc = build_with_header_generation(&objs, 6);
+    let twice = SharedMeasures::Reuse(vec![(ObjRef::new(6, 0), obj(7)), (ObjRef::new(6, 1), obj(7))]);
+    let refused = scale_pages(&mut doc, &[0], ScaleRequest { shared: twice, ..request(150.0, 300.0) });
+    assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("named twice")), "{refused:?}");
+}

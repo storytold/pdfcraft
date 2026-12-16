@@ -27,6 +27,7 @@ pub enum SharedMeasures {
 /// A measuring scale that pages to scale and pages left as they are both use.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SharedScale {
+    /// The scale, by the lowest generation its object number accepts.
     pub measure: ObjRef,
     /// Its `/R` ratio, as written (cut at [`MAX_RATIO_CHARS`] characters).
     pub ratio: Option<String>,
@@ -49,6 +50,7 @@ pub struct SharedScale {
 /// An existing scale the scaled pages could use instead of a copy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScaleMatch {
+    /// The scale, by the lowest generation its object number accepts.
     pub measure: ObjRef,
     pub ratio: Option<String>,
     /// The first [`MAX_LISTED_PAGES`] pages left as they are that use it, of `page_count`.
@@ -177,7 +179,7 @@ impl Scaling {
             }
             Measured::Same => {}
             Measured::Changed(new) => {
-                if let Some(with) = m.as_ref().and_then(|r| self.reuse.get(&r)) {
+                if let Some(with) = slot.and_then(|r| self.reuse.get(&r)) {
                     self.report.measures_reused += 1;
                     holder.set(b"Measure".to_vec(), Object::Ref(*with));
                     return;
@@ -220,6 +222,8 @@ fn uses(doc: &Document, all: &[(ObjRef, Dict)], plans: &[Plan]) -> HashMap<ObjRe
                 let holder = doc.resolve(item);
                 let Some(holder) = holder.as_dict() else { continue };
                 let Some(r) = holder.get(b"Measure").and_then(Object::as_ref) else { continue };
+                // Keyed by accepted slot, so a scale named under two generations is one use.
+                let r = crate::separation::canonical_page(doc, r);
                 let p = placed.get(page).and_then(|p| if key == b"Annots" { annotation_placement(doc, holder, p) } else { Some(*p) });
                 note_use(doc, out.entry(r).or_default(), r, i, p);
             }
@@ -386,21 +390,22 @@ pub(super) fn reuse_map(
     let uses = uses(doc, all, plans);
     let name = |r: &ObjRef| format!("{} {}", r.num, r.generation);
     let mut out = HashMap::new();
-    for (from, to) in chosen {
+    for (named_from, named_to) in chosen {
+        let (from, to) = (&crate::separation::canonical_page(doc, *named_from), &crate::separation::canonical_page(doc, *named_to));
         let used = uses.get(from).filter(|u| !u.scaled.is_empty() && !u.kept.is_empty()).ok_or_else(|| {
-            OrganizeError::Invalid(format!("measuring scale {} is not used both by pages to scale and by pages left as they are", name(from)))
+            OrganizeError::Invalid(format!("measuring scale {} is not used both by pages to scale and by pages left as they are", name(named_from)))
         })?;
         let target = shared_target(used).and_then(|t| Scale::read(doc, t));
         let candidate = uses.get(to).filter(|u| !u.kept.is_empty() && to != from).and_then(|_| readable(doc, *to));
         if !matches!((target, candidate), (Some(t), Some(c)) if t.reads_as(&c)) {
             return Err(OrganizeError::Invalid(format!(
                 "measuring scale {} does not read as scale {} would on the scaled pages",
-                name(to),
-                name(from)
+                name(named_to),
+                name(named_from)
             )));
         }
         if out.insert(*from, *to).is_some() {
-            return Err(OrganizeError::Invalid(format!("measuring scale {} is named twice", name(from))));
+            return Err(OrganizeError::Invalid(format!("measuring scale {} is named twice", name(named_from))));
         }
     }
     Ok(out)
