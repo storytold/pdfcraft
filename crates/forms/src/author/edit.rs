@@ -1,6 +1,8 @@
-use super::join::{check_join, join_radio_group};
+use super::join::{check_join, join_button_group};
 use super::look::{BorderStyle, da_string, patch_da, patch_widget_look, redraw_widgets};
-use super::tree::{ancestor_sets, attach, check_place, child_named, clash, detach, ensure_form, inherited, name_parts, own_inherited};
+use super::tree::{
+    ancestor_sets, attach, check_place, child_named, clash, detach, ensure_form, inherited, listed_inherited, name_parts, own_inherited,
+};
 use super::{Dict, Document, Field, FieldKind, FieldProps, FormError, MIN_FIELD_SIDE, ObjRef, Object, PdfString, fields, flags, invalid};
 
 /// Re-point a choice field's `/I`, positions in `/Opt`, at the new list `exports` after `/Opt` was
@@ -111,6 +113,15 @@ fn calculate_action(c: &crate::af::Calculate) -> Option<Object> {
 
 /// Change a field's properties (General and Options tabs) and redraw it.
 pub fn set_props(doc: &mut Document, name: &str, props: &FieldProps) -> Result<String, FormError> {
+    set_props_target(doc, name, None, props)
+}
+
+/// An exact script target can share its name with another field.
+pub(crate) fn set_props_object(doc: &mut Document, name: &str, object: ObjRef, props: &FieldProps) -> Result<String, FormError> {
+    set_props_target(doc, name, Some(object), props)
+}
+
+fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
     }
@@ -127,7 +138,7 @@ pub fn set_props(doc: &mut Document, name: &str, props: &FieldProps) -> Result<S
         return invalid(crate::af::NOTATION_NOT_STORABLE);
     }
     let all = fields(doc);
-    let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?.clone();
+    let f = all.iter().find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj)).ok_or_else(|| FormError::NoSuchField(name.into()))?.clone();
     let export_options = props.export_value.as_ref().map(|(index, value)| button_export_options(&f, *index, value)).transpose()?;
     if props.export_value.is_some() && props.options.is_some() {
         return invalid("give export_value or options, not both");
@@ -140,6 +151,15 @@ pub fn set_props(doc: &mut Document, name: &str, props: &FieldProps) -> Result<S
         if f.widgets.get(*wi).is_none() {
             return invalid(format!("{name} has no widget {}", wi.saturating_add(1)));
         }
+    }
+    if props.caption_all.is_some() && f.kind != FieldKind::PushButton {
+        return invalid("only push buttons have a caption");
+    }
+    if props.caption_all.is_some() && f.widgets.is_empty() {
+        return invalid(format!("{name} has no widgets"));
+    }
+    if props.caption_all.is_some() && props.caption.is_some() {
+        return invalid("give a field caption or a widget caption, not both");
     }
     // Validated before anything is written, so a refused rotation leaves the document unchanged.
     if let Some(rotation) = props.rotation {
@@ -168,7 +188,7 @@ pub fn set_props(doc: &mut Document, name: &str, props: &FieldProps) -> Result<S
     if let Some(acts) = &props.actions {
         crate::set_field_actions(doc, name, acts)?;
     }
-    // A radio button renamed to another radio group's name joins that group (#4949). The other
+    // A checkbox or radio button renamed to an existing field of its kind joins the group. The other
     // properties are written first, to this field, and its buttons then move.
     let (new_name, join) = rename_field(doc, &all, &f, name, props)?;
     // The new default appearance when the size or the look changes.
@@ -385,8 +405,8 @@ fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props:
             Some((parents, _)) if !n.contains('.') => format!("{parents}.{n}"),
             _ => n.to_string(),
         };
-        let group = all.iter().find(|x| x.obj != f.obj && x.kind == FieldKind::Radio && x.name == full);
-        if let Some(group) = group.filter(|_| f.kind == FieldKind::Radio) {
+        let group = all.iter().find(|x| x.obj != f.obj && x.kind == f.kind && x.name == full);
+        if let Some(group) = group.filter(|_| matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio)) {
             check_join(doc, f, group)?;
             join = Some(group.clone());
             new_name = full;
@@ -398,7 +418,13 @@ fn rename_field(doc: &mut Document, all: &[Field], f: &Field, name: &str, props:
             }
             let af = ensure_form(doc)?;
             // Checked before anything changes, so a refused move leaves the field as it was.
-            let add = inherited(doc, f.obj);
+            // A parentless kid takes its `/FT` and other inheritable entries from the owner whose
+            // `/Kids` lists it (the reader gives them, ISO 32000-2 §12.7.4.1); `detach` is about
+            // to drop that listing, so resolve them from the owner before it does.
+            let mut add = inherited(doc, f.obj);
+            if doc.get(f.obj).as_dict().is_some_and(|d| d.reference(b"Parent").is_none()) {
+                add = listed_inherited(doc, f.obj);
+            }
             check_place(doc, af, f.obj, &parts, &add)?;
             // From here a failure (a write that `check_place` couldn't foresee) would leave the
             // field half moved in `doc`. The engine runs every edit on a copy of the document and
@@ -486,13 +512,16 @@ fn apply_widget_style_props(doc: &mut Document, f: &Field, name: &str, props: &F
     Ok(())
 }
 
-/// Redraw the edited widgets. A radio button joining another group (`join`) is redrawn under its
+/// Redraw the edited widgets. A button joining another group (`join`) is redrawn under its
 /// old name `name` first; then its buttons move, and only they are redrawn as `new_name`, so the
 /// group's own buttons keep their appearances.
 fn redraw_or_join(doc: &mut Document, f: &Field, name: &str, new_name: &str, join: Option<&Field>, only: Option<usize>) -> Result<(), FormError> {
     if let Some(group) = join {
         redraw_widgets(doc, name, only)?;
-        join_radio_group(doc, f, group)?;
+        // Field Properties can change the export value in the same edit as the name.
+        // Read the resulting options and appearance states before moving these widgets.
+        let updated = fields(doc).into_iter().find(|field| field.obj == f.obj).ok_or_else(|| FormError::NoSuchField(name.into()))?;
+        join_button_group(doc, &updated, group)?;
         let moved: Vec<usize> = fields(doc)
             .into_iter()
             .find(|g| g.name == new_name)
@@ -503,7 +532,7 @@ fn redraw_or_join(doc: &mut Document, f: &Field, name: &str, new_name: &str, joi
         }
         Ok(())
     } else {
-        redraw_widgets(doc, new_name, only)
+        super::look::redraw_widgets_target(doc, new_name, Some(f.obj), only)
     }
 }
 
@@ -576,6 +605,13 @@ fn apply_late_widget_props(doc: &mut Document, f: &Field, props: &FieldProps, ne
         let mut mk = doc.get(w.obj).as_dict().and_then(|d| d.get(b"MK").map(|m| doc.resolve(m).as_dict().cloned())).flatten().unwrap_or_default();
         mk.set(b"CA".to_vec(), PdfString::text(caption));
         doc.update_dict(w.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
+    }
+    if let Some(caption) = &props.caption_all {
+        for w in &f.widgets {
+            let mut mk = doc.get(w.obj).as_dict().and_then(|d| d.get(b"MK").map(|m| doc.resolve(m).as_dict().cloned())).flatten().unwrap_or_default();
+            mk.set(b"CA".to_vec(), PdfString::text(caption));
+            doc.update_dict(w.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
+        }
     }
     // A label-only edit must not replace another widget's custom appearances.
     let only = props.caption.as_ref().filter(|_| *props == (FieldProps { caption: props.caption.clone(), ..Default::default() })).map(|(wi, _)| *wi);

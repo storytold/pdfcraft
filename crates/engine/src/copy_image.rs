@@ -46,7 +46,7 @@ impl Document {
         self.page_images(page).iter().rposition(|i| {
             i.contains(at)
                 && match (i.is_form, i.object) {
-                    (false, Some(_)) => true,
+                    (false, Some(_)) => self.image_shows_at(i, at),
                     (true, Some(form)) => picture_in_form(&editor.cos, form).is_some(),
                     _ => false,
                 }
@@ -62,7 +62,7 @@ impl Document {
     /// for a page that doesn't exist or can't be read.
     pub fn page_pictures_job(&self, page: usize) -> Option<impl FnOnce() -> Vec<PagePicture> + Send + 'static> {
         let cos = self.editor.as_ref()?.cos.clone();
-        Some(move || crate::guard(|| pictures(&cos, page)).unwrap_or_default())
+        Some(move || crate::doc_state::guard_logged("reading page pictures", || pictures(&cos, page)).unwrap_or_default())
     }
 
     /// Copy Image in Original Format: picture `index` on `page` as a file (extension, bytes):
@@ -79,21 +79,17 @@ impl Document {
     /// RGBA pixels (width, height, pixels) for the clipboard. Soft masks become alpha.
     pub fn page_image_rgba(&self, page: usize, index: usize) -> Result<(u32, u32, Vec<u8>), String> {
         let (_, bytes) = self.page_image_copy_file(page, index)?;
-        let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
-        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes.as_slice()), format);
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(MAX_COPY_PIXELS * 4);
-        reader.limits(limits);
-        let decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-        let (w, h) = image::ImageDecoder::dimensions(&decoder);
-        if w == 0 || h == 0 {
-            return Err("the image is empty".into());
-        }
-        if u64::from(w) * u64::from(h) > MAX_COPY_PIXELS {
-            return Err(format!("the image is too large to copy ({w} × {h} pixels); use Save Image As"));
-        }
-        let rgba = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?.into_rgba8();
-        Ok((rgba.width(), rgba.height(), rgba.into_raw()))
+        let opts = craft_image_codecs::DecodeOptions {
+            limits: craft_image_codecs::Limits { max_pixels: MAX_COPY_PIXELS, max_alloc: MAX_COPY_PIXELS * 4, ..Default::default() },
+            ..Default::default()
+        };
+        let img = craft_image_codecs::decode_with(&bytes, &opts).map_err(|e| match e {
+            craft_image_codecs::CodecError::LimitExceeded(_) => "the image is too large to copy; use Save Image As".to_string(),
+            other => other.to_string(),
+        })?;
+        let (w, h) = (img.width(), img.height());
+        let raw = img.to_rgba8();
+        Ok((w, h, raw))
     }
 
     /// Edit ▸ Copy of an added image (`index` among `page`'s added items): its picture as a file
@@ -123,7 +119,9 @@ fn picture_file(cos: &Cos, image: ObjRef) -> Result<(&'static str, Vec<u8>), Str
 /// Whether image object `image` in `cos` is the picture `file` (as [`picture_file`] writes it).
 /// The sizes are compared first, so an unrelated image is not re-encoded to find out.
 pub(crate) fn is_picture(cos: &Cos, image: ObjRef, file: &[u8]) -> bool {
-    let size = |s: &pdfcraft_cos::Stream| Some((u32::try_from(s.dict.int(b"Width")?).ok()?, u32::try_from(s.dict.int(b"Height")?).ok()?));
+    let size = |s: &pdfcraft_cos::Stream| {
+        Some((u32::try_from(int_of(cos, &s.dict, b"Width")?).ok()?, u32::try_from(int_of(cos, &s.dict, b"Height")?).ok()?))
+    };
     // The object at that number now, not one of an earlier generation of it.
     if cos.generation(image.num) != image.generation {
         return false;
@@ -134,7 +132,7 @@ pub(crate) fn is_picture(cos: &Cos, image: ObjRef, file: &[u8]) -> bool {
         Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image") => size(s),
         _ => return false,
     };
-    let given = image::ImageReader::new(std::io::Cursor::new(file)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    let given = craft_image_codecs::probe_size(file).ok().or_else(|| craft_image_codecs::decode(file).ok().map(|img| (img.width(), img.height())));
     stored.is_some() && stored == given && picture_file(cos, image).is_ok_and(|(_, data)| data == file)
 }
 
@@ -146,6 +144,12 @@ pub(crate) fn added_picture(cos: &Cos, file: &[u8]) -> Option<ObjRef> {
         pdfcraft_edit::Content::Image(img) if seen.insert(img.image) && is_picture(cos, img.image, file) => Some(img.image),
         _ => None,
     })
+}
+
+/// Integer entry `key` of `d`, written in place or as a reference to it (an image's `/Width` and
+/// `/Height` can be either).
+pub(crate) fn int_of(cos: &Cos, d: &Dict, key: &[u8]) -> Option<i64> {
+    d.get(key).and_then(|v| cos.resolve(v).as_int())
 }
 
 /// The largest raster image Form `form` draws through its resources (nested Forms included).
@@ -176,9 +180,9 @@ fn collect(cos: &Cos, res: &Dict, depth: usize, seen: &mut HashSet<ObjRef>, best
         }
         let obj = cos.get(r);
         let Object::Stream(s) = &*obj else { continue };
-        match s.dict.name(b"Subtype") {
+        match s.dict.get(b"Subtype").map(|t| cos.resolve(t)).as_deref().and_then(Object::as_name) {
             Some(b"Image") => {
-                let px = |k: &[u8]| u64::try_from(s.dict.int(k).unwrap_or(0)).unwrap_or(0);
+                let px = |k: &[u8]| u64::try_from(int_of(cos, &s.dict, k).unwrap_or(0)).unwrap_or(0);
                 let size = px(b"Width").saturating_mul(px(b"Height"));
                 if size > 0 && best.is_none_or(|(b, _)| size > b) {
                     *best = Some((size, r));
