@@ -28,6 +28,8 @@ pub fn record(pdf: &[u8], job: &Job, recorder: &Recorder) -> Result<Recording, P
     let pdf = crate::spool::spooled_pdf(pdf, crate::font_names::RENAME_FOR_SPOOLER);
     let shared = shared_job(job);
     let spool = craft_print_record::spool::Spool::with_backend(Arc::new(craft_host_record::InlineJobs), Arc::new(recorder.clone()));
+    // Everything that can fail is done before the job is handed over, so a failure records nothing.
+    let mut recording = Recording::of(&pdf, &shared).ok_or_else(|| PrintError::Spool("the job could not be recorded: out of memory".into()))?;
     let mut kept = Vec::new();
     kept.try_reserve_exact(pdf.len()).map_err(|_| PrintError::Spool("the job could not be recorded: out of memory".into()))?;
     kept.extend_from_slice(&pdf);
@@ -36,7 +38,6 @@ pub fn record(pdf: &[u8], job: &Job, recorder: &Recorder) -> Result<Recording, P
         .recv()
         .map_err(|_| PrintError::Spool("the recording printer stopped before it answered".into()))?
         .map_err(|failure| PrintError::Spool(failure.to_string()))?;
-    let mut recording = Recording::of(&pdf, &shared).ok_or_else(|| PrintError::Spool("the job could not be recorded: out of memory".into()))?;
     // The job's driver settings belong to this crate's craft-print, which the recorder can't take.
     recording.settings.driver_settings = job.driver_settings.is_some();
     Ok(recording)
