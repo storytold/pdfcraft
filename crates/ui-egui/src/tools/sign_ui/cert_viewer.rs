@@ -15,6 +15,8 @@ use craft::ui::text::SelectableText;
 
 use super::panel::{CertTab, CertViewer, hex, key_usage};
 use super::{Certificate, PdfCraftApp, sign};
+use pdfcraft_engine::TrustStore;
+use sign::pdf::TrustSource;
 
 /// Opens the viewer on `chain` (the signer first), with the signer selected.
 pub(crate) fn open(app: &mut PdfCraftApp, chain: Vec<Certificate>) {
@@ -108,9 +110,33 @@ fn rows(tab: CertTab, c: &Certificate) -> Vec<(&'static str, String)> {
     }
 }
 
+/// What the Trust tab says about the selected certificate.
+#[derive(Debug, PartialEq, Eq)]
+enum TrustNote {
+    /// In the user's own list.
+    Own,
+    /// In the named trust list the user loaded.
+    Listed(String),
+    /// Not trusted itself, but a certificate above it in the chain is.
+    Above,
+    Untrusted,
+}
+
+/// The note for `chain[selected]` against everything signature validation anchors on. Only the entries above the
+/// selection count: a trusted certificate below it vouches for nothing here.
+fn trust_note(store: &TrustStore, chain: &[Certificate], selected: usize) -> TrustNote {
+    let Some(c) = chain.get(selected) else { return TrustNote::Untrusted };
+    match store.source_of(c) {
+        Some(TrustSource::User) => TrustNote::Own,
+        Some(TrustSource::List(name)) => TrustNote::Listed(name),
+        None if chain[selected + 1..].iter().any(|x| store.source_of(x).is_some()) => TrustNote::Above,
+        None => TrustNote::Untrusted,
+    }
+}
+
 /// The viewer's content: the chain beside the selected certificate's tabs. A request to trust the selected
 /// certificate goes to `trust`.
-fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Certificate], trust: &mut Option<Certificate>) {
+fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &TrustStore, trust: &mut Option<Certificate>) {
     Text::new(tl!("This dialog shows the details of a certificate and its chain.")).show(ui);
     Row::new().show(ui, |ui, _| {
         let len = v.chain.len();
@@ -147,17 +173,17 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Certificate], trust: &
             }
             match v.tab {
                 CertTab::Trust => {
-                    let is_trusted = trusted.iter().any(|x| x.raw == c.raw);
-                    let anchored = v.chain.iter().any(|x| trusted.iter().any(|y| y.raw == x.raw));
-                    Text::new(if is_trusted {
-                        tl!("This certificate is in your list of trusted certificates.")
-                    } else if anchored {
-                        tl!("This certificate is trusted through a certificate above it in the chain.")
-                    } else {
-                        tl!("This certificate is not trusted. Signatures made with it show an unknown identity.")
+                    let note = trust_note(trusted, &v.chain, v.selected);
+                    Text::new(match &note {
+                        TrustNote::Own => tl!("This certificate is in your list of trusted certificates.").to_string(),
+                        TrustNote::Listed(name) => {
+                            crate::i18n::fmt(tl!("This certificate is trusted by the trust list “{name}”."), &[("name", name)])
+                        }
+                        TrustNote::Above => tl!("This certificate is trusted through a certificate above it in the chain.").to_string(),
+                        TrustNote::Untrusted => tl!("This certificate is not trusted. Signatures made with it show an unknown identity.").to_string(),
                     })
                     .show(ui);
-                    if !is_trusted && Button::new(tl!("Add to Trusted Certificates")).show(ui).clicked() {
+                    if matches!(note, TrustNote::Above | TrustNote::Untrusted) && Button::new(tl!("Add to Trusted Certificates")).show(ui).clicked() {
                         *trust = Some(c.clone());
                     }
                 }
@@ -177,7 +203,7 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Certificate], trust: &
 /// Shows the Certificate Viewer while the app holds one. Export… keeps it open; OK, Escape and the close action
 /// drop it.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let trusted = app.session.trusted_certificates().to_vec();
+    let trusted = app.session.trust_store();
     let Some(v) = app.cert_viewer.as_mut() else { return };
     v.selected = v.selected.min(v.chain.len().saturating_sub(1));
     let mut trust = None;
@@ -187,7 +213,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let shown = Dialog::new(tl!("Certificate Viewer"))
         .opened(Bind::bound(&mut open))
         .buttons([FooterButton::new(tl!("Export…"), DialogRole::Other).stays_open(true), FooterButton::new(tl!("OK"), DialogRole::Accept)])
-        .show(ui, |ui, _| body(ui, v, &trusted, &mut trust));
+        .show(ui, |ui, _| body(ui, v, trusted, &mut trust));
     let export = if shown.output.picked == Some(0) { v.chain.get(v.selected).cloned() } else { None };
     let close = shown.output.closed.is_some();
     if let Some(c) = trust {
@@ -198,5 +224,32 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     if close {
         app.cert_viewer = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sign::trust::TrustList;
+
+    fn cert(cn: &str) -> Certificate {
+        let key = sign::keys::PrivateKey::generate_p256().expect("key");
+        Certificate::self_signed(&sign::Name::build(cn, "", "", "", ""), &key, sign::Time::from_unix(1_700_000_000), 1, &[1]).expect("certificate")
+    }
+
+    #[test]
+    fn the_trust_tab_follows_the_anchors_validation_uses() {
+        let (signer, ca, root) = (cert("signer"), cert("ca"), cert("root"));
+        let chain = [signer.clone(), ca, root.clone()];
+        let mut store = TrustStore::default();
+        assert_eq!(trust_note(&store, &chain, 0), TrustNote::Untrusted);
+        // A loaded list that holds the root vouches for the root, and for what is below it.
+        store.add_list(TrustList { name: "EU".into(), certs: std::sync::Arc::new(vec![root]) });
+        assert_eq!(trust_note(&store, &chain, 2), TrustNote::Listed("EU".into()));
+        assert_eq!(trust_note(&store, &chain, 0), TrustNote::Above);
+        // A trusted signer below the selection vouches for nothing above it.
+        store.certs.push(signer);
+        assert_eq!(trust_note(&store, &chain, 0), TrustNote::Own);
+        assert_eq!(trust_note(&store, &chain[..2], 1), TrustNote::Untrusted);
     }
 }
