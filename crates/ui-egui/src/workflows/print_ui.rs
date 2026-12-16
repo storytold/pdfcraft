@@ -544,11 +544,16 @@ impl PdfCraftApp {
         if let Some(why) = self.session.get(id).and_then(|doc| running::document_refusal(&self.print_draft, doc)) {
             return Err(why);
         }
-        // Kept for the Header & Footer section too: the dialog shows the reason below its
-        // settings, out of view while the section is open.
-        if let Err(why) = running::page_refusal(&self.print_draft, &self.session, id) {
-            self.print_draft.refuse_running(&why);
-            return Err(why);
+        // A line too wide is kept for the Header & Footer section too: the dialog shows the reason
+        // below its settings, out of view while the section is open. Other refusals aren't about
+        // the lines' width, so the section keeps none of them.
+        match running::page_refusal(&self.print_draft, &self.session, id) {
+            Err(pdfcraft_engine::RunningRefusal::TooWide(why)) => {
+                self.print_draft.refuse_running(&why);
+                return Err(why);
+            }
+            Err(other) => return Err(other.to_string()),
+            Ok(()) => {}
         }
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {

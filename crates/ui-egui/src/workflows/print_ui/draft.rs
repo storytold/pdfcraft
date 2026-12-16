@@ -194,13 +194,13 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
     PAPERS.iter().map(|(n, s)| (n.to_string(), *s)).collect()
 }
 
-/// The header, footer, alignment and pages a header or footer refusal was for.
-pub type RunningKey = (String, String, usize, Which, String, Vec<usize>);
+/// The header, footer, alignment, pages, page subset and content a header or footer refusal was for.
+pub type RunningKey = (String, String, usize, Which, String, Vec<usize>, Subset, Content);
 
 impl PrintDraft {
     fn running_key(&self) -> RunningKey {
         let d = self;
-        (d.running_header.clone(), d.running_footer.clone(), d.running_align, d.which, d.range.clone(), d.selected.clone())
+        (d.running_header.clone(), d.running_footer.clone(), d.running_align, d.which, d.range.clone(), d.selected.clone(), d.subset, d.content)
     }
 
     /// Keeps `why` to show under the header and footer while they and the pages are unchanged.

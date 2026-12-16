@@ -2121,3 +2121,56 @@ trailer << /Root 1 0 R >>
     assert!(!h.is_open());
     assert_eq!(log(&h), "print;");
 }
+
+/// A width refusal for page 2 is kept while page 2 prints: Odd pages leaves it out, so the
+/// reason goes and the footer prints on page 1, which is wide enough.
+#[test]
+fn odd_pages_drop_a_width_refusal_for_page_two() {
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 300] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "two.pdf", None, pdf.to_vec()).expect("opens");
+    });
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Confidential proof copy for review, page <<Page 1 of n>>"));
+    h.pick(None);
+    h.ok();
+    assert!(h.is_open(), "page 2 is too narrow for the footer");
+    h.settle();
+    assert!(h.has_note("note.running_too_wide"), "the reason shows under the lines");
+    h.set("subset", json!("odd"));
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "odd pages leave page 2 out, so its reason goes");
+    h.ok();
+    assert!(!h.is_open(), "page 1 alone prints");
+}
+
+/// A refusal that isn't about width, such as page content marked too deeply to stamp over, is
+/// returned by Print but not kept under Header & Footer as a width reason.
+#[test]
+fn a_refusal_other_than_width_isnt_kept_under_header_and_footer() {
+    // One deeper than the marked-content depth the engine stamps over (10,000).
+    let deep = format!("{}{}", "/Span BMC\n".repeat(10_001), "EMC\n".repeat(10_001));
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{deep}endstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        deep.len()
+    );
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "deep.pdf", None, pdf.into_bytes()).expect("opens");
+    });
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Proof copy"));
+    h.pick(None);
+    let ctx_h = h.ctx.clone();
+    let why = h.state_mut().print_now(&ctx_h).expect_err("the page content is refused");
+    assert!(!why.contains("wide"), "{why}");
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "a refusal not about width isn't kept as one");
+}

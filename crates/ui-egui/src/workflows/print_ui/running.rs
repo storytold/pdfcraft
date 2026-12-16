@@ -78,12 +78,16 @@ pub(super) fn document_refusal(d: &PrintDraft, doc: &pdfcraft_engine::Document) 
 /// Why the engine would refuse the lines on the pages `d` prints, such as a line wider than its
 /// page: the preview doesn't show the lines, so a clipped one would be found only on paper.
 /// Checked before Will Print, so a refused print runs no document script.
-pub(super) fn page_refusal(d: &PrintDraft, session: &pdfcraft_engine::Session, id: pdfcraft_engine::DocId) -> Result<(), String> {
+pub(super) fn page_refusal(
+    d: &PrintDraft,
+    session: &pdfcraft_engine::Session,
+    id: pdfcraft_engine::DocId,
+) -> Result<(), pdfcraft_engine::RunningRefusal> {
     let (Some(running), Some(doc)) = (running(d), session.get(id).filter(|doc| doc.allows_printing())) else { return Ok(()) };
     let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
     // A draft that names no job is refused by Print itself, not as a header or footer refusal.
     let Ok(settings) = d.settings(doc.info.pages.len(), &labels) else { return Ok(()) };
-    session.check_header_footer(id, &settings.pages, &running, settings.content).map_err(|e| e.to_string())
+    session.check_header_footer(id, &settings.pages, &running, settings.content)
 }
 
 /// The header and footer to print, `None` while both lines are empty.
