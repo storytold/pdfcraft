@@ -314,6 +314,7 @@ impl Session {
         doc.config.hide_comments = hide;
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
         doc.generation += 1;
+        doc.display_changes += 1;
         true
     }
 
@@ -327,6 +328,7 @@ impl Session {
         doc.config.reading_colors = colors;
         doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), display_config(&doc.config));
         doc.generation += 1;
+        doc.display_changes += 1;
         true
     }
 

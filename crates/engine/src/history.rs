@@ -123,7 +123,8 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
     }
 }
 
-/// One undo/redo step: its label, the document state, its passwords, and what it changed.
+/// One undo/redo step: its label, the document state, its passwords, what it changed, and the
+/// redaction lineage (the identities of the Apply redactions steps in that state).
 pub(crate) type Snapshot = (Label, pdfcraft_cos::Document, Keys, Scope, Arc<Vec<u64>>);
 
 /// Whether this undoable edit includes an Apply redactions step.

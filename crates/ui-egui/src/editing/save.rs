@@ -588,7 +588,7 @@ impl PdfCraftApp {
         let doc = self.session.get(id)?;
         Some(DeliverySnapshot {
             id,
-            generation: doc.edit_generation(),
+            generation: doc.content_generation(),
             reload_generation: doc.reload_generation(),
             base: doc.saved_bytes(),
             bytes,
@@ -605,7 +605,7 @@ impl PdfCraftApp {
         // generation yet. It must not be hidden by a successful completion or close callback.
         let pending_typing = self.views.iter().enumerate().any(|(i, view)| view.id == snapshot.id && self.has_unsaved_typing(i));
         if pending_typing
-            || doc.edit_generation() != snapshot.generation
+            || doc.content_generation() != snapshot.generation
             || doc.reload_generation() != snapshot.reload_generation
             || !Arc::ptr_eq(&doc.saved_bytes(), &snapshot.base)
         {
@@ -662,7 +662,8 @@ impl PdfCraftApp {
 }
 
 /// Whether `view` holds content that a saved or delivered Apply redactions removed: a saved step
-/// is undone, cannot be redone, or fewer steps are in effect than were delivered.
+/// is undone, cannot be redone, fewer steps are in effect than were delivered, or the document's
+/// redaction lineage does not start with the delivered one (or the document is missing).
 fn restores_saved_redactions(view: &crate::DocView, doc: Option<&pdfcraft_engine::Document>) -> bool {
     view.redactions_undone_after_save > 0
         || view.saved_redactions_cut_off
@@ -942,5 +943,19 @@ mod delivery_tests {
         assert!(!app.finish_delivery(&ctx, snapshot, None));
         assert_eq!(app.session.get(id).unwrap().edit_generation(), generation);
         assert!(!app.views[0].saved_redactions_cut_off);
+        assert_eq!(app.views[0].redactions_downloaded, 0, "the older delivery must not record its redactions in the replacement");
+        assert!(app.views[0].redactions_delivered_lineage.is_empty(), "the older delivery must not record its lineage in the replacement");
+    }
+
+    #[test]
+    fn a_display_change_during_delivery_does_not_make_it_stale() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        apply_redaction(&mut app, &ctx);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        assert!(app.session.set_hide_comments(id, true));
+        assert!(app.finish_delivery(&ctx, snapshot, None));
+        assert!(!app.session.get(id).unwrap().dirty);
     }
 }

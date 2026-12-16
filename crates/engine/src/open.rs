@@ -389,6 +389,7 @@ impl Session {
             password: render_password,
             dirty: false,
             generation: 0,
+            display_changes: 0,
             reload_generation: 0,
             read_only_reason,
             form: Arc::new(form),

@@ -32,6 +32,9 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// How many bumps of `generation` came from a display change (hidden comments, reading
+    /// colours) that leaves the content as it was.
+    pub(crate) display_changes: u64,
     /// Changes when reload replaces this document while retaining its id.
     pub(crate) reload_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
@@ -433,6 +436,12 @@ impl Document {
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Like [`Self::edit_generation`], but display changes (hidden comments, reading colours) do
+    /// not move it: it changes only when the document's content does.
+    pub fn content_generation(&self) -> u64 {
+        self.generation.wrapping_sub(self.display_changes)
     }
 
     /// Identities of redaction edits present in the working state, restored by undo and redo.
