@@ -8959,3 +8959,36 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
+
+/// A value stream the reading can't decode leaves the form incomplete: the writers that act on
+/// the whole form refuse, and the file keeps what it had, instead of totalling or blanking a
+/// field they never saw.
+#[test]
+fn writers_refuse_a_form_whose_reading_left_a_field_out() {
+    let w = |name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>", y + 20)
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        w("a", 700, "/V (2)"),
+        w("b", 660, "/V 8 0 R"),
+        w("sum", 620, r#"/V (0) /AA << /C << /S /JavaScript /JS (AFSimple_Calculate\("SUM", new Array \("a", "b"\)\);) >> >>"#),
+        "<< /Length 4 /Filter /NoSuchDecode >>\nstream\nXXXX\nendstream".into(),
+    ];
+    let mut doc = document(&objs);
+    assert!(!fields_complete(&doc));
+    let sum = |doc: &Document| field(&fields(doc), "sum").value.clone();
+    let before = sum(&doc);
+    let omitted = |e: FormError| match e {
+        FormError::Incomplete { omitted } => omitted,
+        other => panic!("not Incomplete: {other:?}"),
+    };
+    assert_eq!(omitted(recalculate(&mut doc).unwrap_err()), ["b"]);
+    assert_eq!(omitted(set_value(&mut doc, "a", &FieldValue::Text("5".into())).unwrap_err()), ["b"]);
+    assert_eq!(omitted(set_calculation_order(&mut doc, &["sum".into()]).unwrap_err()), ["b"]);
+    assert_eq!(sum(&doc), before, "nothing was written");
+    assert_eq!(field(&fields(&doc), "a").value, ["2"]);
+}

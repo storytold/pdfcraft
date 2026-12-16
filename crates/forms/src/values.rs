@@ -18,6 +18,10 @@ pub fn set_value_with(doc: &mut Document, name: &str, value: &FieldValue, script
     if all.is_empty() {
         return Err(FormError::NoForm);
     }
+    // The fill recalculates, which totals what the reading saw.
+    if all.iter().any(calc_order::is_calculated) {
+        crate::require_complete(&all)?;
+    }
     let named: Vec<usize> = all.iter().enumerate().filter(|(_, f)| f.name == name).map(|(i, _)| i).collect();
     fill(doc, &all, &named, name, value, scripts)?;
     recalculate_with(doc, scripts)?;
@@ -33,6 +37,9 @@ pub fn set_value_with(doc: &mut Document, name: &str, value: &FieldValue, script
 pub fn set_values(doc: &mut Document, values: &[(String, FieldValue)]) -> Result<Vec<Result<(), FormError>>, FormError> {
     let mut scripts = NoScripts;
     let mut form = NamedFields::read(doc);
+    if form.all.iter().any(calc_order::is_calculated) {
+        crate::require_complete(&form.all)?;
+    }
     // The field objects this batch wrote since the form was last read.
     let mut written = std::collections::HashSet::new();
     let mut results = Vec::with_capacity(values.len());
@@ -216,6 +223,7 @@ fn recalculate_values(
     if !all.iter().any(calc_order::is_calculated) {
         return Ok(0);
     }
+    crate::require_complete(&all)?;
     // By object: two fields can share a name in a malformed form, and each calculates.
     let order: Vec<ObjRef> = calc_order::run_order(doc, &all).0.into_iter().filter_map(|(i, _)| all.get(i)).map(|f| f.obj).collect();
     let mut changed = 0;
@@ -886,6 +894,7 @@ fn field_chain(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
 /// password field gets an empty value of its own so it no longer inherits it. Returns how many
 /// fields were cleared.
 pub fn clear_password_values(doc: &mut Document) -> Result<usize, FormError> {
+    crate::require_complete(&fields(doc))?;
     let targets = password_fields(doc);
     if targets.is_empty() {
         return Ok(0);

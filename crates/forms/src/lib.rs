@@ -81,8 +81,29 @@ pub enum FormError {
     /// the field keeps the value it had.
     #[error("{0}")]
     Rejected(String),
+    /// The reading of the form left a value or script out (see [`Unread`]), so a writer that acts
+    /// on the whole form would act on a partial picture of it: a recalculation would total fields
+    /// it never saw, a reset would blank values it never read. Nothing was changed.
+    #[error("{} field(s) could not be fully read, so the form was left as it is: {}", omitted.len(), omitted.join(", "))]
+    Incomplete {
+        /// The fully qualified names of the fields the reading did not reach.
+        omitted: Vec<String>,
+    },
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
+}
+
+/// Whether a reading of the form ([`fields`]) reached every value and Format script. When it did
+/// not, the writers that act on the whole form refuse with [`FormError::Incomplete`].
+pub fn fields_complete(doc: &Document) -> bool {
+    require_complete(&fields(doc)).is_ok()
+}
+
+/// [`FormError::Incomplete`] naming the fields of `all` whose value or Format script the reading
+/// didn't reach, or `Ok` when it reached them all.
+pub(crate) fn require_complete(all: &[Field]) -> Result<(), FormError> {
+    let omitted: Vec<String> = all.iter().filter(|f| f.unread != Unread::default()).map(|f| f.name.clone()).collect();
+    if omitted.is_empty() { Ok(()) } else { Err(FormError::Incomplete { omitted }) }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
