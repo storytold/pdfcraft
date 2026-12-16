@@ -121,13 +121,21 @@ pub(crate) fn check_reopens(
     render_password: Option<&str>,
     pages: Option<usize>,
 ) -> Result<(), EditError> {
-    let reopen = |e: &dyn std::fmt::Display| EditError::Reopen(e.to_string());
-    let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| reopen(&e))?;
-    let pages = match pages {
-        Some(n) => n,
-        None => pdfcraft_organize::page_count(&cos).map_err(|e| reopen(&e))?,
+    // A print layout is not an edit of the document, so its refusal doesn't speak of one.
+    let reopen = |e: &dyn std::fmt::Display| match pages {
+        Some(_) => EditError::Reopen(e.to_string()),
+        None => EditError::Print(format!("the print-ready PDF could not be reopened: {e}")),
     };
-    pdfcraft_render::check_pages(bytes.clone(), render_password, pages).map_err(|e| reopen(&e))
+    let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).map_err(|e| reopen(&e))?;
+    let Some(expected) = pages else {
+        let sheets = pdfcraft_organize::page_count(&cos).map_err(|e| reopen(&e))?;
+        let shown = pdfcraft_render::page_count(bytes.clone(), render_password).map_err(|e| reopen(&e))?;
+        if shown != sheets {
+            return Err(reopen(&format!("it shows {shown} sheets where {sheets} were laid out")));
+        }
+        return Ok(());
+    };
+    pdfcraft_render::check_pages(bytes.clone(), render_password, expected).map_err(|e| reopen(&e))
 }
 
 /// Validate the signature fields of `cos` (written as `bytes`).
