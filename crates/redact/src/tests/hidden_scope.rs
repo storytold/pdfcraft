@@ -109,3 +109,63 @@ fn removal_writes_what_it_wrote_with_the_full_scan() {
         assert!(write_full(&after, &save).unwrap() == write_full(&before, &save).unwrap(), "{which:?}: the saved files differ");
     }
 }
+
+/// The cleanup that unlinks what nothing draws goes round again while names go, and a chain of
+/// forms each drawing the next loses one form a round (#10145). The pages' content doesn't change
+/// between rounds, nor does what it draws: pages sharing one content stream, under one resource
+/// dictionary or several, read it once for the whole run, not once a page each round. What goes
+/// is what went before: the whole chain and the image nothing draws, not the image the pages show.
+#[test]
+fn pages_sharing_their_content_read_it_once_for_every_cleanup_round() {
+    let before = crate::interp::undrawn_content_reads();
+    let bytes = hidden_information_removed(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 \
+           /Resources << /XObject << /Im 8 0 R /Fm0 9 0 R /Fm1 10 0 R /Fm2 11 0 R /Fm3 12 0 R >> >> >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 7 0 R >>".to_vec(),
+        // Resources of its own, the same content.
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 7 0 R /Resources << /XObject << /Im 8 0 R /Gone 13 0 R >> >> >>".to_vec(),
+        stream("", b"q 50 0 0 50 20 20 cm /Im Do Q"),
+        gray_image(b"SHOWNIMAGEBYTES"),
+        // Nothing draws Fm0; each form draws the next.
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"% CHAINFORMZERO\n/Fm1 Do"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"% CHAINFORMONE\n/Fm2 Do"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"% CHAINFORMTWO\n/Fm3 Do"),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"% CHAINFORMTHREE\n"),
+        gray_image(b"GONEIMAGEBYTES"),
+    ]);
+    let reads = crate::interp::undrawn_content_reads() - before;
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    for gone in [&b"CHAINFORMZERO"[..], b"CHAINFORMONE", b"CHAINFORMTWO", b"CHAINFORMTHREE", b"GONEIMAGEBYTES"] {
+        assert!(!has(gone), "{} is drawn by nothing and survived the save", String::from_utf8_lossy(gone));
+    }
+    assert!(has(b"SHOWNIMAGEBYTES"), "the image the pages show must stay");
+    // One distinct content stream in the file: read once, not once a page each round.
+    assert_eq!(reads, 1, "the content stream the four pages share was read {reads} times");
+}
+
+/// A content stream that won't decode may draw anything: every dictionary its pages draw through
+/// keeps what it lists, the later one too when it finds the stream already tried, and the stream is
+/// tried once.
+#[test]
+fn a_shared_content_that_wont_decode_keeps_every_dictionary_whole() {
+    let before = crate::interp::undrawn_content_reads();
+    let bytes = hidden_information_removed(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << /XObject << /Im 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /XObject << /Own 7 0 R >> >> >>".to_vec(),
+        stream("/Filter /FlateDecode", b"not flate data at all"),
+        gray_image(b"INHERITEDIMAGEBYTES"),
+        gray_image(b"OWNIMAGEBYTES"),
+    ]);
+    let reads = crate::interp::undrawn_content_reads() - before;
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    for kept in [&b"INHERITEDIMAGEBYTES"[..], b"OWNIMAGEBYTES"] {
+        assert!(has(kept), "{} may be drawn by content that can't be read and must stay", String::from_utf8_lossy(kept));
+    }
+    assert_eq!(reads, 1, "the one content stream was tried {reads} times");
+}

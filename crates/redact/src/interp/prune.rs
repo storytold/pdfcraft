@@ -130,6 +130,18 @@ fn resource_holders(doc: &Document) -> (Vec<(ObjRef, Vec<ObjRef>)>, bool) {
     (holders, whole)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Page contents [`unlink_undrawn`] read on this thread.
+    static CONTENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many page contents [`unlink_undrawn`] has read on this thread, for tests to count the work.
+#[cfg(test)]
+pub(crate) fn undrawn_content_reads() -> usize {
+    CONTENT_READS.with(std::cell::Cell::get)
+}
+
 /// Unlink the image and form XObjects nothing draws from the page-tree resource dictionaries
 /// that still name them: Delete Image and Replace Image take an image off the page but leave it
 /// listed there, and so in a full-rewrite save. A name stays when anything that draws through the
@@ -144,6 +156,7 @@ pub(crate) fn unlink_undrawn(doc: &mut Document) -> Result<usize, RedactError> {
         return Ok(0);
     }
     let mut n = 0;
+    let mut contents = ContentNames::default();
     for (node, users) in holders {
         let Some(mut res) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) else {
             continue;
@@ -159,10 +172,12 @@ pub(crate) fn unlink_undrawn(doc: &mut Document) -> Result<usize, RedactError> {
         if listed.is_empty() {
             continue;
         }
+        // What the pages' own content draws doesn't change from one round to the next: read once.
+        let Some(content) = contents.drawn(doc, &users, &index, &listed) else { continue };
         let mut pruned = false;
         // A form that goes may have been all that drew another name: look again while names go.
         for _ in 0..MAX_DEPTH {
-            let Some(drawn) = names_drawn(doc, &res, &users, &index) else { break };
+            let Some(drawn) = names_drawn(doc, &res, &users, &content) else { break };
             let mut gone = 0;
             for name in listed.iter().filter(|name| !drawn.contains(*name)) {
                 gone += usize::from(xo.remove(name).is_some());
@@ -181,15 +196,122 @@ pub(crate) fn unlink_undrawn(doc: &mut Document) -> Result<usize, RedactError> {
     Ok(n)
 }
 
+/// The streams a page's `/Contents` names, as the page writes them: pages with the same key have
+/// the same content.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ContentKey {
+    /// One reference: to a stream, or to an array of them.
+    One(ObjRef),
+    /// An array of references in the page itself (none for a page without content).
+    Many(Vec<ObjRef>),
+}
+
+impl ContentKey {
+    /// `None` when `/Contents` holds something other than references, which no other page can
+    /// share.
+    fn of(page: &Dict) -> Option<Self> {
+        match page.get(b"Contents") {
+            None => Some(Self::Many(Vec::new())),
+            Some(Object::Ref(r)) => Some(Self::One(*r)),
+            Some(Object::Array(a)) => a.iter().map(Object::as_ref).collect::<Option<Vec<_>>>().map(Self::Many),
+            Some(_) => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Many(refs) => refs.len(),
+        }
+    }
+}
+
+/// About the most bytes of names [`ContentNames`] keeps for the dictionaries still to come. Past
+/// it, a content a later dictionary's pages share is read again for that dictionary.
+const MAX_KEPT_NAME_BYTES: usize = 64 << 20;
+
+/// The names page contents use with `Do`, kept for one [`unlink_undrawn`] run by the streams each
+/// content is ([`ContentKey`]), so that a content stream many pages share, under one resource
+/// dictionary or several, is read once and not once a page for every round. `None` for a content
+/// that didn't decode. The run changes only the `/Resources` entries of page-tree nodes, which no
+/// stream's data, filters or filter parameters depend on, so what a content draws holds for the
+/// whole run.
+/// Each content is read as before, with an allowance of its own ([`page_streams`]): fewer reads,
+/// none with more to spend.
+#[derive(Default)]
+struct ContentNames {
+    read: HashMap<ContentKey, Option<HashSet<Vec<u8>>>>,
+    /// Roughly the bytes `read` holds, held under [`MAX_KEPT_NAME_BYTES`].
+    kept: usize,
+}
+
+impl ContentNames {
+    /// The names of `listed` that the content of `pages` uses with `Do`: `None` when one page's
+    /// content doesn't decode. Each distinct content is read once at most.
+    fn drawn(&mut self, doc: &Document, pages: &[ObjRef], index: &HashMap<ObjRef, usize>, listed: &[Vec<u8>]) -> Option<HashSet<Vec<u8>>> {
+        let listed: HashSet<&[u8]> = listed.iter().map(Vec::as_slice).collect();
+        let mut drawn = HashSet::new();
+        // Contents already counted for these pages, kept or not.
+        let mut counted = HashSet::new();
+        for page in pages {
+            let dict = doc.get(*page).as_dict().cloned().unwrap_or_default();
+            let key = ContentKey::of(&dict);
+            if key.as_ref().is_some_and(|k| counted.contains(k)) {
+                continue;
+            }
+            let mut add = |names: &HashSet<Vec<u8>>| drawn.extend(names.iter().filter(|n| listed.contains(n.as_slice())).cloned());
+            match key.as_ref().and_then(|k| self.read.get(k)) {
+                Some(Some(names)) => add(names),
+                Some(None) => return None,
+                None => {
+                    let names = content_names(doc, &dict, index.get(page).copied().unwrap_or(0));
+                    names.iter().for_each(&mut add);
+                    let unread = names.is_none();
+                    if let Some(k) = key.clone() {
+                        self.keep(k, names);
+                    }
+                    if unread {
+                        return None;
+                    }
+                }
+            }
+            counted.extend(key);
+        }
+        Some(drawn)
+    }
+
+    /// Keep what the content `key` draws for later dictionaries, while that stays under
+    /// [`MAX_KEPT_NAME_BYTES`].
+    fn keep(&mut self, key: ContentKey, names: Option<HashSet<Vec<u8>>>) {
+        let cost =
+            key.len() * std::mem::size_of::<ObjRef>() + names.iter().flatten().map(|n| n.len() + std::mem::size_of::<Vec<u8>>()).sum::<usize>();
+        if self.kept.saturating_add(cost) <= MAX_KEPT_NAME_BYTES {
+            self.kept += cost;
+            self.read.insert(key, names);
+        }
+    }
+}
+
+/// Every name the content of `page` (the `at`th) uses with `Do`: `None` when it doesn't decode.
+fn content_names(doc: &Document, page: &Dict, at: usize) -> Option<HashSet<Vec<u8>>> {
+    #[cfg(test)]
+    CONTENT_READS.with(|n| n.set(n.get() + 1));
+    let (_, content) = page_streams(doc, page, at).ok()?;
+    // One stream may end with a name its `Do` begins the next with: read them as one.
+    let ops = pdfcraft_content::parse(Pieces::join(&content).data()).ops;
+    Some(ops.iter().filter(|op| op.is("Do")).filter_map(Op::last_name).map(<[u8]>::to_vec).collect())
+}
+
 /// Every name used with `Do` by what draws through `res`, the resource dictionary of `pages`:
-/// their content, their annotations' appearances, and every form, tiling pattern, Type 3 glyph
-/// and soft mask those can reach, with /Resources of their own or not. A name such a stream
-/// doesn't define is looked up in the resources of whatever draws it, up to the page's, so a `Do`
-/// anywhere in there may draw from `res`. Going by name keeps more than it must, never less.
-/// Each stream is read once, against one budget. `None` when that can't be told: a page or
-/// stream that won't decode, or the budget spent.
-fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Option<HashSet<Vec<u8>>> {
-    let mut drawn = HashSet::new();
+/// their content (what of it draws, `content`, read once for every round by [`ContentNames`]),
+/// their annotations' appearances, and every form, tiling pattern, Type 3 glyph and soft mask
+/// those can reach, with /Resources of their own or not. A name such a stream doesn't define is
+/// looked up in the resources of whatever draws it, up to the page's, so a `Do` anywhere in there
+/// may draw from `res`. Going by name keeps more than it must, never less. Each stream is read
+/// once, against one budget. `None` when that can't be told: a stream that won't decode, or the
+/// budget spent.
+fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], content: &HashSet<Vec<u8>>) -> Option<HashSet<Vec<u8>>> {
+    let mut drawn = content.clone();
     let mut note = |data: &[u8]| {
         for op in pdfcraft_content::parse(data).ops.iter().filter(|op| op.is("Do")) {
             if let Some(name) = op.last_name() {
@@ -202,9 +324,6 @@ fn names_drawn(doc: &Document, res: &Dict, pages: &[ObjRef], index: &HashMap<Obj
     let mut dicts: Vec<Dict> = vec![res.clone()];
     for page in pages {
         let dict = doc.get(*page).as_dict().cloned().unwrap_or_default();
-        let (_, content) = page_streams(doc, &dict, index.get(page).copied().unwrap_or(0)).ok()?;
-        // One stream may end with a name its `Do` begins the next with: read them as one.
-        note(Pieces::join(&content).data());
         let annots = dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         for annot in annots {
             let ap = doc.resolve(&annot).as_dict().and_then(|a| a.get(b"AP")).map(|ap| doc.resolve(ap)).and_then(|ap| ap.as_dict().cloned());

@@ -30,6 +30,8 @@ mod layers;
 mod prune;
 
 use layers::strip_hidden_layers;
+#[cfg(test)]
+pub(crate) use prune::undrawn_content_reads;
 use prune::{clip_out, extgstate_font, prune_form_resources};
 pub(crate) use prune::{prune, prune_patterns, prune_properties, resource_ops, unlink_doomed, unlink_pruned_patterns, unlink_undrawn};
 
