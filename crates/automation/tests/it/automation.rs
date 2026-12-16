@@ -14582,6 +14582,31 @@ fn first_placement(path: &std::path::Path) -> (f64, f64) {
     (tokens[at - 2].parse().unwrap(), tokens[at - 1].parse().unwrap())
 }
 
+/// A page above the 14 400 pt limit (here through `/UserUnit`) printed as pictures at Actual Size
+/// lands where the move report says: the picture page keeps the page's displayed size.
+#[test]
+fn doc_print_as_pictures_keeps_a_large_pages_size() {
+    let dir = workdir("print-large");
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 10000 100] /UserUnit 2 >> endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    std::fs::write(dir.join("large.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "large.pdf" }))["doc"].as_u64().unwrap();
+    let print = |a: &mut Automation, path: &str, pictures: bool| {
+        let args = json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter", "path": path,
+            "move": [{ "page": 1, "right": 100 }], "as_image": pictures, "dpi": 72 });
+        ok(a, "doc_print", args)["moved"][0].clone()
+    };
+    let (vector, pictures) = (print(&mut a, "vector.pdf", false), print(&mut a, "pictures.pdf", true));
+    assert_eq!(vector, pictures, "one report either way");
+    let left = pictures["past_paper"]["left"].as_f64().unwrap();
+    let (x, _) = first_placement(&dir.join("pictures.pdf"));
+    assert!((left + x).abs() < 0.5, "reported {left} pt past the left edge, printed from x = {x}");
+    assert!((x - first_placement(&dir.join("vector.pdf")).0).abs() < 0.5, "as pictures, the page lands where it does printed as it is");
+}
+
 /// `doc_print` `move`: a page moved right and down from where the layout places it lands there,
 /// printed as it is or as pictures, and the result says how far it now reaches past the paper.
 #[test]
