@@ -70,7 +70,7 @@ fn listed(pages: &BTreeSet<usize>) -> Vec<usize> {
 pub const MATCH_SPAN: f64 = 1000.0;
 
 /// The relative difference between a scale's x and y factors up to which a measurement reader
-/// still reads a radius or diameter through it.
+/// still reads a radius or diameter through it: the one in `pdfcraft-measure`'s `circle::reading`.
 const CIRCLE_AXIS_TOLERANCE: f64 = 1e-9;
 
 /// What became of a `/Measure` dictionary.
@@ -155,7 +155,9 @@ impl Scaling {
     /// one is left for the pages that still use it, and `holder` gets a copy per placement.
     pub(super) fn measure(&mut self, doc: &mut Document, holder: &mut Dict, p: &Placement) {
         let Some(m) = holder.get(b"Measure").cloned() else { return };
-        let key = m.as_ref().map(|r| (r, p.key()));
+        // One key per accepted slot, so a scale named under two generations is copied once.
+        let slot = m.as_ref().map(|r| crate::separation::canonical_page(doc, r));
+        let key = slot.map(|r| (r, p.key()));
         if let Some(copy) = key.and_then(|k| self.copies.get(&k)) {
             holder.set(b"Measure".to_vec(), Object::Ref(*copy));
             return;
@@ -164,12 +166,12 @@ impl Scaling {
         let Object::Dict(md) = &*resolved else { return };
         match rescale_measure(doc, md, p) {
             Measured::Geo => {
-                if m.as_ref().is_none_or(|r| self.seen.insert(r)) {
+                if slot.is_none_or(|r| self.seen.insert(r)) {
                     self.report.geo_measures_unchanged += 1;
                 }
             }
             Measured::Unscalable => {
-                if m.as_ref().is_none_or(|r| self.seen.insert(r)) {
+                if slot.is_none_or(|r| self.seen.insert(r)) {
                     self.report.measures_unscalable += 1;
                 }
             }
@@ -589,7 +591,9 @@ impl Scale {
     }
 
     /// Whether a radius or diameter reads through this scale: its x and y factors agree to the
-    /// tolerance a measurement reader holds them to, since a circle measures in one unit.
+    /// tolerance a measurement reader holds them to, since a circle measures in one unit. Asked of
+    /// every scale, not only those a saved circle uses: a candidate is refused for a scale that
+    /// serves only lengths and areas, which costs a reuse and never a reading.
     fn one_unit(&self) -> bool {
         self.factors().is_some_and(|(x, y)| (x - y).abs() <= CIRCLE_AXIS_TOLERANCE * x.abs().max(y.abs()))
     }

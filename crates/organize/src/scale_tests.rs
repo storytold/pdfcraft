@@ -470,6 +470,26 @@ fn a_comment_named_by_two_generations_on_two_pages_is_shared() {
 }
 
 #[test]
+fn a_scale_named_by_two_generations_is_rescaled_once() {
+    let mut doc = build_with_header_generation(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+             /VP [<< /BBox [0 0 100 100] /Measure 5 0 R >> << /BBox [0 0 100 100] /Measure 5 1 R >>] >>",
+            CONTENT,
+            "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 /D 100 >>] /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 1 >>] >>",
+        ],
+        5,
+    );
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.measures, 1);
+    let vps = doc.resolve(page(&doc, 0).get(b"VP").unwrap()).as_array().cloned().unwrap();
+    let scales: Vec<Object> = vps.iter().map(|v| doc.resolve(v).as_dict().unwrap().get(b"Measure").cloned().unwrap()).collect();
+    assert_eq!(scales[0], scales[1], "one copy for both: {scales:?}");
+}
+
+#[test]
 fn a_destination_naming_the_other_generation_of_a_scaled_page_moves() {
     let mut doc = build_with_header_generation(
         &[

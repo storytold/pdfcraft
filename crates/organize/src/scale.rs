@@ -8,9 +8,9 @@
 //! (§12.3.2.2) that name a scaled page move with the content; `/Measure` conversion factors are
 //! rescaled so measurements still read true (§12.9). Annotations get no clip: one outside the old
 //! visible area moves with the content too, and shows where the new page extends past that
-//! area. Geospatial measures are left as they are and counted. A page's patterns map to its default space, not the current transformation
-//! (§8.7.3.1), so the `cm` doesn't reach them: each page gets copies with the placement composed
-//! into their `/Matrix`.
+//! area. Geospatial measures are left as they are and counted. A page's patterns map to its
+//! default space, not the current transformation (§8.7.3.1), so the `cm` doesn't reach them: each
+//! page gets copies with the placement composed into their `/Matrix`.
 //!
 //! Adapted from pdfcer (MIT, same author) `pageops/scale.rs` and `EditSession::scale_pages`.
 
