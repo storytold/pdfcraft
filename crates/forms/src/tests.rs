@@ -5565,6 +5565,24 @@ fn a_look_edit_is_drawn_where_the_format_was_not_read() {
     }
 }
 
+/// Changing a choice field's options is drawn where the Format script was not read: the old
+/// appearance would keep showing the labels of options the field no longer holds.
+#[test]
+fn an_options_edit_is_drawn_where_the_format_was_not_read() {
+    let n = 70;
+    let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
+    let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
+    let (mut doc, refs) = fields_after_shared(n, &shared, |i, ap| {
+        format!("<< /FT /Ch /Ff 131072 /T (f{i}) /V (ca) /Opt [[(ca) (Canada)]] /AA << /F 2 0 R >> {} >>", widget_with(ap))
+    });
+    let last = refs[n - 1];
+    assert!(fields(&doc).iter().any(|f| f.obj == last && f.unread.format), "the last Format script is past the allowance");
+    let before = normal_appearance(&doc, last);
+    let options = FieldProps { options: Some(vec!["ca".into(), "us".into()]), ..FieldProps::default() };
+    set_props(&mut doc, &format!("f{}", n - 1), &options).unwrap();
+    assert_ne!(normal_appearance(&doc, last), before, "the new options are drawn");
+}
+
 /// An edit of the look of a field whose value the reading didn't reach is refused whole: drawing
 /// it would blank the value, and leaving it would report the edit done.
 #[test]

@@ -131,6 +131,7 @@ fn restyles(props: &FieldProps) -> bool {
         || props.quadding.is_some()
         || props.multiline.is_some()
         || props.max_len.is_some()
+        || props.options.is_some()
         || props.rect.is_some()
         || props.rotation.is_some()
         || !props.flags.is_empty()
