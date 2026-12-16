@@ -93,6 +93,18 @@ impl PdfCraftApp {
         };
     }
 
+    /// Show the Search sidebar (the mode bar's Search tab) with its field ready for typing. The workspace stays.
+    pub(crate) fn open_search_sidebar(&mut self) {
+        self.all_tools_full = false;
+        self.left = LeftPanel::Search;
+        self.reveal_tools();
+        self.meaning_search.focus_field();
+        // One search in sight at a time: the right-hand word search makes way.
+        if self.right() == Some(RightPanel::Search) {
+            self.choose_right_panel(None);
+        }
+    }
+
     /// Changes the workspace and the tool that goes with it. The mode bar (through
     /// [`Self::select_mode`]), the Read mode command and the tool panels' back arrows all come
     /// here, so they leave Edit alike. Edit turns on Edit text & images at once, as Acrobat does:

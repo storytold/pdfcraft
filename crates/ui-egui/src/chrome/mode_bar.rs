@@ -19,12 +19,20 @@ use crate::{Mode, PdfCraftApp};
 /// The modes the strip offers. Read is a View command, not a tab.
 const MODES: [(Mode, &str); 4] = [(Mode::AllTools, "All tools"), (Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
 
-/// The mode labels, keyed by position.
+/// The Search tab, after the modes: it shows the Search sidebar and leaves the workspace as it is.
+const SEARCH_TAB: usize = MODES.len();
+
+/// The tab labels, keyed by position: the modes, then Search.
+fn tab_label(at: usize) -> &'static str {
+    MODES.get(at).map_or("Search files", |(_, label)| label)
+}
+
+/// The tab labels, keyed by position.
 struct ModeTabs;
 
 impl DisplayOrder<usize> for ModeTabs {
     fn len(&self) -> usize {
-        MODES.len()
+        SEARCH_TAB + 1
     }
 
     fn key(&self, at: usize) -> usize {
@@ -32,11 +40,11 @@ impl DisplayOrder<usize> for ModeTabs {
     }
 
     fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < MODES.len()).then_some(*key)
+        (*key <= SEARCH_TAB).then_some(*key)
     }
 
     fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        MODES.get(at).map(|(_, label)| Cow::Borrowed(tl!(*label)))
+        (at <= SEARCH_TAB).then(|| Cow::Borrowed(tl!(tab_label(at))))
     }
 }
 
@@ -58,7 +66,12 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let document_buttons = ui.available_width() >= 200.0;
         // A tab shows its tools panel. With the panel closed, no tab is selected, so the
         // framework can select the same workspace again by pointer, keyboard, or accessibility.
-        let shown = MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode);
+        // The Search tab shows while its sidebar does.
+        let shown = if app.left == crate::LeftPanel::Search {
+            app.left_open().then_some(SEARCH_TAB)
+        } else {
+            MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode)
+        };
         Bar::new(tl!("Modes"), BarKind::Tool)
             .trailing(|ui, _| {
                 if hidden.toolbar {
@@ -86,13 +99,18 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     Some(at) => strip.shown(at),
                     None => strip,
                 };
-                let out = strip
-                    .show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(MODES[*key % MODES.len()].1)).text_role(craft::theme::TypeRole::Label));
+                let out = strip.show_items(ui, &ModeTabs, &mut |key, _| Tab::new(tl!(tab_label(*key))).text_role(craft::theme::TypeRole::Label));
                 for event in out.response.events {
-                    if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
-                        && let Some((mode, _)) = keys.last().and_then(|at| MODES.get(*at))
-                    {
-                        app.switch_mode(ui.ctx(), *mode, true);
+                    if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event {
+                        match keys.last() {
+                            Some(&SEARCH_TAB) => app.open_search_sidebar(),
+                            Some(at) => {
+                                if let Some((mode, _)) = MODES.get(*at) {
+                                    app.switch_mode(ui.ctx(), *mode, true);
+                                }
+                            }
+                            None => {}
+                        }
                     }
                 }
             });

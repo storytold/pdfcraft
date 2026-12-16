@@ -40,9 +40,10 @@ mod chrome;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
+/// Header & footer / watermark / background dialog types (tests and automation).
+pub mod meaning;
 mod menus;
 mod properties_session;
-/// Header & footer / watermark / background dialog types (tests and automation).
 pub mod marks {
     pub use crate::marks_ui::MarksDraft;
     pub use craft::pages::{PageRange, PageScope, Subset};
@@ -586,6 +587,11 @@ pub struct PdfCraftApp {
     /// The mode full screen mode (⌘L) was entered from, given back on leaving it, so a window
     /// already full screen with its menu bar (F11) stays so.
     screen_mode_before_full_screen: craft::ui::shell::ScreenMode,
+    /// Search by meaning in the Search sidebar: passage vectors and answers from models on this computer (the
+    /// desktop app sets them; see [`meaning`]). Without an embedder the sidebar only filters the open files by name.
+    pub meaning_source: Option<meaning::Embedder>,
+    pub explain_source: Option<meaning::Explainer>,
+    pub(crate) meaning_search: panels::search_meaning::MeaningSearch,
     /// Saves documents through a connected embedding page instead of the browser picker.
     pub host_save: Option<HostSaveFn>,
     /// Reports unsaved work, or an open OCR review, to the embedding page (web, see [`HostDirtyFn`]).

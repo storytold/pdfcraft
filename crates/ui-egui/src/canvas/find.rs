@@ -178,6 +178,28 @@ impl DocView {
         }
     }
 
+    /// Highlight `passages` (page, glyphs), the Search panel's results by meaning, and go to `target`, one of them.
+    pub(crate) fn show_passages(&mut self, passages: &[(usize, Range<usize>)], target: &(usize, Range<usize>)) {
+        let mut by_page: std::collections::BTreeMap<usize, Vec<Range<usize>>> = Default::default();
+        for (page, range) in passages {
+            by_page.entry(*page).or_default().push(range.clone());
+        }
+        let mut matches = FindMatches::new(target.0);
+        for (page, mut ranges) in by_page {
+            ranges.sort_by_key(|r| r.start);
+            matches.set_page(page, ranges);
+        }
+        if let Some(i) = matches.matches().iter().position(|m| m.page == target.0 && m.range == target.1) {
+            matches.pick(i);
+        }
+        let f = self.find.get_or_insert_with(Find::default);
+        // No words: the page text arriving later must not replace these with a search for words.
+        f.case_query.clear();
+        f.in_panel = true;
+        f.matches = matches;
+        self.show_current_match();
+    }
+
     /// Go to match `i` (the Search panel's results).
     pub fn go_to_match(&mut self, i: usize) {
         let Some(f) = self.find.as_mut() else { return };

@@ -28,6 +28,8 @@ pdfcraft-platform = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "glow", "accesskit", "wayland", "x11", "persistence", "links", "clipboard"] }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 serde_json = { workspace = true }
+# Search by meaning: requests to the local models (`meaning.rs`).
+ureq = { workspace = true }
 # Records from every crate go to standard error and the log file (`craft_platform::logs`).
 log = { workspace = true }
 # Native error dialog when a Nightly profile cannot be prepared.

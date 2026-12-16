@@ -49,6 +49,8 @@ mod compositor_gpu;
 #[cfg(target_os = "windows")]
 mod desktop_monitors;
 mod launch_profile;
+// Search by meaning: vectors and answers from models on this computer (Ollama on loopback).
+mod meaning;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
@@ -800,6 +802,8 @@ fn app_creator<'a>(
             set_taskbar_icon(window);
         }
         app.set_startup_update_check(!is_nightly());
+        app.meaning_source = Some(std::sync::Arc::new(meaning::embed));
+        app.explain_source = Some(std::sync::Arc::new(meaning::explain));
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));

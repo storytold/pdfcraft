@@ -80,6 +80,7 @@ pub fn left_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             None => app.left = LeftPanel::AllTools,
         },
         LeftPanel::CalculationOrder => crate::calc_order_ui::panel(app, ui),
+        LeftPanel::Search => super::search_meaning::sidebar(app, ui),
     }
 }
 
