@@ -1145,7 +1145,9 @@ fn saved_signature_cards_remove_and_add_without_changing_the_document() {
     assert_eq!(h.state().signature, Some(SavedSig::Typed("Grace Hopper".into())));
     h.hover_at(h.get_by_label("Use initials").rect().center());
     h.run_steps(2);
-    h.get_by_label("Remove saved initials").click();
+    // The initials card runs past the panel's fold, and a part cut off there reports no bounds to
+    // click, so the button is pressed the way assistive tech does
+    h.get_by_label("Remove saved initials").click_accesskit();
     h.run_steps(3);
     assert_eq!(h.state().initials, None);
     h.get_by_label("Add initials").click();
