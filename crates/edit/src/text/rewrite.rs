@@ -455,7 +455,8 @@ fn paragraph_gaps(
 /// Whether a one-row left-to-right paragraph is right-aligned, and so should keep its right edge
 /// as text is added to it (#2582). Two pieces of evidence, both read off the page:
 ///
-/// - its right edge sits on the right margin;
+/// - its right edge sits on the right margin, and its left edge is not also on the left margin
+///   (a row filling the measure says nothing about which edge it is anchored on, #10020);
 /// - or its right edge lines up with the right edge of other text on the page, while its own left
 ///   edge lines up with nothing.
 ///
@@ -468,7 +469,7 @@ fn paragraph_gaps(
 /// The tolerance is a few points — enough for two edges that were meant to match to differ by
 /// rounding, and no more. It is deliberately not the text size, which the document chooses: a
 /// font stated at a hundred points would swallow every row on the page.
-fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64) -> bool {
+fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left_margin: f64) -> bool {
     // A turned row's edges are not horizontal, so its right edge is not where it was put. The
     // angle comes out of `atan2`, so an upright row carries a residue rather than a plain zero.
     if b.lines.len() != 1 || b.rotation.abs() > 0.01 {
@@ -477,11 +478,16 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64) -> b
     let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
     let tol = row.size.abs().clamp(0.5, 4.0);
     let (left, right) = (b.rect[0], b.rect[2]);
-    if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() {
+    if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() || !left_margin.is_finite() {
         return false;
     }
-    if (right - right_margin).abs() <= tol {
+    // A row that fills the measure is no evidence of right alignment: it
+    // ends on the right margin only because it starts on the left one (#10020).
+    if (right - right_margin).abs() <= tol && (left - left_margin).abs() > tol {
         return true;
+    }
+    if (right - right_margin).abs() <= tol && (left - left_margin).abs() <= tol {
+        return false;
     }
     let mut right_aligned = false;
     let mut left_aligned = false;
@@ -1202,7 +1208,9 @@ pub(crate) fn rewrite_block_from(
     // is asked for: centre, left and justify measure from the left edge, so they would run off
     // the page from a box that reaches back to the left margin.
     let anchored_right = (rtl
-        || (!centred && matches!(style.align, None | Some(crate::added::Align::Right)) && right_anchored_row(&b, &lines, crop[2] - 36.0)))
+        || (!centred
+            && matches!(style.align, None | Some(crate::added::Align::Right))
+            && right_anchored_row(&b, &lines, crop[2] - 36.0, crop[0] + 36.0)))
         && upright
         && style.width.is_none()
         && members.len() == 1;
