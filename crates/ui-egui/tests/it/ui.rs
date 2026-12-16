@@ -2228,6 +2228,173 @@ fn three_tab_harness() -> Harness<'static, PdfCraftApp> {
     })
 }
 
+/// A three-tab strip in `mode`, for the active-tab highlight tests.
+fn themed_three_tab_harness(mode: craft::theme::ModeChoice) -> Harness<'static, PdfCraftApp> {
+    harness(move |app| {
+        app.set_theme_preference(mode);
+        for name in ["first.pdf", "middle.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
+        }
+    })
+}
+
+/// The theme's selected-indicator accent, resolved for PdfCraft's own app overrides.
+fn theme_accent(mode: craft::theme::Mode) -> egui::Color32 {
+    let theme = craft::theme::builtins().iter().find(|theme| theme.id.as_str() == "craft.graphite").expect("PdfCraft's theme");
+    let app = craft::theme::AppId::parse("pdfcraft").expect("PdfCraft's app id");
+    let appearance = craft::theme::Appearance {
+        mode,
+        contrast: craft::theme::Contrast::Standard,
+        size: craft::theme::Size::Comfortable,
+        text_size: Default::default(),
+        reduced_motion: false,
+    };
+    // `Some(&app)` applies PdfCraft's `[apps.pdfcraft]` pins and `Comfortable` is the density the app's
+    // `root_env` installs, so this resolves the theme the app draws with. `accent.solid` does not depend
+    // on the custom `AppSizes` the app also sets.
+    let [r, g, b, a] = craft::theme::resolve(theme, appearance, Some(&app)).tokens.color.accent.solid.0;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+/// The colour one point above a tab's bottom edge, and whether the tree says it is selected.
+///
+/// `get_by_role_and_label` finds the node by role and name; the explicit assertions pin both, so the
+/// pixel below is always read from the named `Role::Tab` and never from a different node. `None` from
+/// `is_selected()` would mean the node carries no selected state at all.
+fn tab_bottom(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> (egui::Color32, Option<bool>) {
+    let (selected, rect) = {
+        let node = h.get_by_role_and_label(egui::accesskit::Role::Tab, name);
+        let accesskit = node.accesskit_node();
+        assert_eq!(accesskit.role(), egui::accesskit::Role::Tab, "the strip node is a tab");
+        assert_eq!(accesskit.label().as_deref(), Some(name), "the tab is named {name}");
+        let selected = accesskit.is_selected();
+        // A focused but unselected tab would put a focus ring where this samples; fail instead of
+        // reading the ring as the bar. The pinned tab look has no ring today.
+        assert!(selected == Some(true) || !node.is_focused(), "{name}: a focused unselected tab confuses the sample");
+        (selected, node.rect())
+    };
+    let image = h.render().unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let at = egui::pos2(rect.center().x, rect.bottom() - 1.0);
+    let [r, g, b, a] = image.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    (egui::Color32::from_rgba_unmultiplied(r, g, b, a), selected)
+}
+
+#[test]
+fn the_active_tab_is_the_only_one_with_an_accent_bar() {
+    let _gpu = crate::gpu();
+    for (choice, mode) in [(craft::theme::ModeChoice::Light, craft::theme::Mode::Light), (craft::theme::ModeChoice::Dark, craft::theme::Mode::Dark)] {
+        let mut h = themed_three_tab_harness(choice);
+        h.state_mut().active = Some(1);
+        h.run_steps(3);
+        let accent = theme_accent(mode);
+        let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+        let (middle, middle_selected) = tab_bottom(&mut h, "middle.pdf");
+        let (last, last_selected) = tab_bottom(&mut h, "last.pdf");
+        assert_eq!(middle_selected, Some(true), "{mode:?}: the tree names the active tab selected");
+        assert_eq!((first_selected, last_selected), (Some(false), Some(false)), "{mode:?}: the other tabs are not selected");
+        assert_eq!(middle, accent, "{mode:?}: the active tab's bottom edge is the theme accent");
+        assert_ne!(first, accent, "{mode:?}: first.pdf has no accent bar");
+        assert_ne!(last, accent, "{mode:?}: last.pdf has no accent bar");
+    }
+}
+
+#[test]
+fn the_accent_bar_follows_keyboard_selection() {
+    let _gpu = crate::gpu();
+    let mut h = themed_three_tab_harness(craft::theme::ModeChoice::Light);
+    // A click selects first.pdf and gives the strip its one keyboard stop, as a keyboard user starts.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").click();
+    h.run_steps(3);
+    assert_eq!(h.state().active, Some(0), "first.pdf starts in front");
+    let middle_id = h.state().views[1].id;
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "first.pdf").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(1);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::Tab, "middle.pdf").is_focused(), "the lead moved to middle.pdf");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(middle_id), "Enter shows the lead tab");
+    let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+    let (middle, middle_selected) = tab_bottom(&mut h, "middle.pdf");
+    let accent = theme_accent(craft::theme::Mode::Light);
+    assert_eq!((first_selected, middle_selected), (Some(false), Some(true)), "the tree follows the keyboard");
+    assert_eq!(middle, accent, "the bar moved to the keyboard-selected tab");
+    assert_ne!(first, accent, "the bar left the old tab");
+}
+
+#[test]
+fn the_bar_follows_the_document_when_tabs_are_reordered() {
+    let _gpu = crate::gpu();
+    let mut h = themed_three_tab_harness(craft::theme::ModeChoice::Light);
+    // The dragged document starts active, so the bar's move is the reorder's effect, not a selection change.
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    let first_id = {
+        let s = h.state();
+        s.views.iter().find(|v| s.session.get(v.id).is_some_and(|d| d.name == "first.pdf")).unwrap().id
+    };
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(first_id), "first.pdf starts in front");
+    let to = h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").rect().right_center() - egui::vec2(10.0, 0.0);
+    drag_named_tab(&mut h, "first.pdf", to, true);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(first_id), "the press and drag keep first.pdf active");
+    let accent = theme_accent(craft::theme::Mode::Light);
+    let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+    let (middle, middle_selected) = tab_bottom(&mut h, "middle.pdf");
+    let (last, last_selected) = tab_bottom(&mut h, "last.pdf");
+    assert_eq!((first_selected, middle_selected, last_selected), (Some(true), Some(false), Some(false)), "the moved document stays selected");
+    assert_eq!(first, accent, "the bar moved with the document, not with the slot");
+    assert_ne!(middle, accent, "the old first slot has no bar");
+    assert_ne!(last, accent, "the other tabs have no bar");
+}
+
+#[test]
+fn the_combine_tab_has_the_accent_bar_too() {
+    let _gpu = crate::gpu();
+    let mut h = themed_three_tab_harness(craft::theme::ModeChoice::Light);
+    h.execute("page.combine");
+    h.run_steps(3);
+    let accent = theme_accent(craft::theme::Mode::Light);
+    let (combine, combine_selected) = tab_bottom(&mut h, "Combine files");
+    let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+    assert_eq!(combine_selected, Some(true), "Combine files is the active tab");
+    assert_eq!(first_selected, Some(false), "no document tab is active");
+    assert_eq!(combine, accent, "the Combine tab wears the active bar");
+    assert_ne!(first, accent, "no document tab keeps the bar");
+}
+
+#[test]
+fn each_pane_highlights_its_front_tab() {
+    let _gpu = crate::gpu();
+    let mut h = themed_three_tab_harness(craft::theme::ModeChoice::Light);
+    // Main pane: last.pdf in front.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click();
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    let middle = {
+        let s = h.state();
+        s.views.iter().position(|v| s.session.get(v.id).is_some_and(|d| d.name == "middle.pdf")).unwrap()
+    };
+    h.state_mut().split_tab(&ctx_h, middle, false);
+    h.run_steps(4);
+    // Bring the main pane forward on last.pdf; the second pane keeps middle.pdf in front.
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click();
+    h.run_steps(2);
+    let accent = theme_accent(craft::theme::Mode::Light);
+    let (last, last_selected) = tab_bottom(&mut h, "last.pdf");
+    let (middle_colour, middle_selected) = tab_bottom(&mut h, "middle.pdf");
+    let (first, first_selected) = tab_bottom(&mut h, "first.pdf");
+    assert_eq!(
+        (last_selected, middle_selected, first_selected),
+        (Some(true), Some(true), Some(false)),
+        "each strip names its own front tab selected"
+    );
+    assert_eq!(last, accent, "the main strip marks last.pdf");
+    assert_eq!(middle_colour, accent, "the second strip marks middle.pdf");
+    assert_ne!(first, accent, "the main strip's other tab has no bar");
+}
+
 fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     // The close button has no separate accessible label. Its centre is defined by
     // chrome::tab relative to the actual accessible tab rectangle, not a viewport guess.
