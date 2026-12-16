@@ -388,9 +388,17 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 continue;
             }
             if node.children().any(|c| c.is_element()) {
-                let all: String = node.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
-                // Ignore existing XML indentation, but not whitespace in the accepted value.
-                if all.trim() == w.text {
+                let rich = super::path::is_rich_text(node);
+                let held = if rich {
+                    super::path::rich_text_value(node)
+                } else {
+                    let all: String = node.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+                    // Ignore existing XML indentation, but not whitespace in the accepted value.
+                    all.trim().to_string()
+                };
+                // Rich text holding what a choice field shows for its saved value holds that
+                // choice already: it keeps its markup.
+                if held == w.text || (rich && w.shown.as_deref() == Some(held.as_str())) {
                     continue;
                 }
                 // A new value replaces rich text with plain text, which XFA 3.3 allows (p. 221):
@@ -398,7 +406,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 // as HTML would no longer be what the mark says, so it is left, like other
                 // structured content. A skipped mismatch must warn: relayout would otherwise
                 // use stale data.
-                let plain = super::path::is_rich_text(node) && node.attribute((XFA_DATA_NS, "contentType")).is_none();
+                let plain = rich && node.attribute((XFA_DATA_NS, "contentType")).is_none();
                 match plain.then(|| replace_edit(src, node, &escaped)).flatten() {
                     Some(e) => edits.push(e),
                     None => {

@@ -9378,6 +9378,29 @@ fn xfa_rich_text_data_reads_as_its_text_and_takes_a_new_value() {
     assert!(xdp.contains(rich), "{xdp}");
 }
 
+/// Rich text that holds what a drop-down shows for its saved value is that choice: saving an
+/// edit to another field leaves its markup, and a new choice replaces it.
+#[test]
+fn xfa_rich_text_holding_what_a_choice_shows_keeps_its_markup_until_the_choice_changes() {
+    let rich = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Japan</p></body>";
+    let data = format!("<form><page1><country>{rich}</country></page1></form>");
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fields_template(&data)));
+    let saved_xdp = |s: &Session, id| {
+        let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp
+    };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("choice.pdf", None, bytes, None).expect("opens");
+    let country = s.get(id).unwrap().form.iter().find(|f| f.name == "country").unwrap().value.clone();
+    assert_eq!(country, ["JP"]);
+    s.apply(id, Edit::SetFieldValue { name: "other".into(), value: FieldValue::Text("typed".into()) }).unwrap();
+    let xdp = saved_xdp(&s, id);
+    assert!(xdp.contains(rich), "{xdp}");
+    s.apply(id, Edit::SetFieldValue { name: "country".into(), value: FieldValue::Choice(vec!["CA".into()]) }).unwrap();
+    let xdp = saved_xdp(&s, id);
+    assert_eq!(pdfcraft_xfa::parse_datasets(&xdp).unwrap().text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].country[0]")), Some("CA"), "{xdp}");
+}
+
 /// An XFA form's choice lists, signature and picture fields open as their kinds of field, take
 /// values that scripts read, and are saved into the datasets.
 #[test]
