@@ -424,6 +424,10 @@ impl PageText {
     /// (running text, a drag down one article or table column): the reading-order range is the
     /// answer.
     pub fn visual_between(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
+        self.visual_rows(anchor, head, head_x, false)
+    }
+
+    fn visual_rows(&self, anchor: usize, head: usize, head_x: Option<f32>, same_column: bool) -> Option<Vec<usize>> {
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(head)?);
         if self.line_of.get(anchor)? == self.line_of.get(head)? {
             return None;
@@ -454,7 +458,7 @@ impl PageText {
         // Use the smaller type at either end. A tall cell must not close a
         // gutter when the drag starts there instead of ending there.
         let lh = (a.rect[3] - a.rect[1]).min(h.rect[3] - h.rect[1]);
-        let strip = self.gutter_strip(from, to_x, top, bottom, lh);
+        let strip = if same_column { None } else { self.gutter_strip(from, to_x, top, bottom, lh) };
         let other_column = strip.is_some();
         if !strays && (one_row || !other_column) {
             return None;
@@ -487,7 +491,8 @@ impl PageText {
             let right = if other_column { f32::INFINITY } else { a1.max(b1).max(pointer.unwrap_or(f32::NEG_INFINITY)) };
             let mut lines: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
             for (g, &l) in self.glyphs.iter().zip(&self.line_of) {
-                if (top..=bottom).contains(&centre(g)) && !g.text.trim().is_empty() {
+                // A turned margin label crossing the band is not a cell in a horizontal row.
+                if horizontal(g) && (top..=bottom).contains(&centre(g)) && !g.text.trim().is_empty() {
                     let span = lines.entry(l).or_insert((f32::INFINITY, f32::NEG_INFINITY));
                     *span = (span.0.min(g.rect[0]), span.1.max(g.rect[2]));
                 }

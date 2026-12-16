@@ -4872,7 +4872,28 @@ fn a_tight_table_of_three_columns_reads_row_by_row() {
             set(&mut v, &format!("{cell}{row}"), x, 100.0 + row as f32 * 14.0, 10.0);
         }
     }
-    assert_eq!(text_lines(&layout(v)), ["A0 B0 C0", "A1 B1 C1", "A2 B2 C2", "A3 B3 C3"]);
+    let t = layout(v);
+    assert_eq!(text_lines(&t), ["A0 B0 C0", "A1 B1 C1", "A2 B2 C2", "A3 B3 C3"]);
+    let index = selection::SelectionLayout::new(&t);
+    for (a, b) in [([42., 98.], [48., 140.]), ([48., 140.], [42., 98.])] {
+        let anchor = index.press(&t, a, f32::INFINITY).unwrap();
+        let (_, picked) = index.drag(&t, anchor, b, None).unwrap();
+        assert_eq!(picked.text(&t), "A0\nA1\nA2\nA3");
+        assert_eq!(picked.quads(&t).len(), 4);
+        assert_eq!(picked.glyphs(), [0, 1, 6, 7, 12, 13, 18, 19]);
+    }
+    // Clip the endpoint cells but keep intermediate cells whole, also for
+    // exact endpoints supplied by word and keyboard selection.
+    let middle = index.interrupted(3..21).unwrap();
+    assert_eq!(middle.text(&t), "0\nB1\nB2\nB");
+    assert_eq!(middle.glyphs(), [3, 8, 9, 14, 15, 20]);
+    assert!(index.interrupted(4..6).is_none());
+    for (a, b) in [([42., 98.], [248., 140.]), ([248., 140.], [42., 98.])] {
+        let anchor = index.press(&t, a, f32::INFINITY).unwrap();
+        let (_, picked) = index.drag(&t, anchor, b, None).unwrap();
+        assert_eq!(picked.text(&t), "A0\tB0\tC0\nA1\tB1\tC1\nA2\tB2\tC2\nA3\tB3\tC3");
+        assert_eq!(picked.quads(&t).len(), 12);
+    }
 }
 
 #[test]
@@ -4958,7 +4979,25 @@ fn consecutive_list_labels_keep_their_descriptions() {
     let mut missing = expected;
     missing[3] = "4".into();
     glyphs.retain(|g| g.rect[0] < 40. || g.rect[1] != 80.);
+    assert_eq!(text_lines(&layout(glyphs.clone())), missing);
+    // The writer may draw the number column before any of the descriptions.
+    glyphs.sort_by_key(|g| g.rect[0] >= 40.);
     assert_eq!(text_lines(&layout(glyphs)), missing);
+}
+
+#[test]
+fn line_numbers_printed_over_indentation_remain_separate() {
+    let mut glyphs = Vec::new();
+    for i in 1..=8 {
+        if i != 4 {
+            set(&mut glyphs, "    a full description of the entry", 20., 14. * i as f32, 10.);
+        }
+    }
+    for i in 1..=8 {
+        set(&mut glyphs, &i.to_string(), 20., 14. * i as f32, 10.);
+    }
+    let text = layout(glyphs);
+    assert!(text.plain_text().ends_with("1\n2\n3\n4\n5\n6\n7\n8"));
 }
 
 /// A small table set beside some lines of a column of running text makes no grid with them: the column reads on
@@ -5193,8 +5232,11 @@ fn crossing_columns_keeps_the_same_body_runs_in_both_directions() {
 fn tall_table_cell_at_either_end_keeps_the_same_rows() {
     let mut t = PageText::default();
     t.glyphs.extend([em_box("A", 0., 0., 12., 8.), em_box("B", 0., 54., 12., 62.), em_box("C", 30., 0., 42., 8.), em_box("D", 30., 40., 42., 76.)]);
-    t.line_of.extend(0..4);
-    t.space_before.resize(4, false);
+    let mut label = em_box("Margin", 100., 0., 108., 8.);
+    label.direction = [0., 1.];
+    t.glyphs.push(label);
+    t.line_of.extend(0..5);
+    t.space_before.resize(5, false);
     let index = selection::SelectionLayout::new(&t);
     for (anchor, point) in [(0, [36., 58.]), (3, [6., 4.])] {
         let (_, selected) = index.drag(&t, anchor, point, None).unwrap();
@@ -5232,4 +5274,175 @@ fn a_grid_of_stacked_pairs_keeps_each_label_with_its_value() {
     }
     let text = layout(glyphs);
     assert_eq!(text_lines(&text), ["id0", "0", "id1", "1", "id2", "2", "id3", "3", "id4", "4", "id5", "5", "id6", "6", "id7", "7", "id8", "8"]);
+}
+
+#[test]
+fn a_drag_between_neighbouring_lines_skips_a_column_in_between() {
+    let mut t = PageText::default();
+    t.glyphs.push(em_box("Lower", 0., 12., 120., 22.));
+    for row in 0..30 {
+        let y = row as f32 * 12.;
+        t.glyphs.push(em_box("Other", 150., y, 270., y + 10.));
+    }
+    t.glyphs.push(em_box(" ", 0., 9., 3., 19.));
+    t.glyphs.push(em_box("Upper", 0., 0., 120., 10.));
+    t.line_of.extend(0..t.glyphs.len() as u32);
+    t.space_before.resize(t.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&t);
+    let upper = t.glyphs.len() - 1;
+    for (anchor, y) in [(upper, 17.), (0, 5.)] {
+        let (_, selected) = index.drag(&t, anchor, [60., y], None).unwrap();
+        assert_eq!(selected.glyphs(), [upper, 0]);
+        assert_eq!(selected.text(&t), "Upper\nLower");
+    }
+}
+
+#[test]
+fn a_diagonal_keeps_the_other_cells_when_only_one_row_is_joined() {
+    let mut t = PageText::default();
+    t.glyphs.extend([em_box("B", 50., 0., 70., 10.), em_box("C", 0., 14., 20., 24.), em_box("D", 50., 14., 70., 24.), em_box("A", 0., 0., 20., 10.)]);
+    t.line_of.extend([0, 1, 1, 2]);
+    t.space_before.resize(4, false);
+    let index = selection::SelectionLayout::new(&t);
+    for (anchor, point) in [(3, [60., 19.]), (2, [10., 5.])] {
+        let (_, selected) = index.drag(&t, anchor, point, None).unwrap();
+        assert_eq!(selected.text(&t), "A\tB\nC\tD");
+        assert_eq!(selected.quads(&t).len(), 4);
+    }
+}
+
+#[test]
+fn a_tall_mark_at_the_end_of_a_line_does_not_reverse_the_drag() {
+    let mut t = PageText::default();
+    t.glyphs.extend([
+        em_box("First", 0., 20., 60., 26.),
+        em_box(" line", 60., 20., 120., 26.),
+        em_box("Last", 0., 27., 60., 33.),
+        em_box(" line", 60., 27., 120., 33.),
+        em_box("Mark", 200., 0., 245., 40.),
+    ]);
+    t.line_of.extend([0, 0, 1, 1, 1]);
+    t.space_before.resize(t.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&t);
+    for (anchor, point) in [(0, [90., 30.]), (3, [30., 23.])] {
+        let (_, selected) = index.drag(&t, anchor, point, None).unwrap();
+        assert_eq!(selected.glyphs(), [0, 1, 2, 3]);
+    }
+}
+
+#[test]
+fn staggered_labels_stay_in_order_past_the_end_of_a_paragraph() {
+    for height in [10., 8.] {
+        let mut v = vec![em_box("Heading", 0., 0., 180., 10.)];
+        for (i, label) in ["First", "Second", "Third"].iter().enumerate() {
+            let y = 12. * (i + 1) as f32;
+            v.push(em_box(label, 0., y, 100., y + 10.));
+        }
+        for (i, label) in ["A", "B", "C", "D"].iter().enumerate() {
+            let y = 21. + 12. * i as f32;
+            v.push(em_box(label, 113., y, 160., y + height));
+        }
+        let text = layout(v);
+        // The last two labels used to be pulled ahead of the first two.
+        assert!(text.plain_text().contains("A\nB\nC\nD"));
+    }
+}
+
+#[test]
+fn a_column_that_narrows_beside_a_note_keeps_its_lines() {
+    let mut v = vec![em_box("First", 0., 0., 145., 10.)];
+    for (n, label) in ["Second", "Third", "Fourth", "Last"].iter().enumerate() {
+        let y = 12. * (n + 1) as f32;
+        v.push(em_box(label, 0., y, 100., y + 10.));
+    }
+    for y in [21., 30., 39., 48.] {
+        v.push(em_box("Note", 113., y, 160., y + 8.));
+    }
+    let text = layout(v);
+    let index = selection::SelectionLayout::new(&text);
+    let (_, selected) = index.drag(&text, 0, [40., 53.], None).unwrap();
+    assert_eq!(selected.text(&text), "First\nSecond\nThird\nFourth\nLast");
+}
+
+#[test]
+fn a_local_gutter_stops_at_the_next_section() {
+    let mut v = Vec::new();
+    for row in 0..15 {
+        let y = row as f32 * 12.;
+        v.push(em_box("Article", 0., y, 130., y + 10.));
+    }
+    v.push(em_box("Above", 190., 0., 330., 6.));
+    v.push(em_box("Team", 248., 12., 272., 18.));
+    for row in 0..10 {
+        let y = 19. + row as f32 * 7.;
+        v.push(em_box("Left", 174., y, 254., y + 6.));
+        v.push(em_box("Right", 266., y, 346., y + 6.));
+    }
+    for y in [94., 101., 108.] {
+        v.push(em_box("Below", 190., y, 330., y + 6.));
+    }
+    let text = layout(v);
+    let index = selection::SelectionLayout::new(&text);
+    for (label, x) in [("Left", 200.), ("Right", 300.)] {
+        let (_, selected) = index.drag(&text, text.find(label)[0].start, [x, 85.], None).unwrap();
+        assert_eq!(selected.text(&text), [label; 10].join("\n"));
+    }
+    assert_eq!(text.find("Below").len(), 3);
+}
+
+#[test]
+fn a_drop_cap_keeps_the_body_flow_past_a_margin_note() {
+    let mut t = PageText::default();
+    t.glyphs.extend([
+        em_box("Opening", 60., 0., 210., 10.),
+        em_box("T", 60., 24., 84., 64.),
+        em_box("ext", 86., 25., 210., 35.),
+        em_box("Note", 0., 48., 50., 56.),
+        em_box("continues", 86., 37., 210., 47.),
+        em_box("here", 86., 49., 210., 59.),
+    ]);
+    t.line_of.extend([0, 1, 1, 2, 3, 4]);
+    t.space_before.resize(t.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&t);
+    let (_, selected) = index.drag(&t, 0, [100., 54.], None).unwrap();
+    assert_eq!(selected.glyphs(), [0, 1, 2, 4, 5]);
+    assert_eq!(selected.text(&t), "Opening\nText\ncontinues\nhere");
+}
+
+#[test]
+fn a_spanning_insert_keeps_both_resuming_columns_selectable() {
+    let mut t = PageText::default();
+    for top in [0., 150.] {
+        if top > 0. {
+            for y in [56., 76., 96.] {
+                t.glyphs.push(em_box("Quote", 0., y, 254., y + 20.));
+            }
+        }
+        for (x, label) in [(0., "Left"), (140., "Right")] {
+            for y in [top, top + 12., top + 24.] {
+                t.glyphs.push(em_box(label, x, y, x + 120., y + 10.));
+            }
+        }
+    }
+    t.line_of.extend(0..t.glyphs.len() as u32);
+    t.space_before.resize(t.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&t);
+    for (a, b, x, label) in [(0, 11, 40., "Left"), (3, 14, 180., "Right")] {
+        for (start, y) in [(a, 179.), (b, 5.)] {
+            let (_, selected) = index.drag(&t, start, [x, y], None).unwrap();
+            assert_eq!(selected.text(&t), [label; 6].join("\n"));
+        }
+    }
+    let (_, quote) = index.drag(&t, 6, [80., 102.], None).unwrap();
+    assert_eq!(quote.glyphs(), [6, 7, 8]);
+    assert_eq!(index.skip_interruption(0, 2, 3), Some(9));
+    assert_eq!(index.skip_interruption(14, 12, 11), Some(5));
+
+    // A heading set close to the columns below starts a new article.
+    for (i, y) in [80., 100., 120.].into_iter().enumerate() {
+        t.glyphs[i + 6] = em_box("Heading", 0., y, 254., y + 20.);
+    }
+    let index = selection::SelectionLayout::new(&t);
+    let (_, across) = index.drag(&t, 0, [40., 179.], None).unwrap();
+    assert_eq!(across.glyphs(), (0..12).collect::<Vec<_>>());
 }

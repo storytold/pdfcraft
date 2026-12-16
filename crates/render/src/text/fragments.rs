@@ -3,17 +3,18 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use super::{
-    HashMap, TextGlyph,
+    HashMap, PageText, TextGlyph, WORD_GAP,
     layout::union,
-    order::{Seg, is_script_on},
+    order::{Run, Seg, is_script_on},
 };
 
 // A row of unusually dense fragments keeps its unjoined fragments. They still
 // take part in the subsequent block order and no glyph is dropped.
 const FRAGMENT_NEIGHBORS: usize = 48;
 const BLOCK_NEIGHBORS: usize = 96;
+const FRAGMENT_GAP: f32 = 1.2;
 
-pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> {
+pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>, labels: &HashMap<usize, usize>) -> Vec<Seg> {
     // Indices drawn together may straddle body text. In that case check each index
     // against the host, bounding the extra scans for pathological runs.
     let fits = |host: &Seg, script: &Seg| {
@@ -51,7 +52,11 @@ pub(super) fn join_fragments(glyphs: &[&TextGlyph], segs: Vec<Seg>) -> Vec<Seg> 
                     let Some(other) = slots[group[j]].as_ref() else { return false };
                     let h = host.h.min(other.h);
                     let gap = horizontal_gap(host, other);
-                    let close = gap < 1.2 * h || host.padded_towards(other, h) || other.padded_towards(host, h);
+                    let close = gap < FRAGMENT_GAP * h
+                        || host.padded_towards(other, h)
+                        || other.padded_towards(host, h)
+                        || labels.get(&host.first.start) == Some(&other.first.start)
+                        || labels.get(&other.first.start) == Some(&host.first.start);
                     host.barcode == other.barcode && (host.cy() - other.cy()).abs() < 0.3 * h && (host.h / other.h - 1.0).abs() < 0.35 && close
                 });
                 let Some(other) = neighbor else { break };
@@ -189,19 +194,85 @@ fn grid_baselines(segs: &[Seg], ids: &mut [usize], separate_lanes: bool) -> Vec<
     rows
 }
 
+fn aligned_rows(segs: &[Seg], rows: &[Vec<usize>], start: usize) -> (usize, Option<f32>) {
+    let mut end = start + 1;
+    let mut pitch: Option<f32> = None;
+    while let Some(next) = rows.get(end).filter(|next| lined_up(segs, &rows[end - 1], next)) {
+        let step = baseline(&segs[next[0]]) - baseline(&segs[rows[end - 1][0]]);
+        if pitch.is_some_and(|p| (step - p).abs() > GRID_EVEN * p) {
+            break;
+        }
+        pitch = Some(step);
+        end += 1;
+    }
+    (end, pitch)
+}
+
+/// Glyph intervals in row order, including cells drawn together in a single run.
+pub(super) struct Grid {
+    pub columns: usize,
+    pub cells: Vec<std::ops::Range<usize>>,
+}
+
+/// The text layer has already joined table rows for reading. Recover their
+/// cells once for hit testing, using the same alignment and pitch as layout.
+pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<Grid> {
+    let mut cells = Vec::new();
+    let mut rows = Vec::new();
+    for line in lines {
+        let g = &text.glyphs[line.start];
+        let mut row = Vec::new();
+        if g.direction[0] > 0. && g.direction[1].abs() <= WORD_GAP {
+            let mut start = line.start;
+            let mut bounds = g.rect;
+            for i in line.start + 1..line.end {
+                let next = text.glyphs[i].rect;
+                let h = bounds[3] - bounds[1];
+                if text.space_before.get(i) == Some(&true) && next[0] - bounds[2] >= FRAGMENT_GAP * h {
+                    row.push(cells.len());
+                    cells.push(Seg::new(Run { start, end: i }, bounds, h, bounds[2]));
+                    start = i;
+                    bounds = next;
+                } else {
+                    union(&mut bounds, &next);
+                }
+            }
+            if row.len() + 1 >= GRID_COLUMNS {
+                row.push(cells.len());
+                cells.push(Seg::new(Run { start, end: line.end }, bounds, bounds[3] - bounds[1], bounds[2]));
+            } else {
+                cells.truncate(cells.len() - row.len());
+                row.clear();
+            }
+        }
+        if cells.len() > GRID_SEGMENTS {
+            return Vec::new();
+        }
+        rows.push(row);
+    }
+    let mut grids = Vec::new();
+    if cells.is_empty() {
+        return grids;
+    }
+    let glyphs: Vec<_> = text.glyphs.iter().collect();
+    let mut k = 0;
+    while k < rows.len() {
+        let (end, _) = aligned_rows(&cells, &rows, k);
+        if end - k >= GRID_ROWS && !running_text(&glyphs, &cells, &rows, k..end) {
+            let runs = rows[k..end].iter().flatten().map(|&i| cells[i].first);
+            grids.push(Grid { columns: rows[k].len(), cells: runs.map(|r| r.start..r.end).collect() });
+            k = end;
+        } else {
+            k = (k + 1).max(end - 1);
+        }
+    }
+    grids
+}
+
 fn collect_grid_rows(glyphs: &[&TextGlyph], segs: &[Seg], rows: &[Vec<usize>], min_rows: usize, used: &mut [bool], joined: &mut Vec<Vec<usize>>) {
     let mut k = 0;
     while k < rows.len() {
-        let mut end = k + 1;
-        let mut pitch: Option<f32> = None;
-        while let Some(next) = rows.get(end).filter(|next| lined_up(segs, &rows[end - 1], next)) {
-            let step = baseline(&segs[next[0]]) - baseline(&segs[rows[end - 1][0]]);
-            if pitch.is_some_and(|p| (step - p).abs() > GRID_EVEN * p) {
-                break;
-            }
-            pitch = Some(step);
-            end += 1;
-        }
+        let (end, pitch) = aligned_rows(segs, rows, k);
         // A single draw run can already contain several cells.
         let multiple = |&i: &usize| {
             let s = &segs[i];
@@ -340,6 +411,7 @@ fn merge_between(slots: &mut [Option<Seg>], host: usize, other: usize, join: fn(
 pub(super) struct Block {
     pub(super) lines: Vec<usize>,
     bounds: [f32; 4],
+    narrowed: bool,
 }
 
 pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
@@ -354,16 +426,22 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
             .iter()
             .copied()
             .filter(|&b| {
-                let block = &blocks[b];
+                let block = &mut blocks[b];
                 let Some(&last) = block.lines.last() else { return false };
                 let last = &segs[last];
                 let gap = seg.bbox[1] - last.bbox[3];
-                gap > -last.h * 0.5
+                let fits = gap > -last.h * 0.5
                     && gap < last.h.max(seg.h) * 1.1
                     && shared_width(&block.bounds, &seg.bbox)
                     && (last.h / seg.h - 1.0).abs() < 0.6
                     && last.ink.is_finite() == seg.ink.is_finite()
-                    && last.barcode == seg.barcode
+                    && last.barcode == seg.barcode;
+                if fits && !block.narrowed && interrupts_column(segs, block, i) {
+                    block.narrowed = true;
+                }
+                // Once the column narrows, its old width must not pick up
+                // the tail of the note when the paragraph ends.
+                fits && (!block.narrowed || shared_width(&last.bbox, &seg.bbox))
             })
             .min();
         let block = if let Some(b) = target {
@@ -374,7 +452,7 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
             b
         } else {
             let b = blocks.len();
-            blocks.push(Block { lines: vec![i], bounds: seg.bbox });
+            blocks.push(Block { lines: vec![i], bounds: seg.bbox, narrowed: false });
             b
         };
         nearby.push_back(block);
@@ -383,6 +461,45 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
         }
     }
     blocks
+}
+
+/// A paragraph can narrow around a note, or resume with a short line after
+/// a blank. A spanning heading alone is no reason to reorder staggered rows.
+fn interrupts_column(segs: &[Seg], block: &Block, i: usize) -> bool {
+    let &[.., before, last] = block.lines.as_slice() else { return false };
+    let Some(next) = segs.get(last + 1).filter(|_| before + 1 == last) else { return false };
+    let (a, b, seg) = (&segs[before], &segs[last], &segs[i]);
+    let wide = |s: &Seg| s.bbox[2] - s.bbox[0] >= GRID_PROSE * s.h;
+    let same_size = |s: &Seg| s.h.max(b.h) <= GRID_SIZE_RATIO * s.h.min(b.h);
+    // At the same height as the next line, keep the normal row order.
+    if next.region != seg.region
+        || baseline(next) - baseline(seg) < 0.2 * next.h.min(seg.h)
+        || next.bbox[1] - seg.bbox[3] >= seg.h.max(next.h) * 1.1
+        || !wide(a)
+        || !wide(b)
+        || !same_size(a)
+        || !same_size(next)
+        || !next.ink.is_finite()
+        || !shared_width(&a.bbox, &b.bbox)
+        || !shared_width(&b.bbox, &next.bbox)
+    {
+        return false;
+    }
+    // An inset starts where the preceding line of this paragraph extended.
+    let inset = seg.h * GRID_SIZE_RATIO < b.h && shared_width(&a.bbox, &seg.bbox);
+    let after_blank = !wide(next) && seg.bbox[1] >= b.bbox[3] && next.bbox[1] >= seg.bbox[3];
+    if !inset && !after_blank {
+        return false;
+    }
+    // The competing run must itself be painted down a separate column.
+    let separate = |s: &Seg| s.region == seg.region && horizontal_gap(s, b).min(horizontal_gap(s, next)) >= super::xycut::GUTTER * b.h;
+    let stacked = |w: &[Seg]| {
+        let step = baseline(&w[1]) - baseline(&w[0]);
+        step > 0. && step <= GRID_PITCH * w[0].h && shared_width(&w[0].bbox, &w[1].bbox)
+    };
+    segs[i.saturating_sub(GRID_ROWS - 1)..(i + GRID_ROWS).min(segs.len())]
+        .windows(GRID_ROWS)
+        .any(|run| run.iter().all(separate) && run.windows(2).all(stacked))
 }
 
 fn shared_width(a: &[f32; 4], b: &[f32; 4]) -> bool {

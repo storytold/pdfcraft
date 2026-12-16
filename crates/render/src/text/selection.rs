@@ -1,6 +1,6 @@
 //! Spatial queries and native glyph geometry for pointer selection.
 
-use super::{PageText, TextGlyph, layout::union, quad_contains};
+use super::{PageText, TextGlyph, fragments, layout::union, quad_contains};
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -86,6 +86,7 @@ impl Selected {
 /// A page's immutable hit-test index, built with its text layer.
 pub struct SelectionLayout {
     lines: Vec<Line>,
+    grids: Vec<fragments::Grid>,
     glyphs: Vec<usize>,
     tree: Option<Box<Node>>,
     flows: HashMap<usize, Flow>,
@@ -214,15 +215,16 @@ impl SelectionLayout {
         }
         let mut glyphs: Vec<_> = (0..text.glyphs.len()).filter(|&i| text.glyphs[i].rect.iter().all(|v| v.is_finite())).collect();
         let tree = Node::build(text, &mut glyphs, 0);
-        Self { lines, glyphs, tree, flows }
+        let grids = fragments::joined_grids(text, lines.iter().map(|line| line.glyphs.clone()));
+        Self { lines, grids, glyphs, tree, flows }
     }
 
     /// Hit actual glyph shapes, even when rotated glyphs' bounding boxes overlap.
-    pub fn inside(&self, text: &PageText, at: [f32; 2]) -> Option<usize> {
+    pub fn inside(&self, text: &PageText, at: [f32; 2], bottom: f32) -> Option<usize> {
         let mut closest: Option<(usize, f32)> = None;
         self.tree.as_ref()?.visit(at, &self.glyphs, &mut |i| {
             let g = &text.glyphs[i];
-            if quad_contains(&g.quad, at[0], at[1]) {
+            if g.above(bottom) && quad_contains(&g.quad, at[0], at[1]) {
                 let delta = sub(center(g), at);
                 let distance = dot(delta, delta);
                 if closest.is_none_or(|(j, d)| distance.total_cmp(&d).then(i.cmp(&j)).is_lt()) {
@@ -233,9 +235,13 @@ impl SelectionLayout {
         closest.map(|(i, _)| i)
     }
 
-    pub fn flow_of(&self, glyph: usize) -> Option<usize> {
+    fn line(&self, glyph: usize) -> Option<&Line> {
         let i = self.lines.partition_point(|line| line.glyphs.end <= glyph);
-        self.lines.get(i).map(|line| line.flow)
+        self.lines.get(i)
+    }
+
+    pub fn flow_of(&self, glyph: usize) -> Option<usize> {
+        self.line(glyph).map(|line| line.flow)
     }
 
     /// One horizontal keyboard step can cross a note inserted between two
@@ -259,7 +265,7 @@ impl SelectionLayout {
     /// The glyph a press at a view-space point anchors a selection on: the one under it, else
     /// the nearest one above the footer margin ([`PageText::nearest_above`]).
     pub fn press(&self, text: &PageText, at: [f32; 2], bottom: f32) -> Option<usize> {
-        self.inside(text, at).filter(|&i| text.glyphs[i].above(bottom)).or_else(|| text.nearest_above(at[0], at[1], bottom))
+        self.inside(text, at, bottom).or_else(|| text.nearest_above(at[0], at[1], bottom))
     }
 
     /// Where a drag from glyph `anchor` reaches with the pointer at view-space point `at`, and
@@ -274,7 +280,12 @@ impl SelectionLayout {
     pub fn drag(&self, text: &PageText, anchor: usize, at: [f32; 2], active: Option<usize>) -> Option<(DragHit, Selected)> {
         let anchor_flow = self.flow_of(anchor)?;
         let range = |head: usize| anchor.min(head)..anchor.max(head).saturating_add(1);
-        let by_rows = |head: usize| text.visual_between(anchor, head, Some(at[0])).map_or_else(|| Selected::Range(range(head)), Selected::Rows);
+        let by_rows = |head: usize| {
+            self.in_grid(range(head))
+                .or_else(|| self.split_column(text, anchor, head, true))
+                .or_else(|| text.visual_between(anchor, head, Some(at[0])).map(Selected::Rows))
+                .unwrap_or_else(|| Selected::Range(range(head)))
+        };
         if !self.flows.get(&anchor_flow).is_some_and(|flow| flow.prose) {
             let glyph = self.press(text, at, f32::INFINITY)?;
             return Some((DragHit { glyph, flow: self.flow_of(glyph)? }, by_rows(glyph)));
@@ -282,17 +293,92 @@ impl SelectionLayout {
         let hit = self.focus(text, at, active.unwrap_or(anchor_flow))?;
         let selected = if self.flows.get(&hit.flow).is_some_and(|flow| flow.prose) {
             let whole = range(hit.glyph);
-            self.interrupted(whole.clone()).unwrap_or(Selected::Range(whole))
+            self.split_column(text, anchor, hit.glyph, false).or_else(|| self.interrupted(whole.clone())).unwrap_or(Selected::Range(whole))
         } else {
             by_rows(hit.glyph)
         };
         Some((hit, selected))
     }
 
-    /// Keep a note between two runs of body text out of a drag or keyboard extension.
+    // Two neighbouring lines in a column can land far apart or backwards in
+    // reading order. Clip the two lines only when no third one lies between.
+    fn split_column(&self, text: &PageText, anchor: usize, head: usize, by_rows: bool) -> Option<Selected> {
+        let (p, q) = (self.line(anchor)?, self.line(head)?);
+        if p.flow == q.flow && self.flows.get(&p.flow)?.prose {
+            return None;
+        }
+        let (upper, lower, start, end) = if continuation(p, q) {
+            (p, q, anchor, head)
+        } else if continuation(q, p) {
+            (q, p, head, anchor)
+        } else {
+            return None;
+        };
+        let (a, b) = (frame(upper), frame(lower));
+        // A tall mark can enclose the other line vertically and reverse the
+        // order of their centres. Only override reading order if both edges agree.
+        if upper.glyphs.end == lower.glyphs.start || a[1] >= b[1] || a[3] >= b[3] {
+            return None;
+        }
+        if self.lines.iter().any(|line| {
+            let r = frame(line);
+            r[0] < a[2].min(b[2])
+                && r[2] > a[0].max(b[0])
+                && r[1] + r[3] > a[1] + a[3]
+                && r[1] + r[3] < b[1] + b[3]
+                && text.glyphs.get(line.glyphs.clone()).is_some_and(|glyphs| glyphs.iter().any(|g| !g.text.trim().is_empty()))
+        }) {
+            // The ends already line up in a column. A gap inside a longer
+            // intervening line need not be a crossing into another column.
+            return text.visual_rows(anchor, head, None, true).map(Selected::Rows);
+        }
+        // One table row may have been joined while the other still has
+        // separate cells. Keep both rows when the diagonal reaches a cell
+        // across from the other endpoint, outside its line.
+        let [x0, y0] = center(text.glyphs.get(start)?);
+        let [x1, y1] = center(text.glyphs.get(end)?);
+        if (x1 > upper.bounds[2] || x0 < lower.bounds[0])
+            && let Some(rows) = text.visual_between(start, end, None)
+            && text.cell_rows(&rows) == (2, 2)
+            && rows.iter().any(|&i| {
+                let r = text.glyphs[i].rect;
+                (x1 > upper.bounds[2] && box_contains(r, [x1, y0])) || (x0 < lower.bounds[0] && box_contains(r, [x0, y1]))
+            })
+        {
+            return Some(Selected::Rows(rows));
+        }
+        let first = start..upper.glyphs.end;
+        let last = lower.glyphs.start..end + 1;
+        Some(if by_rows { Selected::Rows(first.chain(last).collect()) } else { Selected::Flow(vec![first, last]) })
+    }
+
+    // Both endpoints must belong to the same grid. Crossing cells reads
+    // across rows. Staying in one column clips only its first and last cells.
+    fn in_grid(&self, range: Range<usize>) -> Option<Selected> {
+        let i = self.grids.partition_point(|g| g.cells[0].start <= range.start);
+        let grid = self.grids.get(i.checked_sub(1)?)?;
+        if range.is_empty() || range.end > grid.cells.last()?.end {
+            return None;
+        }
+        let first = grid.cells.partition_point(|cell| cell.end <= range.start);
+        let last = grid.cells.partition_point(|cell| cell.end < range.end);
+        if first == last {
+            return None;
+        }
+        if first % grid.columns != last % grid.columns {
+            return Some(Selected::Rows(range.collect()));
+        }
+        let column = grid.cells[first..=last].iter().step_by(grid.columns);
+        Some(Selected::Flow(column.map(|cell| cell.start.max(range.start)..cell.end.min(range.end)).collect()))
+    }
+
+    /// Keep a drag or keyboard extension in one table column or uninterrupted body text.
     /// Crossing a gutter keeps the tail and head of the endpoint flows, plus everything
     /// between those flows. When they interleave, use ordinary reading order.
     pub fn interrupted(&self, range: Range<usize>) -> Option<Selected> {
+        if let Some(selected) = self.in_grid(range.clone()) {
+            return Some(selected);
+        }
         let start = self.flow_of(range.start)?;
         let end = self.flow_of(range.end.checked_sub(1)?)?;
         let first = self.flows.get(&start)?;
@@ -320,7 +406,7 @@ impl SelectionLayout {
     fn focus(&self, text: &PageText, at: [f32; 2], active: usize) -> Option<DragHit> {
         let flow = self.flows.get(&active)?;
         let near = Self::near_in_flow(flow, at);
-        if let Some(glyph) = self.inside(text, at) {
+        if let Some(glyph) = self.inside(text, at, f32::INFINITY) {
             let target = self.flow_of(glyph)?;
             if target == active || near.is_none_or(|n| self.entered(text, n, glyph, at)) {
                 return Some(DragHit { glyph, flow: target });
@@ -461,6 +547,29 @@ fn flow_lines(text: &PageText) -> Vec<Line> {
             union(&mut line.bounds, &glyph.rect);
         }
     }
+    // A dropped initial can cover several baselines. Measure the row across
+    // the rest of its text, retaining the initial for hits, copy and markup.
+    for line in &mut lines {
+        let run = &text.glyphs[line.glyphs.clone()];
+        let axis = usize::from(line.direction[0].abs() >= line.direction[1].abs());
+        let height = |r: [f32; 4]| r[axis + 2] - r[axis];
+        if let [initial, next, rest @ ..] = run
+            && height(initial.rect) >= 2. * height(next.rect)
+        {
+            let mut body = next.rect;
+            for g in rest {
+                union(&mut body, &g.rect);
+            }
+            if height(body) > 0.
+                && height(initial.rect) >= 2. * height(body)
+                && initial.rect[axis] <= body[axis]
+                && initial.rect[axis + 2] >= body[axis + 2]
+            {
+                line.bounds[axis] = body[axis];
+                line.bounds[axis + 2] = body[axis + 2];
+            }
+        }
+    }
     const NEARBY_LINES: usize = 24;
     for i in 1..lines.len() {
         let next = &lines[i];
@@ -493,7 +602,62 @@ fn flow_lines(text: &PageText) -> Vec<Line> {
             lines[i].flow = lines[j].flow;
         }
     }
+    resume_columns(&mut lines);
     lines
+}
+
+/// A band across two columns can follow one column and lead into the other.
+/// Link the two pairs only where the same gutter resumes below the insert.
+/// This leaves the text layer in reading order and the insert selectable.
+fn resume_columns(lines: &mut [Line]) {
+    use super::xycut::{BAND_GAP, GUTTER, HEADING_SPACE};
+    let height = |r: [f32; 4]| (r[3] - r[1]).max(0.1);
+    let runs = lines.chunk_by(|a, b| {
+        let (p, q) = (frame(a), frame(b));
+        a.flow == b.flow && q[1] - p[3] < BAND_GAP * height(p).min(height(q))
+    });
+    let mut start = 0;
+    let mut blocks = Vec::new();
+    for run in runs {
+        let end = start + run.len();
+        let mut bounds = frame(&run[0]);
+        for line in &run[1..] {
+            union(&mut bounds, &frame(line));
+        }
+        blocks.push((start..end, bounds));
+        start = end;
+    }
+    for group in blocks.windows(5) {
+        let [(left, a), (right, b), (insert, q), (next_left, c), (next_right, d)] = group else { continue };
+        let h = height(frame(&lines[left.start]));
+        let parallel = |r: &Range<usize>| r.len() >= PROSE_LINES && dot(lines[r.start].direction, lines[insert.start].direction) > 0.9;
+        if ![left, right, next_left, next_right].into_iter().all(parallel) {
+            continue;
+        }
+        let (lo, hi) = (a[2].max(c[2]), b[0].min(d[0]));
+        let above = q[1] - a[3].max(b[3]);
+        let below = c[1].min(d[1]) - q[3];
+        let aligned = |p: &[f32; 4], r: &[f32; 4]| (p[0] - r[0]).abs() < GUTTER * h && (p[2] - r[2]).abs() < GUTTER * h;
+        let beside = |p: &[f32; 4], r: &[f32; 4]| p[1].max(r[1]) < p[3].min(r[3]) && (p[2] - p[0]).min(r[2] - r[0]) >= PROSE_EMS * h;
+        if !beside(a, b)
+            || !beside(c, d)
+            || hi - lo < GUTTER * h
+            || q[0] >= lo
+            || q[2] <= hi
+            || !aligned(a, c)
+            || !aligned(b, d)
+            || above.min(below) < BAND_GAP * h
+            || above >= HEADING_SPACE * below
+        {
+            continue;
+        }
+        let (l, r) = (lines[left.start].flow, lines[right.start].flow);
+        for (range, flow) in [(insert, insert.start), (next_left, l), (next_right, r)] {
+            for line in &mut lines[range.clone()] {
+                line.flow = flow;
+            }
+        }
+    }
 }
 
 /// Project a line's bounds on its nearest writing axis and on the next-line axis.

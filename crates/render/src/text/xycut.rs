@@ -61,7 +61,7 @@ const CROSSING: usize = 10;
 /// Eq. 1's `β`: how many times the median item length a cross-layout item is longer than.
 const CROSS_LENGTH: f32 = 1.3;
 /// The narrowest horizontal valley that parts a region into bands, in median line heights: wider than a paragraph gap.
-const BAND_GAP: f32 = 2.0;
+pub(super) const BAND_GAP: f32 = 2.0;
 /// The paragraph gap a column goes on past in `layout.rs` (#3658), in line heights: a band break narrower than this
 /// parts a region only where the text below it spans as wide as the text above it ([`SPAN`]), another article, not
 /// one column going on past a picture beside it.
@@ -97,7 +97,7 @@ const UNEVEN: f32 = 0.45;
 /// ... both full of running text, which a table's cells beside their descriptions rarely are.
 const FULL: f32 = 0.85;
 /// How many times farther from the text above it than from the text below it a heading is set at least.
-const HEADING_SPACE: f32 = 1.5;
+pub(super) const HEADING_SPACE: f32 = 1.5;
 /// How far from the text above it, in its line heights, a title with no column beside it is set at least: more than a
 /// line's leading, which is all that parts a paragraph's last line set across the columns from the line above it.
 const APART: f32 = 0.5;
@@ -649,7 +649,7 @@ impl Cutter<'_> {
             (Some(g), Some(b)) if b.1 - b.0 > g.1 - g.0 => Some((1, b)),
             (Some(g), _) => Some(self.beyond(&ink, g, &bands).map_or((0, g), |b| (1, b))),
             (None, Some(b)) => Some((1, b)),
-            (None, None) => None,
+            (None, None) => self.section_break(&ink, &body, &bands, h),
         };
         let Some((axis, (lo, hi))) = split else { return self.leaf(&ids) };
         // A box set across the gutter, starting in the left column, goes with it.
@@ -660,6 +660,28 @@ impl Cutter<'_> {
         let (first, second): (Vec<usize>, Vec<usize>) = ids.into_iter().partition(|&i| first_side(i));
         self.cut(first, depth + 1);
         self.cut(second, depth + 1);
+    }
+
+    /// A headed gutter can end at another section in the same type size.
+    /// Use its evidence only to isolate the section along actual whitespace.
+    /// The recursive cut still has to establish the gutter in the whole child.
+    fn section_break(&self, ink: &[usize], body: &[usize], bands: &[(f32, f32)], h: f32) -> Option<(usize, (f32, f32))> {
+        if body.len() <= CROSSING || self.spent.get() > GUTTER_BUDGET {
+            return None;
+        }
+        let rows = self.by_row(body);
+        let sections = rows.chunk_by(|&a, &b| self.items[b].bbox[1] - self.items[a].bbox[3] < GRID_GAP * h);
+        for section in sections.filter(|s| s.len() > CROSSING && s.len() < rows.len()).take(TRIES) {
+            let Some(gap) = self.headed_gutter(ink, section, h) else { continue };
+            if !self.straddled(ink, gap) {
+                return Some((0, gap));
+            }
+            let [_, top, _, bottom] = bounds(self.items, section)?;
+            if let Some(&band) = bands.iter().find(|&&(a, b)| b - a >= GRID_GAP * h && (b == top || a == bottom)) {
+                return Some((1, band));
+            }
+        }
+        None
     }
 
     /// The band break of `bands` that parts the boxes of `ink` set across the gutter `(a, b)` below all the text beside

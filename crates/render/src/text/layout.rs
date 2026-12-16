@@ -432,7 +432,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
-    let segs = join_grid_rows(&glyphs, join_fragments(&glyphs, placed_segments(&glyphs, &height, segs)));
+    let segs = join_grid_rows(&glyphs, placed_segments(&glyphs, &height, segs));
     let blocks = group_blocks(&segs);
     let block_order = order_blocks(&segs, &blocks);
 
@@ -609,7 +609,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
         pieces.push((si, start));
         items.push(piece(&items, s, &ink));
     }
-    let rails = ordinal_rails(glyphs, &segs, &pieces, &items);
+    let (rails, labels) = ordinal_rails(glyphs, &segs, &pieces, &items);
     let regions = if rails.contains(&true) {
         let native: Vec<_> = items.iter().enumerate().filter(|(i, _)| !rails[*i]).map(|(i, _)| i).collect();
         let mut index = vec![None; items.len()];
@@ -662,7 +662,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
             out.push(seg);
         }
     }
-    out
+    join_fragments(glyphs, out, &labels)
 }
 
 fn piece_regions(items: &[super::xycut::Item]) -> Vec<u32> {
@@ -673,19 +673,21 @@ fn piece_regions(items: &[super::xycut::Item]) -> Vec<u32> {
 
 /// Consecutive line numbers in an outer margin follow their own lane. Keeping them out of the
 /// cut lets the body form bands and columns even when the numbers bridge its paragraph gaps.
-fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)], items: &[super::xycut::Item]) -> Vec<bool> {
+/// Return detached pieces and the first glyphs of separately drawn label/description pairs.
+fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)], items: &[super::xycut::Item]) -> (Vec<bool>, HashMap<usize, usize>) {
     let (left, right) = items
         .iter()
         .filter(|item| item.bbox[2] - item.bbox[0] >= 8.0 * item.h && u64::from(item.letters.0) * 2 > u64::from(item.letters.1))
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), item| (left.min(item.bbox[0]), right.max(item.bbox[2])));
     let mut rails = vec![false; items.len()];
+    let mut labels = HashMap::new();
     if !left.is_finite() {
-        return rails;
+        return (rails, labels);
     }
     // A list label or a source line number has a partner on its baseline.
     // A detached margin rail also numbers the space between body paragraphs.
-    let mut baselines: Vec<_> = items.iter().filter(|it| !it.blank && it.letters.0 > 0).map(|it| it.bbox[3]).collect();
-    baselines.sort_by(f32::total_cmp);
+    let mut baselines: Vec<_> = (0..items.len()).filter(|&i| !items[i].blank && items[i].letters.0 > 0).collect();
+    baselines.sort_by(|&a, &b| items[a].bbox[3].total_cmp(&items[b].bbox[3]).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
     for from_left in [true, false] {
         let mut candidates = Vec::new();
         for (i, (&(owner, start), item)) in pieces.iter().zip(items).enumerate() {
@@ -726,25 +728,32 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
                     }
                     end += 1;
                 }
-                let crosses_gap = || {
-                    // A missing item does not detach a list whose labels are
-                    // drawn directly before their descriptions.
-                    let labels = &lane[first..end];
-                    let leads_text = labels
+                let numbers = &lane[first..end];
+                if numbers.len() >= 8 {
+                    let mut missing = 0;
+                    let mut pairs = Vec::new();
+                    for &(i, _, bottom, h, _) in numbers {
+                        let at = baselines.partition_point(|&j| items[j].bbox[3] < bottom - 0.35 * h);
+                        let Some(&j) = baselines.get(at).filter(|&&j| items[j].bbox[3] <= bottom + 0.35 * h) else {
+                            missing += 1;
+                            continue;
+                        };
+                        // A number and its text may have been drawn in separate passes.
+                        // Use the full runs: margin numbers can overlap indentation spaces.
+                        let (a, b) = (&segs[pieces[i].0], &segs[pieces[j].0]);
+                        if from_left && (0.0..super::CELL_GAP * a.h.min(b.h)).contains(&(b.bbox[0] - a.bbox[2])) && same_line(a, b) {
+                            pairs.push((a.first.start, b.first.start));
+                        }
+                    }
+                    let inline = numbers
                         .iter()
                         .any(|&(i, _, bottom, h, _)| items.get(i + 1).is_some_and(|it| it.letters.0 > 0 && (it.bbox[3] - bottom).abs() <= 0.35 * h));
-                    labels
-                        .iter()
-                        .filter(|&&(_, _, bottom, h, _)| {
-                            let at = baselines.partition_point(|&b| b < bottom - 0.35 * h);
-                            baselines.get(at).is_none_or(|&b| b > bottom + 0.35 * h)
-                        })
-                        .nth(usize::from(leads_text))
-                        .is_some()
-                };
-                if end - first >= 8 && crosses_gap() {
-                    for &(i, ..) in &lane[first..end] {
-                        rails[i] = true;
+                    if missing == 1 && pairs.len() + 1 == numbers.len() {
+                        labels.extend(pairs);
+                    } else if missing > usize::from(inline) {
+                        for &(i, ..) in numbers {
+                            rails[i] = true;
+                        }
                     }
                 }
                 first = end;
@@ -752,7 +761,7 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
             pending = tail;
         }
     }
-    rails
+    (rails, labels)
 }
 
 /// The pieces `items` as the cut sees them, with the one each piece is in: ink pieces on one baseline that less than

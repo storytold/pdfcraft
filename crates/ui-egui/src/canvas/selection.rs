@@ -156,9 +156,9 @@ impl PageTextSource for AppText<'_> {
     fn glyph_box_at(&self, p: Point) -> Option<usize> {
         let (x, y) = self.to_view(p);
         if let Some(layout) = self.layout {
-            return layout.inside(self.text, [x, y]).filter(|&i| self.text.glyphs[i].above(self.bottom));
+            return layout.inside(self.text, [x, y], self.bottom);
         }
-        self.text.glyph_at(x, y).filter(|&i| self.text.glyphs[i].above(self.bottom))
+        self.text.glyphs.iter().position(|g| g.above(self.bottom) && (g.rect[0]..=g.rect[2]).contains(&x) && (g.rect[1]..=g.rect[3]).contains(&y))
     }
 
     fn line_rects(&self, glyphs: Range<usize>) -> Vec<kurbo::Rect> {
@@ -929,6 +929,18 @@ mod tests {
     }
 
     #[test]
+    fn a_footer_overlapping_body_text_does_not_turn_a_text_gesture_into_a_box() {
+        let text = lines(&[("F", 81.), ("B", 75.)]);
+        let layout = SelectionLayout::new(&text);
+        for index in [None, Some(&layout)] {
+            let mut layer = AppText::new(&text, 0, (200., 100.), 15);
+            layer.layout = index;
+            assert_eq!(layer.glyph_box_at(Point::new(63., 84.)), Some(1));
+            assert_eq!(layer.glyph_box_at(Point::new(63., 88.)), None);
+        }
+    }
+
+    #[test]
     fn excluded_footer_cannot_take_a_drag_into_the_longer_column() {
         let mut text = lines(&[
             ("A paragraph begins here.", 20.),
@@ -966,14 +978,20 @@ mod tests {
     }
 
     fn margin_note() -> egui_kittest::Harness<'static, crate::PdfCraftApp> {
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400., 900.)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(crate::APP_INFO).jobs(jobs.clone()).build();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400., 900.)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
             crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
-            let mut app = crate::PdfCraftApp::for_unit_tests();
+            let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
             let bytes = app.session.create_blank(400., 400., 1).unwrap();
             app.open_bytes(&cc.egui_ctx, "note.pdf", None, bytes.as_ref().clone()).unwrap();
             app
         });
+        // Drain the blank page's text job before replacing its layer and index.
         h.run_steps(5);
+        jobs.run_all();
+        h.step();
+        assert!(h.state().views[0].has_page_text(0));
         let mut t = lines(&[
             ("The paragraph begins on this line", 60.),
             ("and runs through the next line,", 74.),

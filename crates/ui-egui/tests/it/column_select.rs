@@ -850,6 +850,19 @@ fn check_endpoints(h: &mut Harness<'static, PdfCraftApp>, [x, y, u, v]: [f32; 4]
 }
 
 #[test]
+fn dragging_down_the_middle_of_a_compact_grid_keeps_only_that_column() {
+    // At 30 pt pitch each row already fits in a single text run before grid joining.
+    let mut stream = String::new();
+    for row in 0..4 {
+        for (x, column) in [(40, "A"), (70, "B"), (100, "C")] {
+            stream.push_str(&format!("BT /F1 10 Tf {x} {} Td ({column}{row}) Tj ET\n", 674 - row * 14));
+        }
+    }
+    let mut h = credit_page(&stream);
+    check_endpoints(&mut h, [72., 98., 79., 140.], &["B0".into(), "B1".into(), "B2".into(), "B3".into()]);
+}
+
+#[test]
 fn staggered_credit_labels_stay_with_their_names_past_a_section_break() {
     let (stream, mut left, mut right) = credits(false);
     let mut h = credit_page(&stream);
