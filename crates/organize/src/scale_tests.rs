@@ -541,6 +541,8 @@ fn a_bookmark_action_without_a_type_moves_its_destination() {
     assert!(close(top(&doc, 7), mapped(&doc, 0, 0.0, 500.0).1), "the untyped bookmark action goes to the scaled page");
     assert_eq!(top(&doc, 8), 500.0, "a page number in another file stays");
     assert_eq!(top(&doc, 9), 500.0, "an untyped action naming a file is a remote go-to");
+    let read: Vec<_> = crate::outline::bookmarks(&doc).into_iter().map(|b| (b.title, b.page)).collect();
+    assert_eq!(read, [("One".into(), Some(0)), ("Two".into(), None), ("Three".into(), None)], "the outline reader agrees");
     let aa = page(&doc, 0).get(b"AA").unwrap().as_dict().unwrap().get(b"O").unwrap().as_dict().cloned().unwrap();
     assert_eq!(aa.get(b"D").unwrap().as_array().unwrap()[2], Object::Int(500), "a page action's untyped /D is not read as a go-to");
 }

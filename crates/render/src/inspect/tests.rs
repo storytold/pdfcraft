@@ -2409,6 +2409,7 @@ fn bookmark_actions_are_read_as_links_read_them() {
         ("Menu item", "/A << /S /Named /N /NextPage >>"),
         ("Script", "/A << /S /JavaScript /JS (app.alert\\(1\\)) >>"),
         ("No type", "/A << /D [3 0 R /Fit] >>"),
+        ("No type, other file", "/A << /F (other.pdf) /D [0 /FitH 500] >>"),
     ];
     let n = actions.len();
     let items: Vec<String> = actions
@@ -2449,6 +2450,7 @@ fn bookmark_actions_are_read_as_links_read_them() {
             ("Menu item", None, Top, Some(LinkTarget::Other("Named".into()))),
             ("Script", None, Top, Some(LinkTarget::Other("JavaScript".into()))),
             ("No type", Some(0), Fit, None),
+            ("No type, other file", None, Top, remote(RemoteDestination::Page { page: 0, view: FitH { top: Some(500.0) } }, None)),
         ]
     );
 }

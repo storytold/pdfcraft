@@ -326,7 +326,12 @@ fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Obje
         return Some(dest);
     }
     let action = doc.resolve(d.get(b"A")?);
-    let action = action.as_dict().filter(|a| a.get(b"S").is_none_or(|s| doc.resolve(s).as_name() == Some(b"GoTo")))?;
+    // An untyped action naming a file (`/F`) is a remote go-to, as the page scaler reads it.
+    let local = |a: &&Dict| match a.get(b"S") {
+        Some(s) => doc.resolve(s).as_name() == Some(b"GoTo"),
+        None => !a.contains(b"F"),
+    };
+    let action = action.as_dict().filter(local)?;
     explicit_dest(doc, targets, action.get(b"D")?, 0)
 }
 

@@ -540,7 +540,7 @@ impl<'a> Inspector<'a> {
         })
     }
 
-    fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
+    pub(super) fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
         let file = self.action_file(action)?;
         let destination = self.remote_destination(action)?;
         Some(LinkTarget::RemoteGoTo { launch: false, file, destination, new_window: self.new_window(action) })
