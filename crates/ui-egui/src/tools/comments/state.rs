@@ -145,6 +145,8 @@ pub struct CommentView {
     pub composer: Option<Composer>,
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
+    /// Cached threads and lookup maps built for the Comments panel, shared between header and body passes.
+    pub(crate) thread_cache: Option<crate::comments_panel::ThreadCache>,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).
     pub popup_drafts: HashMap<(usize, usize), NoteDrafts>,
     /// Stable per-window id for each entry in [`Self::popup_drafts`], so a pop-up's unsaved text

@@ -32,7 +32,6 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let Some((index, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
     let page_count = doc.info.pages.len();
-    let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
     let rail_on_right = app.rail_side == DockSide::End;
     let Some(view) = app.views.get_mut(index) else { return };
     let current = view.current();
@@ -57,8 +56,12 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let input_id = view.page_input_id();
     let (field_rect, _) = ui.allocate_exact_size(field_size, egui::Sense::hover());
     let focus_page = ui.ctx().data_mut(|data| data.remove_temp::<bool>(input_id.with("rail-placement-focus"))).unwrap_or_default();
-    let page_field =
-        TextField::new("Current page", Bind::bound(&mut view.page_input)).id(input_id).centred().select_on_focus().select_all(reselect).submits();
+    let page_field = TextField::new(tl!("Current page"), Bind::bound(&mut view.page_input))
+        .id(input_id)
+        .centred()
+        .select_on_focus()
+        .select_all(reselect)
+        .submits();
     let page_field = if focus_page { page_field.request_focus(focus::FocusRequest::Take) } else { page_field };
     let edit = page_field.show_at(ui, field_rect);
     if !edit.events.is_empty() {
@@ -66,6 +69,7 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     }
     if edit.submitted {
         let typed = view.page_input.clone();
+        let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         view.go_to_typed(&typed, &labels);
         view.page_input_draft = false;
     }
@@ -76,10 +80,10 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     // focus is on its text part, which counts as the field.
     if !(view.page_input_draft && focus::is_focused(ui.ctx(), edit.response.id)) {
         view.page_input_draft = false;
-        view.page_input = view.current_page_label(labels.get(view.current()).map(String::as_str));
+        view.page_input = view.current_page_label(doc.info.pages.get(view.current()).map(|p| p.label.as_str()));
     }
 
-    let label = labels.get(current).map_or("", String::as_str);
+    let label = doc.info.pages.get(current).map_or("", |p| p.label.as_str());
     // Out of range (an empty document) reads "Page 0 of 0", never past the end.
     let shown = if current < page_count { current + 1 } else { page_count };
     let of = crate::i18n::fmt(crate::i18n::t("Page {p} of {n}"), &[("p", &shown.to_string()), ("n", &page_count.to_string())]);
@@ -104,7 +108,7 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     let zoom_width = if top { field_size.x * 1.75 } else { ui.available_width() };
     let zoom_size = egui::vec2(zoom_width, field_size.y);
     let (zoom_rect, _) = ui.allocate_exact_size(zoom_size, egui::Sense::hover());
-    let field = ZoomField::new("Zoom", view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect);
+    let field = ZoomField::new(tl!("Zoom"), view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect);
     if let Some(edited) = field.view.committed() {
         view.apply_canvas_view(edited);
     }
@@ -117,8 +121,8 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
 
     // The rows' marks come from the commands' checked state (the catalog), not from here.
     let display_icon = if view.view.display == PageDisplay::Single { "file-text" } else { "columns-2" };
-    let display = IconButton::new(IconId::new(display_icon)).label("Page display").popup(PopupKind::Menu).show(ui);
-    Menu::new("Page display").opened_by(&display.response, Trigger::Press).show(ui, |ui, _| {
+    let display = IconButton::new(IconId::new(display_icon)).label(tl!("Page display")).popup(PopupKind::Menu).show(ui);
+    Menu::new(tl!("Page display")).opened_by(&display.response, Trigger::Press).show(ui, |ui, _| {
         for command in [
             "view.layout.single",
             "view.layout.two_up",

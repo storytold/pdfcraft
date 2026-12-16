@@ -4,7 +4,8 @@
 //! [`CommentsPanel`]. This module maps the document's annotations to its threads and its edits
 //! back to engine edits, and draws the header's filter and "…" buttons for the chrome.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use craft::behavior::IconId;
@@ -21,7 +22,7 @@ use pdfcraft_render::{Annotation, AttachmentSource, DocInfo, ReviewStates};
 
 use crate::canvas::DocView;
 // PLAN: assumed `crate::comments::{kind_of, pdf_date_seconds, thread_id, rgb8}` re-exported (`rgb8` is private in w7's bridge) and `CommentView::{panel, select_keys, copy_text_request}` (pdf-comments-w7)
-use crate::comments::{CommentPrefs, CommentTool, kind_of, pdf_date_seconds, rgb8, thread_id};
+use crate::comments::{CommentPrefs, CommentTool, kind_of_with_replace, pdf_date_seconds, rgb8, thread_id};
 use crate::panels::Nav;
 
 /// Where a new note goes: this far from the page's right edge and down from its top, in page units.
@@ -83,17 +84,50 @@ enum CardRow {
 
 /// Which annotation each thread and message is, for turning the panel's edits back into the
 /// engine's `(page, index)` keys.
+#[derive(Clone)]
 struct ThreadMap {
     /// Per thread, the annotation of each message: the comment first, then its replies.
     keys: HashMap<ThreadId, Vec<(usize, usize)>>,
     /// The thread every annotation of a thread belongs to, group members and replies included.
     owner: HashMap<(usize, usize), ThreadId>,
+    /// Index in `doc.info.annotations` for O(1) lookup by `(page, index)`.
+    by_key: HashMap<(usize, usize), usize>,
 }
 
 impl ThreadMap {
     /// The annotation of message `index` of `thread`.
     fn key(&self, thread: ThreadId, index: usize) -> Option<(usize, usize)> {
         self.keys.get(&thread)?.get(index).copied()
+    }
+
+    fn annotation<'a>(&self, info: &'a DocInfo, key: (usize, usize)) -> Option<&'a Annotation> {
+        self.by_key.get(&key).and_then(|&i| info.annotations.get(i))
+    }
+}
+
+#[derive(Clone)]
+struct CachedThreads {
+    list: Vec<CommentThread>,
+    map: ThreadMap,
+    replies: usize,
+    deletable_for: Option<ThreadId>,
+}
+
+/// Cached thread list and lookup maps for one document revision, shared by the header and body passes.
+pub(crate) struct ThreadCache {
+    generation: u64,
+    bytes: Arc<Vec<u8>>,
+    author: String,
+    allowed: bool,
+    data: Arc<CachedThreads>,
+}
+
+impl ThreadCache {
+    fn matches(&self, doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> bool {
+        self.generation == doc.edit_generation()
+            && Arc::ptr_eq(&self.bytes, &doc.display)
+            && self.author == prefs.author
+            && self.allowed == doc.allows_annotation()
     }
 }
 
@@ -156,13 +190,22 @@ fn message(a: &Annotation, deletable: bool) -> craft::review::CommentMessage {
 /// read through `ReviewStates`, so they are no messages. A group (`/RT /Group`, ISO 32000-2
 /// §12.5.6.2) is one comment, its primary's: a subordinate is no reply, and a reply to one is
 /// the group's.
-fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> (Vec<CommentThread>, ThreadMap) {
+fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> CachedThreads {
     let info = &doc.info;
     let tops = pdfcraft_render::thread_tops(&info.annotations);
     let states = ReviewStates::new(&info.annotations);
     let mut replies: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
-    for a in &info.annotations {
+    let mut replace_carets: HashSet<(usize, usize)> = HashSet::new();
+    let mut by_key: HashMap<(usize, usize), usize> = HashMap::with_capacity(info.annotations.len());
+    for (idx, a) in info.annotations.iter().enumerate() {
+        by_key.insert((a.page, a.index), idx);
         if a.is_group_member() {
+            if a.subtype == "StrikeOut"
+                && a.intent.as_deref() == Some("StrikeOutTextEdit")
+                && let Some(parent) = a.parent
+            {
+                replace_carets.insert(parent);
+            }
             continue;
         }
         if let Some(parent) = a.parent
@@ -186,7 +229,7 @@ fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> (Vec<Commen
         list.push(CommentThread {
             id,
             anchor: CommentAnchor::Page { page: a.page, at: [f64::from(a.rect[0]), f64::from(a.rect[1])] },
-            kind: Some(kind_of(&info.annotations, a)),
+            kind: Some(kind_of_with_replace(a, replace_carets.contains(&key))),
             color: a.color.map(rgb8),
             messages,
             statuses: reviewer_statuses(&states, a),
@@ -207,18 +250,52 @@ fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> (Vec<Commen
             keys.contains_key(&id).then_some((key, id))
         })
         .collect();
-    (list, ThreadMap { keys, owner })
+    CachedThreads { list, map: ThreadMap { keys, owner, by_key }, replies: reply_count(info), deletable_for: None }
 }
 
-fn annotation_at(info: &DocInfo, key: (usize, usize)) -> Option<&Annotation> {
-    info.annotations.iter().find(|a| (a.page, a.index) == key)
+/// Returns cached threads for `doc`, rebuilding only when the document, author or annotation permissions change.
+fn cached_threads(view: &mut DocView, doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> Arc<CachedThreads> {
+    if !view.session.comments.thread_cache.as_ref().is_some_and(|c| c.matches(doc, prefs)) {
+        view.session.comments.thread_cache = Some(ThreadCache {
+            generation: doc.edit_generation(),
+            bytes: doc.display.clone(),
+            author: prefs.author.clone(),
+            allowed: doc.allows_annotation(),
+            data: Arc::new(threads(doc, prefs)),
+        });
+    }
+    view.session.comments.thread_cache.as_ref().map(|c| Arc::clone(&c.data)).unwrap_or_else(|| Arc::new(threads(doc, prefs)))
+}
+
+/// Updates `message.deletable` on the cached lead thread only when the lead selection changes.
+fn refresh_lead_deletable(view: &mut DocView, doc: &pdfcraft_engine::Document, lead: Option<ThreadId>) -> Option<Arc<CachedThreads>> {
+    let cache = view.session.comments.thread_cache.as_mut()?;
+    if cache.data.deletable_for != lead {
+        let data = Arc::make_mut(&mut cache.data);
+        if let Some(prev) = data.deletable_for
+            && let Some(thread) = data.list.iter_mut().find(|t| t.id == prev)
+        {
+            for message in &mut thread.messages {
+                message.deletable = false;
+            }
+        }
+        if let Some(lead) = lead
+            && let Some(thread) = data.list.iter_mut().find(|t| t.id == lead)
+        {
+            for (index, message) in thread.messages.iter_mut().enumerate() {
+                message.deletable = data.map.key(lead, index).is_some_and(|(page, at)| doc.annotation_deletable(page, at));
+            }
+        }
+        data.deletable_for = lead;
+    }
+    Some(Arc::clone(&cache.data))
 }
 
 /// The rows a comment's card menu adds: its attachment, checkmark, copy and properties. Replies
 /// add none.
 fn card_rows(doc: &pdfcraft_engine::Document, map: &ThreadMap, thread: &CommentThread, index: usize) -> Vec<Entry<CardRow>> {
     let info = &doc.info;
-    let Some(a) = (index == 0).then(|| map.key(thread.id, 0)).flatten().and_then(|key| annotation_at(info, key)) else {
+    let Some(a) = (index == 0).then(|| map.key(thread.id, 0)).flatten().and_then(|key| map.annotation(info, key)) else {
         return Vec::new();
     };
     let mut rows = Vec::new();
@@ -258,12 +335,12 @@ pub(crate) fn show(
     nav: &mut Option<Nav>,
 ) -> Option<Edit> {
     let info = &doc.info;
-    let (mut list, map) = threads(doc, prefs);
+    let mut cached = cached_threads(view, doc, prefs);
     // Keep the panel's selection in step with the page's (clicks on the page, or newly added comments),
     // without disturbing an open inline editor.
     let mut selected_threads = Vec::new();
     for key in view.session.comments.selection() {
-        if let Some(&id) = map.owner.get(&key)
+        if let Some(&id) = cached.map.owner.get(&key)
             && !selected_threads.contains(&id)
         {
             selected_threads.push(id);
@@ -279,7 +356,7 @@ pub(crate) fn show(
     // `reveal` drops an inline edit when the lead changes, so preserve a newly opened editor on the
     // revealed comment or an unsaved note being typed in another card.
     if std::mem::take(&mut view.session.comments.reveal)
-        && let Some(id) = view.session.comments.selection().first().and_then(|key| map.owner.get(key).copied())
+        && let Some(id) = view.session.comments.selection().first().and_then(|key| cached.map.owner.get(key).copied())
     {
         let saved_edit = view.session.comments.panel.editing.clone();
         view.session.comments.panel.reveal(id);
@@ -293,20 +370,20 @@ pub(crate) fn show(
     }
     // Only the lead card exposes message menus. Checking every annotation would repeatedly scan the PDF's
     // annotation list for every row, making a large comments panel quadratic even when its pages are folded.
-    if let Some(lead) = view.session.comments.panel.selected.lead
-        && let Some(thread) = list.iter_mut().find(|thread| thread.id == lead)
-    {
-        for (index, message) in thread.messages.iter_mut().enumerate() {
-            message.deletable = map.key(lead, index).is_some_and(|(page, at)| doc.annotation_deletable(page, at));
-        }
+    let lead = view.session.comments.panel.selected.lead;
+    if cached.deletable_for != lead {
+        // Drop our local ref before refreshing so `Arc::make_mut` mutates in place when unshared.
+        drop(cached);
+        cached = refresh_lead_deletable(view, doc, lead).unwrap_or_else(|| cached_threads(view, doc, prefs));
     }
+    let map = &cached.map;
     // The dock title has one line. Lay out its subtitle before the composer so both get their own space.
-    let replies = reply_count(info);
+    let replies = cached.replies;
     if replies > 0 {
         let caption = crate::i18n::trn(crate::i18n::current(), replies as u64, "{n} reply", "{n} replies");
         Text::new(caption).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     }
-    let output = CommentsPanel::new(tl!("Comments"), &list, &mut view.session.comments.panel)
+    let output = CommentsPanel::new(tl!("Comments"), &cached.list, &mut view.session.comments.panel)
         .header(CommentsHeader::Hosted)
         .page_order(PageOrder::Document)
         .select_mode(SelectMode::Multi)
@@ -314,7 +391,7 @@ pub(crate) fn show(
         .read_only(!allowed)
         .now(now_seconds())
         .page_label(|page| info.pages.get(page).map_or("?", |p| p.label.as_str()).to_owned())
-        .card_rows(|thread, index| card_rows(doc, &map, thread, index))
+        .card_rows(|thread, index| card_rows(doc, map, thread, index))
         .show(ui);
     // Picking a card in the panel (even one already selected on the page) acts on the card's
     // comment, forgetting any group subordinate a page click remembered (#4358).
@@ -382,14 +459,14 @@ pub(crate) fn show(
                 let keys: Vec<(usize, usize)> = ordered.filter_map(|id| map.key(id, 0)).collect();
                 view.session.comments.select_keys(&keys);
                 if let Some(&key) = keys.first()
-                    && let Some(a) = annotation_at(info, key)
+                    && let Some(a) = map.annotation(info, key)
                 {
                     let rotation = info.pages.get(a.page).map_or(0, |p| p.rotation);
                     *nav = Some(Nav::Flash(a.page, a.shown_rect(rotation)));
                 }
             }
             CommentEdit::CopyText { thread, index, .. } => {
-                if let Some(a) = map.key(thread, index).and_then(|key| annotation_at(info, key)) {
+                if let Some(a) = map.key(thread, index).and_then(|key| map.annotation(info, key)) {
                     view.session.comments.copy_text_request = Some(a.contents.clone().unwrap_or_default());
                 }
             }
@@ -403,11 +480,11 @@ pub(crate) fn show(
             CardRow::SaveAttachment => view.session.comments.attachment_request = Some((key.0, key.1, false)),
             CardRow::OpenAttachment => view.session.comments.attachment_request = Some((key.0, key.1, true)),
             CardRow::ToggleCheck => {
-                let marked = list.iter().find(|t| t.id == id).is_some_and(|t| t.marked);
+                let marked = cached.list.iter().find(|t| t.id == id).is_some_and(|t| t.marked);
                 applied.push(Edit::MarkAnnotation { page: key.0, index: key.1, marked: !marked, author: prefs.author.clone() });
             }
             CardRow::CopyText => {
-                let text = annotation_at(info, key).and_then(|a| a.contents.clone()).unwrap_or_default();
+                let text = map.annotation(info, key).and_then(|a| a.contents.clone()).unwrap_or_default();
                 view.session.comments.copy_text_request = Some(text);
             }
             CardRow::Properties => view.session.comments.props_request = Some(key),
@@ -434,7 +511,7 @@ pub(crate) fn header(
     prefs: &CommentPrefs,
     enabled: impl Fn(&str) -> bool,
 ) -> Option<&'static str> {
-    let (list, _) = threads(doc, prefs);
+    let cached = cached_threads(view, doc, prefs);
     let env = Env::of(ui);
     // The dock supplies the small Close button immediately after these three actions.
     let action_width = 4.0 * env.tokens.size.control.sm + 3.0 * env.tokens.space.gap.item;
@@ -459,7 +536,7 @@ pub(crate) fn header(
         .label(tl!("Filter comments").to_string())
         .selected(state.filter.is_active())
         .show(ui);
-    comments_filter_menu(ui, &filter, &list, state);
+    comments_filter_menu(ui, &filter, &cached.list, state);
     let more = IconButton::new(IconSpec::svg(IconId::new("more"))).size(ControlSize::Sm).label(tl!("More options").to_string()).show(ui);
     let hide_all = if doc.comments_hidden() { tl!("Show all comments") } else { tl!("Hide all comments") };
     let rows = [
@@ -471,7 +548,7 @@ pub(crate) fn header(
         Entry::separator(),
         Entry::new("comment.flatten", tl!("Flatten comments").to_string()).enabled(enabled("comment.flatten")),
     ];
-    comments_more_menu(ui, &more, &list, state, &rows)
+    comments_more_menu(ui, &more, &cached.list, state, &rows)
 }
 
 #[cfg(test)]
