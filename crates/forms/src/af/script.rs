@@ -60,6 +60,27 @@ impl Arg {
     }
 }
 
+/// A number literal's value as JavaScript's (non-strict) scripts read it, `None` when it is not
+/// one or not finite. A leading zero before digits that are all 0-7 makes a legacy octal
+/// literal (`010` is 8, `-010` is -8), which can't take a fraction or an exponent; with an 8 or
+/// 9 among the digits it is decimal (`08` is 8, `019.5` is 19.5).
+fn js_number_literal(text: &str) -> Option<f64> {
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let int = &body.as_bytes()[..digits];
+    if digits > 1 && int[0] == b'0' && int.iter().all(|d| (b'0'..=b'7').contains(d)) {
+        if digits != body.len() {
+            return None;
+        }
+        let value = int.iter().fold(0.0f64, |v, d| v * 8.0 + f64::from(d - b'0'));
+        return value.is_finite().then_some(if negative { -value } else { value });
+    }
+    text.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
 /// How deeply script arguments and field notation may nest; deeper input is rejected rather
 /// than recursed into (a hostile file could otherwise overflow the stack).
 pub(super) const MAX_NESTING: usize = 64;
@@ -237,13 +258,7 @@ impl Parser<'_> {
                 while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || matches!(self.s[self.i], b'.' | b'-' | b'+' | b'e' | b'E')) {
                     self.i += 1;
                 }
-                let text = std::str::from_utf8(&self.s[start..self.i]).ok()?;
-                // A leading zero before a digit is a legacy octal literal in JavaScript (`010` is
-                // 8) or a syntax error, not the decimal Rust would read.
-                if text.trim_start_matches(['-', '+']).as_bytes().get(..2).is_some_and(|d| d[0] == b'0' && d[1].is_ascii_digit()) {
-                    return None;
-                }
-                text.parse::<f64>().ok().filter(|n| n.is_finite()).map(Arg::Num)
+                js_number_literal(std::str::from_utf8(&self.s[start..self.i]).ok()?).map(Arg::Num)
             }
         }
     }

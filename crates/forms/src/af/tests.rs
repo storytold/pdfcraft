@@ -620,6 +620,9 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         ("AFSimple_Calculate(\"SUM\", [\"a\", true]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"true\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\", \"c\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b,c\"]);"),
+        // A list literal of one number holds that number; only `new Array(7)` doesn't.
+        ("AFSimple_Calculate(\"SUM\", [\"a\", [7]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", new Array(\"b\")]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", -0]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", 1e300]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+300\"]);"),
         // JavaScript writes a number in exponent form from 1e21 up and below 1e-6.
@@ -632,10 +635,12 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         assert_eq!(total(js), total(as_text), "{js}");
         assert_ne!(total(js), total("AFSimple_Calculate(\"SUM\", [\"a\"]);"), "{js} reads its second field");
     }
+    assert!(total("AFSimple_Calculate(\"SUM\", new Array(\"b\"));").is_some());
+    assert_eq!(total("AFSimple_Calculate(\"SUM\", new Array(\"b\"));"), total("AFSimple_Calculate(\"SUM\", [\"b\"]);"));
     // What can't be read here still isn't: a missing field list, an unknown operation, an
-    // argument that is not a literal (its value is known only when the script runs), `new Array`
-    // of one number (an empty list that long, or a RangeError, not a list holding the number),
-    // and a number with a leading zero (`010` is 8 in JavaScript, not 10).
+    // argument that is not a literal (its value is known only when the script runs), and
+    // `new Array` of one number (an empty list that long, or a RangeError, not a list holding
+    // the number).
     for js in [
         "AFSimple_Calculate(\"SUM\");",
         "AFSimple_Calculate(\"TOTAL\", \"a, b\");",
@@ -644,10 +649,44 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         "AFSimple_Calculate(\"SUM\", new Array(7));",
         "AFSimple_Calculate(\"SUM\", [\"a\", new Array(3)]);",
         "AFSimple_Calculate(\"SUM\", \"a, b\", new Array(1.5));",
-        "AFSimple_Calculate(\"SUM\", [\"a\", 010]);",
-        "AFSimple_Calculate(\"SUM\", [\"a\", -010]);",
     ] {
         assert_eq!(parse_calculate(js), None, "{js}");
+    }
+}
+
+/// A number written with a leading zero means what it means in JavaScript: `010` is the legacy
+/// octal 8, `08` and `019` are decimal, and octal digits followed by a fraction or an exponent
+/// are a syntax error, left unread.
+#[test]
+fn a_number_with_a_leading_zero_reads_as_javascript_reads_it() {
+    for (js, same) in [
+        ("AFRange_Validate(true, 01, true, 12);", "AFRange_Validate(true, 1, true, 12);"),
+        ("AFRange_Validate(true, 010, true, 012);", "AFRange_Validate(true, 8, true, 10);"),
+        ("AFRange_Validate(true, -010, true, 08);", "AFRange_Validate(true, -8, true, 8);"),
+        ("AFRange_Validate(true, 0, true, 019.5);", "AFRange_Validate(true, 0, true, 19.5);"),
+    ] {
+        assert!(parse_validate(js).is_some(), "{js}");
+        assert_eq!(parse_validate(js), parse_validate(same), "{js}");
+    }
+    for (js, same) in [
+        ("AFNumber_Format(02, 0, 0, 0, \"\", true);", "AFNumber_Format(2, 0, 0, 0, \"\", true);"),
+        ("AFNumber_Format(00, 0, 0, 0, \"\", true);", "AFNumber_Format(0, 0, 0, 0, \"\", true);"),
+        ("AFPercent_Format(010, 0);", "AFPercent_Format(8, 0);"),
+    ] {
+        assert!(parse_format(js).is_some(), "{js}");
+        assert_eq!(parse_format(js), parse_format(same), "{js}");
+    }
+    for (js, same) in [
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 010]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"8\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", -010]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"-8\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 08]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"8\"]);"),
+    ] {
+        assert!(parse_calculate(js).is_some(), "{js}");
+        assert_eq!(parse_calculate(js), parse_calculate(same), "{js}");
+    }
+    for js in ["AFSimple_Calculate(\"SUM\", [\"a\", 010.5]);", "AFSimple_Calculate(\"SUM\", [\"a\", 010e1]);", "AFPercent_Format(07.5, 0);"] {
+        assert_eq!(parse_calculate(js), None, "{js}");
+        assert_eq!(parse_format(js), None, "{js}");
     }
 }
 
