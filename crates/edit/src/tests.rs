@@ -280,6 +280,28 @@ fn a_header_or_footer_pushed_off_the_page_names_the_line_that_leaves_it() {
     };
     assert_eq!(header_footer_off_page(&doc, &[0], &footer, &cx()).unwrap().map(|o| o.line), Some("High".into()));
     assert_eq!(header_footer_off_page(&doc, &[0], &HeaderFooter { margins: [36.0; 4], ..footer }, &cx()).unwrap(), None);
+    // Zero margins put a header's top and a footer's baseline on the edges, still on the page.
+    for size in [7.0, 8.0, 11.0, 13.3] {
+        let edges = HeaderFooter {
+            text: [String::new(), "Top".into(), String::new(), String::new(), "Low".into(), String::new()],
+            margins: [0.0; 4],
+            font_size: size,
+            ..HeaderFooter::default()
+        };
+        assert_eq!(header_footer_off_page(&doc, &[0, 1], &edges, &cx()).unwrap(), None, "{size} pt");
+    }
+    // On A4, h - 0.8 s + 0.8 s comes out above h at 34.3 pt: the rounding is not a line off the page.
+    let a4 = Document::open(Arc::new(
+        b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF".to_vec(),
+    ))
+    .unwrap();
+    let top = HeaderFooter {
+        text: [String::new(), "Top".into(), String::new(), String::new(), String::new(), String::new()],
+        margins: [0.0; 4],
+        font_size: 34.3,
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header_footer_off_page(&a4, &[0], &top, &cx()).unwrap(), None);
 }
 
 #[test]

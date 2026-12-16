@@ -27,6 +27,9 @@ pub struct OffPage {
     pub height: f64,
 }
 
+/// Slack for the float rounding of a line set on a zero margin, in points.
+const ROUNDING: f64 = 1e-6;
+
 /// One drawn line of a header or footer on one page, as [`crate::add_header_footer`] lays it out.
 struct Placed<'a> {
     page: usize,
@@ -88,7 +91,8 @@ pub fn header_footer_too_wide(doc: &Document, pages: &[usize], hf: &HeaderFooter
 /// [`crate::add_header_footer`] would put above or below its page: one whose baseline is below the
 /// bottom edge, or whose text, 0.8 of the font size tall as headers hang, reaches past the top.
 /// Headers stack down from the top margin and footers up from the bottom one, so a short page,
-/// large margins or many lines push lines off.
+/// large margins or many lines push lines off. Descenders are not counted: a footer on a zero
+/// bottom margin sits on the edge and passes.
 pub fn header_footer_off_page(doc: &Document, pages: &[usize], hf: &HeaderFooter, cx: &Context) -> Result<Option<OffPage>, EditError> {
     let [top, bottom, _, _] = hf.margins;
     let size = hf.font_size;
@@ -100,6 +104,6 @@ pub fn header_footer_off_page(doc: &Document, pages: &[usize], hf: &HeaderFooter
         } else {
             bottom + p.lines.saturating_sub(1).saturating_sub(p.index) as f64 * line_h
         };
-        (baseline < 0.0 || baseline + size * 0.8 > height).then(|| OffPage { page: p.page, line: p.line.to_owned(), height })
+        (baseline < -ROUNDING || baseline + size * 0.8 > height + ROUNDING).then(|| OffPage { page: p.page, line: p.line.to_owned(), height })
     })
 }
