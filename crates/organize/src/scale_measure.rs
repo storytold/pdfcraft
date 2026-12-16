@@ -69,6 +69,10 @@ fn listed(pages: &BTreeSet<usize>) -> Vec<usize> {
 /// The match is to within rounding: a reading on a rounding boundary can show one step apart.
 pub const MATCH_SPAN: f64 = 1000.0;
 
+/// The relative difference between a scale's x and y factors up to which a measurement reader
+/// still reads a radius or diameter through it.
+const CIRCLE_AXIS_TOLERANCE: f64 = 1e-9;
+
 /// What became of a `/Measure` dictionary.
 pub(super) enum Measured {
     Geo,
@@ -580,7 +584,14 @@ impl Scale {
             && self.cyx == other.cyx
             && self.scaled.iter().zip(&other.scaled).all(|(a, b)| a.shows_as(b))
             && self.fixed == other.fixed
+            && (!self.one_unit() || other.one_unit())
             && self.readings_match(other)
+    }
+
+    /// Whether a radius or diameter reads through this scale: its x and y factors agree to the
+    /// tolerance a measurement reader holds them to, since a circle measures in one unit.
+    fn one_unit(&self) -> bool {
+        self.factors().is_some_and(|(x, y)| (x - y).abs() <= CIRCLE_AXIS_TOLERANCE * x.abs().max(y.abs()))
     }
 
     /// The user-space factors a length is read through along x and y: `/Y`'s times `/CYX`

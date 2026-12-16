@@ -9,6 +9,22 @@ const A4: (f64, f64) = (595.28, 841.89);
 
 /// A document from its objects (object 1 the catalog, 2 the page tree).
 fn build(objs: &[&str]) -> Document {
+    Document::open(Arc::new(file(objs))).unwrap()
+}
+
+/// `build`, with object `num`'s header saying generation 1 where the xref says 0: a reader
+/// accepts both `num 0 R` and `num 1 R` for it.
+fn build_with_header_generation(objs: &[&str], num: u32) -> Document {
+    let mut bytes = file(objs);
+    let head = format!("\n{num} 0 obj");
+    let at = bytes.windows(head.len()).position(|w| w == head.as_bytes()).unwrap();
+    bytes[at + head.len() - 5] = b'1';
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(doc.accepted_generations(num), [0, 1]);
+    doc
+}
+
+fn file(objs: &[&str]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -21,7 +37,7 @@ fn build(objs: &[&str]) -> Document {
         out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
-    Document::open(Arc::new(out)).unwrap()
+    out
 }
 
 const CONTENT: &str = "<< /Length 8 >>\nstream\n0 0 m S\nendstream";
@@ -431,6 +447,48 @@ fn a_comment_shared_with_a_page_placed_otherwise_is_refused() {
 }
 
 #[test]
+fn a_comment_named_by_two_generations_on_two_pages_is_shared() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [6 1 R] >>",
+        CONTENT,
+        "<< /Subtype /Square /Rect [100 100 200 200] >>",
+    ];
+    let mut doc = build_with_header_generation(&objs, 6);
+    let before = doc.get(ObjRef::new(6, 0));
+    let refused = scale_pages(&mut doc, &[0], request(306.0, 396.0));
+    assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("share")), "{refused:?}");
+    assert_eq!(doc.get(ObjRef::new(6, 0)), before, "the other page's comment stays");
+    // Scaled together, it moves once.
+    let mut doc = build_with_header_generation(&objs, 6);
+    scale_pages(&mut doc, &[0, 1], request(306.0, 396.0)).unwrap();
+    let r = rect_at(&doc, doc.get(ObjRef::new(6, 1)).as_dict().unwrap(), b"Rect");
+    let at = mapped(&doc, 0, 100.0, 100.0);
+    assert!(close(r[0], at.0) && close(r[1], at.1), "moved by one page's placement, not twice: {r:?}");
+}
+
+#[test]
+fn a_destination_naming_the_other_generation_of_a_scaled_page_moves() {
+    let mut doc = build_with_header_generation(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 1 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+            CONTENT,
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+            "<< /Title (One) /Parent 5 0 R /Dest [3 0 R /FitH 500] >>",
+        ],
+        3,
+    );
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let d = doc.get(obj(6)).as_dict().unwrap().get(b"Dest").unwrap().as_array().unwrap().clone();
+    assert!(close(d[2].as_f64().unwrap(), mapped(&doc, 0, 0.0, 500.0).1), "{d:?}");
+}
+
+#[test]
 fn an_indirect_action_in_private_data_stays_and_one_a_link_holds_moves() {
     let mut doc = build(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
@@ -775,6 +833,38 @@ fn split_gives_the_scaled_pages_their_own_scale_and_leaves_the_shared_one() {
     assert!(![6, 7, 8].map(obj).contains(&mine), "a new scale: {mine:?}");
     assert_eq!(viewport_measure(&doc, 1), Object::Ref(obj(6)));
     assert_eq!(doc.resolve(&doc.get(obj(6)).as_dict().unwrap().get(b"R").cloned().unwrap()).as_string().unwrap().to_text(), "1 pt = 1 ft");
+}
+
+/// A scale with one factor along x and y serves a saved radius, which a reader refuses through
+/// a scale whose axes differ by more than a billionth: such a scale isn't offered or taken, even
+/// when every length and area reads the same at the precision shown.
+#[test]
+fn a_scale_with_one_unit_is_matched_only_by_one_with_one_unit() {
+    let rl = |x: &str| {
+        format!(
+            "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C {x} /D 100 >>] /Y [<< /U (ft) /C 1 /D 100 >>] /CYX 1 /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 1 >>] >>"
+        )
+    };
+    let page = |vp: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 9 0 R /VP [{vp}] >>");
+    let vp = |m: u32| format!("<< /BBox [0 0 100 100] /Measure {m} 0 R >>");
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &page(&vp(6)),
+        &page(&vp(6)),
+        &page(&[7, 8].map(vp).join(" ")),
+        "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 0.5 /D 100 >>] /Y [<< /U (ft) /C 0.5 /D 100 >>] /CYX 1 /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 1 >>] >>",
+        &rl("1"),
+        &rl("1.000000002"),
+        CONTENT,
+    ]);
+    let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [s] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
+    assert_eq!(s.matches.iter().map(|m| m.measure).collect::<Vec<_>>(), vec![obj(7)], "only the scale with one unit");
+    let reuse = |to: u32| ScaleRequest { shared: SharedMeasures::Reuse(vec![(obj(6), obj(to))]), ..request(150.0, 300.0) };
+    assert!(matches!(scale_pages(&mut doc.clone(), &[0], reuse(8)), Err(OrganizeError::Invalid(_))));
+    scale_pages(&mut doc, &[0], reuse(7)).unwrap();
+    assert_eq!(viewport_measure(&doc, 0), Object::Ref(obj(7)));
 }
 
 #[test]

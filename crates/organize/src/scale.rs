@@ -6,8 +6,9 @@
 //! area goes before them, and one with `Q` after (§8.4.2, §8.4.4, §8.5.4). Annotation geometry
 //! (§12.5.2, §12.5.6), viewports (§12.9.1), article beads (§12.4.3) and explicit destinations
 //! (§12.3.2.2) that name a scaled page move with the content; `/Measure` conversion factors are
-//! rescaled so measurements still read true (§12.9). Geospatial measures are left as they are
-//! and counted. A page's patterns map to its default space, not the current transformation
+//! rescaled so measurements still read true (§12.9). Annotations get no clip: one outside the old
+//! visible area moves with the content too, and shows where the new page extends past that
+//! area. Geospatial measures are left as they are and counted. A page's patterns map to its default space, not the current transformation
 //! (§8.7.3.1), so the `cm` doesn't reach them: each page gets copies with the placement composed
 //! into their `/Matrix`.
 //!
@@ -17,6 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
+use crate::separation::canonical_page as canonical;
 use crate::{OrganizeError, check, resolved_rotation, walk};
 
 #[path = "scale_measure.rs"]
@@ -377,7 +379,8 @@ impl Scaling {
         let Some(mut items) = doc.resolve(&held).as_array().cloned() else { return Ok(0) };
         let (mut moved, mut rewired) = (0, false);
         for item in &mut items {
-            let r = item.as_ref();
+            // An object named under two accepted generations is one object (§7.3.10).
+            let r = item.as_ref().map(|r| canonical(doc, r));
             if shared == Shared::InPlace && r.is_some_and(|r| !self.seen.insert(r)) {
                 continue;
             }
@@ -553,7 +556,7 @@ impl DestScan<'_> {
             Object::Int(i) => usize::try_from(*i).ok().and_then(|i| self.order.get(i)).copied(),
             o => o.as_ref(),
         };
-        let p = page.and_then(|r| self.pages.get(&r))?;
+        let p = page.and_then(|r| self.pages.get(&canonical(self.doc, r)))?;
         let out = move_destination(self.doc, items, p)?;
         self.count += 1;
         Some(out)
@@ -620,7 +623,7 @@ pub fn scale_pages(doc: &mut Document, pages: &[usize], request: ScaleRequest) -
     for plan in &plans {
         let p = plan.placement;
         scale_page(doc, plan, &mut s)?;
-        placed.insert(plan.page, p);
+        placed.insert(canonical(doc, plan.page), p);
         s.report.pages.push((plan.index, p.scale));
     }
     let order: Vec<ObjRef> = all.iter().map(|(r, _)| *r).collect();
@@ -710,7 +713,7 @@ fn check_shared(doc: &Document, all: &[(ObjRef, Dict)], placed: &HashMap<ObjRef,
     for (i, (page, _)) in all.iter().enumerate() {
         let key = placed.get(page).map(Placement::key);
         for r in held(doc, *page) {
-            let first = *owner.entry(r).or_insert((i, key));
+            let first = *owner.entry(canonical(doc, r)).or_insert((i, key));
             if first.1 != key {
                 return Err(OrganizeError::Invalid(format!(
                     "pages {} and {} share a comment that can't be placed for both: scale them to the same size together",
