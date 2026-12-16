@@ -117,7 +117,7 @@ fn printed_header_footer() -> Value {
         "type": "object",
         "properties": header_footer_props(),
         "additionalProperties": false,
-        "description": "A header and footer on the printed copy only, with doc_header_footer's text boxes, tokens and settings; the document is not changed. Page numbers count from start_number across the printed pages in document order. Not with as_image, color_management app or area."
+        "description": "A header and footer on the printed copy only, with doc_header_footer's text boxes, tokens and settings; the document is not changed. Page numbers count from start_number across the printed pages in document order. Not with as_image, black_only, color_management app or area."
     })
 }
 

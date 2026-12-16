@@ -14623,6 +14623,7 @@ fn doc_print_puts_a_footer_on_the_paper_only() {
     ok(&mut a, "doc_print", empty);
     for (bad, why) in [
         (json!({ "header_footer": { "footer_left": "x" }, "as_image": true }), "as_image"),
+        (json!({ "header_footer": { "footer_left": "x" }, "black_only": true }), "black_only"),
         (json!({ "header_footer": { "footer_left": "x" }, "area": [0, 0, 50, 50], "pages": "1" }), "area"),
         (json!({ "header_footer": { "footer_left": "x", "colour": "red" } }), "unknown setting"),
         (json!({ "header_footer": "x" }), "object"),
