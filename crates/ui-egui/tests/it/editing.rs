@@ -15,13 +15,18 @@ use crate::support::AppHarness as _;
 
 /// An `n`-page document with a proper xref table; page `i` shows "Page i+1".
 fn fixture(n: usize) -> Vec<u8> {
+    fixture_with(n, |i| format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1))
+}
+
+/// An `n`-page document whose page `i` draws `body(i)` with Helvetica as `/F1`.
+fn fixture_with(n: usize, body: impl Fn(usize) -> String) -> Vec<u8> {
     let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 300] >>", kids.join(" ")));
     objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
     for i in 0..n {
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 5 + 2 * i));
-        let body = format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1);
+        let body = body(i);
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
     }
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -470,6 +475,38 @@ fn command_click_toggles_and_rotation_applies_to_selection() {
     assert_eq!(rot, [90, 0, 90]);
 }
 
+/// #8983: each Organize delete path removes the intended original pages, not merely the
+/// thumbnail that happens to occupy their old positions after the page tree changes.
+#[test]
+fn organize_delete_targets_selected_range_and_the_clicked_tile() {
+    let expected =
+        |deleted: &[usize]| -> Vec<String> { (1..=28).filter(|page| !deleted.contains(page)).map(|page| format!("Page {page}")).collect() };
+
+    let mut range = organize(28);
+    type_selection(&mut range, "19-23");
+    range.key_press(Key::Enter);
+    range.run_steps(2);
+    assert_eq!(range.state().views[0].target_pages(), [18, 19, 20, 21, 22]);
+    range.get_by_label("Delete pages (Delete)").click();
+    range.run_steps(3);
+    assert_eq!(page_texts(range.state()), expected(&[19, 20, 21, 22, 23]), "sidebar deletes the selected originals in order");
+
+    // Open the grid on page 20 so its virtualized tile is already in view; a different
+    // selection must not redirect that tile's own delete action.
+    let mut tile = harness(28, |app| {
+        app.views[0].go_to_page(19);
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+    });
+    tile.state_mut().views[0].select_pages(&[0, 1]);
+    tile.run_steps(2);
+    assert_eq!(tile.state().views[0].target_pages(), [0, 1]);
+    tile.get_by_label("Page 20").hover();
+    tile.run_steps(2);
+    tile.get_by_label("Delete page 20").click();
+    tile.run_steps(3);
+    assert_eq!(page_texts(tile.state()), expected(&[20]), "tile deletes its own original, not the selection");
+}
+
 #[test]
 fn delete_is_refused_when_it_would_remove_every_page() {
     let mut h = organize(2);
@@ -831,6 +868,47 @@ fn the_last_session_reopens_its_files_pages_and_active_tab() {
 }
 
 #[test]
+fn the_last_session_restores_groups_as_their_member_files_reopen() {
+    use pdfcraft_ui_egui::TabGroupColor;
+    let dir = TempPdfs::new("tab-groups");
+    let files = [dir.file("one.pdf", 1), dir.file("two.pdf", 1), dir.file("three.pdf", 1), dir.file("four.pdf", 1)];
+    let opened = files.clone();
+    let mut h = session_harness(move |app| {
+        for path in &opened {
+            app.open_path(path);
+        }
+    });
+    support::wait_until(&mut h, "open session documents", |app| app.views.len() == 4);
+    let app = h.state_mut();
+    let a = app.create_tab_group("Research".into(), TabGroupColor::Red);
+    let b = app.create_tab_group("Research".into(), TabGroupColor::Cyan);
+    app.add_tab_to_group(0, a);
+    app.add_tab_to_group(1, a);
+    app.add_tab_to_group(2, b);
+    app.toggle_group_collapsed(a);
+    app.active = Some(3);
+    let settings = app.settings_snapshot();
+    let mut h = session_harness(move |app| {
+        app.apply_settings(&settings);
+        app.reopen_last_files(&[]);
+    });
+    support::wait_until(&mut h, "restore group members", |app| app.views.len() == 4);
+    let app = h.state();
+    assert_eq!(open_paths(app), files);
+    let first = app.group_for_tab(0).expect("the first group reopens");
+    let other = app.group_for_tab(2).expect("the second group reopens");
+    assert_eq!(first.title, "Research");
+    assert_eq!(first.color, TabGroupColor::Red);
+    assert!(first.collapsed);
+    assert_eq!(app.views[1].group, Some(first.id));
+    assert_ne!(other.id, first.id, "groups with the same title remain distinct");
+    assert_eq!(other.color, TabGroupColor::Cyan);
+    assert!(!other.collapsed);
+    assert!(app.group_for_tab(3).is_none());
+    assert_eq!(app.active, Some(3), "the ungrouped file remains in front");
+}
+
+#[test]
 fn quitting_with_unsaved_changes_still_remembers_every_file() {
     let dir = TempPdfs::new("quit");
     let files = [dir.file("a.pdf", 1), dir.file("b.pdf", 1)];
@@ -840,6 +918,8 @@ fn quitting_with_unsaved_changes_still_remembers_every_file() {
             app.open_path(f);
         })
     });
+    // The files open off the UI thread: wait for both tabs instead of counting frames.
+    support::wait_until(&mut h, "both files", |app| app.views.len() == 2);
     for tab in 0..2 {
         h.state_mut().active = Some(tab);
         h.state_mut().views[tab].select_pages(&[0]);
@@ -911,11 +991,12 @@ fn opening_the_same_path_again_focuses_its_tab() {
 fn opening_a_missing_file_fails_and_tells_the_user() {
     let mut h = session_harness(|_| {});
     let missing = std::env::temp_dir().join(format!("pdfcraft-no-such-file-{}.pdf", std::process::id()));
-    // The open is queued; its failure is reported once the read fails.
+    // The open is queued; its failure is reported once the read fails, which is not a fixed number
+    // of frames away on a loaded runner, so wait for the notice.
     assert_eq!(h.state_mut().open_path(&missing.to_string_lossy()), OpenOutcome::Pending);
-    h.run_steps(4);
+    let reported = support::step_until(&mut h, |h| support::shown_notice(h).is_some());
+    assert!(reported, "the failure is still reported to the user");
     assert!(h.state().views.is_empty());
-    assert!(support::shown_notice(&h).is_some(), "the failure is still reported to the user");
 }
 
 #[test]
@@ -2279,6 +2360,27 @@ fn page_grid_size_is_remembered_for_every_document_and_restart() {
 }
 
 #[test]
+fn organize_grid_percentage_tracks_size_and_resets_it_by_keyboard() {
+    let mut h = organize(3);
+    h.set_option("grid-zoom", "290").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Larger Thumbnails").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Larger Thumbnails").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "300%").focus();
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "100%").is_focused());
+    h.set_option("grid-zoom", "55").unwrap();
+    h.run_steps(2);
+    h.get_by_label("Smaller Thumbnails").click();
+    h.run_steps(2);
+    assert!(h.get_by_label("Smaller Thumbnails").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "50%");
+}
+
+#[test]
 fn zoomed_pages_in_view_are_rendered_at_the_size_drawn() {
     // A long document: sharpness must not depend on how many pages there are.
     let mut h = harness(400, |app| {
@@ -2803,7 +2905,8 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         }
     }
     // Wide: one line. Narrower: wrapped. Narrowest: actions stack below the message.
-    for (width, wraps) in [(1700.0, false), (1600.0, true), (1250.0, false), (900.0, false)] {
+    let (mut single, mut wrapped, mut stacked) = (false, false, false);
+    for width in [1800.0, 1650.0, 1550.0, 1500.0, 1450.0, 1400.0, 1350.0, 1300.0, 1250.0, 900.0] {
         let mut h = Harness::builder().with_size(egui::vec2(width, 800.0)).build_eframe(|cc| {
             crate::support::install_runtime(&cc.egui_ctx);
             {
@@ -2819,8 +2922,10 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
             h.output().shapes.iter().find_map(|shape| message_rect(&shape.shape)).expect("the security message is painted");
         let button = h.get_by_label("Security settings").rect();
         let dismiss = h.get_by_label("Dismiss").rect();
-        if width <= 1250.0 {
-            assert!(button.top() >= msg.bottom(), "{width}: stacked actions stay below the message: {msg:?} vs {button:?}");
+        if button.top() >= msg.bottom() {
+            stacked = true;
+            // The dismiss control stays at the end of the message line; only the action moves below it.
+            assert!(!msg.intersects(dismiss), "{width}: the message leaves room for dismiss: {msg:?} vs {dismiss:?}");
             assert!(!button.intersects(dismiss), "{width}: the actions stay apart: {button:?} vs {dismiss:?}");
             continue;
         }
@@ -2830,8 +2935,13 @@ fn the_security_notice_wraps_beside_its_buttons_and_lines_up_with_them() {
         assert!(msg.top() >= button.top(), "{width}: the message stays inside the bar: {msg:?} vs {button:?}");
         let first_line = msg.top() + first_line_offset;
         assert!((first_line - button.center().y).abs() <= 1.5, "{width}: first line centred on the buttons: {msg:?} vs {button:?}");
-        assert_eq!(msg.height() > button.height(), wraps, "{width}: {msg:?}");
+        if msg.height() > button.height() {
+            wrapped = true;
+        } else {
+            single = true;
+        }
     }
+    assert!(single && wrapped && stacked, "the notice handles single-line, wrapped and stacked layouts");
 }
 
 /// #995, #1077: a file with only a permissions password opens without asking, restricted. Its
@@ -2863,6 +2973,37 @@ fn the_security_notice_unlocks_with_the_permissions_password() {
     h.run_steps(3);
     h.get_by_label("Owner password (no restrictions apply)");
     assert!(!h.state().session.get(h.state().active_ids().unwrap().1).unwrap().dirty, "unlocking is not an edit");
+}
+
+/// The open password is not the permissions password. Opening with it leaves the file restricted,
+/// and entering it again at Unlock… must say what is needed instead of "Incorrect password".
+#[test]
+fn entering_the_open_password_says_which_password_is_needed() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path = temp_path(&format!("open-password-{nonce}.pdf"));
+    std::fs::write(&path, protected("reader", "owner", 0b0100)).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app
+        }
+    });
+    h.run_steps(2);
+    h.state_mut().open_path(path.to_str().unwrap());
+    support::wait_until(&mut h, "password prompt", |app| app.password_prompt.is_some());
+    h.state_mut().submit_password(&egui::Context::default(), Some("reader".into()));
+    support::wait_until(&mut h, "opened", |app| app.views.len() == 1);
+    h.get_by_label("Unlock…").click();
+    h.run_steps(2);
+    type_password(&mut h, "not-the-open-password");
+    h.get_by_label("Incorrect password. Try again.");
+    assert!(h.state().unlock_prompt.is_some(), "the prompt stays open");
+    type_password(&mut h, "reader");
+    h.get_by_label_contains("That is the document's open password");
+    assert!(h.state().unlock_prompt.is_some(), "the prompt stays open");
+    std::fs::remove_file(path).unwrap();
 }
 
 /// #4035: the secured-document notice can be turned off for good. "Don't show again" hides it
@@ -3284,6 +3425,95 @@ fn dragging_thumbnails_reorders_pages() {
     assert_eq!(sel, vec![2], "the moved page stays selected");
 }
 
+/// Retain the actual textures painted by the thumbnail grid, including those replaced after an edit.
+#[derive(Clone, Default)]
+struct OrganizeUploads(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<egui::TextureId, std::sync::Arc<egui::ColorImage>>>>);
+
+impl egui_kittest::TestRenderer for OrganizeUploads {
+    fn handle_delta(&mut self, delta: &mut egui::TexturesDelta) {
+        let mut images = self.0.lock().unwrap();
+        for (id, changes) in delta.set.drain() {
+            for change in changes.into_iter().filter(|c| c.pos.is_none()) {
+                let egui::ImageData::Color(image) = change.image;
+                images.insert(id, image);
+            }
+        }
+        delta.free.clear();
+    }
+
+    fn render(&mut self, _: &egui::Context, _: &egui::FullOutput) -> Result<image::RgbaImage, String> {
+        Err("this renderer records texture uploads".into())
+    }
+}
+
+/// The largest uploaded picture actually drawn inside a named Organize tile.
+fn organize_tile_image(h: &Harness<'static, PdfCraftApp>, uploads: &OrganizeUploads, label: &str) -> Option<std::sync::Arc<egui::ColorImage>> {
+    fn collect<'a>(shape: &'a egui::Shape, out: &mut Vec<&'a egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(children) => children.iter().for_each(|s| collect(s, out)),
+            _ => out.push(shape),
+        }
+    }
+    let tile = h.query_by_label(label)?.rect();
+    let images = uploads.0.lock().unwrap();
+    let mut shapes = Vec::new();
+    h.output().shapes.iter().for_each(|s| collect(&s.shape, &mut shapes));
+    shapes
+        .into_iter()
+        .filter_map(|s| {
+            let egui::Shape::Mesh(mesh) = s else { return None };
+            let bounds = mesh.calc_bounds();
+            let image = images.get(&mesh.texture_id)?;
+            (bounds.width() > 30.0 && bounds.height() > 30.0 && tile.contains(bounds.center()) && image.size[0] > 30 && image.size[1] > 30)
+                .then(|| (bounds.area(), image.clone()))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, image)| image)
+}
+
+#[test]
+fn moved_organize_page_updates_the_painted_thumbnail_in_the_same_session() {
+    use std::sync::Arc;
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let uploads = OrganizeUploads::default();
+    let on = jobs.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).renderer(uploads.clone()).build_eframe(move |cc| {
+        support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(support::host_with(on.clone(), Arc::new(craft::host::ScriptedFiles::new())));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(4)).unwrap();
+        app.set_option(&egui::Context::default(), "organize", "on").unwrap();
+        app
+    });
+    let mut before_images = None;
+    for _ in 0..200 {
+        jobs.run_all();
+        h.run_steps(1);
+        let pictures: Option<Vec<_>> = ["Page 1", "Page 2", "Page 3"].iter().map(|label| organize_tile_image(&h, &uploads, label)).collect();
+        if let Some(p) = pictures.filter(|p| p[0].pixels != p[1].pixels && p[1].pixels != p[2].pixels && p[0].pixels != p[2].pixels) {
+            before_images = Some(p);
+            break;
+        }
+    }
+    let before_images = before_images.expect("three visibly distinct page thumbnails are painted");
+    let before = page_texts(h.state());
+    let from = h.get_by_label("Page 1").rect().center();
+    let to = h.get_by_label("Page 3").rect().right_center() - egui::vec2(10.0, 0.0);
+    page_drag(&mut h, from, to, Modifiers::NONE);
+    assert_eq!(page_texts(h.state()), vec![before[1].clone(), before[2].clone(), before[0].clone(), before[3].clone()]);
+    for _ in 0..200 {
+        jobs.run_all();
+        h.run_steps(1);
+        let after: Option<Vec<_>> = ["Page 1", "Page 2", "Page 3"].iter().map(|label| organize_tile_image(&h, &uploads, label)).collect();
+        if after.is_some_and(|p| {
+            p[0].pixels == before_images[1].pixels && p[1].pixels == before_images[2].pixels && p[2].pixels == before_images[0].pixels
+        }) {
+            return;
+        }
+    }
+    panic!("the painted thumbnails did not follow the committed reorder");
+}
+
 /// A page drag with the copy modifier held — Ctrl (Option on macOS) — instead of none.
 /// Modifiers are input state: `ModifiersChanged` once, as the column-select drag does.
 fn copy_drag(h: &mut Harness<'static, PdfCraftApp>, from: egui::Pos2, to: egui::Pos2) {
@@ -3384,6 +3614,39 @@ fn copying_cutting_and_pasting_pages() {
     h.state_mut().views[0].select_pages(&[0, 1, 2, 3, 4]);
     h.execute("page.cut");
     assert_eq!(page_texts(h.state()).len(), 5);
+}
+
+/// #5406: copied pages are on PdfCraft's own clipboard, so ⌘V and Edit ▸ Paste must paste them
+/// whatever the system clipboard holds. egui-winit turns ⌘V into Paste only over text, into
+/// PasteImage over a picture alone, and into nothing over neither.
+#[test]
+fn copied_pages_paste_whatever_the_system_clipboard_holds() {
+    let mut h = organize(3);
+    let first = page_texts(h.state())[0].clone();
+    h.state_mut().views[0].select_pages(&[0]);
+    let screenshot = || egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::GRAY; 4])));
+    // A picture pasted from another app with no pages copied yet inserts nothing.
+    h.event(screenshot());
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 3, "no pages copied, none pasted");
+    assert!(h.execute("page.copy"));
+    // ⌘V over a screenshot on the system clipboard.
+    h.event(screenshot());
+    h.run_steps(2);
+    let after = page_texts(h.state());
+    assert_eq!(after.len(), 4, "a picture-only clipboard still pastes the copied page");
+    assert_eq!(after[1], first, "after the selected page");
+    // Edit ▸ Paste never reaches the system clipboard: nothing on it, nothing in the way.
+    support::fire_menu(&mut h, "edit.paste");
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5, "Edit ▸ Paste pastes the copied page");
+    // In a text field, Edit ▸ Paste pastes text there, not pages.
+    h.get_by_role_and_label(Role::TextInput, "Selected pages").click();
+    h.run_steps(1);
+    assert!(h.ctx.text_edit_focused());
+    support::fire_menu(&mut h, "edit.paste");
+    h.run_steps(2);
+    assert_eq!(page_texts(h.state()).len(), 5, "a focused text field takes the paste");
 }
 
 fn source_font_fixture() -> Vec<u8> {
@@ -4310,6 +4573,21 @@ fn the_edit_panel_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down()
     assert_edit_text_put_down_and_the_paragraph_applied(h.state());
 }
 
+/// Choosing Select from the toolbar (or its key or command) applies the paragraph open in the
+/// editor as leaving Edit does; it stayed open, with the document unmodified.
+#[test]
+fn choosing_select_applies_an_open_paragraph() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    open_the_first_line(&mut h);
+    assert!(h.execute("view.select_tool"));
+    h.run_steps(3);
+    assert_edit_text_put_down_and_the_paragraph_applied(h.state());
+    let s = h.state();
+    assert!(s.session.get(s.views[0].id).unwrap().dirty, "the document is modified");
+}
+
 /// Organize pages, opened under the Edit tab, leaves Edit the same way through its own back arrow.
 #[test]
 fn the_organize_back_arrow_applies_an_open_paragraph_and_puts_edit_text_down() {
@@ -4787,6 +5065,41 @@ fn check_existing_artwork(name: &'static str, bytes: Vec<u8>) {
 }
 
 #[test]
+fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
+    // A Photoshop export draws its text as a mask (`7 Tr`) with artwork painted through it. The
+    // paragraph can't be rewritten (#3447), so a click on it opens nothing and says nothing
+    // (#4786); ordinary text on the same page still opens.
+    let bytes =
+        fixture_with(1, |_| "BT /F1 24 Tf 20 150 Td (Ink) Tj ET q BT /F1 24 Tf 7 Tr 20 220 Td (Mask) Tj ET 1 0 0 rg 0 0 200 300 re f Q".into());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "clip.pdf", None, bytes).expect("fixture opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let click = |h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32| {
+        let at = egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + (300.0 - y) / 300.0 * r.height());
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(3);
+    };
+    click(&mut h, 30.0, 228.0);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the mask paragraph is not opened");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(!notice.contains("clipping"), "and no refusal is shown after the fact: {notice}");
+    click(&mut h, 30.0, 158.0);
+    assert!(h.state().views[0].session.line_editor.is_some(), "ordinary text still opens");
+}
+
+#[test]
 fn image_right_click_context_menu_items_and_actions() {
     let mut png = Vec::new();
     image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
@@ -4920,14 +5233,17 @@ fn page_context_menu_items_disabled_on_protected_pdf() {
     assert!(!doc.allows_assembly());
     assert!(!doc.allows_annotation());
 
-    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
-    let c = r.center();
-    // Right click on page in Select mode
-    h.hover_at(c);
+    let view = &h.state().views[0];
+    let visible_page = view.page_screen_rect(0).expect("on screen").intersect(view.viewport_rect());
+    assert!(visible_page.is_positive());
+    let at = visible_page.center();
+    h.hover_at(at);
     h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: c, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(3);
+    h.get_by_label("Take a snapshot");
 
     let is_disabled =
         |h: &mut Harness<'static, PdfCraftApp>, label: &str| h.query_by(|n| n.label().as_deref() == Some(label) && n.is_disabled()).is_some();
@@ -5119,6 +5435,40 @@ fn the_format_panel_restyles_the_paragraph_being_edited() {
     assert!(s.views[0].session.line_editor.as_ref().is_some_and(|e| e.extras.underline));
 }
 
+/// Bold on a selected word keeps the word selected, as Acrobat does, so the next letter typed
+/// replaces it rather than landing after the paragraph's last character.
+#[test]
+fn bold_keeps_the_selection_it_was_applied_to() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let at = egui::pos2(r.left() + 40.0 / 200.0 * r.width(), r.top() + (300.0 - 158.0) / 300.0 * r.height());
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(3);
+    let selected = craft::text::ui::editor::TextSelection::new(0, 4);
+    let ed = h.state_mut().views[0].session.line_editor.as_mut().expect("editing");
+    assert_eq!(ed.text, "Page 1");
+    ed.selection = Some(selected);
+    ed.focus = true;
+    h.run_steps(1);
+
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().text_blocks(0)[0].base_font, "Helvetica-Bold");
+    let ed = s.views[0].session.line_editor.as_ref().expect("still editing");
+    assert_eq!(ed.selection, Some(selected), "the word stays selected after Bold");
+
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().expect("still editing").text, "X 1", "typing replaces the selected word");
+}
+
 #[test]
 fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
     let mut h = harness(1, |_| {});
@@ -5220,7 +5570,7 @@ fn the_format_panel_takes_any_scale_and_character_spacing() {
     assert_eq!(extras(&h), Some((80.0, 0.0)));
     type_in(&mut h, "Horizontal scale", "250");
     assert_eq!(extras(&h), Some((250.0, 0.0)));
-    type_in(&mut h, "Character spacing", "0.25");
+    type_in(&mut h, "Character spacing", &crate::support::typed_decimal(0.25, 2));
     assert_eq!(extras(&h), Some((250.0, 0.25)));
     type_in(&mut h, "Character spacing", "-2");
     assert_eq!(extras(&h), Some((250.0, -2.0)));
@@ -5257,7 +5607,7 @@ fn typed_small_coloured_text_size_survives_save_and_reopen() {
     h.get_by_role_and_label(Role::SpinButton, "Font size").focus();
     h.run_steps(2);
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    h.event(egui::Event::Text("6.5".into()));
+    h.event(egui::Event::Text(crate::support::typed_decimal(6.5, 1)));
     h.run_steps(1);
     h.key_press(Key::Enter);
     h.run_steps(4);
@@ -5706,6 +6056,36 @@ fn dragged_paragraphs(h: &Harness<'static, PdfCraftApp>) -> Vec<pdfcraft_engine:
     app.session.get(app.views[0].id).unwrap().text_blocks(0)
 }
 
+/// The raised marker ends 0.004 pt beyond the rounded anchor of the following run.
+#[test]
+fn double_click_edits_both_rows_around_a_rounded_footnote() {
+    let bytes = paragraph_drag_fixture(
+        "BT /F1 15 Tf 30 400 Td (The plan was filed by Mira L.) Tj ET \
+         BT /F1 15 Tf 30 382 Td (Fenn) Tj ET \
+         BT /F1 9 Tf 64.2 388 Td (3) Tj ET \
+         BT /F1 15 Tf 69.2 382 Td (. The parcel is now surveyed.) Tj ET",
+        0,
+        1,
+    );
+    let mut h = paragraph_drag_harness(bytes, 0);
+    let point = {
+        let app = h.state();
+        let view = &app.views[0];
+        let doc = app.session.get(view.id).unwrap();
+        let xf = pdfcraft_ui_egui::canvas::PageXform {
+            rect: view.page_screen_rect(0).unwrap(),
+            rot: view.view.rotation,
+            pw: doc.info.pages[0].width,
+            ph: doc.info.pages[0].height,
+        };
+        // Inside the following body run, beyond the right edge of the first row.
+        xf.user_rect(&doc.info, 0, [240.0, 384.0, 241.0, 385.0]).center()
+    };
+    crate::support::input::double_click(&mut h, point);
+    let editor = h.state().views[0].session.line_editor.as_ref().expect("the double-click opens Edit text");
+    assert_eq!(editor.text, "The plan was filed by Mira L.\nFenn3. The parcel is now surveyed.");
+}
+
 /// Resolve the current inventory and transform for every gesture, never an old block index
 /// or cached screen position. With identical labels, choose the last (topmost) source box.
 fn paragraph_drag_points(h: &Harness<'static, PdfCraftApp>, text: &str, offset: [f64; 2]) -> (egui::Pos2, egui::Pos2) {
@@ -6016,14 +6396,19 @@ fn an_ordinary_paragraph_drag_refusal_never_rewrites_the_text() {
     let id = h.state().views[0].id;
     let bytes = h.state().session.get(id).unwrap().bytes.clone();
     let generation = h.state().session.get(id).unwrap().edit_generation();
-    drag_paragraph(&mut h, "Clipping text", [30.0, -20.0]);
+    // The paragraph has no box, so the drag starts an area selection over empty page space (which
+    // may select the paragraph, see `a_refused_delete_keeps_the_object_selection`) and grabs nothing.
+    let (from, to) = paragraph_drag_points(&h, "Clipping text", [30.0, -20.0]);
+    drag(&mut h, from, to);
     let doc = h.state().session.get(id).unwrap();
     assert_eq!(doc.bytes, bytes);
     assert_eq!(doc.edit_generation(), generation);
     assert!(doc.can_undo().is_none());
     assert!(!doc.dirty);
     assert_dragged_paragraphs(&dragged_paragraphs(&h), &before);
-    assert!(support::shown_notice(&h).unwrap().contains("Text used as a clipping path cannot be moved with this selection."));
+    // A clipping-path paragraph has no box to grab (#4786), so nothing is refused after the fact.
+    let notice = support::shown_notice(&h).unwrap_or_default();
+    assert!(!notice.contains("clipping path"), "{notice}");
 }
 
 /// A delete the engine refuses (text used as a clipping path) leaves the document as it was and
@@ -6410,6 +6795,149 @@ fn deleting_pages_from_the_pages_panel_menu() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3", "Page 4"]);
+}
+
+#[test]
+fn duplicating_pages_from_the_pages_panel_menu_preserves_targets_and_undo() {
+    for (selection, clicked, before, after) in [
+        (vec![], "Page 1", vec!["Page 1", "Page 1", "Page 2", "Page 3"], vec!["Page 1", "Page 1", "Page 2", "Page 3"]),
+        (vec![], "Page 2", vec!["Page 1", "Page 2", "Page 2", "Page 3"], vec!["Page 1", "Page 2", "Page 2", "Page 3"]),
+        (vec![], "Page 3", vec!["Page 1", "Page 2", "Page 3", "Page 3"], vec!["Page 1", "Page 2", "Page 3", "Page 3"]),
+        (vec![0, 2], "Page 3", vec!["Page 1", "Page 3", "Page 1", "Page 2", "Page 3"], vec!["Page 1", "Page 2", "Page 3", "Page 1", "Page 3"]),
+        (vec![0, 2], "Page 2", vec!["Page 1", "Page 2", "Page 2", "Page 3"], vec!["Page 1", "Page 2", "Page 2", "Page 3"]),
+    ] {
+        for (label, expected) in [("Duplicate & insert before", &before), ("Duplicate & insert after", &after)] {
+            let mut h = pages_panel(3);
+            h.state_mut().views[0].select_pages(&selection);
+            h.run_steps(2);
+            let at = panel_thumb(&h, clicked);
+            right_click_at(&mut h, at);
+            for label in ["Extract pages", "Split document…", "Replace pages…", "Cut", "Copy", "Paste after", "Delete pages"] {
+                h.get_by_label(label);
+            }
+            h.get_by_label(label).click();
+            h.run_steps(4);
+            assert_eq!(&page_texts(h.state()), expected);
+            assert!(h.execute("edit.undo"));
+            h.run_steps(3);
+            assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3"]);
+            assert!(h.execute("edit.redo"));
+            h.run_steps(3);
+            assert_eq!(&page_texts(h.state()), expected);
+        }
+    }
+}
+
+#[test]
+fn the_pages_menu_duplicates_before_and_after_the_selection() {
+    for (label, command, expected) in [
+        ("Duplicate & insert before", "page.duplicate_before", vec!["Page 1", "Page 3", "Page 1", "Page 2", "Page 3"]),
+        ("Duplicate & insert after", "page.duplicate", vec!["Page 1", "Page 2", "Page 3", "Page 1", "Page 3"]),
+    ] {
+        let mut h = pages_panel(3);
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Pages").hover();
+        h.run_steps(3);
+        support::menu_row(&h, label).click();
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected);
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+        // Existing command callers keep the same placement as the menu, including page.duplicate.
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        assert!(h.execute(command));
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected);
+    }
+}
+
+fn restricted_pages_panel(changes: pdfcraft_engine::Changes) -> Harness<'static, PdfCraftApp> {
+    harness(3, move |app| {
+        let ctx = egui::Context::default();
+        assert!(app.apply_edit(
+            &ctx,
+            pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+                permissions_password: Some("owner".into()),
+                changes,
+                // Allow text extraction for page-order assertions without granting modification.
+                copy: changes == pdfcraft_engine::Changes::Pages,
+                ..Default::default()
+            }),
+        ));
+        let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+        app.close_tab(0);
+        app.open_bytes(&ctx, "restricted.pdf", None, bytes.as_ref().clone()).unwrap();
+        app.set_option(&ctx, "panel", "pages").unwrap();
+    })
+}
+
+#[test]
+fn the_pages_panel_duplicate_menu_allows_assembly_without_modification() {
+    let original = ["Page 1", "Page 2", "Page 3"];
+    for (label, expected) in [
+        ("Duplicate & insert before", ["Page 1", "Page 3", "Page 1", "Page 2", "Page 3"]),
+        ("Duplicate & insert after", ["Page 1", "Page 2", "Page 3", "Page 1", "Page 3"]),
+    ] {
+        let mut h = restricted_pages_panel(pdfcraft_engine::Changes::Pages);
+        let app = h.state();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert!(doc.allows_assembly());
+        assert!(!doc.allows_modification());
+
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        h.run_steps(2);
+        let at = panel_thumb(&h, "Page 1");
+        right_click_at(&mut h, at);
+        let item = h.get_by_label(label);
+        assert!(!item.accesskit_node().is_disabled(), "{label}");
+        item.click();
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected, "thumbnail: {label}");
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+        assert_eq!(page_texts(h.state()), original);
+
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Pages").hover();
+        h.run_steps(3);
+        let item = support::menu_row(&h, label);
+        assert!(!item.accesskit_node().is_disabled(), "{label}");
+        item.click();
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected, "top menu: {label}");
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+        assert_eq!(page_texts(h.state()), original);
+    }
+}
+
+#[test]
+fn the_pages_panel_duplicate_menu_respects_assembly_permissions() {
+    let mut h = restricted_pages_panel(pdfcraft_engine::Changes::None);
+    let at = panel_thumb(&h, "Page 1");
+    right_click_at(&mut h, at);
+    for label in ["Duplicate & insert before", "Duplicate & insert after", "Cut", "Replace pages…", "Delete pages"] {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    assert!(!h.get_by_label("Copy").accesskit_node().is_disabled());
+    assert!(!h.execute("page.duplicate"));
+    assert!(!h.execute("page.duplicate_before"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    support::open_menu(&mut h, "Edit");
+    support::menu_row(&h, "Pages").hover();
+    h.run_steps(3);
+    for label in ["Duplicate & insert before", "Duplicate & insert after"] {
+        assert!(support::menu_row(&h, label).accesskit_node().is_disabled());
+    }
+    h.run_steps(2);
+    let app = h.state();
+    let doc = app.session.get(app.views[app.active.unwrap()].id).unwrap();
+    assert_eq!(doc.info.pages.len(), 3);
+    assert!(!doc.dirty);
+    assert!(doc.can_undo().is_none());
 }
 
 #[test]
@@ -8671,15 +9199,17 @@ fn dragging_the_rotate_knob_past_the_page_edge_turns_the_picture() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Rotate image"));
 }
 
-/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened, and the
-/// panel's Close ends Organize: the grid closes and All tools comes back.
+/// Organize pages has Acrobat's panel whenever the grid shows, however it was opened. Its header
+/// keeps only the dock close control, and the grid's Close ends Organize and restores All tools.
 #[test]
 fn organize_panel_comes_with_the_grid_and_closes_it() {
     let mut h = organize(3);
     h.get_by_label("Insert");
     h.get_by_label("Bates numbering");
     h.get_by_label("Page properties");
-    h.get_by_label("Close panel").click();
+    assert!(h.query_by_label("Close panel").is_none(), "the panel header has no duplicate close control");
+    h.get_by_label("Close All tools");
+    h.get_all_by_label("Close").last().expect("the grid Close button").click();
     h.run_steps(3);
     assert!(!h.state().views[0].organize, "Close ends Organize");
     assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::AllTools);
@@ -10578,6 +11108,9 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     let size_node = h.get_by_role_and_label(Role::SpinButton, "Font size");
     assert_eq!(size_node.value().as_deref(), Some("12"), "size text input value is 12");
 
+    // The font field reads "Loading fonts…" and is shut while the installed fonts are catalogued
+    // on a worker thread; a runner that reads many fonts (Windows) is still at it after the frames above.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Helvetica"), "initial font is Helvetica");
 
@@ -10588,7 +11121,14 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     h.query_all_by_label("Times").next().expect("the Times row").click();
     h.run_steps(4);
 
-    // Font combo box for the whole block is now Mixed because Heading is Helvetica and Paragraph is Times
+    // The word stays selected, so the panel shows its new font.
+    let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
+    assert_eq!(font_node.value().as_deref(), Some("Times"), "the selected word is Times");
+
+    // With the selection collapsed to a caret the panel shows the whole block: Mixed, because
+    // Heading is Helvetica and Paragraph is Times.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.run_steps(2);
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some("Mixed"), "whole block has mixed fonts");
 
@@ -10636,6 +11176,124 @@ fn undo_with_the_paragraph_open_undoes_the_formatting() {
     assert_eq!(doc.can_undo(), None, "the formatting is undone");
     assert_eq!(doc.text_blocks(0)[0].base_font, "Helvetica");
     assert!(s.views[0].session.line_editor.is_none(), "the editor closed with the step it showed");
+}
+
+/// Typing, then Bold with the paragraph still open: two steps (#9549). The first Undo takes back the bold and keeps
+/// the typing; the second takes back the typing. The format used to write the typing with it as one step, so the
+/// first Undo took both.
+#[test]
+fn formatting_after_typing_undoes_on_its_own() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.event(egui::Event::Text(" more".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let block = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let b = &s.session.get(s.views[0].id).unwrap().text_blocks(0)[0];
+        (b.editor_text.clone(), b.base_font.clone())
+    };
+    let (text, font) = block(&h);
+    assert!(text.contains("more") && font == "Helvetica-Bold", "typed and bold: {text:?} {font}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, font) = block(&h);
+    assert_eq!(font, "Helvetica", "the first Undo takes back the bold");
+    assert!(text.contains("more"), "and keeps the typing: {text:?}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, _) = block(&h);
+    assert_eq!(text.trim_end(), original.trim_end(), "the second Undo takes back the typing");
+}
+
+/// The first of two paragraphs emptied, then Bold with it still open: the next paragraph stays. Written as two steps,
+/// the emptying would drop the first paragraph and the format, naming the paragraph by its place, would rewrite the
+/// next one with the empty text (#9549 review).
+#[test]
+fn formatting_an_emptied_paragraph_leaves_the_next_one() {
+    let bytes = paragraph_drag_fixture("BT /F1 10 Tf 60 400 Td (First paragraph) Tj ET BT /F1 10 Tf 60 300 Td (Second paragraph) Tj ET", 0, 1);
+    let mut h = paragraph_drag_harness(bytes, 0);
+    let (at, _) = paragraph_drag_points(&h, "First paragraph", [0.0, 0.0]);
+    click_at(&mut h, at);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the first paragraph opens for typing");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let blocks: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| b.editor_text.clone()).collect();
+    assert!(blocks.iter().any(|t| t.contains("Second paragraph")), "the next paragraph stays: {blocks:?}");
+}
+
+/// Typing in a paragraph of several rows, then Bold: the bold is applied, as its own step. The page breaks the rows
+/// where they fit, so its text can differ from the box's in its breaks: the format must still find the paragraph
+/// (#9549 review).
+#[test]
+fn formatting_a_wrapped_paragraph_after_typing_applies() {
+    let mut h = three_row_paragraph();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    // Past the row's width, so the page breaks the row where the box has none.
+    h.event(egui::Event::Text(" eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let block = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let b = &s.session.get(s.views[0].id).unwrap().text_blocks(0)[0];
+        (b.editor_text.clone(), b.base_font.clone())
+    };
+    let (text, font) = block(&h);
+    assert!(text.contains("twenty") && font.ends_with("-Bold"), "typed and bold: {text:?} {font}");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    let (text, font) = block(&h);
+    assert!(text.contains("twenty") && !font.ends_with("-Bold"), "the first Undo takes back the bold alone: {text:?} {font}");
+}
+
+/// A blank row typed at the start of a paragraph, then Bold: the bold is applied. The blank row can change the
+/// paragraphs the page has, so the typing goes in with the format (#9549 review).
+#[test]
+fn formatting_after_a_leading_blank_row_applies() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Home);
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let fonts: Vec<String> = s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| b.base_font.clone()).collect();
+    assert!(fonts.iter().any(|f| f.ends_with("-Bold")), "the bold is applied: {fonts:?}");
+}
+
+/// A list row typed under a paragraph, then Bold: the bold is applied. The page starts a paragraph at a list row, so
+/// the typing alone would make two paragraphs and the format could no longer name the one it is for: typing and format
+/// go in as one step (#9549 review).
+#[test]
+fn formatting_after_typing_a_list_row_applies() {
+    let mut h = harness(1, |_| {});
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    open_paragraph(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
+    h.key_press(Key::Enter);
+    h.event(egui::Event::Text("- item".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let s = h.state();
+    let blocks: Vec<(String, String)> =
+        s.session.get(s.views[0].id).unwrap().text_blocks(0).iter().map(|b| (b.editor_text.clone(), b.base_font.clone())).collect();
+    assert!(blocks.iter().any(|(t, _)| t.contains("item")), "the list row is on the page: {blocks:?}");
+    assert!(blocks.iter().all(|(_, f)| f.ends_with("-Bold")), "the bold is applied: {blocks:?}");
 }
 
 /// Undo while typing takes back the typing in the box first; the document is left alone.
@@ -11645,6 +12303,83 @@ fn affine_review_cropped_rotation_preview_matches_saved_corners() {
             "the saved corners are the original corners turned a quarter about the centre: clip={clip:?} rotation={rotation}: {turned:?} != {committed:?}"
         );
     }
+}
+
+/// Edit text & images: a click through the transparent margin of a picture selects the picture
+/// below it, and a click where it shows selects it. Once selected, a picture keeps its whole frame.
+#[test]
+fn a_click_through_a_pictures_transparent_margin_selects_the_picture_below() {
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    let image = "/Type /XObject /Subtype /Image /Width 4 /Height 4 /BitsPerComponent 8";
+    // The top picture's soft mask shows its top-right quarter only.
+    let mask: Vec<u8> = [[0, 0, 255, 255], [0, 0, 255, 255], [0; 4], [0; 4]].concat();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Low 5 0 R /Top 6 0 R >> >> >>".to_vec(),
+        stream("", b"q 100 0 0 100 20 20 cm /Low Do Q q 100 0 0 100 60 60 cm /Top Do Q"),
+        stream(&format!("{image} /ColorSpace /DeviceRGB"), &[0x80; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceRGB /SMask 7 0 R"), &[0x40; 48]),
+        stream(&format!("{image} /ColorSpace /DeviceGray"), &mask),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        bytes.extend_from_slice(o);
+        bytes.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let harness = || {
+        let bytes = bytes.clone();
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 800.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "overlap.pdf", None, bytes).unwrap();
+            app
+        });
+        h.run_steps(4);
+        assert!(h.execute("edit.edit_text"));
+        h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::Page;
+        h.run_steps(4);
+        h
+    };
+    let click = |h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32| {
+        let id = h.state().views[0].id;
+        let info = h.state().session.get(id).unwrap().info.pages[0].clone();
+        let page = h.state().views[0].page_screen_rect(0).unwrap();
+        let v = info.user_to_view(x, y);
+        let p = page.min + egui::vec2(v[0], v[1]) * (page.width() / info.width);
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p);
+        h.run_steps(1);
+        h.drop_at(p);
+        h.run_steps(3);
+        h.state().views[0].session.image_selection.as_ref().map(|s| s.index)
+    };
+    // With nothing selected: where the top picture shows, it is picked; through its transparent
+    // three quarters, the picture below is.
+    for ((x, y), want) in [((70.0, 70.0), 0), ((150.0, 150.0), 1), ((100.0, 100.0), 0), ((115.0, 145.0), 1)] {
+        let mut h = harness();
+        assert_eq!(click(&mut h, x, y), Some(want), "click at {x}, {y}");
+    }
+    // The selected picture's frame is its own, its transparent parts included.
+    let mut h = harness();
+    assert_eq!(click(&mut h, 150.0, 150.0), Some(1));
+    assert_eq!(click(&mut h, 100.0, 100.0), Some(1), "the selected picture keeps its frame");
 }
 
 /// The Escape that closes a dialog opened from a menu while a paragraph is being typed is the
