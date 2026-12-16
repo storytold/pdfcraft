@@ -190,7 +190,8 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
 /// stands for (ISO 32000-2 §8.9.7, Tables 92 and 93): its abbreviated keys, colour spaces and
 /// filters written out in full, and a colour space it names from the resources (`colour_spaces`,
 /// their `/ColorSpace`) given as that space, as an XObject can't name one. `None` when a colour
-/// space it names isn't there, or isn't one an image may use.
+/// space it names isn't there, or isn't one an image may use, or when two spellings of one entry
+/// disagree.
 pub(crate) fn inline_as_xobject(colour_spaces: &Dict, dict: &Dict, data: &[u8]) -> Option<Stream> {
     let mut out = Dict::new();
     out.set(b"Type".to_vec(), Object::name("XObject"));
@@ -219,6 +220,11 @@ pub(crate) fn inline_as_xobject(colour_spaces: &Dict, dict: &Dict, data: &[u8]) 
             },
             _ => value.clone(),
         };
+        // An entry spelt twice (`/W` and `/Width`) with two values: readers differ on which
+        // they take, so the samples a mark covers can't be told.
+        if out.get(full).is_some_and(|other| *other != value) {
+            return None;
+        }
         out.set(full.to_vec(), value);
     }
     Some(Stream::from_raw(out, data.to_vec()))

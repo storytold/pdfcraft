@@ -105,6 +105,10 @@ fn an_inline_image_that_cant_be_cleared_is_removed_whole() {
         (b"BI /W 2 /H 1 /CS /Nowhere /BPC 8 ID \x7b\xea EI", [10.0, 10.0, 70.0, 90.0]),
         (b"BI /W 2 /H 1 /CS /I /BPC 8 ID \x7b\xea EI", [10.0, 10.0, 70.0, 90.0]),
         (b"BI /W 2 /H 1 /CS /G /BPC 8 ID \x7b\xea EI", [-5.0, -5.0, 205.0, 105.0]),
+        // Two spellings of one entry that disagree: which a reader takes can't be told.
+        (b"BI /W 4 /Width 2 /H 1 /CS /G /BPC 8 ID ABCD EI", [60.0, 10.0, 90.0, 90.0]),
+        (b"BI /Width 2 /W 4 /H 1 /CS /G /BPC 8 ID ABCD EI", [60.0, 10.0, 90.0, 90.0]),
+        (b"BI /W 2 /H 1 /CS /G /ColorSpace /RGB /BPC 8 ID ABCDEF EI", [10.0, 10.0, 70.0, 90.0]),
     ] {
         let label = String::from_utf8_lossy(image).into_owned();
         let mut doc = one_page(&[b"q 200 0 0 100 0 0 cm ".as_slice(), image, b" Q"].concat(), "", vec![]);
