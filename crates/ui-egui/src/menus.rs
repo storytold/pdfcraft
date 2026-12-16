@@ -10,7 +10,7 @@
 use craft::keymap::{Key, Mods};
 use craft::menu::{Chord, CommandRef, Document, Gate, Item, ItemRole, ItemState, Layout, LayoutOptions, Menu, MenuBar, MenuRole, Node, Target};
 use craft::ui::runtime::commands::{FireSource, fire, resolve};
-use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
+use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS, ToolGroup};
 use pdfcraft_engine::commands::{self, Shortcut};
 
 use crate::{PdfCraftApp, RightPanel};
@@ -475,29 +475,53 @@ impl PdfCraftApp {
     }
 
     /// View ▸ Tools: the All tools groups, each a submenu of its ready tools that no other menu
-    /// lists, sections apart.
+    /// lists, sections apart. A command listed in one group is not listed again in a later one, and
+    /// a group left with no command is left out. A group of a single command (Add a stamp) keeps
+    /// it, so that group is not lost to an earlier group that lists the same command.
     fn tools_menu(&self, used: &[&str], mac: bool) -> Vec<Node> {
-        TOOL_GROUPS
-            .iter()
-            .filter(|g| g.availability == Availability::Ready)
-            .map(|group| {
+        let listable = |group: &ToolGroup| -> Vec<&'static str> {
+            let mut ids: Vec<&'static str> = Vec::new();
+            for section in group.sections {
+                for tool in section.items.iter().filter(|t| t.availability == Availability::Ready) {
+                    let actions: &[&'static str] = if tool.actions.is_empty() { std::slice::from_ref(&tool.command) } else { tool.actions };
+                    for &id in actions {
+                        if commands::command(id).is_some() && !used.contains(&id) && !ids.contains(&id) {
+                            ids.push(id);
+                        }
+                    }
+                }
+            }
+            ids
+        };
+        let ready = || TOOL_GROUPS.iter().filter(|g| g.availability == Availability::Ready);
+        let owned: Vec<&'static str> = ready()
+            .filter_map(|g| match listable(g)[..] {
+                [id] => Some(id),
+                _ => None,
+            })
+            .collect();
+        let mut seen: Vec<&str> = Vec::new();
+        ready()
+            .filter_map(|group| {
+                let sole = matches!(listable(group)[..], [_]);
                 let mut nodes = Vec::new();
-                let mut seen: Vec<&str> = Vec::new();
+                let mut listed = false;
                 for section in group.sections {
                     nodes.push(Node::Separator);
                     for tool in section.items.iter().filter(|t| t.availability == Availability::Ready) {
                         let actions: &[&'static str] = if tool.actions.is_empty() { std::slice::from_ref(&tool.command) } else { tool.actions };
                         for &id in actions {
-                            if commands::command(id).is_none() || used.contains(&id) || seen.contains(&id) {
+                            if commands::command(id).is_none() || used.contains(&id) || seen.contains(&id) || (!sole && owned.contains(&id)) {
                                 continue;
                             }
                             seen.push(id);
+                            listed = true;
                             let label = if tool.actions.is_empty() { Some(tl!(tool.label)) } else { None };
                             nodes.push(self.menu_item(id, label, mac));
                         }
                     }
                 }
-                Node::submenu(tl!(group.label), nodes)
+                listed.then(|| Node::submenu(tl!(group.label), nodes))
             })
             .collect()
     }
@@ -729,6 +753,20 @@ mod tests {
                 vec!["edit.find", "edit.replace", "edit.advanced_search"],
                 vec!["app.preferences"],
             ]
+        );
+    }
+
+    #[test]
+    fn the_stamp_tool_keeps_its_add_a_stamp_submenu_in_view_tools() {
+        let (app, ctx) = app(&["a.pdf"]);
+        let bar = app.menu_bar(&ctx);
+        let view = &bar.menu(MenuRole::View).unwrap().children;
+        let tools = submenu(view, "Tools");
+        let stamp = submenu(tools, "Add a stamp");
+        assert_eq!(sections(stamp).concat(), ["comment.stamp"]);
+        assert!(
+            !sections(submenu(tools, "Add comments")).concat().contains(&"comment.stamp".to_string()),
+            "the stamp tool is listed once, in its own group"
         );
     }
 
