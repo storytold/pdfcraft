@@ -1313,11 +1313,34 @@ impl PdfCraftApp {
         for view in self.views.iter_mut().filter(|view| view.id == id) {
             let session = &mut view.session;
             session.forms.discard_typing(covers);
-            if let Some(draft) = session.forms.committed.take_if(|draft| covers(&draft.name))
-                && matches!(&session.pending_edit, Some(Edit::SetFieldValue { name, .. }) if *name == draft.name)
-            {
+            let _ = session.forms.committed.take_if(|draft| covers(&draft.name));
+            let mut canceled_writes = Vec::new();
+            let mut cancel_write = |edit: &Edit| {
+                if let Edit::SetFieldValue { name, .. } = edit
+                    && covers(name)
+                {
+                    canceled_writes.push(name.clone());
+                    true
+                } else {
+                    false
+                }
+            };
+            let clear_edit = match &mut session.pending_edit {
+                Some(Edit::Batch { edits, .. }) => {
+                    edits.retain(|edit| !cancel_write(edit));
+                    edits.is_empty()
+                }
+                Some(edit) => cancel_write(edit),
+                None => false,
+            };
+            if clear_edit {
                 session.pending_edit = None;
             }
+            // A covered toggle must not run its queued Mouse Up script after the reset.
+            session
+                .forms
+                .triggers
+                .retain(|((name, ..), trigger)| !matches!(trigger, pdfcraft_engine::FieldTrigger::MouseUp) || !canceled_writes.contains(name));
         }
     }
 
@@ -2557,6 +2580,22 @@ mod revert_draft_tests {
         assert!(forms.scroll_commit.is_none() && forms.refused_off_screen.is_none() && forms.focus.is_none());
         let _ = app.apply_queued_edit(&ctx, 0);
         assert!(value_of(&app, "name").is_empty(), "the reset is not overwritten by the old typing");
+    }
+
+    #[test]
+    fn form_reset_discards_covered_writes_inside_pending_checkbox_batches() {
+        let mut app = app();
+        let view = &mut app.views[0];
+        let id = view.id;
+        let set = |name: &str| Edit::SetFieldValue { name: name.into(), value: pdfcraft_engine::FieldValue::Text("typed".into()) };
+        view.session.pending_edit = Some(Edit::Batch { label: "Edit field".into(), edits: vec![set("name"), set("covered"), set("other")] });
+        view.session.forms.triggers.push((("covered".into(), 1, 0), pdfcraft_engine::FieldTrigger::MouseUp));
+        view.session.forms.triggers.push((("other".into(), 2, 0), pdfcraft_engine::FieldTrigger::MouseUp));
+        app.discard_form_typing(id, Some(&["name".into(), "covered".into()]));
+        let session = &app.views[0].session;
+        let Some(Edit::Batch { edits, .. }) = &session.pending_edit else { panic!("unrelated write was discarded") };
+        assert!(matches!(edits.as_slice(), [Edit::SetFieldValue { name, .. }] if name == "other"));
+        assert!(matches!(session.forms.triggers.as_slice(), [((name, ..), _)] if name == "other"));
     }
 
     #[test]
