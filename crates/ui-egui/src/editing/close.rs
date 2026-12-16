@@ -145,7 +145,7 @@ impl PdfCraftApp {
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
         let Some(first) = docs.first().copied() else { return };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
-            self.session_keeper.quit_cancelled();
+            self.forget_quit_session();
         }
         self.close_guard = Some(CloseGuard::new(scope, docs));
         self.run_guard_step(ctx, GuardStep::Ask(first));
@@ -179,7 +179,7 @@ impl PdfCraftApp {
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.close_guard = None;
-                self.session_keeper.quit_cancelled();
+                self.forget_quit_session();
             }
             return CloseDecision::Hold;
         }
@@ -368,7 +368,7 @@ impl PdfCraftApp {
         if guard.scope() != CloseScope::Quit {
             return;
         }
-        self.session_keeper.quit_cancelled();
+        self.forget_quit_session();
     }
 
     /// Whether leaving would lose work: a document with unsaved changes, or an OCR review not yet

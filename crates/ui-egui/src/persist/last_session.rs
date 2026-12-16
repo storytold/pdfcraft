@@ -99,8 +99,20 @@ impl PdfCraftApp {
     /// A quit is closing unsaved tabs one by one: remember each document's path now, so a Save As
     /// that moves one can be written back into the remembered session.
     pub(crate) fn note_quit_start(&mut self) {
+        // Only once per quit, as `SessionKeeper::quit_started` captures once: a later answer must
+        // not drop a Save As already recorded.
+        if !self.quit_paths.is_empty() {
+            return;
+        }
         let paths: Vec<_> = self.first_views().filter_map(|v| Some((v.id, session::absolute(self.session.get(v.id)?.path.as_deref()?)))).collect();
         self.quit_paths = paths;
+        self.quit_saved_as.clear();
+    }
+
+    /// The quit was called off: what is open from now on is the session again.
+    pub(crate) fn forget_quit_session(&mut self) {
+        self.session_keeper.quit_cancelled();
+        self.quit_paths.clear();
         self.quit_saved_as.clear();
     }
 
