@@ -1432,22 +1432,29 @@ impl PdfCraftApp {
             A::SetColor(path, color) => Edit::SetBookmarkColor { path, color: Some(color) },
             A::Delete(path) => Edit::DeleteBookmark { path },
             A::MoveUp(path) => {
-                let at = path[path.len() - 1].saturating_sub(1);
+                let Some(&last) = path.last() else { return };
+                let at = last.saturating_sub(1);
                 Edit::MoveBookmark { to_parent: parent_of(&path), from: path, index: at }
             }
             A::MoveDown(path) => {
-                let at = path[path.len() - 1] + 1;
+                let Some(&last) = path.last() else { return };
+                let at = last.saturating_add(1);
                 Edit::MoveBookmark { to_parent: parent_of(&path), from: path, index: at }
             }
             A::Indent(path) => {
+                let Some(&last) = path.last() else { return };
                 let mut to_parent = parent_of(&path);
-                to_parent.push(path[path.len() - 1].saturating_sub(1));
+                to_parent.push(last.saturating_sub(1));
                 Edit::MoveBookmark { from: path, to_parent, index: usize::MAX }
             }
             A::Outdent(path) => {
+                if path.len() < 2 {
+                    return;
+                }
                 let parent = parent_of(&path);
+                let Some(&last) = parent.last() else { return };
                 let grand = parent_of(&parent);
-                let at = parent[parent.len() - 1] + 1;
+                let at = last.saturating_add(1);
                 Edit::MoveBookmark { from: path, to_parent: grand, index: at }
             }
             A::Copy(path) => {

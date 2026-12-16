@@ -129,7 +129,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
                     modified: false,
                     closable: false,
                     tooltip: Some(tip),
-                    icon: Some(IconId::new(if g.collapsed { "chevron-right" } else { "chevron-down" })),
+                    icon: Some(IconId::new(if g.collapsed { "chevron_right" } else { "chevron_down" })),
                 });
             }
             if app.group(gid).is_some_and(|g| g.collapsed) {

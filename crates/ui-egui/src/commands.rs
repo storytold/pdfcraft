@@ -367,6 +367,7 @@ impl PdfCraftApp {
             && match spec.id {
                 "comment.copy" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "comment.paste" => self.comment_clipboard.is_some(),
+                "form.field.properties" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.prepare.selected.is_some()),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
                 "view.next_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.forward.is_empty()),
                 _ => true,
@@ -395,12 +396,46 @@ impl PdfCraftApp {
 
     /// Why the command can't run right now, for the user.
     fn disabled_reason(&self, spec: &CommandSpec) -> String {
+        let doc = self.active_ids().and_then(|(_, id)| self.session.get(id));
+        match spec.id {
+            "file.clear_recent" => return tl!("There are no recent files to clear").to_string(),
+            "comment.copy" if doc.is_some() => return tl!("Select a comment first").to_string(),
+            "comment.paste" if doc.is_some_and(|d| d.allows_annotation()) => return tl!("Copy a comment first").to_string(),
+            "form.field.properties" if doc.is_some_and(|d| d.allows_modification() && !d.form.is_empty()) => {
+                return tl!("Select a form field first").to_string();
+            }
+            "view.previous_view" if doc.is_some() => return tl!("No previous view").to_string(),
+            "view.next_view" if doc.is_some() => return tl!("No next view").to_string(),
+            _ => {}
+        }
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
             commands::Needs::FillForms if self.active.is_some() => tl!("This document has no form fields you can fill in").to_string(),
-            commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
-            commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
+            commands::Needs::HasComments if self.active.is_some() => {
+                if spec.id == "comment.flatten" {
+                    tl!("This document has no comments to flatten").to_string()
+                } else {
+                    tl!("This document has no comments").to_string()
+                }
+            }
+            commands::Needs::HasCommentsCopying if self.active.is_some() => match doc {
+                Some(d) if d.info.annotations.is_empty() => tl!("This document has no comments").to_string(),
+                Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
+                _ => tl!("The document's security settings don't allow this change").to_string(),
+            },
+            commands::Needs::HasFields if self.active.is_some() => {
+                if spec.id == "form.flatten" {
+                    tl!("This document has no form fields to flatten").to_string()
+                } else {
+                    tl!("This document has no form fields").to_string()
+                }
+            }
+            commands::Needs::HasFieldsCopying if self.active.is_some() => match doc {
+                Some(d) if d.form.is_empty() => tl!("This document has no form fields").to_string(),
+                Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
+                _ => tl!("The document's security settings don't allow this change").to_string(),
+            },
             commands::Needs::HasRedactions if self.active.is_some() => {
                 tl!("There are no redaction marks (mark text, areas or pages first)").to_string()
             }

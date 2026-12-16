@@ -764,3 +764,44 @@ fn command_w_closes_empty_macos_window_but_not_an_empty_windows_window() {
         assert_eq!(close_requested(&h), should_close, "{os:?}: only an empty macOS window should close");
     }
 }
+
+#[test]
+fn disabled_commands_give_accurate_reasons_and_require_selection() {
+    let mut h = harness();
+    h.run_steps(2);
+    // Navigating back with empty history must not blame the active tab.
+    assert!(!h.execute("view.previous_view"));
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("No previous view"));
+
+    // Pasting a comment with an empty comment clipboard must not blame security settings.
+    assert!(!h.execute("comment.paste"));
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("Copy a comment first"));
+
+    // Summarizing comments with none present must not say "to flatten".
+    assert!(!h.execute("comment.summarize"));
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no comments"));
+
+    // Exporting comments with none present must not say "Switch to a document tab first".
+    assert!(!h.execute("comment.export"));
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no comments"));
+
+    // Field properties is disabled without a selected form field even when the document has fields.
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [50.0, 50.0, 200.0, 70.0],
+            kind: pdfcraft_engine::NewField::Text { multiline: false },
+            name: Some("email".into()),
+        },
+    );
+    h.run_steps(2);
+    assert!(!h.execute("form.field.properties"));
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("Select a form field first"));
+}
