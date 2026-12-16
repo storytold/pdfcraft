@@ -17,7 +17,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
-mod notice;
+pub(crate) mod notice;
 mod setups;
 mod sheet;
 
@@ -125,9 +125,9 @@ pub(crate) struct PrintTasks {
     /// to download instead.
     #[cfg(target_arch = "wasm32")]
     web_failed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// The last browser print's PDF and name, for that fallback.
+    /// The last browser print's PDF, name and what the PDF holds, for that fallback.
     #[cfg(target_arch = "wasm32")]
-    web_last: Option<(String, std::sync::Arc<Vec<u8>>)>,
+    web_last: Option<(String, std::sync::Arc<Vec<u8>>, PrintReport)>,
 }
 
 impl PrintTasks {
@@ -664,7 +664,7 @@ impl PdfCraftApp {
         let Some(mut job) = self.print_tasks.web_job.take() else { return };
         let html = job.html();
         let urls = job.take_urls();
-        self.print_tasks.web_last = Some((job.name.clone(), job.pdf.clone()));
+        self.print_tasks.web_last = Some((job.name.clone(), job.pdf.clone(), job.pdf_report().clone()));
         match crate::web_print::print_in_iframe(&html, urls, self.print_tasks.web_failed.clone(), self.wake.clone()) {
             Ok(()) => {
                 let told = notice::report_notice(job.report()).unwrap_or_default();
@@ -678,7 +678,7 @@ impl PdfCraftApp {
     /// print-ready PDF as a download instead, so the work isn't lost.
     #[cfg(target_arch = "wasm32")]
     fn web_print_failed(&mut self, error: &str) {
-        let Some((name, pdf)) = self.print_tasks.web_last.take() else {
+        let Some((name, pdf, pdf_report)) = self.print_tasks.web_last.take() else {
             self.notify_error(error);
             return;
         };
@@ -687,9 +687,7 @@ impl PdfCraftApp {
         // PLAN: assumed `Files::write(&self, path: &Path, bytes: &[u8]) -> Result<(), E: Display>` (SH-C35; a browser downloads under the file name).
         match self.host.files().write(std::path::Path::new(&file), &pdf, craft::host::WriteIntent::SaveAs) {
             // `false`: no host page took the bytes, so the browser downloaded them.
-            Ok(false) => {
-                self.notify_fmt("Couldn't print from the browser ({e}); downloaded {name} to print instead", &[("e", error), ("name", &file)])
-            }
+            Ok(false) => self.notify(crate::web_print::downloaded_instead(error, &file, &pdf_report)),
             Ok(true) | Err(_) => self.notify_error(error),
         }
     }

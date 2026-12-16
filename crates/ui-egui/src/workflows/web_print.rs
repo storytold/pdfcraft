@@ -36,6 +36,14 @@ const MIN_DPI: f64 = 72.0;
 /// The resolution a short job's sheets are drawn at.
 const FULL_DPI: f64 = 300.0;
 
+/// What a browser print that failed with `error` says once `file`, the print-ready PDF, has
+/// downloaded instead: with the notice of what that PDF holds (`pdf_report`). The browser's own
+/// pictures of its sheets are not in the download, so their reductions are left out.
+pub(crate) fn downloaded_instead(error: &str, file: &str, pdf_report: &PrintReport) -> String {
+    let told = crate::workflows::print_ui::notice::report_notice(pdf_report).unwrap_or_default();
+    crate::i18n::fmt(tl!("Couldn't print from the browser ({e}); downloaded {name} to print instead"), &[("e", error), ("name", file)]) + &told
+}
+
 /// The resolution every sheet of a job of `n` sheets starts from, `None` past [`MAX_SHEETS`].
 fn base_dpi(n: usize) -> Option<f64> {
     match n {
@@ -178,6 +186,9 @@ pub(crate) struct WebPrintJob {
     max_bytes: u64,
     /// What the job did to the resolution, from the print-ready PDF on.
     report: PrintReport,
+    /// What the print-ready PDF itself holds, without the browser's pictures of it: the notice a
+    /// download of [`WebPrintJob::pdf`] gives.
+    pdf_report: PrintReport,
 }
 
 impl WebPrintJob {
@@ -185,6 +196,7 @@ impl WebPrintJob {
     /// what making the print-ready PDF recorded.
     pub fn new(pdf: Vec<u8>, sheets: Vec<(f64, f64)>, name: String, mut report: PrintReport) -> Result<Self, String> {
         let dpi = plan_dpi(&sheets)?;
+        let pdf_report = report.clone();
         report.route = Some(Route::Browser);
         report.charge(LimitKind::BrowserSheets, sheets.len() as u64, MAX_SHEETS as u64);
         let pdf = std::sync::Arc::new(pdf);
@@ -194,7 +206,18 @@ impl WebPrintJob {
             pages: sheets.len(),
             sizes: sheets.iter().map(|&(w, h)| (w as f32, h as f32)).collect(),
         };
-        Ok(Self { exporter: Exporter::from_source(source), pdf, name, sheets, dpi, urls: Vec::new(), bytes: 0, max_bytes: MAX_JOB_BYTES, report })
+        Ok(Self {
+            exporter: Exporter::from_source(source),
+            pdf,
+            name,
+            sheets,
+            dpi,
+            urls: Vec::new(),
+            bytes: 0,
+            max_bytes: MAX_JOB_BYTES,
+            report,
+            pdf_report,
+        })
     }
 
     pub fn total(&self) -> usize {
@@ -241,6 +264,11 @@ impl WebPrintJob {
     /// What the job did to the resolution so far.
     pub fn report(&self) -> &PrintReport {
         &self.report
+    }
+
+    /// What the print-ready PDF holds, for a download of it instead of the browser print.
+    pub fn pdf_report(&self) -> &PrintReport {
+        &self.pdf_report
     }
 
     /// The page to print, once [`WebPrintJob::finished`].
@@ -532,5 +560,37 @@ mod tests {
         // Garbage bytes fail at the first sheet.
         let mut garbage = WebPrintJob::new(b"not a pdf".to_vec(), vec![LETTER], "x.pdf".into(), PrintReport::default()).unwrap();
         assert!(garbage.step(&mut |_| Ok("blob:1".into())).is_err());
+    }
+
+    /// A browser print that falls back to downloading its print-ready PDF tells what that PDF
+    /// holds, and only that: a sheet the browser drew at less is not in the download.
+    #[test]
+    fn a_fallback_download_tells_the_pdfs_own_lowering_but_not_the_browsers() {
+        let sheets = vec![LETTER, (29.0 * 72.0, 29.0 * 72.0)];
+        let run = |report: PrintReport| {
+            let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets.clone(), "doc.pdf".into(), report).unwrap();
+            while !job.finished() {
+                job.step(&mut |_| Ok(String::new())).unwrap();
+            }
+            assert!(job.report().pictures.iter().any(|p| p.step == Step::Browser && p.lowered == Some(Lowered::SheetPixels)), "{:?}", job.report());
+            downloaded_instead("blocked", "doc (print).pdf", job.pdf_report())
+        };
+        let plain = "Couldn't print from the browser (blocked); downloaded doc (print).pdf to print instead";
+        // Only the browser's sheet was lowered: the download says nothing of it.
+        assert_eq!(run(PrintReport::default()), plain);
+        // The PDF's pages were drawn at the document's low-resolution limit: the download says so.
+        let mut low = PrintReport::default();
+        low.pictures.push(Picture {
+            step: Step::AsImage,
+            index: 0,
+            asked: Some(600.0),
+            used: 150.0,
+            lowered: Some(Lowered::Permission),
+            width: 1275,
+            height: 1650,
+        });
+        let told = run(low);
+        assert!(told.starts_with(plain) && told.contains("150 dpi") && told.contains("low-resolution"), "{told}");
+        assert!(!told.contains("sheet"), "no browser sheet in the download: {told}");
     }
 }
