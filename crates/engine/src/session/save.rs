@@ -494,7 +494,8 @@ fn shows_what_is_signed(d: &Document, cos: &pdfcraft_cos::Document) -> Result<()
 /// One exception: where PdfCraft's drawing would show a character as `?` (the field's font can't
 /// hold it) and the field's own appearance draws text, the field keeps its own appearance, which
 /// the program that filled it drew with a font that has the character. A field whose own
-/// appearance draws no text gets PdfCraft's drawing, `?` and all. Later signatures change
+/// appearance draws no text gets PdfCraft's drawing, `?` and all. A field whose value the
+/// reading didn't reach (drawn as empty) keeps its own appearance too, when that draws text (#10236). Later signatures change
 /// nothing here: redrawing would count as a change to the earlier signatures.
 fn drawn_for_first_signature(cos: std::borrow::Cow<'_, pdfcraft_cos::Document>) -> std::borrow::Cow<'_, pdfcraft_cos::Document> {
     use pdfcraft_forms::FieldKind;
@@ -508,9 +509,10 @@ fn drawn_for_first_signature(cos: std::borrow::Cow<'_, pdfcraft_cos::Document>) 
         }
         for w in &f.widgets {
             let own = cos.get(w.obj).as_dict().filter(|d| draws_text(&cos, d)).and_then(|d| d.get(b"AP").cloned());
-            // `.1`: the first character the drawing showed as `?`.
+            // `.1`: the first character the drawing showed as `?`. A value the reading didn't reach
+            // is drawn as empty, so the field's own drawing is the only one that shows it.
             if let Some(ap) = own
-                && pdfcraft_forms::appearance::field_appearance_drawn(&cos, &f, w, &f.value, true).1.is_some()
+                && (f.unread.value || pdfcraft_forms::appearance::field_appearance_drawn(&cos, &f, w, &f.value, true).1.is_some())
             {
                 drawn.update_dict(w.obj, |d| d.set(b"AP".to_vec(), ap)).ok();
             }
