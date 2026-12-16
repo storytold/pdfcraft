@@ -252,8 +252,10 @@ impl WebPrintJob {
 
     /// Record sheet `i`, planned at `dpi` and drawn as `png`, and the bytes it adds to the job.
     fn record(&mut self, i: usize, dpi: f64, png: &[u8]) {
-        let (Some(&(w, _)), Some(width)) = (self.sheets.get(i), png_width(png)) else { return };
-        let used = snapped(f64::from(width) * 72.0 / w.max(1.0), dpi);
+        let Some(width) = png_width(png) else { return };
+        // The renderer's own scale: the PNG's width is rounded to whole pixels, which can hide a
+        // lowering by less than a pixel across a narrow sheet.
+        let used = snapped(self.exporter.dpi_used(i, dpi), dpi);
         let base = base_dpi(self.sheets.len()).unwrap_or(MIN_DPI);
         let height = png.get(20..24).and_then(|b| <[u8; 4]>::try_from(b).ok()).map_or(0, u32::from_be_bytes);
         let lowered = sheet_lowered(base, dpi, used);
@@ -514,6 +516,26 @@ mod tests {
         let spent = |kind| report.limits.iter().find(|l| l.kind == kind).map(|l| (l.used, l.limit));
         assert_eq!(spent(LimitKind::BrowserSheets), Some((3, MAX_SHEETS as u64)));
         assert_eq!(spent(LimitKind::BrowserBytes), Some((bytes, MAX_JOB_BYTES)), "the bytes of every sheet, added up");
+    }
+
+    /// A narrow, very tall sheet the renderer draws a little under plan reports that lowering,
+    /// though its PNG is rounded to the planned width in whole pixels.
+    #[test]
+    fn a_sheet_lowered_by_less_than_a_pixel_across_still_reports_it() {
+        let sheets = vec![(72.0, 1970.4)];
+        let mut job = WebPrintJob::new(blank_pdf(&sheets), sheets, "doc.pdf".into(), PrintReport::default()).unwrap();
+        let mut width = 0;
+        while !job.finished() {
+            job.step(&mut |png| {
+                width = png_size(&png).0;
+                Ok(String::new())
+            })
+            .unwrap();
+        }
+        let [sheet] = job.report().pictures.as_slice() else { panic!("{:?}", job.report().pictures) };
+        assert_eq!(width, 300, "the PNG rounds to the planned width");
+        assert!(sheet.used < FULL_DPI - 0.5, "{sheet:?}");
+        assert_eq!(sheet.lowered, Some(Lowered::Renderer), "{sheet:?}");
     }
 
     #[test]
