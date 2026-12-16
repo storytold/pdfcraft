@@ -70,7 +70,7 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
     let bytes = match &job.input {
         Input::Path(path) => match std::fs::read(path) {
             Ok(bytes) => Arc::new(bytes),
-            Err(error) => return ResultKind::ReadFailed(error.to_string()),
+            Err(error) => return ResultKind::ReadFailed(crate::app::files::io_error_message(&error)),
         },
         Input::RemotePath(path) => match pdfcraft_engine::read_remote_document(path) {
             Ok(bytes) => Arc::new(bytes),
@@ -78,12 +78,12 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
         },
         Input::Recovery(path) => match read_recovery_copy(path) {
             Ok(bytes) => Arc::new(bytes),
-            Err(error) => return ResultKind::RecoveryFailed(error.to_string()),
+            Err(error) => return ResultKind::RecoveryFailed(crate::app::files::io_error_message(&error)),
         },
         Input::Bytes(bytes) => bytes.clone(),
     };
     if cancel.is_cancelled() {
-        return ResultKind::Failed("the open was cancelled".into());
+        return ResultKind::Failed(tl!("The open was cancelled.").to_string());
     }
     match pdfcraft_engine::source_kind(&job.name, &bytes) {
         Some(SourceKind::Image | SourceKind::Text) => return ResultKind::Conversion(bytes),

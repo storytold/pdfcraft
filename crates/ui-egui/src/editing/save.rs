@@ -494,7 +494,7 @@ impl PdfCraftApp {
         let to_page = match self.host.files().write(dest, &bytes, intent) {
             Ok(to_page) => to_page,
             Err(e) => {
-                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &dest_text), ("e", &e.to_string())]);
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &short_name(dest)), ("e", &e.to_string())]);
                 return false;
             }
         };

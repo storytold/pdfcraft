@@ -10,6 +10,7 @@ use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::style::Span;
@@ -63,9 +64,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     find.in_panel = true;
     Text::new(tl!("What word or phrase would you like to search for?").to_string()).show(ui);
     let field = TextField::search(tl!("Search").to_string(), Bind::bound(&mut find.query)).placeholder(tl!("Search")).select_on_focus().show(ui);
-    // The bar was asked for (⇧⌘F, also with the panel open): the field takes the focus once.
-    if find.bar.taken() {
-        focus::request(ui.ctx(), FocusTarget::Id(field.response.id));
+    // The bar was asked for (⇧⌘F, also with the panel open): keep asking until a non-measuring pass takes focus.
+    if find.bar.taken() && !focus::request(ui.ctx(), FocusTarget::Id(field.response.id)) {
+        find.bar.open();
     }
     let before = (find.options.whole_word, find.options.match_case);
     Row::new().show(ui, |ui, _| {
@@ -96,8 +97,16 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         format!("{count}{more}")
     };
     if !status.is_empty() {
-        Text::new(status).show(ui);
+        Text::new(status.clone()).show(ui);
+        if searched >= pages && find.announced_status != status {
+            announce(ui.ctx(), status.clone(), Politeness::Polite);
+            if let Some(f) = view.find.as_mut() {
+                f.announced_status = status;
+            }
+        }
     }
+    let Some(find) = view.find.as_ref() else { return result };
+    let matches = find.matches.matches();
     let mut rows = Vec::new();
     let mut last_page = None;
     for (i, m) in matches.iter().enumerate().take(MAX_RESULTS) {

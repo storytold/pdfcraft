@@ -261,7 +261,7 @@ impl PdfCraftApp {
                 self.notify_fmt("Couldn't recover {name}: {e}", &[("name", &pending.name), ("e", &reason)]);
             }
             open_worker::ResultKind::Failed(reason) => {
-                self.notify_fmt("Couldn't open {name}: {reason}", &[("name", &pending.name), ("reason", &reason)]);
+                self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &reason)]);
             }
             open_worker::ResultKind::Conversion(bytes) => match self.open_converted(&pending.name, &bytes) {
                 Some(Ok(())) => {
@@ -324,7 +324,7 @@ impl PdfCraftApp {
                 },
                 Err(error @ (pdfcraft_render::OpenError::NeedsPassword | pdfcraft_render::OpenError::WrongPassword)) => {
                     let password_error =
-                        matches!(error, pdfcraft_render::OpenError::WrongPassword).then(|| "Incorrect password. Try again.".to_string());
+                        matches!(error, pdfcraft_render::OpenError::WrongPassword).then(|| tl!("Incorrect password. Try again.").to_string());
                     self.password_prompt = Some(PasswordPrompt {
                         name: pending.name,
                         path: pending.path,
@@ -362,7 +362,7 @@ impl PdfCraftApp {
         let prepared = match context.prepare_open(name, path.clone(), bytes.clone(), password) {
             Ok(prepared) => prepared,
             Err(e @ (OpenError::NeedsPassword | OpenError::WrongPassword)) => {
-                let error = matches!(e, OpenError::WrongPassword).then(|| "Incorrect password. Try again.".to_string());
+                let error = matches!(e, OpenError::WrongPassword).then(|| tl!("Incorrect password. Try again.").to_string());
                 #[cfg(not(target_arch = "wasm32"))]
                 let stamp = path.as_deref().and_then(|path| FileStamp::at(std::path::Path::new(path)));
                 self.password_prompt = Some(PasswordPrompt {
@@ -409,7 +409,7 @@ impl PdfCraftApp {
         // The reading-colours preference is app-wide: a newly opened document starts with it.
         // Idempotent: the engine returns `false` when the document has the setting already.
         self.session.set_reading_colors(id, self.reading_colors);
-        let doc = self.session.get(id).ok_or("the document could not be opened")?;
+        let doc = self.session.get(id).ok_or_else(|| tl!("The document could not be opened.").to_string())?;
         let pages = doc.info.pages.len();
         // Acrobat opens straight to the Comments panel when a document has comments.
         // Read mode opens with the panes closed; the rail still opens them (#932). A right panel
@@ -540,7 +540,7 @@ impl PdfCraftApp {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
+                self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &io_error_message(&e))]);
                 return;
             }
         };
@@ -592,13 +592,14 @@ impl PdfCraftApp {
                             if !taken_by_host {
                                 let _ = pdfcraft_platform::zone::mark_from(&path, source.as_deref().map(std::path::Path::new));
                             }
-                            app.notify_fmt("Saved {name}", &[("name", &path.display().to_string())])
+                            let short = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string());
+                            app.notify_fmt("Saved {name}", &[("name", &short)])
                         }
                         Err(e) => app.notify_fmt("Couldn't save: {e}", &[("e", &e.to_string())]),
                     }
                 });
                 #[cfg(target_arch = "wasm32")]
-                self.notify_fmt("Downloading attachments on the web arrives with M3.10 ({n} bytes ready)", &[("n", &bytes.len().to_string())]);
+                self.notify_fmt("Saving attachments isn't available in the web build yet ({n} bytes ready).", &[("n", &bytes.len().to_string())]);
             }
         }
     }
@@ -890,9 +891,9 @@ impl PdfCraftApp {
     /// file is not a typo: changing security needs the owner (permissions) password.
     fn wrong_unlock_message(open_password_entered: bool) -> &'static str {
         if open_password_entered {
-            "That is the document's open password. Changing security needs its permissions password."
+            tl!("That is the document's open password. Changing security needs its permissions password.")
         } else {
-            "Incorrect password. Try again."
+            tl!("Incorrect password. Try again.")
         }
     }
 
@@ -1265,6 +1266,19 @@ impl PdfCraftApp {
     }
 }
 
+/// Friendly, localized description for common filesystem I/O errors instead of raw OS error codes.
+pub(crate) fn io_error_message(error: &std::io::Error) -> String {
+    use std::io::ErrorKind as K;
+    match error.kind() {
+        K::NotFound => tl!("The file wasn't found.").to_string(),
+        K::PermissionDenied => tl!("Permission denied.").to_string(),
+        K::AlreadyExists => tl!("A file with that name already exists.").to_string(),
+        K::StorageFull => tl!("The disk is full.").to_string(),
+        K::IsADirectory => tl!("That path is a folder, not a file.").to_string(),
+        _ => error.to_string(),
+    }
+}
+
 /// Whether `bytes` are a PDF: a `%PDF-` header within the first 1024 bytes, as readers accept.
 fn looks_like_pdf(bytes: &[u8]) -> bool {
     bytes.get(..1024).unwrap_or(bytes).windows(5).any(|w| w == b"%PDF-")
@@ -1272,11 +1286,19 @@ fn looks_like_pdf(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::PdfCraftApp;
+    use super::{PdfCraftApp, io_error_message};
 
     #[test]
     fn the_open_password_is_named_as_such() {
         assert!(PdfCraftApp::wrong_unlock_message(true).contains("open password"));
         assert_eq!(PdfCraftApp::wrong_unlock_message(false), "Incorrect password. Try again.");
+    }
+
+    #[test]
+    fn common_io_errors_give_friendly_messages() {
+        assert_eq!(io_error_message(&std::io::Error::new(std::io::ErrorKind::NotFound, "raw")), "The file wasn't found.");
+        assert_eq!(io_error_message(&std::io::Error::new(std::io::ErrorKind::PermissionDenied, "raw")), "Permission denied.");
+        assert_eq!(io_error_message(&std::io::Error::new(std::io::ErrorKind::StorageFull, "raw")), "The disk is full.");
+        assert_eq!(io_error_message(&std::io::Error::other("custom reason")), "custom reason");
     }
 }

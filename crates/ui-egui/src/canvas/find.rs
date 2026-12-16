@@ -58,6 +58,8 @@ pub struct Find {
     /// The pass [`Find::bar_rect`] was drawn in: a tab in the background keeps the rect from when it was last shown,
     /// so only the bars drawn in the latest pass take a click.
     pub bar_pass: u64,
+    /// Last settled result status announced to assistive technology in the Search panel.
+    pub announced_status: String,
 }
 
 impl Find {
@@ -160,6 +162,7 @@ impl DocView {
         let current = self.view.current;
         let Some(f) = self.find.as_mut() else { return };
         f.by_meaning = false;
+        f.announced_status.clear();
         f.case_query = f.query.clone();
         // Refining the query keeps the page the reader started searching from, even when an
         // automatic choice has already scrolled them to a match.

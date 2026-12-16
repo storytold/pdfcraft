@@ -27,7 +27,7 @@ use craft::ui::shell::embed;
 mod clipboard;
 mod commands;
 mod control;
-mod files;
+pub(crate) mod files;
 mod frame;
 mod input;
 mod keys;
