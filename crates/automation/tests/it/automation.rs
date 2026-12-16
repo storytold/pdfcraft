@@ -15534,6 +15534,81 @@ fn page_render_draws_stamps_without_an_appearance() {
     assert!(grey > 100 && grey == custom.len(), "an unknown name is a grey placeholder: {grey} of {}", custom.len());
 }
 
+/// #3123: removing a clipping title must preserve every pixel outside the mark, including
+/// content after Q. Exercise the public tools and render the saved, reopened document.
+#[test]
+fn redacting_clipping_titles_does_not_flood_the_page() {
+    let dir = workdir("redact-clipping-title");
+    let mut a = auto(&dir);
+    let glyph = "500 0 0 0 500 700 d1\n0 0 500 700 re f\n";
+    let glyph_stream = format!("<< /Length {} >>\nstream\n{glyph}endstream", glyph.len());
+    // Partial redaction clears the portion of the shading under the mark.
+    for (mode, translated, suffix) in [
+        (0, false, ""),
+        (4, false, ""),
+        (5, false, ""),
+        (6, false, ""),
+        (7, false, ""),
+        (7, true, ""),
+        (7, false, "(MASK) Tj"),
+        (7, false, "/T3 48 Tf (X) Tj"),
+    ] {
+        let (transform, x, y) = if translated { ("1 0 0 1 250 350 cm", -178, 310) } else { ("", 72, 660) };
+        let body = format!(
+            "q {transform} BT /F1 48 Tf {mode} Tr {x} {y} Td (Title) Tj 1 0 0 1 280 660 Tm {suffix} ET /Blue sh Q BT /F1 12 Tf 72 600 Td (Body text) Tj ET"
+        );
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /T3 6 0 R >> /Shading << /Blue << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 612 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> >> >> >> >>",
+            &stream,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Font /Subtype /Type3 /Name /Box /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 88 /LastChar 88 /Widths [500] /Encoding << /Differences [88 /Box] >> /CharProcs << /Box 7 0 R >> /Resources << >> >>",
+            &glyph_stream,
+        ]);
+        std::fs::write(dir.join("title.pdf"), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({"path": "title.pdf"}))["doc"].as_u64().unwrap();
+        let (w, h, before) = a.render_pixels(doc, 1, 1.0).unwrap();
+        assert!(
+            before.as_ref().as_chunks::<4>().0.iter().any(|pixel| pixel[2] > 180 && pixel[0] < 80 && pixel[1] < 80),
+            "mode {mode}, translated {translated}, suffix {suffix:?}: the original page must show the blue shading"
+        );
+        ok(&mut a, "redact_mark", json!({"doc": doc, "page": 1, "rect": [60, 90, 200, 140]}));
+        ok(&mut a, "redact_apply", json!({"doc": doc, "pages": [1]}));
+        let path = format!("redacted-{mode}-{translated}.pdf");
+        ok(&mut a, "doc_save", json!({"doc": doc, "path": path}));
+        ok(&mut a, "doc_close", json!({"doc": doc}));
+        let reopened = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let (after_w, after_h, after) = a.render_pixels(reopened, 1, 1.0).unwrap();
+        assert_eq!((after_w, after_h), (w, h));
+        let mut mask_interior = 0;
+        for (i, (old, new)) in before.as_ref().as_chunks::<4>().0.iter().zip(after.as_ref().as_chunks::<4>().0.iter()).enumerate() {
+            let (x, y) = (i % w as usize, i / w as usize);
+            if (59..=201).contains(&x) && (89..=141).contains(&y) {
+                continue;
+            }
+            if suffix == "(MASK) Tj" {
+                // A rewritten shading can change antialiasing on the edge of a surviving
+                // outline. Check the opaque interior and that the clip admits no new artwork.
+                if *old == [0, 0, 255, 255] {
+                    assert!(new[0] < 80 && new[1] < 80 && new[2] > 180, "the mask interior disappeared at ({x}, {y})");
+                    mask_interior += 1;
+                } else if *old == [255; 4] {
+                    assert!(new[0] > 245 && new[1] > 245, "shading escaped the mask at ({x}, {y})");
+                }
+            } else {
+                assert_eq!(old, new, "mode {mode}, translated {translated}, suffix {suffix:?}, pixel ({x}, {y}) outside the mark changed");
+            }
+        }
+        if suffix == "(MASK) Tj" {
+            assert!(mask_interior > 0, "the fixture must render the surviving mask outside the mark");
+        }
+        assert!(page_text(&mut a, reopened)[0].contains("Body text"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn deleting_one_radio_button_through_tools_keeps_the_group() {
     let dir = workdir("delete-radio");
