@@ -951,7 +951,7 @@ impl Walk {
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
         if (4..=7).contains(&mode) {
             self.clip_removed |= removed > 0 && !self.gs.font.type3;
-            self.clip_kept |= new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
+            self.clip_kept |= !self.gs.font.type3 && new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
         }
         if removed == 0 {
             return Some(op);

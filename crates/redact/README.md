@@ -24,7 +24,7 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   (`0 0 m W n`), avoiding the device pixel a closed zero-area rectangle can retain.
   Partial removal retains the surviving glyph clip. Type 3 glyphs use their own drawing
   procedures and do not contribute a text clipping outline, so removing them never causes the
-  empty clip, and a Type 3 glyph that survives counts as a surviving clip;
+  empty clip, and a Type 3 glyph that survives does not keep the clip either;
 - **images**: fully covered → removed; partly covered → a copy with the covered pixels cleared
   (8/16-bit and 1/2/4-bit images, image masks; Flate/LZW/RL/A85/AHx, and CCITT fax or JBIG2 as
   the last filter, decoded through `ImageBudget::decode`, a JBIG2 image with its

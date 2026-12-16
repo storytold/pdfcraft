@@ -7420,8 +7420,9 @@ fn a_membership_dictionary_with_an_indirect_type_is_evaluated() {
     ));
 }
 
-/// A Type 3 run that survives in a clipping mode counts as kept: removing an outline run of the
-/// same text object must not add an empty clip that would hide the later artwork.
+/// A Type 3 run that survives in a clipping mode does not keep the clip, so (despite the test's
+/// historical name) the empty clip is still written: the renderer clips a text object only to
+/// outline glyphs, so removing the outline run still needs the empty clip.
 #[test]
 fn a_surviving_type3_run_in_a_clipping_mode_prevents_the_empty_clip() {
     let t3 = b"<< /Type /Font /Subtype /Type3 /Name /PCOcr /FontBBox [0 0 700 700] /FontMatrix [0.001 0 0 0.001 0 0] \
@@ -7443,7 +7444,7 @@ fn a_surviving_type3_run_in_a_clipping_mode_prevents_the_empty_clip() {
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 5);
     let c = content(&doc, 0);
     assert!(!c.contains("TITLE"), "{c}");
-    assert_eq!(text_empty_clips(&c), 0, "{c}");
+    assert_eq!(text_empty_clips(&c), 1, "{c}");
 }
 
 /// Type 3 glyphs in render modes 3 and 7 are hit-tested using their advances and removed.
