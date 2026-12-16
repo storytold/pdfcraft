@@ -29,6 +29,8 @@ pub enum ImageEdit {
     /// Grouped Form artwork: draw its content in place, so its text and pictures can be edited
     /// one by one (#2964).
     Ungroup,
+    /// Draw it at this opacity, 0 (transparent) to 1 (opaque).
+    Opacity(f64),
 }
 
 /// Forms ▸ Merge data files into spreadsheet: the field values of each file (FDF, XFDF or a
@@ -109,6 +111,19 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| {
         p.downcast_ref::<&str>().map(|s| (*s).to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "unknown error".into())
     })
+}
+
+/// [`guard`], reporting a caught panic on stderr and answering `None` for it. The report names only
+/// the operation `what`: the panic's message comes from arbitrary code and may hold document data.
+pub(crate) fn guard_logged<T>(what: &'static str, f: impl FnOnce() -> T) -> Option<T> {
+    match guard(f) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            // `eprintln!` panics on a broken stderr pipe, which would lose the caller's fallback.
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{what} failed: caught a panic\n"));
+            None
+        }
+    }
 }
 
 /// Validate the signature fields of `cos` (written as `bytes`).
