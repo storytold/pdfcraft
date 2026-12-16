@@ -256,13 +256,13 @@ mod tests {
     }
 
     /// #10031: pages copied by the owner of a protected document (who just protected it, or
-    /// opened it with the permissions password) are created from as Extract Pages allows, also
-    /// where the renderer's password is the open password; copied by someone who opened it with
-    /// only the open password, they are still refused because copying is withheld.
+    /// opened or unlocked it with the permissions password) are created from as Extract Pages
+    /// allows, also where the renderer's password is the open password; copied by someone who
+    /// opened it with only the open password, they are still refused because copying is withheld.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn copied_pages_of_a_protected_document_keep_the_owner_rights() -> Result<(), Box<dyn std::error::Error>> {
-        for algorithm in [pdfcraft_cos::Algorithm::Aes128, pdfcraft_cos::Algorithm::Aes256] {
+        for algorithm in [pdfcraft_cos::Algorithm::Rc4_128, pdfcraft_cos::Algorithm::Aes128, pdfcraft_cos::Algorithm::Aes256] {
             let ctx = egui::Context::default();
             let mut app = PdfCraftApp::for_unit_tests();
             app.set_option(&ctx, "language", "en")?;
@@ -294,6 +294,10 @@ mod tests {
             assert!(!create_from_copied_first_page(&mut app, &ctx, user)?, "{algorithm:?}: opened with the open password only");
             let notices = format!("{:?}", app.posted_notices);
             assert!(notices.contains("don't allow copying pages"), "{algorithm:?}: the refusal says why: {notices}");
+
+            // Unlocked with the permissions password, the same tab's copies are the owner's.
+            app.session.unlock(app.views[user].id, "owner")?;
+            assert!(create_from_copied_first_page(&mut app, &ctx, user)?, "{algorithm:?}: unlocked with the permissions password");
         }
         Ok(())
     }
