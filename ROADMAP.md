@@ -271,6 +271,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-11 (#9619):** Windows: the borderless-window guard that keeps the integrated title bar from offsetting content and pointer now follows the title-bar decision at runtime instead of the one made at startup. Switching to the system title bar stops the guard (the OS frame is kept); switching back to the app's own bar starts it again. Two regression tests drive both directions through `set_title_bar_choice`; estimates unchanged.
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
 - **2026-11-25 (M7, #7190):** Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker. The synthetic tool and Edit double-click regressions cover the same two rows. Estimates unchanged.

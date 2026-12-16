@@ -394,6 +394,8 @@ impl PdfCraftApp {
             save_window_placement: None,
             #[cfg(target_os = "windows")]
             window_frame: None,
+            #[cfg(target_os = "windows")]
+            borderless_frame: None,
             startup_time: None,
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),

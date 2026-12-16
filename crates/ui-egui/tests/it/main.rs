@@ -105,6 +105,7 @@ mod stamps;
 mod status_layers;
 mod text_select;
 mod theme;
+mod title_bar_frame;
 mod trust_signer;
 mod ui;
 mod updates;

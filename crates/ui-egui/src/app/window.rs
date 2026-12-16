@@ -19,6 +19,12 @@ impl PdfCraftApp {
     pub fn set_title_bar_choice(&self, ctx: &egui::Context, pref: TitleBarPref) {
         let pref = effective_title_bar_pref(self.requires_native_frame, pref);
         let decision = policy::decide_for(Prefix::new("PDFCRAFT"), Backend::from_env(), pref);
+        // Flip the flag before the window is reframed: the next frame's borderless guard must match
+        // the frame the user just chose, in either direction (#9619).
+        #[cfg(target_os = "windows")]
+        if let Some(borderless) = &self.borderless_frame {
+            borderless.store(matches!(decision.frame, policy::Frame::Integrated(_)), std::sync::atomic::Ordering::Relaxed);
+        }
         WindowHost::of(ctx).set_root_frame(decision);
     }
 

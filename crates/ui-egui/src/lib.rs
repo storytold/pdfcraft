@@ -489,9 +489,15 @@ pub struct PdfCraftApp {
     #[cfg(target_os = "windows")]
     pub save_window_placement: Option<Box<WindowPlacementSaver>>,
     /// Keeps the undecorated window's OS frame from offsetting its content and pointer (Windows,
-    /// integrated title bar). Called once per frame, before the frame's input is read.
+    /// integrated title bar). Called once per frame, before the frame's input is read, but only
+    /// while [`Self::borderless_frame`] says the app's own bar is the frame (#9619).
     #[cfg(target_os = "windows")]
     pub window_frame: Option<Box<dyn FnMut()>>,
+    /// Whether the borderless guard is in force. The desktop app owns the guard because it needs the
+    /// OS window; the app flips this whenever the title-bar decision changes at runtime, so the
+    /// guard follows a switch in either direction instead of the frame decided at startup.
+    #[cfg(target_os = "windows")]
+    pub borderless_frame: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
