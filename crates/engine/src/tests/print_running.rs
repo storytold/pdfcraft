@@ -70,3 +70,33 @@ fn the_footer_check_follows_form_fields_only() {
     assert!(s.check_header_footer(id, &[0], &running, print::Content::Document).is_err(), "the page content is refused");
     assert!(s.check_header_footer(id, &[0], &running, print::Content::FormFieldsOnly).is_ok(), "the fields alone are not");
 }
+
+/// A line that would run off a narrow page is refused, by the check and the print alike, before
+/// the document changes: the preview doesn't show the text, so a clipped line would be found
+/// only on paper. The same footer fits a page wide enough for it.
+#[test]
+fn a_footer_line_wider_than_the_page_is_refused() {
+    let pdf = "%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n\
+        4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 300] >> endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    let mut s = Session::new();
+    let id = s.open("narrow.pdf", None, Arc::new(pdf.as_bytes().to_vec()), None).unwrap();
+    let before = s.get(id).unwrap().bytes.clone();
+    // Short as typed; the expanded date and numbers make it about 230 pt at 10 pt.
+    let mut long = footer("Printed <<mmmm d, yyyy>> page <<Page 1 of n>>");
+    long.font_size = 10.0;
+    long.margins = [36.0, 36.0, 0.0, 0.0];
+    for slot in [3, 4, 5] {
+        let mut hf = HeaderFooter { text: Default::default(), ..long.clone() };
+        hf.text[slot] = long.text[4].clone();
+        let refused = |r: Result<_, EditError>| matches!(r, Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(m))) if m.contains("page 2") && m.contains("wide"));
+        assert!(refused(s.check_header_footer(id, &[1], &hf, print::Content::Document)), "slot {slot}: checked");
+        assert!(refused(s.print_pdf_with(id, &actual(vec![1]), None, Some(&hf)).map(|_| ())), "slot {slot}: printed");
+        assert!(s.print_pdf_with(id, &actual(vec![0]), None, Some(&hf)).is_ok(), "slot {slot}: fits the wide page");
+    }
+    let doc = s.get(id).unwrap();
+    assert!(Arc::ptr_eq(&doc.bytes, &before) && !doc.dirty, "the document itself is untouched");
+}

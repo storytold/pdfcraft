@@ -6,6 +6,28 @@ use super::{
 
 /// Why a printed header or footer was refused for a print that goes as pictures.
 const RUNNING_AS_PICTURES: &str = "a header or footer on the print prints with the pages as they are, not as pictures: leave out as_image, black_only and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
+
+/// Refuses a printed header or footer line that would run off its page. The preview doesn't show
+/// the text, so a clipped line would otherwise be found only on paper.
+fn refuse_too_wide(
+    cos: &pdfcraft_cos::Document,
+    pages: &[usize],
+    running: &crate::HeaderFooter,
+    cx: &pdfcraft_edit::Context,
+) -> Result<(), EditError> {
+    match pdfcraft_edit::header_footer_too_wide(cos, pages, running, cx)? {
+        Some(t) => Err(pdfcraft_edit::EditError::Invalid(format!(
+            "the header or footer line \"{}\" is {:.0} pt wide, more than the {:.0} pt page {} has for it: shorten it, or choose a smaller font size or margins",
+            t.line,
+            t.width,
+            t.room.max(0.0),
+            t.page + 1
+        ))
+        .into()),
+        None => Ok(()),
+    }
+}
+
 /// Why printer's marks were refused for a print that goes as pictures.
 const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 
@@ -318,7 +340,9 @@ impl Session {
         let mut pages = pages.to_vec();
         pages.sort_unstable();
         pages.dedup();
-        pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &pdfcraft_edit::Context { date: self.today() })?;
+        let cx = pdfcraft_edit::Context { date: self.today() };
+        refuse_too_wide(&cos, &pages, running, &cx)?;
+        pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &cx)?;
         Ok(())
     }
 
@@ -440,7 +464,9 @@ impl Session {
         pages.sort_unstable();
         pages.dedup();
         if let Some(running) = running {
-            pdfcraft_edit::add_header_footer(cos, &pages, running, false, &pdfcraft_edit::Context { date: self.today() })?;
+            let cx = pdfcraft_edit::Context { date: self.today() };
+            refuse_too_wide(cos, &pages, running, &cx)?;
+            pdfcraft_edit::add_header_footer(cos, &pages, running, false, &cx)?;
         }
         if let Some(marks) = marks {
             pdfcraft_edit::add_printer_marks(cos, &pages, marks, true)?;
