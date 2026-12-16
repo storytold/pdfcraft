@@ -185,3 +185,94 @@ fn closing_searched_documents_clears_stale_results_and_answer() {
     assert!(h.query_by_label_contains("Only with consent").is_none(), "stale answer is cleared when its document closes");
     assert!(h.query_by_label_contains("No PDFs are open.").is_some(), "empty state returns when all documents close");
 }
+
+#[test]
+fn textless_pdf_skips_embedder_and_guides_to_ocr() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "scan.pdf", None, fixture(&[])).expect("opens");
+        app.meaning_source = Some(Arc::new(move |_, _| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Err("embedder should not be called".into())
+        }));
+        app
+    });
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Tab, "Search files").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Search files").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Search files").type_text("anything");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    assert!(crate::support::step_until(&mut h, |h| h.query_by_label_contains("No searchable text").is_some()), "shows OCR guidance");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "embedder is skipped when no pages have text");
+}
+
+#[test]
+fn retry_and_cancel_buttons_work_for_meaning_search() {
+    let attempt = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let attempt_in = attempt.clone();
+    let fallback = embedder();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "house-rules.pdf", None, fixture(&["No dogs or cats without consent."])).expect("opens");
+        app.meaning_source = Some(Arc::new(move |texts, query| {
+            if attempt_in.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                return Err("Can't reach Ollama on this computer. Start it, then search again.".into());
+            }
+            fallback(texts, query)
+        }));
+        app
+    });
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Tab, "Search files").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Search files").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Search files").type_text("pet");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    assert!(crate::support::step_until(&mut h, |h| h.query_by_role_and_label(Role::Button, "Retry").is_some()), "Retry button appears on error");
+    h.get_by_role_and_label(Role::Button, "Retry").click();
+    assert!(
+        crate::support::step_until(&mut h, |h| {
+            h.query_all_by_role(Role::ListItem).any(|n| n.accesskit_node().label().is_some_and(|l| l.contains("cats")))
+        }),
+        "clicking Retry re-runs and shows matches"
+    );
+
+    // Cancel an in-flight search cleanly using the Cancel button.
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(Some(gate_rx));
+    h.state_mut().meaning_source = Some(Arc::new(move |texts, _| {
+        if let Some(rx) = gate.lock().unwrap().take() {
+            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+        }
+        Ok(texts.iter().map(|_| vec![1.0]).collect())
+    }));
+    let field = h.get_by_role_and_label(Role::TextInput, "Search files");
+    field.click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Search files").type_text("slow query");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(Role::Button, "Cancel").is_some()),
+        "Cancel button appears while searching"
+    );
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    let _ = gate_tx.send(());
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_none(), "Cancel stops the search");
+}

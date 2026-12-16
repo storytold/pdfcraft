@@ -14,7 +14,8 @@ use std::time::Duration;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, clicked};
 use craft::ui::display::{Spinner, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
@@ -91,6 +92,9 @@ struct Job {
     /// Pages read so far, of `total`.
     read: Arc<AtomicUsize>,
     total: usize,
+    /// Unique passages embedded so far, of `passages_total`.
+    embedded: Arc<AtomicUsize>,
+    passages_total: Arc<AtomicUsize>,
 }
 
 #[derive(Default)]
@@ -105,6 +109,8 @@ pub(crate) struct MeaningSearch {
     job: Option<Job>,
     /// Best first.
     hits: Vec<Hit>,
+    /// Whether the searched documents had any extractable text passages at all.
+    had_text: bool,
     current: Option<usize>,
     error: Option<String>,
     cut: Vec<(DocId, String)>,
@@ -135,6 +141,7 @@ impl MeaningSearch {
         self.asked.clear();
         self.searched.clear();
         self.hits.clear();
+        self.had_text = false;
         self.current = None;
         self.error = None;
         self.cut.clear();
@@ -204,6 +211,7 @@ impl MeaningSearch {
             return;
         }
         self.cut = found.cut.into_iter().filter(|(id, _)| self.searched.iter().any(|(s, _, _)| s == id)).collect();
+        self.had_text = found.had_text;
         let order: Vec<DocId> = self.searched.iter().map(|(id, _, _)| *id).collect();
         let indexes = &self.indexes;
         let pages = order
@@ -221,8 +229,22 @@ impl MeaningSearch {
             })
             .collect();
         let n = self.hits.len().to_string();
-        let said = if self.hits.is_empty() { tl!("No matches").to_string() } else { crate::i18n::fmt(tl!("{n} passages found"), &[("n", &n)]) };
+        let said = if !self.had_text {
+            no_text_message(self.searched.len()).to_string()
+        } else if self.hits.is_empty() {
+            tl!("No matches").to_string()
+        } else {
+            crate::i18n::fmt(tl!("{n} passages found"), &[("n", &n)])
+        };
         announce(ctx, said, Politeness::Polite);
+        for (_, name) in &self.cut {
+            let max = MAX_PAGES_PER_DOC.to_string();
+            announce(
+                ctx,
+                crate::i18n::fmt(tl!("Only the first {n} pages of {name} were searched."), &[("n", &max), ("name", name)]),
+                Politeness::Polite,
+            );
+        }
         if let Some(explain) = explain {
             self.start_explain(explain.clone());
         }
@@ -307,7 +329,15 @@ fn snippet(text: &str) -> String {
 }
 
 /// Read each document's pages not indexed yet, index them, and embed the question. Stops once `cancel` is set.
-fn work(embed: &Embedder, question: String, sources: Vec<Source>, cancel: &AtomicBool, read: &AtomicUsize) -> Result<Found, String> {
+fn work(
+    embed: &Embedder,
+    question: String,
+    sources: Vec<Source>,
+    cancel: &AtomicBool,
+    read: &AtomicUsize,
+    embedded: &AtomicUsize,
+    passages_total: &AtomicUsize,
+) -> Result<Found, String> {
     let mut docs = Vec::with_capacity(sources.len());
     let mut cut = Vec::new();
     for s in sources {
@@ -340,7 +370,7 @@ fn work(embed: &Embedder, question: String, sources: Vec<Source>, cancel: &Atomi
             }
             read.fetch_add(1, Ordering::Relaxed);
         }
-        let pages = meaning::index(embed, texts, cancel)?;
+        let pages = meaning::index_with_progress(embed, texts, cancel, Some(embedded), Some(passages_total))?;
         docs.push((s.id, Arc::new(DocIndex { bytes: s.bytes, password: s.config.password, layers: s.config.layers, pages })));
     }
     if cancel.load(Ordering::Relaxed) {
@@ -383,14 +413,17 @@ fn ask(app: &mut PdfCraftApp, open: &[(DocId, String, Arc<Vec<u8>>)]) {
         .collect();
     let total = sources.iter().map(|s| s.pages.min(MAX_PAGES_PER_DOC)).sum();
     (ms.asked, ms.searched) = (question.clone(), scope);
-    (ms.hits, ms.current, ms.error, ms.explanation) = (Vec::new(), None, None, None);
+    (ms.hits, ms.had_text, ms.current, ms.error, ms.explanation) = (Vec::new(), true, None, None, None);
     ms.cut.clear();
-    let (cancel, read) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let read = Arc::new(AtomicUsize::new(0));
+    let embedded = Arc::new(AtomicUsize::new(0));
+    let passages_total = Arc::new(AtomicUsize::new(0));
     let (tx, rx) = std::sync::mpsc::channel();
-    ms.job = Some(Job { rx, cancel: cancel.clone(), read: read.clone(), total });
+    ms.job = Some(Job { rx, cancel: cancel.clone(), read: read.clone(), total, embedded: embedded.clone(), passages_total: passages_total.clone() });
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
-        let _ = tx.send(work(&embed, question, sources, &cancel, &read));
+        let _ = tx.send(work(&embed, question, sources, &cancel, &read, &embedded, &passages_total));
     });
     #[cfg(target_arch = "wasm32")]
     let _ = (embed, question, sources, tx);
@@ -478,6 +511,11 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         ms.focus = false;
     }
     let typed = ms.query.trim().to_owned();
+    if field.escaped && ms.job.is_some() {
+        ms.stop();
+        ms.clear_results();
+        announce(&ctx, tl!("Search cancelled.").to_string(), Politeness::Polite);
+    }
     // Enter again on the question being searched leaves that search running.
     let running = ms.job.is_some() && typed == ms.asked;
     if can_ask && field.submitted && !typed.is_empty() && !open.is_empty() && !running {
@@ -489,9 +527,32 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
     let mut rows = Vec::new();
     // A search under way stays in sight while the field changes.
-    if answered || ms.job.is_some() {
-        status(ui, ms);
+    let action = if answered || ms.job.is_some() { status(ui, ms, can_ask && !open.is_empty(), explain.is_some()) } else { StatusAction::None };
+    match action {
+        StatusAction::CancelSearch => {
+            ms.stop();
+            ms.clear_results();
+            announce(&ctx, tl!("Search cancelled.").to_string(), Politeness::Polite);
+        }
+        StatusAction::CancelExplain => {
+            ms.explain_rx = None;
+            announce(&ctx, tl!("Answer cancelled.").to_string(), Politeness::Polite);
+        }
+        StatusAction::RetrySearch => {
+            ask(app, &open);
+            announce(&ctx, tl!("Searching…").to_string(), Politeness::Polite);
+        }
+        StatusAction::RetryExplain => {
+            ms.explanation = None;
+            if let Some(ex) = explain {
+                ms.start_explain(ex);
+                announce(&ctx, tl!("Writing an answer…").to_string(), Politeness::Polite);
+            }
+        }
+        StatusAction::None => {}
     }
+    let ms = &mut app.meaning_search;
+    let answered = !ms.asked.is_empty() && typed == ms.asked;
     if answered {
         // Results by document, documents in the order of their best result.
         let mut docs: Vec<DocId> = Vec::new();
@@ -568,41 +629,86 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
+enum StatusAction {
+    None,
+    CancelSearch,
+    CancelExplain,
+    RetrySearch,
+    RetryExplain,
+}
+
+fn no_text_message(docs: usize) -> &'static str {
+    if docs > 1 {
+        tl!("No searchable text in these files. Run Scan & OCR ▸ Recognize Text first.")
+    } else {
+        tl!("No searchable text in this file. Run Scan & OCR ▸ Recognize Text first.")
+    }
+}
+
 /// Where the last search stands: progress or error, documents cut short, and the answer.
-fn status(ui: &mut egui::Ui, ms: &MeaningSearch) {
+fn status(ui: &mut egui::Ui, ms: &MeaningSearch, can_retry: bool, can_explain: bool) -> StatusAction {
+    let mut action = StatusAction::None;
     if let Some(job) = ms.job.as_ref() {
         let read = job.read.load(Ordering::Relaxed).min(job.total);
-        let status = if read < job.total {
-            crate::i18n::fmt(tl!("Searching… {s} of {p} pages"), &[("s", &read.to_string()), ("p", &job.total.to_string())])
+        let embedded = job.embedded.load(Ordering::Relaxed);
+        let passages_total = job.passages_total.load(Ordering::Relaxed);
+        let label = if read < job.total {
+            crate::i18n::fmt(tl!("Reading pages… {s} of {p}"), &[("s", &read.to_string()), ("p", &job.total.to_string())])
+        } else if passages_total > 0 && embedded < passages_total {
+            crate::i18n::fmt(tl!("Indexing passages… {s} of {p}"), &[("s", &embedded.to_string()), ("p", &passages_total.to_string())])
         } else {
             tl!("Searching…").to_string()
         };
-        busy(ui, status);
+        if busy(ui, &label) {
+            action = StatusAction::CancelSearch;
+        }
     } else if let Some(e) = ms.error.as_ref() {
         Notice::new(Tone::Bad, e.clone()).show(ui);
+        if can_retry && clicked(&Button::new(tl!("Retry").to_string()).show(ui)) {
+            action = StatusAction::RetrySearch;
+        }
     } else if ms.hits.is_empty() {
-        Text::new(tl!("No matches").to_string()).show(ui);
+        if !ms.had_text {
+            Notice::new(Tone::Info, no_text_message(ms.searched.len()).to_string()).show(ui);
+        } else {
+            Text::new(tl!("No matches").to_string()).show(ui);
+        }
     }
     for (_, name) in &ms.cut {
         let n = MAX_PAGES_PER_DOC.to_string();
         Notice::new(Tone::Warn, crate::i18n::fmt(tl!("Only the first {n} pages of {name} were searched."), &[("n", &n), ("name", name)])).show(ui);
     }
     if ms.explain_rx.is_some() {
-        busy(ui, tl!("Writing an answer…").to_string());
+        if busy(ui, tl!("Writing an answer…")) {
+            action = StatusAction::CancelExplain;
+        }
     } else if let Some(answer) = ms.explanation.as_ref() {
         match answer {
-            Ok(text) => Notice::new(Tone::Info, text.clone()).show(ui),
-            Err(e) => Notice::new(Tone::Warn, e.clone()).show(ui),
-        };
+            Ok(text) => {
+                Notice::new(Tone::Info, text.clone()).show(ui);
+            }
+            Err(e) => {
+                Notice::new(Tone::Warn, e.clone()).show(ui);
+                if can_explain && clicked(&Button::new(tl!("Retry answer").to_string()).show(ui)) {
+                    action = StatusAction::RetryExplain;
+                }
+            }
+        }
     }
+    action
 }
 
-/// A spinner and its text on one line.
-fn busy(ui: &mut egui::Ui, text: String) {
+/// A spinner, its visible text, and a Cancel button on one line. Returns `true` when Cancel is clicked.
+fn busy(ui: &mut egui::Ui, text: &str) -> bool {
+    let mut cancelled = false;
     Row::new().show(ui, |ui, _| {
-        Spinner::new().label(text.clone()).show(ui);
-        Text::new(text.clone()).show(ui);
+        Spinner::new().show(ui);
+        Text::new(text.to_owned()).show(ui);
+        if clicked(&Button::new(tl!("Cancel").to_string()).show(ui)) {
+            cancelled = true;
+        }
     });
+    cancelled
 }
 
 #[cfg(test)]
