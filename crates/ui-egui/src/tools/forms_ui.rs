@@ -877,7 +877,7 @@ fn paint_unbaked_widget(
                 let p = painter.with_clip_rect(r);
                 // Laid out upright in the frame's box, then turned onto the field (#4296).
                 let b = frame.upright;
-                let (align, pos) = match f.quadding {
+                let (align, pos) = match w.quadding.unwrap_or(f.quadding) {
                     1 => (egui::Align2::CENTER_TOP, egui::pos2(b.center().x, b.min.y + 1.0)),
                     2 => (egui::Align2::RIGHT_TOP, egui::pos2(b.max.x - 3.0, b.min.y + 1.0)),
                     _ => (egui::Align2::LEFT_TOP, egui::pos2(b.min.x + 3.0, b.min.y + 1.0)),
@@ -1107,6 +1107,7 @@ mod tests {
                 caption: None,
                 list: None,
                 round: false,
+                quadding: None,
             }],
             actions: Default::default(),
             button: None,

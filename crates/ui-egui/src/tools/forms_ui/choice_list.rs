@@ -45,7 +45,7 @@ pub(super) fn choice_list(ui: &mut egui::Ui, field: &FormField, rect: Rect, zoom
     // size the field's value is drawn at.
     let value_text = field.value.first().map_or("", |v| field.options.iter().find(|(e, _)| e == v).map_or(v.as_str(), |(_, d)| d.as_str()));
     let size = field_text_size(ui.painter(), field, widget, value_text) * zoom;
-    let align = match field.quadding {
+    let align = match widget.quadding.unwrap_or(field.quadding) {
         1 => HAlign::Center,
         2 => HAlign::End,
         _ => HAlign::Start,
