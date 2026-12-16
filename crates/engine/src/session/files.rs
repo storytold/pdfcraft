@@ -306,6 +306,19 @@ impl Session {
     /// marks can't go with a print as pictures (Print as image, app-managed colour, or a document
     /// that allows only low-resolution printing).
     pub fn print_pdf_marked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
+        self.print_pdf_reported(id, settings, marks, &mut print::report::PrintReport::default())
+    }
+
+    /// [`Session::print_pdf_marked`], recording in `report` each page drawn as a picture (Print
+    /// as image, or a document that allows only low-resolution printing) at the resolution it got
+    /// and the limit that lowered it.
+    pub fn print_pdf_reported(
+        &self,
+        id: DocId,
+        settings: &print::Settings,
+        marks: Option<&crate::PrinterMarks>,
+        report: &mut print::report::PrintReport,
+    ) -> Result<Vec<u8>, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
@@ -330,7 +343,8 @@ impl Session {
                     distinct.push(p);
                 }
             }
-            let bytes = print_raster::rasterize(doc, &distinct, raster, settings.content).map_err(EditError::Print)?;
+            let asked = settings.raster.as_ref().map(|r| r.dpi);
+            let bytes = print_raster::rasterize_reported(doc, &distinct, raster, settings.content, asked, report).map_err(EditError::Print)?;
             let pictures = pdfcraft_cos::Document::open(Arc::new(bytes)).map_err(|e| EditError::Print(e.to_string()))?;
             let remapped = print::Settings {
                 pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),
