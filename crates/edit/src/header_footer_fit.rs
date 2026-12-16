@@ -22,6 +22,7 @@ pub struct TooWide {
 /// right edge from the left margin, a right line past the left edge from the right margin, a
 /// centred one wider than the page.
 pub fn header_footer_too_wide(doc: &Document, pages: &[usize], hf: &HeaderFooter, cx: &Context) -> Result<Option<TooWide>, EditError> {
+    hf.check()?;
     let all = page_list(doc);
     check(pages, all.len())?;
     let [_, _, left, right] = hf.margins;
@@ -34,7 +35,7 @@ pub fn header_footer_too_wide(doc: &Document, pages: &[usize], hf: &HeaderFooter
         let bates = bates0.saturating_add(k as u64);
         for (slot, template) in hf.text.iter().enumerate().filter(|(_, t)| !t.trim().is_empty()) {
             let room = w - [left, 0.0, right].get(slot % 3).copied().unwrap_or(0.0);
-            for line in expand(template, number, all.len(), bates, cx).lines() {
+            for line in expand(template, number, all.len(), bates, cx).lines().filter(|l| !l.trim().is_empty()) {
                 let width = thai_width(line, hf.font_size, face);
                 if width > room {
                     return Ok(Some(TooWide { page: i, line: line.to_owned(), width, room }));

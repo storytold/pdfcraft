@@ -19,8 +19,9 @@ fn refuse_too_wide(
         Some(t) => Err(pdfcraft_edit::EditError::Invalid(format!(
             "the header or footer line \"{}\" is {:.0} pt wide, more than the {:.0} pt page {} has for it: shorten it, or choose a smaller font size or margins",
             t.line,
-            t.width,
-            t.room.max(0.0),
+            // Rounded apart, so the two numbers never read the same.
+            t.width.ceil(),
+            t.room.max(0.0).floor(),
             t.page + 1
         ))
         .into()),
