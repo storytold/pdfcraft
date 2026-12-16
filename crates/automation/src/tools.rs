@@ -858,7 +858,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "doc_convert_colors",
             "Convert colours",
-            "Convert colour spaces of raster images in the document (Acrobat Print Production ▸ Convert Colors). Converts uncalibrated DeviceCMYK raster images to DeviceRGB using standard subtractive conversion, while preserving pure CMYK spaces when output intents or separation profiles are present.",
+            "Print production: convert uncalibrated DeviceCMYK JPEG raster images to DeviceRGB using the standard subtractive formula. ICCBased, Separation, DeviceN, and masked/OPI images are always left untouched. By default, skips the whole document (outcome \"skipped_document\" with document_skip_reason and document_skip_detail) when a protected /OutputIntents entry or page/form /DefaultCMYK or /DefaultRGB resource is present; set ignore_document_profile to true to override that document-level context guard.",
         )
         .destructive()
         .with(schema(
@@ -866,7 +866,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "doc": doc(),
                 "path": path_arg(),
                 "to": { "type": "string", "enum": ["rgb"], "description": "Target colour space (default \"rgb\")." },
-                "preserve_icc": { "type": "boolean", "description": "Preserve ICC-calibrated and separation profiles (default true)." },
+                "ignore_document_profile": { "type": "boolean", "description": "Override the document-level context guard (/OutputIntents, /DefaultCMYK, /DefaultRGB) and still convert uncalibrated DeviceCMYK JPEGs (default false). Does not convert ICCBased, Separation, or DeviceN images, which are always left untouched." },
             }),
             &["doc", "path"],
         )),

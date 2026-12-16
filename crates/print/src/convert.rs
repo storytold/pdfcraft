@@ -3,13 +3,13 @@
 //! Converts uncalibrated 4-component [`DeviceCMYK`] raster images to [`DeviceRGB`] using the
 //! standard subtractive color model (ISO 32000-2 §10.3.5).
 //!
-//! To prevent color degradation in calibrated prepress workflows, conversion strictly preserves
-//! images that have:
-//! - Soft masks (`/SMask` or `/SMaskInData`, ISO 32000-2 Table 87)
-//! - Prepress production links (`/OPI`)
-//! - Embedded color profiles (`/ICCBased`), `/Separation`, or `/DeviceN`
-//! - Calibrated document context (`/OutputIntents` with CMYK destinations)
-//! - Inherited page-level default color spaces (`/DefaultCMYK` or `/DefaultRGB`)
+//! To prevent color degradation in calibrated prepress workflows:
+//! - Images with soft masks (`/SMask` or `/SMaskInData`, ISO 32000-2 Table 87), prepress
+//!   production links (`/OPI`), colour-key `/Mask` arrays, `/ICCBased`, `/Separation`, or
+//!   `/DeviceN` color spaces are **always** left untouched regardless of options.
+//! - Documents with a calibrated document context (`/OutputIntents` with CMYK destinations,
+//!   or inherited page/form `/DefaultCMYK` or `/DefaultRGB` resources) are skipped as a whole
+//!   by default unless [`ConvertColorsOptions::ignore_document_profile`] is set.
 
 use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
@@ -23,17 +23,59 @@ use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options:
 use crate::PrintError;
 
 /// Conversion configuration options for [`convert_colors`].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConvertColorsOptions {
     /// Convert uncalibrated DeviceCMYK rasters to DeviceRGB.
     pub to_rgb: bool,
-    /// Preserve calibrated ICC profiles and document OutputIntents (always true for safe conversion).
-    pub preserve_icc: bool,
+    /// Override the document-level context guard (`/OutputIntents`, `/DefaultCMYK`, `/DefaultRGB`)
+    /// and still convert uncalibrated `/DeviceCMYK` JPEGs. Does not convert `/ICCBased`,
+    /// `/Separation`, or `/DeviceN` images, which are always left untouched.
+    pub ignore_document_profile: bool,
 }
 
 impl Default for ConvertColorsOptions {
     fn default() -> Self {
-        Self { to_rgb: true, preserve_icc: true }
+        Self { to_rgb: true, ignore_document_profile: false }
+    }
+}
+
+/// Reason the whole document was left unchanged before scanning individual images.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentSkipReason {
+    /// Document catalog declares a protected `/OutputIntents` entry (PDF/X, PDF/A, or CMYK intent).
+    OutputIntent,
+    /// A page or reachable Form XObject defines `/DefaultCMYK` or `/DefaultRGB`
+    /// (or the Form traversal visit budget was exceeded conservatively).
+    DefaultColorSpace,
+    /// Both a protected `/OutputIntents` entry and a page/form default color space are present.
+    OutputIntentAndDefaultColorSpace,
+}
+
+impl DocumentSkipReason {
+    /// Stable machine-readable identifier for JSON / automation reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OutputIntent => "output_intent",
+            Self::DefaultColorSpace => "default_color_space",
+            Self::OutputIntentAndDefaultColorSpace => "output_intent_and_default_color_space",
+        }
+    }
+
+    /// Human-readable description for CLI output and diagnostics.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::OutputIntent => "protected output intent (/OutputIntents)",
+            Self::DefaultColorSpace => "page or form default color space (/DefaultCMYK or /DefaultRGB)",
+            Self::OutputIntentAndDefaultColorSpace => {
+                "protected output intent (/OutputIntents) and page or form default color space (/DefaultCMYK or /DefaultRGB)"
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for DocumentSkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.description())
     }
 }
 
@@ -42,8 +84,25 @@ impl Default for ConvertColorsOptions {
 pub struct ConvertColorsReport {
     /// Number of DeviceCMYK raster images successfully converted to DeviceRGB.
     pub converted: usize,
-    /// Number of DeviceCMYK images skipped due to fail-safe guards.
+    /// Number of DeviceCMYK images skipped due to per-image fail-safe guards.
     pub skipped: usize,
+    /// Set when the document-level context guard left the whole document untouched.
+    pub document_skip_reason: Option<DocumentSkipReason>,
+}
+
+impl ConvertColorsReport {
+    /// High-level outcome: `"skipped_document"` when the document-context guard left the
+    /// document untouched, `"converted"` when at least one image was converted, or
+    /// `"unchanged"` when the document was scanned and zero images were converted.
+    pub fn outcome(&self) -> &'static str {
+        if self.document_skip_reason.is_some() {
+            "skipped_document"
+        } else if self.converted > 0 {
+            "converted"
+        } else {
+            "unchanged"
+        }
+    }
 }
 
 /// Converts subtractive CMYK samples (0..=255) to additive RGB (0..=255)
@@ -347,8 +406,16 @@ pub fn convert_colors(doc: &mut Document, options: ConvertColorsOptions) -> Resu
         return Ok(ConvertColorsReport::default());
     }
 
-    if options.preserve_icc && (has_cmyk_output_intents(doc) || pages_have_default_colour_spaces(doc)) {
-        return Ok(ConvertColorsReport::default());
+    if !options.ignore_document_profile {
+        let reason = match (has_cmyk_output_intents(doc), pages_have_default_colour_spaces(doc)) {
+            (true, true) => Some(DocumentSkipReason::OutputIntentAndDefaultColorSpace),
+            (true, false) => Some(DocumentSkipReason::OutputIntent),
+            (false, true) => Some(DocumentSkipReason::DefaultColorSpace),
+            (false, false) => None,
+        };
+        if let Some(reason) = reason {
+            return Ok(ConvertColorsReport { converted: 0, skipped: 0, document_skip_reason: Some(reason) });
+        }
     }
 
     let mut report = ConvertColorsReport::default();
@@ -674,6 +741,10 @@ mod tests {
 
         let report = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
         assert_eq!(report.converted, 0);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.document_skip_reason, Some(DocumentSkipReason::OutputIntent));
+        assert_eq!(report.outcome(), "skipped_document");
+        assert_eq!(DocumentSkipReason::OutputIntent.as_str(), "output_intent");
         let Object::Stream(s) = &*doc.get(r) else { panic!() };
         assert_eq!(s.dict.name(b"ColorSpace"), Some(b"DeviceCMYK".as_slice()));
 
@@ -779,5 +850,150 @@ mod tests {
         let report_bad = convert_colors(&mut doc_bad, ConvertColorsOptions::default()).unwrap();
         assert_eq!(report_bad.converted, 0);
         assert_eq!(report_bad.skipped, 1);
+    }
+
+    #[test]
+    fn default_color_space_and_combined_document_skip_reasons_are_reported() {
+        let mut doc = Document::new_empty();
+        let pages_ref = doc.trailer().reference(b"Root").and_then(|r| {
+            let Object::Dict(cat) = &*doc.get(r) else { return None };
+            cat.reference(b"Pages")
+        });
+        let pages_ref = pages_ref.unwrap();
+
+        let mut cs_dict = Dict::new();
+        cs_dict.set(b"DefaultCMYK".to_vec(), Object::name("DeviceCMYK"));
+        let mut res = Dict::new();
+        res.set(b"ColorSpace".to_vec(), Object::Dict(cs_dict));
+        let mut page = Dict::new();
+        page.set(b"Type".to_vec(), Object::name("Page"));
+        page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+        page.set(b"Resources".to_vec(), Object::Dict(res));
+        let page_ref = doc.add(Object::Dict(page));
+        doc.update_dict(pages_ref, |pages| {
+            pages.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page_ref)]));
+            pages.set(b"Count".to_vec(), Object::Int(1));
+        })
+        .unwrap();
+
+        let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), [100, 50, 0, 20]);
+        let mut img = Dict::new();
+        img.set(b"Subtype".to_vec(), Object::name("Image"));
+        img.set(b"Width".to_vec(), Object::Int(8));
+        img.set(b"Height".to_vec(), Object::Int(8));
+        img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let img_ref = doc.add(Object::Stream(Stream::from_raw(img, jpeg)));
+
+        let report_cs = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report_cs.converted, 0);
+        assert_eq!(report_cs.skipped, 0);
+        assert_eq!(report_cs.document_skip_reason, Some(DocumentSkipReason::DefaultColorSpace));
+        assert_eq!(report_cs.outcome(), "skipped_document");
+        assert_eq!(DocumentSkipReason::DefaultColorSpace.as_str(), "default_color_space");
+        assert!(DocumentSkipReason::DefaultColorSpace.description().contains("/DefaultCMYK"));
+        assert_eq!(DocumentSkipReason::DefaultColorSpace.to_string(), DocumentSkipReason::DefaultColorSpace.description());
+        let Object::Stream(s) = &*doc.get(img_ref) else { panic!() };
+        assert_eq!(s.dict.name(b"ColorSpace"), Some(b"DeviceCMYK".as_slice()));
+
+        // Adding a protected OutputIntent yields OutputIntentAndDefaultColorSpace.
+        let root_ref = doc.root().unwrap();
+        let mut intent = Dict::new();
+        intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+        intent.set(b"S".to_vec(), Object::name("GTS_PDFX"));
+        doc.update_dict(root_ref, |cat| {
+            cat.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]));
+        })
+        .unwrap();
+
+        let report_both = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report_both.converted, 0);
+        assert_eq!(report_both.skipped, 0);
+        assert_eq!(report_both.document_skip_reason, Some(DocumentSkipReason::OutputIntentAndDefaultColorSpace));
+        assert_eq!(report_both.outcome(), "skipped_document");
+        assert_eq!(DocumentSkipReason::OutputIntentAndDefaultColorSpace.as_str(), "output_intent_and_default_color_space");
+        assert!(DocumentSkipReason::OutputIntentAndDefaultColorSpace.description().contains("/OutputIntents"));
+        assert!(DocumentSkipReason::OutputIntentAndDefaultColorSpace.description().contains("/DefaultCMYK"));
+        assert_eq!(
+            DocumentSkipReason::OutputIntentAndDefaultColorSpace.to_string(),
+            DocumentSkipReason::OutputIntentAndDefaultColorSpace.description()
+        );
+    }
+
+    #[test]
+    fn ignore_document_profile_overrides_intent_but_leaves_iccbased_and_separation_untouched() {
+        let mut doc = Document::new_empty();
+        let root_ref = doc.root().unwrap();
+        let mut intent = Dict::new();
+        intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+        intent.set(b"S".to_vec(), Object::name("GTS_PDFX"));
+        doc.update_dict(root_ref, |cat| {
+            cat.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]));
+        })
+        .unwrap();
+
+        let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), [100, 50, 0, 20]);
+        let mut cmyk_img = Dict::new();
+        cmyk_img.set(b"Subtype".to_vec(), Object::name("Image"));
+        cmyk_img.set(b"Width".to_vec(), Object::Int(8));
+        cmyk_img.set(b"Height".to_vec(), Object::Int(8));
+        cmyk_img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        cmyk_img.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        cmyk_img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let cmyk_ref = doc.add(Object::Stream(Stream::from_raw(cmyk_img, jpeg.clone())));
+
+        let mut icc_profile_dict = Dict::new();
+        icc_profile_dict.set(b"N".to_vec(), Object::Int(4));
+        let icc_profile_ref = doc.add(Object::Stream(Stream::from_raw(icc_profile_dict, vec![0u8; 16])));
+        let mut icc_img = Dict::new();
+        icc_img.set(b"Subtype".to_vec(), Object::name("Image"));
+        icc_img.set(b"Width".to_vec(), Object::Int(8));
+        icc_img.set(b"Height".to_vec(), Object::Int(8));
+        icc_img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        icc_img.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(icc_profile_ref)]));
+        icc_img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let icc_ref = doc.add(Object::Stream(Stream::from_raw(icc_img, jpeg.clone())));
+
+        let mut sep_img = Dict::new();
+        sep_img.set(b"Subtype".to_vec(), Object::name("Image"));
+        sep_img.set(b"Width".to_vec(), Object::Int(8));
+        sep_img.set(b"Height".to_vec(), Object::Int(8));
+        sep_img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        sep_img.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("Separation"), Object::name("Spot"), Object::name("DeviceCMYK")]));
+        sep_img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let sep_ref = doc.add(Object::Stream(Stream::from_raw(sep_img, jpeg)));
+
+        let options = ConvertColorsOptions { to_rgb: true, ignore_document_profile: true };
+        let report = convert_colors(&mut doc, options).unwrap();
+        assert_eq!(report.document_skip_reason, None);
+        assert_eq!(report.outcome(), "converted");
+        assert_eq!(report.converted, 1);
+        assert_eq!(report.skipped, 0);
+
+        let Object::Stream(s_cmyk) = &*doc.get(cmyk_ref) else { panic!() };
+        assert_eq!(s_cmyk.dict.name(b"ColorSpace"), Some(b"DeviceRGB".as_slice()));
+
+        let Object::Stream(s_icc) = &*doc.get(icc_ref) else { panic!() };
+        assert_eq!(
+            s_icc.dict.get(b"ColorSpace").and_then(Object::as_array).and_then(|a| a.first()).and_then(Object::as_name),
+            Some(b"ICCBased".as_slice())
+        );
+
+        let Object::Stream(s_sep) = &*doc.get(sep_ref) else { panic!() };
+        assert_eq!(
+            s_sep.dict.get(b"ColorSpace").and_then(Object::as_array).and_then(|a| a.first()).and_then(Object::as_name),
+            Some(b"Separation".as_slice())
+        );
+    }
+
+    #[test]
+    fn empty_unprofiled_document_reports_unchanged_outcome() {
+        let mut doc = Document::new_empty();
+        let report = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report.converted, 0);
+        assert_eq!(report.skipped, 0);
+        assert_eq!(report.document_skip_reason, None);
+        assert_eq!(report.outcome(), "unchanged");
     }
 }

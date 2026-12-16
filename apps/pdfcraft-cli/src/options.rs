@@ -129,7 +129,7 @@ pub(crate) const EXTRACT_OPTIONS: &[OptionSpec] = &[
 pub(crate) const CONVERT_COLORS_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--out", takes_value: true },
     OptionSpec { name: "--to", takes_value: true },
-    OptionSpec { name: "--no-preserve-icc", takes_value: false },
+    OptionSpec { name: "--ignore-document-profile", takes_value: false },
     OptionSpec { name: "--password", takes_value: true },
 ];
 

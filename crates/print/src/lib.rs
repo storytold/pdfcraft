@@ -28,7 +28,7 @@ pub mod spool;
 #[cfg(test)]
 mod tests;
 
-pub use convert::{ConvertColorsOptions, ConvertColorsReport, cmyk_to_rgb, convert_colors};
+pub use convert::{ConvertColorsOptions, ConvertColorsReport, DocumentSkipReason, cmyk_to_rgb, convert_colors};
 pub use range::{Subset, position, select_listed, select_pages};
 
 mod error;

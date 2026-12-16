@@ -374,14 +374,18 @@ pub(crate) fn convert_colors(args: &[String]) -> Result<(), CliError> {
     if to != "rgb" {
         return Err(format!("convert-colors: unknown target space {to:?} (supported: rgb)").into());
     }
-    let preserve_icc = !has_flag(args, CONVERT_COLORS_OPTIONS, "--no-preserve-icc");
-    let options = pdfcraft_engine::print::ConvertColorsOptions { to_rgb: true, preserve_icc };
+    let ignore_document_profile = has_flag(args, CONVERT_COLORS_OPTIONS, "--ignore-document-profile");
+    let options = pdfcraft_engine::print::ConvertColorsOptions { to_rgb: true, ignore_document_profile };
     let mut session = pdfcraft_engine::Session::new();
     let password = value_of_flag("convert-colors", args, CONVERT_COLORS_OPTIONS, "--password")?;
     let id = session.open(path, None, read(path)?, password).map_err(|e| e.to_string())?;
     let (bytes, report) = session.convert_colors(id, &options).map_err(|e| e.to_string())?;
     write_pdf(Path::new(out), &bytes)?;
-    stdout_line(format_args!("converted {} images (skipped {})", report.converted, report.skipped))
+    if let Some(reason) = report.document_skip_reason {
+        stdout_line(format_args!("skipped document: {} (pass --ignore-document-profile to override)", reason.description()))
+    } else {
+        stdout_line(format_args!("converted {} images (skipped {})", report.converted, report.skipped))
+    }
 }
 
 /// A `--dpi` the renderer can be asked for: a positive, finite number. `0`, a negative value
