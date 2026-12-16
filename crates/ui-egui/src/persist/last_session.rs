@@ -78,7 +78,40 @@ impl PdfCraftApp {
     /// What to save as the last session: the files open when the quit began, once the app is
     /// really quitting (unsaved tabs close one by one before that), else the files open now.
     pub(crate) fn session_to_save(&self) -> Session {
-        self.session_keeper.to_save(self.quitting(), self.open_session())
+        let mut session = self.session_keeper.to_save(self.quitting(), self.open_session());
+        // A Save As during the quit moved a document: reopen the file that was saved, not the one
+        // it was saved from (the remembered session has the paths from the quit's start).
+        if self.quitting() {
+            for (old, new) in &self.quit_saved_as {
+                for document in &mut session.documents {
+                    if document.path == *old {
+                        document.path.clone_from(new);
+                    }
+                }
+                if session.active.as_deref() == Some(old.as_str()) {
+                    session.active = Some(new.clone());
+                }
+            }
+        }
+        session
+    }
+
+    /// A quit is closing unsaved tabs one by one: remember each document's path now, so a Save As
+    /// that moves one can be written back into the remembered session.
+    pub(crate) fn note_quit_start(&mut self) {
+        let paths: Vec<_> = self.first_views().filter_map(|v| Some((v.id, session::absolute(self.session.get(v.id)?.path.as_deref()?)))).collect();
+        self.quit_paths = paths;
+        self.quit_saved_as.clear();
+    }
+
+    /// A save during a quit may have moved `doc` (Save As): remember the new path so the session
+    /// the quit remembered reopens the file that was saved.
+    pub(crate) fn note_quit_save(&mut self, doc: crate::DocId) {
+        let Some(new) = self.session.get(doc).and_then(|d| d.path.as_deref()).map(session::absolute) else { return };
+        let Some(old) = self.quit_paths.iter().find(|(id, _)| *id == doc).map(|(_, path)| path.clone()) else { return };
+        if old != new {
+            self.quit_saved_as.push((old, new));
+        }
     }
 
     /// The one-time handoff for a restart that installs an update: the files open when the quit

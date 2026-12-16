@@ -212,6 +212,7 @@ impl PdfCraftApp {
         if scope == CloseScope::Quit && answer != CloseAnswer::Cancel {
             let open = self.open_session();
             self.session_keeper.quit_started(|| open);
+            self.note_quit_start();
         }
         let Some(guard) = self.close_guard.as_mut() else { return };
         let step = if all { guard.answer_all(answer) } else { guard.answer(answer) };
@@ -324,6 +325,9 @@ impl PdfCraftApp {
                     self.end_close_guard(ctx, false);
                 }
                 return;
+            }
+            if self.quitting() {
+                self.note_quit_save(doc);
             }
             self.close_tab(i);
         }

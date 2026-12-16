@@ -390,6 +390,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             restart_session: Default::default(),
             session_keeper: Default::default(),
+            quit_paths: Vec::new(),
+            quit_saved_as: Vec::new(),
             reload_changed_files: true,
             update_check_at_start: true,
             last_update_prompt_day: None,

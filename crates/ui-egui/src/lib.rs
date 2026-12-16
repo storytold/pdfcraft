@@ -483,6 +483,11 @@ pub struct PdfCraftApp {
     pub(crate) restart_session: craft::platform::session::Session,
     /// What a quit that closes unsaved tabs one by one began with.
     session_keeper: craft::platform::session::SessionKeeper,
+    /// During a quit: each open document's path when the quit began, so a Save As that moves one
+    /// can be written back into the session the quit remembered.
+    quit_paths: Vec<(DocId, String)>,
+    /// Paths a Save As moved during the quit: the old path and the new one.
+    quit_saved_as: Vec<(String, String)>,
     /// Preferences: reload a document when its file changes on disk (#431).
     pub reload_changed_files: bool,
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
