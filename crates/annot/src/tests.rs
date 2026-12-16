@@ -4831,10 +4831,10 @@ fn a_text_box_carrying_a_callout_line_still_fits_its_text_after_a_resize() {
 
 /// #10170: `/CL` is "meaningful only if IT is FreeTextCallout" (ISO 32000-2 Table 177), so a text
 /// box or typewriter text that carries one, which draws no leader line (#7488), has none to edit
-/// either. The summaries give it no arrow point, knee or callout text box, it offers and takes no
-/// line ending and no points, and resizing it leaves its `/CL` as it was and keeps `/Rect` to the
-/// box, off the line it doesn't draw. A callout, its `/IT` given by reference too, keeps all of
-/// these.
+/// either. The summaries give it no arrow point or knee (only the text box it is drawn in, inset
+/// by `/RD`), it offers and takes no line ending and no points, and resizing it leaves its `/CL`
+/// as it was and keeps `/Rect` to the box, off the line it doesn't draw. A callout, its `/IT`
+/// given by reference too, keeps all of these.
 #[test]
 fn a_text_box_carrying_a_callout_line_has_no_leader_line_to_edit() {
     let arrow = [200.0, 520.0];

@@ -1265,12 +1265,12 @@ fn comment_colours_are_listed_as_drawn() {
     }
 }
 
-/// #10170: only a callout (`/IT /FreeTextCallout`, given by reference too) lists its arrow point
-/// and knee, as pdfcraft-annot draws and lists it: a text box or typewriter text that carries a
-/// `/CL` and `/RD` draws no leader line (ISO 32000-2 Table 177), so it has none to drag. Its text
-/// box is still drawn inset by `/RD`, so it lists that box, as a callout does.
+/// #10170: only a callout (`/IT /FreeTextCallout`, given by reference too) lists its leader
+/// line's arrow point and knee, as pdfcraft-annot draws and lists it: a text box or typewriter
+/// text that carries a `/CL` and `/RD` draws no leader line (ISO 32000-2 Table 177), so it has none
+/// to drag. All of them list the text box they are drawn in, inset by `/RD`.
 #[test]
-fn only_a_callout_lists_its_leader_line_and_text_box() {
+fn only_a_callout_lists_its_leader_line() {
     let pdf = "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
              2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
