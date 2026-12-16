@@ -352,6 +352,9 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
         }
         let mut missing = None;
         let ap = match f.kind {
+            // A value, or a Format or Keystroke script, the reading didn't reach would be drawn as
+            // none: the widget keeps the appearance the file gives it instead.
+            FieldKind::Text | FieldKind::Combo | FieldKind::List if f.unread.value || f.unread.format => continue,
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {
                 let (mut s, m) = appearance::field_appearance_drawn(doc, f, w, &f.value, true);
                 missing = m;

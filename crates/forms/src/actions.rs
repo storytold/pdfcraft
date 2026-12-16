@@ -76,9 +76,13 @@ pub enum FieldAction {
     ShowHide { fields: Vec<String>, hide: bool },
     /// Submit a form.
     Submit(String),
-    /// An action of another type, kept as it is.
+    /// An action of another type, or a JavaScript whose script wasn't read (past the reading's
+    /// allowance, or a stream that won't decode), kept as it is.
     Other(String),
 }
+
+/// How a JavaScript action whose script wasn't read lists ([`FieldAction::Other`]).
+const SCRIPT_NOT_READ: &str = "Run a JavaScript (not read; kept as it is)";
 
 impl FieldAction {
     /// How the Actions tab lists it.
@@ -101,7 +105,11 @@ fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mu
     let a = doc.resolve(o);
     let d = a.as_dict()?;
     Some(match d.name(b"S")? {
-        b"JavaScript" => FieldAction::JavaScript(crate::script(doc, o, scripts).unwrap_or_default()),
+        // A script it didn't read is no empty one: it reads as an action kept as it is.
+        b"JavaScript" => match crate::read::script_read(doc, o, scripts) {
+            Ok(js) => FieldAction::JavaScript(js.unwrap_or_default()),
+            Err(_) => FieldAction::Other(SCRIPT_NOT_READ.into()),
+        },
         b"URI" => FieldAction::Uri(d.get(b"URI").and_then(|u| doc.resolve(u).as_string().map(|s| s.to_text())).unwrap_or_default()),
         b"ResetForm" => FieldAction::Reset(d.get(b"Fields").map(|f| crate::read::action_fields(doc, f)).unwrap_or_default()),
         b"Named" => FieldAction::Named(d.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default()),
