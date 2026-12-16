@@ -317,7 +317,32 @@ fn annotation_drawn(doc: &Document, annot: &Dict) -> bool {
         && subtype.as_deref() != Some(b"Popup")
         && (flags & INVISIBLE == 0 || standard)
         && (flags & NO_VIEW == 0 || flags & PRINT != 0)
-        && crate::rect_of(doc, annot.get(b"Rect")).is_some_and(|[x0, y0, x1, y1]| x1 > x0 && y1 > y0)
+        && placed_rect(doc, annot).is_some_and(|[x0, y0, x1, y1]| x0 != x1 && y0 != y1)
+}
+
+/// `annot`'s `/Rect` as the print path reads it: four finite numbers, the array and each number
+/// read through up to 64 references ([`annotation_value`]), so a rectangle it prints is one this
+/// counts as drawn.
+fn placed_rect(doc: &Document, annot: &Dict) -> Option<[f64; 4]> {
+    let rect = annotation_value(doc, annot.get(b"Rect")?)?;
+    let [x0, y0, x1, y1] = rect.as_array()?.as_slice() else { return None };
+    let number = |v: &Object| annotation_value(doc, v)?.as_f64().filter(|v| v.is_finite());
+    Some([number(x0)?, number(y0)?, number(x1)?, number(y1)?])
+}
+
+/// `value` read through at most 64 references, as the print path reads an annotation's values
+/// (ISO 32000-2 §7.3.10 lets an indirect object hold a reference); a longer chain, or a cycle,
+/// is unusable.
+fn annotation_value(doc: &Document, value: &Object) -> Option<Arc<Object>> {
+    let mut value = Arc::new(value.clone());
+    let mut seen = HashSet::new();
+    while let Object::Ref(reference) = &*value {
+        if seen.len() == 64 || !seen.insert(*reference) {
+            return None;
+        }
+        value = doc.get(*reference);
+    }
+    Some(value)
 }
 
 /// The form XObjects the pages draw ([`forms_pages_draw`]).

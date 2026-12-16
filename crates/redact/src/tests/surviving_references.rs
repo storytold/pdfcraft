@@ -1517,6 +1517,27 @@ fn an_appearance_with_no_usable_rectangle_does_not_keep_the_original_content() {
     }
 }
 
+/// A `/Rect` held through a chain of references is read as the print path reads it, through up to
+/// 64: a rectangle 40 references away is printed, so the original stays as its appearance, while
+/// one past 64, or a cycle, places nothing, as before (#7922).
+#[test]
+fn an_appearance_whose_rectangle_is_many_references_away_keeps_the_original_content() {
+    // Objects 10 onwards: `hops` references in a row, then the rectangle (or, for `None`, a cycle).
+    let chain = |hops: Option<u32>| -> Vec<Vec<u8>> {
+        match hops {
+            Some(hops) => (0..hops).map(|k| format!("{} 0 R", 11 + k).into_bytes()).chain([b"[0 0 300 300]".to_vec()]).collect(),
+            None => vec![b"11 0 R".to_vec(), b"10 0 R".to_vec()],
+        }
+    };
+    for (hops, kept) in [(Some(40), true), (Some(70), false), (None, false)] {
+        let mut objs = vec![b"<< /Type /Annot /Subtype /Square /F 4 /Rect 10 0 R /AP << /N 5 0 R >> >>".to_vec()];
+        objs.extend(chain(hops));
+        let mut doc = content_another_page_names("", "/Annots [9 0 R]", b"", objs);
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{hops:?}: nothing was redacted");
+        assert_eq!(full_save_holds(&doc, b"SECRETTOKEN"), kept, "{hops:?} references: whether the original stays");
+    }
+}
+
 /// Many annotations share one dictionary of appearance states, so counted once for each of them
 /// its entries are more references than the walk queues: it is read once, and Apply goes ahead
 /// (#7922).
