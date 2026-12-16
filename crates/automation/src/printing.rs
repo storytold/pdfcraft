@@ -532,7 +532,7 @@ impl Automation {
                 // flattened for.
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, false);
                 let recording = print::record::record(&bytes, &job, &self.recorder).map_err(|e| failed(e.to_string()))?;
-                out["recording"] = serde_json::to_value(&recording).map_err(|e| failed(e.to_string()))?;
+                out["recording"] = serde_json::to_value(&*recording).map_err(|e| failed(e.to_string()))?;
             }
         }
         Ok(out)
@@ -545,7 +545,8 @@ impl Automation {
         let clear = a.opt_bool("clear")?.unwrap_or(false);
         let save_dir = a.opt_str("save_dir")?;
         let jobs = self.recorder.recordings();
-        let mut out = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": &jobs });
+        let listed: Vec<&print::record::Recording> = jobs.iter().map(|job| &**job).collect();
+        let mut out = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": listed });
         if let Some(dir) = save_dir {
             let dir = self.resolve(dir, true)?;
             std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
@@ -602,7 +603,7 @@ fn paper_size(spec: &str) -> Option<(f64, f64)> {
 /// Writes each job's PDF as `job-<n>.pdf` and every job's summary as `recording.json` in `dir`.
 /// A name already taken, by a file or a link, moves on to `job-<n> (2).pdf` and so on, so nothing
 /// is replaced or written through a link; `recording.json` names each PDF as written.
-fn save_recordings(dir: &std::path::Path, jobs: &[print::record::Recording]) -> Result<Vec<std::path::PathBuf>> {
+fn save_recordings(dir: &std::path::Path, jobs: &[std::sync::Arc<print::record::Recording>]) -> Result<Vec<std::path::PathBuf>> {
     let write = |stem: String, ext: &str, bytes: &[u8]| {
         let first = dir.join(format!("{stem}.{ext}"));
         let others = (2..=1000).map(|n| dir.join(format!("{stem} ({n}).{ext}")));
@@ -614,7 +615,7 @@ fn save_recordings(dir: &std::path::Path, jobs: &[print::record::Recording]) -> 
     for (n, job) in jobs.iter().enumerate() {
         let path = write(format!("job-{}", n.saturating_add(1)), "pdf", &job.pdf)?;
         let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-        listed.push(json!({ "pdf": name, "job": job }));
+        listed.push(json!({ "pdf": name, "job": &**job }));
         written.push(path);
     }
     let summary = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": listed });
@@ -626,6 +627,35 @@ fn save_recordings(dir: &std::path::Path, jobs: &[print::record::Recording]) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job with Windows driver-dialog settings says so the same way in the recording returned at
+    /// once, in the recorder's list and in the saved summary, and none of them keeps the bytes.
+    #[test]
+    fn a_recording_says_the_same_about_driver_settings_everywhere() {
+        let mut bytes = vec![0u8; 220];
+        let device: Vec<u8> = "ZZ-SETTINGS-MARK".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes[..device.len()].copy_from_slice(&device);
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        let dev_mode = craft_print::rgb::DevMode::from_bytes(bytes).unwrap();
+        let job = spool::Job {
+            printer: Some("ZZ-TEST".into()),
+            driver_settings: Some(craft_print::DriverSettings::new("ZZ-TEST", dev_mode)),
+            ..spool::Job::default()
+        };
+        let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let recorder = print::record::Recorder::new();
+        let at_once = print::record::record(pdf, &job, &recorder).unwrap();
+        let listed = recorder.recordings();
+        let dir = tempfile::tempdir().unwrap();
+        save_recordings(dir.path(), &listed).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("recording.json")).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        assert!(at_once.settings.driver_settings, "the result says the job had driver settings");
+        assert!(listed[0].settings.driver_settings, "the recorder's list says so too");
+        assert_eq!(saved["jobs"][0]["job"]["settings"]["driver_settings"], true, "and the saved summary");
+        assert!(std::sync::Arc::ptr_eq(&at_once, &listed[0]), "the result is the recorder's own record");
+        assert!(!text.contains("ZZ-SETTINGS-MARK") && !at_once.summary_json().contains("ZZ-SETTINGS-MARK"), "no settings bytes are kept");
+    }
 
     /// #2707: a booklet sets two-sided itself whatever `duplex` asks; a bad name is still an error.
     /// #5772: its both sides leave two-sided to a driver that doesn't take the setting, and only
