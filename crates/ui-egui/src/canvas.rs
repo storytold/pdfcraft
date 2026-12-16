@@ -868,14 +868,22 @@ fn follow_actions(
     // Another edit already waiting is applied first, in the same step.
     let mut edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
     let mut link_open = None;
+    // Whether this click started a script: one already running is another click's.
+    let mut script_started = false;
     if let Some((page, link)) = script {
+        let busy = app.script_pending.is_some();
         app.run_link_script(ctx, doc_id, page, link);
+        script_started = !busy && app.script_pending.is_some();
     }
     for target in targets {
         follow_link_action(app, ctx, index, target, &mut link_open);
         if let Some(e) = app.views.get_mut(index).and_then(|v| v.session.pending_edit.take()) {
             edits.push(e);
         }
+    }
+    if script_started {
+        // The chain may have moved the page: the script started before it is still the click's.
+        app.script_follows_view(doc_id);
     }
     let edit = match edits.len() {
         0 | 1 => edits.pop(),
