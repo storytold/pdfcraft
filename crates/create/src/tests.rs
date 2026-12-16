@@ -130,6 +130,22 @@ fn sized_image_pages_above_the_page_limit_keep_their_size() {
     assert!(matches!(from_images_sized(&images, &[(too_large, 100.0)]), Err(CreateError::Invalid(_))));
 }
 
+/// A long thin picture whose `/UserUnit` is large still draws at its full size: the image matrix
+/// keeps enough digits that the drawn height, in points, is the one asked for.
+#[test]
+fn a_thin_image_on_a_large_user_unit_page_keeps_its_drawn_size() {
+    let images = [("a.png".into(), png_bytes(true))];
+    for (w, h) in [(1_080_000_000.0, 100.0), (1_000_000_000.0, 25.0), (1_000_000_000.0, 18.75)] {
+        let doc = reopen(&from_images_sized(&images, &[(w, h)]).unwrap());
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let unit = page.display_size(&doc).0 / media(&page.dict)[2];
+        let content = page_contents(&doc).remove(0);
+        let numbers: Vec<f64> = content.split_whitespace().skip(1).take(6).map(|n| n.parse().unwrap()).collect();
+        let (dw, dh) = (numbers[0] * unit, numbers[3] * unit);
+        assert!((dw - w).abs() / w < 1e-5 && (dh - h).abs() / h < 1e-5, "{w} x {h} drew {dw} x {dh} from {content:?}");
+    }
+}
+
 #[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
