@@ -534,7 +534,8 @@ impl PdfCraftApp {
         crate::notices::set_progress(
             self,
             crate::notices::ProgressKey::Print,
-            crate::notices::ProgressNotice { label, fraction, cancellable: false },
+            // Only a recording can be stopped: a job a spooler has taken is the spooler's.
+            crate::notices::ProgressNotice { label, fraction, cancellable: recording },
         );
     }
 

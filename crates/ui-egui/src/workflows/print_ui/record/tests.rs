@@ -73,3 +73,39 @@ fn the_next_print_dialog_does_not_open_on_the_recording_printer() {
     assert!(!picked_again(&picked(RECORDING_PRINTER), &printers));
     assert!(picked_again(&picked("Office"), &printers));
 }
+
+/// A recording under way can be cancelled from its progress card: the card offers Cancel, the
+/// job stops and keeps nothing, no recording window opens, and the next recording is number 1.
+#[test]
+fn cancelling_a_recording_keeps_nothing_and_opens_no_window() {
+    use egui_kittest::kittest::Queryable as _;
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let tasks = jobs.clone();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(tasks.clone(), Wake::none());
+        app
+    });
+    h.run_steps(2);
+    let job = || spool::Job { printer: Some(RECORDING_PRINTER.into()), ..spool::Job::default() };
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    jobs.run_all();
+    h.run_steps(3);
+
+    assert!(h.state().print_tasks.running.is_empty());
+    assert!(h.state().print_tasks.recordings.finished.lock().unwrap().is_empty(), "the cancelled job keeps no recording");
+    assert!(h.state_mut().dialogs.get_mut::<RecordingDialog>().is_none(), "a cancelled recording opens no window");
+    assert!(!h.state().progress_cards.contains_key(&crate::notices::ProgressKey::Print), "the card goes with the job");
+
+    // The next recording is the first shown.
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    jobs.run_all();
+    h.run_steps(3);
+    let dialog = h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number);
+    assert_eq!(dialog, Some(1));
+}

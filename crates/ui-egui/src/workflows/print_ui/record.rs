@@ -237,22 +237,59 @@ impl PdfCraftApp {
         let finished = self.print_tasks.recordings.finished.clone();
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
+        let count = Arc::new(crate::JobCount::default());
+        let cancel = count.clone();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
+                let stopped = || tl!("the recording was cancelled").to_string();
+                if cancel.cancelled() {
+                    return Err(stopped());
+                }
                 // The same copy a printer would get: grey pages and, on Windows, renamed fonts.
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, false);
-                let recording = pdfcraft_engine::print::record::record(&bytes, &job, &Recorder::default()).map_err(|e| e.to_string())?;
-                if let Ok(mut done) = finished.lock() {
-                    done.push((ticket, recording));
+                if cancel.cancelled() {
+                    return Err(stopped());
                 }
+                let recording = pdfcraft_engine::print::record::record(&bytes, &job, &Recorder::default()).map_err(|e| e.to_string())?;
+                // Checked under the lock `cancel_recordings` clears under, so a cancelled job's
+                // recording is never kept.
+                let mut done = finished.lock().map_err(|_| tl!("the print job stopped unexpectedly").to_string())?;
+                if cancel.cancelled() {
+                    return Err(stopped());
+                }
+                done.push((ticket, recording));
                 Ok(String::new())
             })
             .unwrap_or_else(|_| Err(tl!("the print job stopped unexpectedly").to_string()))
         });
-        let count = Arc::new(crate::JobCount::default());
         self.print_tasks.running.push(super::RunningPrint { ticket, printer: RECORDING_PRINTER.to_string(), count });
         self.show_print_progress(RECORDING_PRINTER, None);
         Ok(super::PrintStart::Sent)
+    }
+
+    /// Cancels every recording under way: each stops at its next step and keeps nothing, and its
+    /// answer is ignored. Print jobs to real printers go on.
+    pub(crate) fn cancel_recordings(&mut self) {
+        let (cancelled, running): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.print_tasks.running).into_iter().partition(|r| r.printer == RECORDING_PRINTER);
+        self.print_tasks.running = running;
+        if cancelled.is_empty() {
+            return;
+        }
+        for job in &cancelled {
+            job.count.cancel();
+        }
+        if let Ok(mut done) = self.print_tasks.recordings.finished.lock() {
+            done.retain(|(ticket, _)| cancelled.iter().all(|c| c.ticket != *ticket));
+        }
+        self.notify(tl!("Recording cancelled; nothing was recorded").to_string());
+        match self.print_tasks.running.first() {
+            Some(oldest) => {
+                let (printer, sheets) = (oldest.printer.clone(), oldest.count.read());
+                self.show_print_progress(&printer, Some(sheets));
+            }
+            None => crate::notices::end_progress(self, crate::notices::ProgressKey::Print),
+        }
     }
 
     /// The recording job `ticket` reported: show its recording, or say why there is none.
