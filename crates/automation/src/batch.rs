@@ -133,11 +133,20 @@ fn linked(metadata: &std::fs::Metadata) -> bool {
 
 /// Canonicalize the existing ancestor, including when the requested output does not exist yet.
 fn absolute(path: &Path) -> Result<PathBuf> {
+    absolute_with(path, Path::exists)
+}
+
+/// [`absolute`], asking `exists` whether a link resolves. One `symlink_metadata` decides each
+/// step: asking `exists` first and the link second let a folder that another run created in
+/// between pass for a broken link, so concurrent batches into one new `out_dir` failed (#6893).
+fn absolute_with(path: &Path, exists: impl Fn(&Path) -> bool) -> Result<PathBuf> {
     let mut ancestor = path;
     let mut tail = Vec::new();
-    while !ancestor.exists() {
-        if ancestor.symlink_metadata().is_ok() {
-            return Err(failed("broken link in batch path"));
+    loop {
+        match ancestor.symlink_metadata() {
+            Ok(metadata) if !linked(&metadata) || exists(ancestor) => break,
+            Ok(_) => return Err(failed("broken link in batch path")),
+            Err(_) => {}
         }
         tail.push(ancestor.file_name().ok_or_else(|| failed("invalid batch path"))?);
         ancestor = ancestor.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -327,25 +336,91 @@ impl Automation {
 /// Publish atomically without replacing any existing name, even if another writer wins a race.
 pub(crate) fn publish(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().ok_or_else(|| failed("output has no parent"))?;
+    let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
+    let candidates = std::iter::once(target.to_path_buf()).chain((2..=10_000).map(|n| dir.join(format!("{stem} ({n}).pdf"))));
     std::fs::create_dir_all(dir).map_err(failed)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+    publish_first(dir, candidates, bytes)?.ok_or_else(|| failed("all 10000 output names are occupied"))
+}
+
+/// Writes `bytes` atomically to the first of `candidates` (each in `dir`, which exists) that is
+/// free when it is written, never replacing an entry, one another writer makes in between
+/// included: a taken name moves on to the next. `None` when every candidate is taken.
+pub(crate) fn publish_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
+    persist_first(&tempfile::Builder::new(), dir, candidates, bytes)
+}
+
+/// [`publish_first`] with the builder that makes the staging file, which decides the permissions
+/// the published file has.
+fn persist_first(
+    staging: &tempfile::Builder<'_, '_>,
+    dir: &Path,
+    candidates: impl IntoIterator<Item = PathBuf>,
+    bytes: &[u8],
+) -> Result<Option<PathBuf>> {
+    let mut temp = staging.tempfile_in(dir).map_err(failed)?;
     temp.write_all(bytes).map_err(failed)?;
     temp.as_file().sync_all().map_err(failed)?;
-    let stem = target.file_stem().ok_or_else(|| failed("output has no stem"))?.to_string_lossy();
-    for n in 1..=10_000 {
-        let candidate = if n == 1 { target.to_path_buf() } else { dir.join(format!("{stem} ({n}).pdf")) };
+    for candidate in candidates {
         match temp.persist_noclobber(&candidate) {
-            Ok(_) => return Ok(candidate),
+            Ok(_) => return Ok(Some(candidate)),
             Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists || candidate.symlink_metadata().is_ok() => temp = e.file,
             Err(e) => return Err(failed(e.error)),
         }
     }
-    Err(failed("all 10000 output names are occupied"))
+    Ok(None)
+}
+
+/// [`publish_first`] with the normal permissions of a new file. A link counts as a taken name,
+/// one that leads nowhere included: it is never written through.
+pub(crate) fn write_new_first(dir: &Path, candidates: impl IntoIterator<Item = PathBuf>, bytes: &[u8]) -> Result<Option<PathBuf>> {
+    let staging = tempfile::Builder::new();
+    // The mode `File::create` asks for, narrowed by the umask, instead of a staging file's 0600.
+    #[cfg(unix)]
+    let staging = {
+        use std::os::unix::fs::PermissionsExt;
+        let mut staging = staging;
+        staging.permissions(PermissionsExt::from_mode(0o666));
+        staging
+    };
+    persist_first(&staging, dir, candidates, bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name another writer takes after it was found free, right before the write, is not
+    /// replaced, and the new file has the normal permissions, not the private ones of a staging
+    /// file (#9427).
+    #[test]
+    fn a_new_output_keeps_normal_permissions_and_never_replaces_a_name_taken_in_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("a (2).pdf"));
+        let candidates = [first.clone(), second.clone()].into_iter().inspect(|p| {
+            if *p == first {
+                std::fs::write(p, b"theirs").unwrap();
+            }
+        });
+        assert_eq!(write_new_first(dir.path(), candidates, b"mine").unwrap(), Some(second.clone()));
+        assert_eq!(std::fs::read(&first).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&second).unwrap(), b"mine");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = dir.path().join("plain");
+            std::fs::write(&plain, b"x").unwrap();
+            // The same mode a plain `File::create` gives under this umask.
+            assert_eq!(
+                std::fs::metadata(&second).unwrap().permissions().mode() & 0o777,
+                std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777
+            );
+            // A link that leads nowhere keeps its name, and nothing is made where it points.
+            let (link, away, next) = (dir.path().join("b.pdf"), dir.path().join("away.pdf"), dir.path().join("b (2).pdf"));
+            std::os::unix::fs::symlink(&away, &link).unwrap();
+            assert_eq!(write_new_first(dir.path(), [link, next.clone()], b"mine").unwrap(), Some(next));
+            assert!(!away.exists());
+        }
+    }
 
     #[test]
     fn discovery_limits_fail_before_reading_another_entry() {
@@ -353,6 +428,23 @@ mod tests {
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, 0).unwrap_err().to_string().contains("10000"));
         discovery.visited = 0;
         assert!(discovery.walk(Path::new("absent"), Path::new(""), Path::new("output"), true, MAX_DEPTH + 1).unwrap_err().to_string().contains("64"));
+    }
+
+    /// A name another writer takes after it was found free, right before the write, is not
+    /// replaced: the output goes to the next name (#9427).
+    #[test]
+    fn a_name_taken_in_between_is_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, second) = (dir.path().join("a.pdf"), dir.path().join("a (2).pdf"));
+        // The other writer makes `a.pdf` just as it is handed out.
+        let candidates = [first.clone(), second.clone()].into_iter().inspect(|p| {
+            if *p == first {
+                std::fs::write(p, b"theirs").unwrap();
+            }
+        });
+        assert_eq!(publish_first(dir.path(), candidates, b"mine").unwrap(), Some(second.clone()));
+        assert_eq!(std::fs::read(&first).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&second).unwrap(), b"mine");
     }
 
     #[test]
@@ -369,6 +461,26 @@ mod tests {
         assert_eq!(report["files"][0]["status"], "planned", "{report}");
         assert!(report["files"][0]["output"].as_str().unwrap().ends_with("out/a.pdf"), "{report}");
         assert!(!dir.path().join("out").exists());
+    }
+
+    /// #6893: `out` is created by another run just after this one was told it was missing.
+    #[test]
+    fn a_folder_another_run_just_created_is_not_a_broken_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let not_there_yet = |p: &Path| p != out && p.exists();
+        let resolved = absolute_with(&out.join("page.pdf"), not_there_yet).unwrap();
+        assert_eq!(resolved, dir.path().canonicalize().unwrap().join("out").join("page.pdf"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_is_still_a_broken_link() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("out")).unwrap();
+        let err = absolute(&dir.path().join("out/page.pdf")).unwrap_err();
+        assert!(err.to_string().contains("broken link"), "{err}");
     }
 
     #[test]
