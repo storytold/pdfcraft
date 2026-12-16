@@ -5505,8 +5505,10 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     let n = 70;
     let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
     let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
+    // The last field but one is a widget with no appearance of its own.
+    let widget = |i: usize, ap| if i == n - 2 { "/Type /Annot /Subtype /Widget /Rect [50 600 250 620]".to_string() } else { widget_with(ap) };
     let (mut doc, refs) =
-        fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V (1234.5) /AA << /F 2 0 R >> {} >>", widget_with(ap)));
+        fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V (1234.5) /AA << /F 2 0 R >> {} >>", widget(i, ap)));
     let (first, last) = (refs[0], refs[n - 1]);
     let all = fields(&doc);
     assert!(all.iter().any(|f| f.obj == last && f.actions.format == af::Format::None), "the last Format script is past the allowance");
@@ -5517,6 +5519,9 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     let read = normal_appearance(&doc, first);
     set_props(&mut doc, "f0", &tooltip).unwrap();
     assert_ne!(normal_appearance(&doc, first), read, "a field whose Format script was read is drawn again");
+    // A widget with no appearance is still drawn, from the value read, rather than left blank.
+    set_props(&mut doc, &format!("f{}", n - 2), &tooltip).unwrap();
+    assert!(normal_appearance(&reopen(&doc), refs[n - 2]).is_some(), "a widget with no appearance gets one");
 }
 
 /// Writing back a field's actions with one of them changed leaves an action whose script the

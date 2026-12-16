@@ -343,6 +343,14 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
     Ok(())
 }
 
+/// Whether widget `w` names a normal appearance (`/AP /N`) that is a stream or a dictionary of them.
+fn has_normal_appearance(doc: &Document, w: ObjRef) -> bool {
+    let widget = doc.get(w);
+    let normal =
+        widget.as_dict().and_then(|d| d.get(b"AP")).and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
+    normal.is_some_and(|n| matches!(&*n, Object::Stream(_) | Object::Dict(_)))
+}
+
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
 fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
     let mut undrawn = false;
@@ -353,8 +361,11 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
         let mut missing = None;
         let ap = match f.kind {
             // A value, or a Format or Keystroke script, the reading didn't reach would be drawn as
-            // none: the widget keeps the appearance the file gives it instead.
-            FieldKind::Text | FieldKind::Combo | FieldKind::List if f.unread.value || f.unread.format => continue,
+            // none: the widget keeps the appearance the file gives it instead. One with none is
+            // drawn from what was read, as before, so it still shows something.
+            FieldKind::Text | FieldKind::Combo | FieldKind::List if (f.unread.value || f.unread.format) && has_normal_appearance(doc, w.obj) => {
+                continue;
+            }
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {
                 let (mut s, m) = appearance::field_appearance_drawn(doc, f, w, &f.value, true);
                 missing = m;
