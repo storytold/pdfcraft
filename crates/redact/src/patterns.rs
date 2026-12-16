@@ -789,6 +789,8 @@ pub fn find(pattern: Pattern, text: &[char]) -> Vec<Range<usize>> {
         Pattern::Ssn => ssn,
         Pattern::Date => date,
         Pattern::Iban => iban,
+        Pattern::Ipv4 => ipv4,
+        Pattern::Ipv6 => ipv6,
     };
     if !matches!(pattern, Pattern::Phone | Pattern::CreditCard | Pattern::Ssn) {
         return scan(f, text);
