@@ -89,6 +89,24 @@ fn printer_marks_print_with_form_fields_only() {
 /// Print as Image keeps every page its own size when one page is too large to render at the
 /// asked resolution: all render at the lower one, so the small page does not print enlarged.
 #[test]
+fn print_as_image_pages_keep_a_fractional_page_size() {
+    // 611.2 pt at 72 dpi is 612 whole pixels: the picture page must still be 611.2 pt wide, or
+    // a move that fits the page as reported overflows the paper as printed.
+    let pdf = "%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 611.2 300.4] >> endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    let mut s = Session::new();
+    let id = s.open("fraction.pdf", None, Arc::new(pdf.as_bytes().to_vec()), None).unwrap();
+    let raster = print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None };
+    let bytes = crate::print_raster::rasterize(s.get(id).unwrap(), &[0], &raster, print::Content::Document).unwrap();
+    let cos = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+    let (w, h) = pdfcraft_model::pages(&cos)[0].display_size(&cos);
+    assert!((w - 611.2).abs() < 0.01 && (h - 300.4).abs() < 0.01, "picture page is {w} x {h}");
+}
+
+#[test]
 fn print_as_image_keeps_page_sizes_when_one_page_lowers_the_resolution() {
     let pdf = "%PDF-1.7\n\
         1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\

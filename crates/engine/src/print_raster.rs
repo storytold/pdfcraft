@@ -7,7 +7,6 @@
 //! the printer's ICC profile ([`pdfcraft_print::colour`]).
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_create::ImageResolution;
 use pdfcraft_print::{Content, Raster};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderRequest};
 
@@ -40,9 +39,11 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
     // Every page of the image document shares one resolution, so every page renders at the
     // lowest any of them needs: a page drawn finer than that would print larger than it is.
     let mut scale = (dpi / 72.0) as f32;
+    let mut sizes = Vec::with_capacity(pages.len());
     for &page in pages {
         let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
         scale = pdfcraft_render::effective_scale(w, h, scale);
+        sizes.push((f64::from(w), f64::from(h)));
     }
     let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
     for &page in pages {
@@ -59,7 +60,9 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         }
         images.push((format!("page-{}.png", page + 1), encode_png(r.width, r.height, &rgba)?));
     }
-    let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(f64::from(scale) * 72.0)).map_err(|e| e.to_string())?;
+    // Each picture is whole pixels, up to one wider and taller than its page: stretched back over
+    // the page's own size, so the print lays out, and doc_print reports, the page as it is.
+    let doc = pdfcraft_create::from_images_sized(&images, &sizes).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
 }
 

@@ -104,6 +104,19 @@ fn image_resolution_override_changes_size_without_resampling() {
 }
 
 #[test]
+fn sized_image_pages_take_the_given_sizes_and_refuse_a_count_mismatch() {
+    let images = [("a.png".into(), png_bytes(true)), ("b.jpg".into(), jpeg_bytes())];
+    let doc = reopen(&from_images_sized(&images, &[(611.2, 300.4), (10.5, 7.25)]).unwrap());
+    for (page, size) in pages(&doc).iter().zip([(611.2, 300.4), (10.5, 7.25)]) {
+        let m = media(page);
+        assert!((m[2] - size.0).abs() < 0.001 && (m[3] - size.1).abs() < 0.001, "{m:?}");
+    }
+    for sizes in [&[(611.2, 300.4)][..], &[(1.0, 1.0); 3][..], &[(0.0, 1.0), (1.0, 1.0)][..], &[(f64::NAN, 1.0), (1.0, 1.0)][..]] {
+        assert!(matches!(from_images_sized(&images, sizes), Err(CreateError::Invalid(_))), "{sizes:?}");
+    }
+}
+
+#[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
     let doc = reopen(&from_text("notes", &format!("{long}\u{c}After a form feed"), LETTER, 11.0).unwrap());
