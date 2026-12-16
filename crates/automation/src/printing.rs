@@ -537,15 +537,18 @@ impl Automation {
     /// The recording printer's jobs this session, without their PDFs; with `save_dir`, each job's
     /// PDF and a summary written there; with `clear`, the recorder emptied afterwards.
     pub(crate) fn print_recordings(&mut self, a: &Args) -> Result<Value> {
+        // Every argument is read before anything is written.
+        let clear = a.opt_bool("clear")?.unwrap_or(false);
+        let save_dir = a.opt_str("save_dir")?;
         let jobs = self.recorder.recordings();
-        let mut out = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": jobs });
-        if let Some(dir) = a.opt_str("save_dir")? {
+        let mut out = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": &jobs });
+        if let Some(dir) = save_dir {
             let dir = self.resolve(dir, true)?;
             std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
-            let files = self.recorder.save(&dir).map_err(|e| failed(e.to_string()))?;
+            let files = save_recordings(&dir, &jobs)?;
             out["files"] = json!(files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>());
         }
-        if a.opt_bool("clear")?.unwrap_or(false) {
+        if clear {
             self.recorder = print::record::Recorder::new();
         }
         Ok(out)
@@ -590,6 +593,30 @@ fn paper_size(spec: &str) -> Option<(f64, f64)> {
     let side = |t: &str| t.trim().parse::<f64>().ok().map(|v| v / per_point).filter(|v| (72.0..=14_400.0).contains(v));
     let (w, h) = (side(w)?, side(h)?);
     Some((w.min(h), w.max(h)))
+}
+
+/// Writes each job's PDF as `job-<n>.pdf` and every job's summary as `recording.json` in `dir`.
+/// A name already taken, by a file or a link, moves on to `job-<n> (2).pdf` and so on, so nothing
+/// is replaced or written through a link; `recording.json` names each PDF as written.
+fn save_recordings(dir: &std::path::Path, jobs: &[print::record::Recording]) -> Result<Vec<std::path::PathBuf>> {
+    let write = |stem: String, ext: &str, bytes: &[u8]| {
+        let first = dir.join(format!("{stem}.{ext}"));
+        let others = (2..=1000).map(|n| dir.join(format!("{stem} ({n}).{ext}")));
+        crate::batch::write_new_first(dir, std::iter::once(first).chain(others), bytes)?
+            .ok_or_else(|| failed(format!("all 1000 names for {stem}.{ext} are taken")))
+    };
+    let mut written = Vec::new();
+    let mut listed = Vec::new();
+    for (n, job) in jobs.iter().enumerate() {
+        let path = write(format!("job-{}", n.saturating_add(1)), "pdf", &job.pdf)?;
+        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        listed.push(json!({ "pdf": name, "job": job }));
+        written.push(path);
+    }
+    let summary = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": listed });
+    let text = serde_json::to_string_pretty(&summary).map_err(|e| failed(e.to_string()))?;
+    written.push(write("recording".into(), "json", text.as_bytes())?);
+    Ok(written)
 }
 
 #[cfg(test)]

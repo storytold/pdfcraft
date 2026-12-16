@@ -7441,14 +7441,23 @@ fn the_recording_printer_keeps_what_was_submitted_through_tools() {
     assert!(long.get("job").is_none(), "no spooler job");
     assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "record": true, "path": "x.pdf" })), Err(ToolError::InvalidArgs(_))));
     assert!(!dir.join("x.pdf").exists());
+    // A bad clear fails before anything is written.
+    assert!(matches!(a.call("print_recordings", &json!({ "save_dir": "recorded", "clear": "yes" })), Err(ToolError::InvalidArgs(_))));
+    assert!(!dir.join("recorded").exists(), "nothing written for a refused call");
+    // A file already there keeps its bytes; the job's PDF takes the next name.
+    std::fs::create_dir_all(dir.join("recorded")).unwrap();
+    std::fs::write(dir.join("recorded").join("job-1.pdf"), b"mine").unwrap();
     let listed = ok(&mut a, "print_recordings", json!({ "save_dir": "recorded", "clear": true }));
+    assert_eq!(std::fs::read(dir.join("recorded").join("job-1.pdf")).unwrap(), b"mine", "an existing file is never replaced");
+    assert!(std::fs::read(dir.join("recorded").join("job-1 (2).pdf")).unwrap().starts_with(b"%PDF"));
     assert_eq!(listed["jobs"].as_array().map(Vec::len), Some(3));
     let summary = std::fs::read_to_string(dir.join("recorded").join("recording.json")).unwrap();
     assert!(
         !summary.contains("a.pdf") && !summary.contains("%PDF") && !summary.contains(queue),
         "the summary holds no document, content or printer name"
     );
-    assert!(std::fs::read(dir.join("recorded").join("job-1.pdf")).unwrap().starts_with(b"%PDF"));
+    assert!(summary.contains("\"job-1 (2).pdf\""), "the summary names each PDF as written");
+    assert!(std::fs::read(dir.join("recorded").join("job-2.pdf")).unwrap().starts_with(b"%PDF"));
     assert_eq!(ok(&mut a, "print_recordings", json!({}))["jobs"].as_array().map(Vec::len), Some(0), "cleared");
 }
 
