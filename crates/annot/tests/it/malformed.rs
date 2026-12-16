@@ -11,10 +11,7 @@
 //! tokens our typed API cannot even express — a three-number quadrilateral or an unknown keyword), and
 //! values handed to the builder (`add_annotation` with NaN in a style or geometry).
 
-mod support {
-    pub mod bytes;
-    pub mod fixture;
-}
+use crate::support;
 
 use pdfcraft_annot::{
     AnnotError, AttachIcon, Meta, NewAnnotation, NoteIcon, Shape, Style, add_annotation, delete_annotation, has_visible_fill_sign, links, page_refs,
