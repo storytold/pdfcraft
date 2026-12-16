@@ -109,6 +109,100 @@ fn separate_body_paragraphs_keep_their_neighbour_when_edited() {
         let saved = text::text_blocks(&reopen(&doc), 0).unwrap();
         assert_eq!(saved.len(), 2);
         assert_eq!(saved[1].text, neighbour.text);
-        assert_eq!(saved[1].rect, neighbour.rect);
+        // The neighbour keeps its box, moved down under the grown paragraph (#9923).
+        let (was, now) = (neighbour.rect, saved[1].rect);
+        assert!((now[0] - was[0]).abs() < 0.01 && (now[2] - was[2]).abs() < 0.01, "{was:?} -> {now:?}");
+        assert!(((now[3] - now[1]) - (was[3] - was[1])).abs() < 0.01, "{was:?} -> {now:?}");
+        assert!(saved[0].rect[1] > now[3], "the grown paragraph reaches its neighbour: {:?} over {now:?}", saved[0].rect);
+    }
+}
+
+/// Two body paragraphs, each its own text object, with `extra` points more than a row step
+/// (13.5) between them; `word_spacing` justifies the first row of each.
+fn two_paragraphs(extra: f64, word_spacing: f64) -> Document {
+    let lower = 700.0 - 27.0 - extra;
+    page(&format!(
+        "BT /F1 10 Tf 13.5 TL 72 700 Td {word_spacing} Tw (First body row spans the column.) Tj T* 0 Tw (Short end.) Tj ET \
+         BT /F1 10 Tf 13.5 TL 72 {lower} Td {word_spacing} Tw (Other body row spans the column.) Tj T* 0 Tw (Other end.) Tj ET"
+    ))
+}
+
+/// Typing more words into the first paragraph: they wrap onto a third row, a row step below.
+fn grow_first(doc: &mut Document) {
+    text::replace_block(doc, 0, 0, "First body row spans the column. Now a second row spans it. Short end.").unwrap();
+}
+
+/// A row's text and box.
+type Row = (String, [f64; 4]);
+
+/// The saved page's rows: the first paragraph's boxes, and the second's text and boxes.
+fn saved_rows(doc: &Document) -> (Vec<[f64; 4]>, Vec<Row>) {
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    for line in text::text_lines(&reopen(doc), 0).unwrap() {
+        if line.text.starts_with("Other") {
+            second.push((line.text, line.rect));
+        } else {
+            first.push(line.rect);
+        }
+    }
+    (first, second)
+}
+
+fn bottom(rows: &[[f64; 4]]) -> f64 {
+    rows.iter().map(|r| r[1]).fold(f64::INFINITY, f64::min)
+}
+
+fn top(rows: &[Row]) -> f64 {
+    rows.iter().map(|(_, r)| r[3]).fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// A paragraph that gains a row moves the paragraph under it down when they are less than a row
+/// apart (#9923): the new row would otherwise be drawn over the neighbour's first row.
+#[test]
+fn growing_a_paragraph_pushes_a_close_neighbour_down() {
+    for (extra, word_spacing) in [(0.0, 0.6), (3.0, 0.0), (6.0, 0.0)] {
+        let mut doc = two_paragraphs(extra, word_spacing);
+        assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 2, "extra spacing {extra}");
+        let (was, neighbour) = saved_rows(&doc);
+        grow_first(&mut doc);
+        let (grown, moved) = saved_rows(&doc);
+        assert!(grown.len() > was.len(), "the first paragraph gained a row: extra spacing {extra}");
+        let text = |rows: &[Row]| rows.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
+        assert_eq!(text(&moved), text(&neighbour));
+        assert!(bottom(&grown) > top(&moved), "the grown paragraph reaches its neighbour: extra spacing {extra}");
+    }
+}
+
+/// Paragraphs a row or more apart keep their place: the new row fits in the space between them.
+#[test]
+fn growing_a_paragraph_into_a_wide_gap_leaves_the_neighbour() {
+    for extra in [13.5, 20.0] {
+        let mut doc = two_paragraphs(extra, 0.0);
+        let (was, neighbour) = saved_rows(&doc);
+        grow_first(&mut doc);
+        let (grown, kept) = saved_rows(&doc);
+        assert!(grown.len() > was.len(), "the first paragraph gained a row: extra spacing {extra}");
+        assert_eq!(kept, neighbour, "extra spacing {extra}");
+        assert!(bottom(&grown) > top(&kept), "extra spacing {extra}");
+    }
+}
+
+/// A paragraph moved down can reach the one under it in turn: that one moves too, so no row of
+/// the three is drawn over another.
+#[test]
+fn a_pushed_paragraph_pushes_the_next_one() {
+    let mut doc = page(
+        "BT /F1 10 Tf 13.5 TL 72 700 Td (First body row spans the column.) Tj T* (Short end.) Tj ET \
+         BT /F1 10 Tf 13.5 TL 72 670 Td (Other body row spans the column.) Tj T* (Other end.) Tj ET \
+         BT /F1 10 Tf 13.5 TL 72 640 Td (Third body row spans the column.) Tj T* (Third end.) Tj ET",
+    );
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 3);
+    grow_first(&mut doc);
+    let rows: Vec<[f64; 4]> = text::text_lines(&reopen(&doc), 0).unwrap().iter().map(|l| l.rect).collect();
+    assert_eq!(rows.len(), 7, "{rows:?}");
+    for (i, a) in rows.iter().enumerate() {
+        for b in &rows[i + 1..] {
+            assert!(a[1] >= b[3] || b[1] >= a[3], "{a:?} and {b:?} overlap");
+        }
     }
 }

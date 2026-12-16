@@ -4,8 +4,8 @@
 //! that document has changed since.
 
 use super::{
-    BlockStyle, Document, EditError, LineEdit, MAX_TYPE3_GLYPHS, TextBlock, TextEditLayout, TextLine, group_blocks, layout_draft, rewrite_block_from,
-    text_lines,
+    BlockKey, BlockStyle, Document, EditError, LineEdit, MAX_TYPE3_GLYPHS, TextBlock, TextEditLayout, TextLine, block_overlapping, group_blocks,
+    layout_draft, rewrite_block_from, text_blocks, text_lines, translate_blocks,
 };
 
 /// One paragraph being edited: the document as it was opened, and the page's lines then.
@@ -67,6 +67,92 @@ impl TextSession {
         if !self.is_current(doc) {
             return Err(EditError::Invalid("the paragraph changed while it was being edited".into()));
         }
-        rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)
+        let edit = rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)?;
+        push_reached_paragraphs(doc, self.page, &self.lines, self.block);
+        Ok(edit)
+    }
+}
+
+/// How far, in points, two boxes must cross before one reaches the other.
+const REACH_TOLERANCE: f64 = 0.01;
+
+fn upright(block: &TextBlock) -> bool {
+    block.rotation.abs() < 0.01
+}
+
+/// The baseline of row `row` of `block` (an index into its rows; negative counts from the end).
+fn baseline(block: &TextBlock, lines: &[TextLine], row: isize) -> Option<f64> {
+    let at = if row < 0 { block.rows.len().checked_sub(row.unsigned_abs())? } else { row.unsigned_abs() };
+    let line = lines.get(*block.rows.get(at)?.first()?)?;
+    Some(line.origin_baseline())
+}
+
+/// The step from the paragraph's second last row to its last, or for one row the usual 1.2 times
+/// its size.
+fn row_step(block: &TextBlock, lines: &[TextLine]) -> f64 {
+    match (baseline(block, lines, -2), baseline(block, lines, -1)) {
+        (Some(above), Some(last)) if above - last > REACH_TOLERANCE => above - last,
+        _ => block.size * 1.2,
+    }
+}
+
+/// Moves the paragraphs under paragraph `block` down by as much as the edit grew it, when its new
+/// rows reach them and they were less than a row apart (#9923). `lines` are the page's lines
+/// before the edit.
+///
+/// Paragraphs less than a row apart used to be read as one, so a rewrite reflowed both. Read
+/// apart (#9692), rewriting one changes only its own text, and a row it gains would be drawn over
+/// the next paragraph. Each such paragraph the grown one (or one already moved) now reaches moves
+/// too, keeping the gaps they had. A paragraph the new rows don't reach, or a row or more below,
+/// keeps its place.
+///
+/// Only upright, visible paragraphs move: the words of a scan's invisible text layer must stay
+/// over the image. When a paragraph can't be moved (text drawn as a clip, say), nothing under
+/// the edited paragraph moves and the edit stays as written.
+fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], block: usize) {
+    let before = group_blocks(lines);
+    let Some(old) = before.get(block).filter(|b| !b.invisible && upright(b)) else { return };
+    let Some(old_last) = baseline(old, lines, -1) else { return };
+    let mut under: Vec<(usize, &TextBlock, f64)> = before
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| *i != block && !b.invisible && !b.clips && upright(b) && (b.rect[1] + b.rect[3]) / 2.0 < old.rect[1])
+        .filter_map(|(i, b)| Some((i, b, baseline(b, lines, 0)?)))
+        .collect();
+    let step = row_step(old, lines);
+    // Moving starts at a paragraph less than a row under the edited one; without one, the page
+    // needn't be read again.
+    if !under.iter().any(|(_, _, first)| old_last - first < 2.0 * step - REACH_TOLERANCE) {
+        return;
+    }
+    let Ok(after) = text_blocks(doc, page) else { return };
+    let Some(grown) = block_overlapping(&after, old.rect).and_then(|i| after.get(i)) else { return };
+    let drop = old.rect[1] - grown.rect[1];
+    if !(drop.is_finite() && drop > REACH_TOLERANCE) {
+        return;
+    }
+    // Top first, so a paragraph moved down can reach the one under it in turn. Each that can reach
+    // one under it: its box now, its last baseline before the edit, and its row step.
+    under.sort_by(|(_, a, _), (_, b, _)| b.rect[3].total_cmp(&a.rect[3]));
+    let mut reaching = vec![(grown.rect, old_last, step)];
+    let mut moved = Vec::new();
+    for (hint, b, first) in under {
+        let r = b.rect;
+        let reached = reaching
+            .iter()
+            .any(|(o, last, step)| o[0] < r[2] && r[0] < o[2] && o[1] < r[3] - REACH_TOLERANCE && last - first < 2.0 * step - REACH_TOLERANCE);
+        // A paragraph the edit changed can't be found as it was; it isn't moved.
+        if let Some(index) = reached.then(|| BlockKey::of(b).find(&after, hint)).flatten() {
+            let last = baseline(b, lines, -1).unwrap_or(first);
+            reaching.push(([r[0], r[1] - drop, r[2], r[3] - drop], last, row_step(b, lines)));
+            moved.push(index);
+        }
+    }
+    if moved.is_empty() {
+        return;
+    }
+    let mut work = doc.clone();
+    if translate_blocks(&mut work, page, &moved, [0.0, -drop]).is_ok() {
+        *doc = work;
     }
 }
