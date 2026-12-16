@@ -810,7 +810,8 @@ impl PdfCraftApp {
             from: id,
             name: doc.name.clone(),
             bytes: doc.bytes.clone(),
-            password: doc.password.clone(),
+            // Read back with the rights this document has, as Extract Pages is (#10031).
+            password: doc.source_password().map(str::to_owned),
             pages: pages.clone(),
             system_clip_at_copy,
             clipboard_marker,
