@@ -38,7 +38,9 @@ python3 packaging/macos/dmg/generate.py   # needs resvg on PATH
 Both outputs are byte-for-byte reproducible and carry nothing from the machine that ran it: the
 SVG renders without any fonts, and `dmg-layout.DS_Store` is written from scratch, its background
 alias holding only the volume name and `/.background/background.tiff`. If you add text to the SVG,
-outline it (`usvg` from resvg converts text to paths). The window is 660 × 432 with Finder's 32 pt
-title bar; the content area is 660 × 400.
+outline it (`usvg` from resvg converts text to paths). The app name at the top is
+`<text x="266" y="72" font-family="Inter" font-weight="600" font-size="30" letter-spacing="-0.5">`
+outlined with `usvg --skip-system-fonts --use-fonts-dir assets/fonts`; redo it when the app is
+renamed. The window is 660 × 432 with Finder's 32 pt title bar; the content area is 660 × 400.
 
 This follows VectorCraft's `packaging/macos/dmg/` (storytold/vectorcraft#493).
