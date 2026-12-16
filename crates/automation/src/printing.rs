@@ -496,6 +496,10 @@ impl Automation {
                 ));
             }
         };
+        // A full recorder would refuse the job, so it is refused before the actions can change anything.
+        if matches!(destination, Destination::Record(_)) && !self.recorder.has_room() {
+            return Err(failed("the recording printer is full; save or clear its recordings with print_recordings"));
+        }
         // The document's Will Print actions run first: what they change is printed (#269).
         let scripts = if self.doc(a)?.allows_printing() {
             self.session.run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint)
