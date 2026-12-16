@@ -725,9 +725,21 @@ pub(crate) fn text_box_of(d: &Dict) -> Option<[f64; 4]> {
 /// wide): `/Rect` around it, `/RD` and `/PCBorderShape`, or for a rectangle `/Rect` the text
 /// box itself again.
 pub(crate) fn shape_text_box(d: &mut Dict, tb: [f64; 4], shape: BorderShape, width: f64, style: Option<TextStyle>) {
-    // A circle goes around the text as the box lays it out.
-    let text = style.map(|style| text_extent(d, displayed_sides(d, tb).0 - 2.0 * (2.0 + width.max(0.0)), style));
-    let outer = shape.around(tb, width, text);
+    let outer = shaped_rect(tb, shape, width, &contents(d), appearance::text_turn(d), style);
+    set_shape(d, tb, outer, shape);
+}
+
+/// The rectangle the border `shape`, `width` wide, takes around a text box `tb` holding `text`,
+/// laid out turned by `turn` (its `/PCTextRotate`) in `style`: a circle goes around the text as
+/// the box lays it out (`style` `None`: around the box).
+pub(crate) fn shaped_rect(tb: [f64; 4], shape: BorderShape, width: f64, text: &str, turn: i64, style: Option<TextStyle>) -> [f64; 4] {
+    let wrap = displayed_sides_at(turn, tb).0 - 2.0 * (2.0 + width.max(0.0));
+    shape.around(tb, width, style.map(|style| text_extent(text, wrap, style)))
+}
+
+/// Give FreeText `d`, whose text box is `tb`, the border `shape` taking `outer`: `/Rect`, `/RD`
+/// and `/PCBorderShape`, or for a rectangle `/Rect` alone.
+pub(crate) fn set_shape(d: &mut Dict, tb: [f64; 4], outer: [f64; 4], shape: BorderShape) {
     d.set(b"Rect".to_vec(), num_array(&outer));
     if shape == BorderShape::Rectangle {
         d.remove(b"PCBorderShape");
@@ -750,22 +762,31 @@ pub(crate) fn circle_text_style(doc: &Document, d: &Dict, shape: BorderShape) ->
     })
 }
 
-/// The width of the widest line and the height of the lines of FreeText `d`'s text, as its
+/// The width of the widest line and the height of the lines of a text box's `text`, as its
 /// appearance lays the text out `wrap` wide.
-fn text_extent(d: &Dict, wrap: f64, TextStyle { face, size, .. }: TextStyle) -> [f64; 2] {
-    let text = d.get(b"Contents").and_then(|o| o.as_string()).map(PdfString::to_text).unwrap_or_default();
+fn text_extent(text: &str, wrap: f64, TextStyle { face, size, .. }: TextStyle) -> [f64; 2] {
     let measure = |s: &str, size| appearance::text_width_in(face, s, size);
-    let lines = pdfcraft_fonts::wrap_with(&text, size, wrap.max(1.0), measure);
+    let lines = pdfcraft_fonts::wrap_with(text, size, wrap.max(1.0), measure);
     let widest = lines.iter().map(|line| measure(line, size)).fold(0.0, f64::max);
     [widest, appearance::text_lines_height(&lines, size)]
+}
+
+/// FreeText `d`'s text.
+fn contents(d: &Dict) -> String {
+    d.get(b"Contents").and_then(|o| o.as_string()).map(PdfString::to_text).unwrap_or_default()
 }
 
 /// The width and height of FreeText `d`'s text box `tb` as displayed: swapped on a page turned by
 /// a quarter, where its text is laid out upright.
 fn displayed_sides(d: &Dict, tb: [f64; 4]) -> (f64, f64) {
+    displayed_sides_at(appearance::text_turn(d), tb)
+}
+
+/// [`displayed_sides`] for text laid out turned by `turn`.
+fn displayed_sides_at(turn: i64, tb: [f64; 4]) -> (f64, f64) {
     let tb = normalize(tb);
     let (w, h) = (tb[2] - tb[0], tb[3] - tb[1]);
-    if matches!(appearance::text_turn(d), 90 | 270) { (h, w) } else { (w, h) }
+    if matches!(turn, 90 | 270) { (h, w) } else { (w, h) }
 }
 
 /// FreeText `d`'s text box `tb`, with a border `width` wide, made as large as its text wrapped
@@ -774,7 +795,7 @@ fn displayed_sides(d: &Dict, tb: [f64; 4]) -> (f64, f64) {
 fn snug_text_box(d: &Dict, tb: [f64; 4], width: f64, wrap: f64, style: TextStyle) -> [f64; 4] {
     let tb = normalize(tb);
     let pad = 2.0 + width.max(0.0);
-    let [w, h] = text_extent(d, wrap, style);
+    let [w, h] = text_extent(&contents(d), wrap, style);
     let (hx, hy) = (w / 2.0 + pad + 2.0, h / 2.0 + pad + 1.0);
     let (hx, hy) = if matches!(appearance::text_turn(d), 90 | 270) { (hy, hx) } else { (hx, hy) };
     let (cx, cy) = ((tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0);

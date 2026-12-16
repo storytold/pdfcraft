@@ -1074,6 +1074,33 @@ fn a_circle_made_on_a_turned_page_is_sized_as_on_an_upright_one() {
     }
 }
 
+/// #7723: a preview of typed text draws `placed_text_rect`, so it is the `/Rect` adding the text
+/// gives it, for each border shape, for lines of their own and for text that wraps, on a page
+/// turned or not. A rectangle keeps the box it was given.
+#[test]
+fn the_rect_a_preview_draws_is_the_one_placed_text_takes() {
+    let wrapping = "A line of text far too long for its box, so the box lays it out on several lines";
+    for turn in [0, 90] {
+        for shape in [BorderShape::Rectangle, BorderShape::Oval, BorderShape::Circle] {
+            for text in ["12", "First line\nSecond line", wrapping] {
+                let mut doc = fixture();
+                let page = page_refs(&doc).unwrap()[0];
+                doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(turn))).unwrap();
+                let tb = [100.0, 600.0, 300.0, 640.0];
+                let mut t = new(0, Shape::Typewriter { rect: tb, font_size: 11.0 });
+                (t.contents, t.style.width, t.style.border_shape) = (text.into(), 1.5, shape);
+                let i = add_annotation(&mut doc, &t, &meta("t")).unwrap();
+                let placed = rect(&list(&doc, 0)[i]);
+                let shown = placed_text_rect(tb, turn, text, 11.0, shape, 1.5);
+                assert!(placed.iter().zip(shown).all(|(a, b)| (a - b).abs() < 1e-6), "{turn}°, {shape:?}, {text:?}: {placed:?}, {shown:?}");
+                if shape == BorderShape::Rectangle {
+                    assert_eq!(shown, tb, "{turn}°, {text:?}: a rectangle is its box");
+                }
+            }
+        }
+    }
+}
+
 /// A rectangle's fill, and a text box's border, background and text, each drawn at an opacity of
 /// its own: the line's in `/CA`, the fill's in `/ca` (PDF 2.0), the text's in `/PCTextOpacity`, and
 /// in the appearance `/GS0` (strokes at the line's, fills at the fill's) and `/GS1` for the text.

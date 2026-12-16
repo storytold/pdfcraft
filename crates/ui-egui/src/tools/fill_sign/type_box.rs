@@ -240,14 +240,12 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
             BorderShape::Rectangle => {
                 painter.rect_stroke(rect, 0.0, Stroke::new(w, color), egui::StrokeKind::Outside);
             }
-            // A circle around the text typed so far, as `typed` will draw it: the box sized to the
-            // text, the border around that.
+            // A circle around the text typed so far, where placing it puts it (half the line inside).
             BorderShape::Circle => {
-                let (bw, size) = (tb.border.width, tb.size);
-                let longest = pdfcraft_engine::annot_text::text_width(host.text.trim(), size);
-                let (tw, th) = (longest + 8.0 + 2.0 * bw, size * 1.2 + 6.0 + 2.0 * bw);
-                let o = BorderShape::Circle.around([0.0, 0.0, tw, th], bw, Some([longest, size * 1.2]));
-                let centre = corner + vec2((tw / 2.0 - bw) as f32, (th / 2.0 - bw) as f32) * zoom;
+                let rotation = crate::comments::page_rotation(info, tb.page);
+                let o = super::typed_rect(tb.at, host.text, tb.size, rotation, tb.border);
+                let c = page.user_to_view(((o[0] + o[2]) / 2.0) as f32, ((o[1] + o[3]) / 2.0) as f32);
+                let centre = placed.rect.lerp_inside(vec2(c[0] / page.width.max(f32::EPSILON), c[1] / page.height.max(f32::EPSILON)));
                 let radius = (o[2] - o[0]) as f32 / 2.0 * zoom - w / 2.0;
                 painter.add(egui::Shape::circle_stroke(centre, radius, Stroke::new(w, color)));
             }
