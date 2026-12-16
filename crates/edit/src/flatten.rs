@@ -13,23 +13,12 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+use pdfcraft_annot::not_shown;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::{EditError, check, n, page_list, place_tagged};
 
-const INVISIBLE: i64 = 1;
-const HIDDEN: i64 = 2;
 const NO_ROTATE: i64 = 16;
-const NO_VIEW: i64 = 32;
-
-/// Whether annotation `d` with flags `flags` is not shown on the page, so it is neither drawn
-/// into it nor removed: Hidden or NoView, or Invisible with a type that isn't standard (ISO
-/// 32000-2 Table 167), which the renderer and print leave out too. A missing type isn't standard.
-fn not_shown(doc: &Document, d: &Dict, flags: i64) -> bool {
-    let subtype = d.get(b"Subtype").map(|s| doc.resolve(s));
-    flags & (HIDDEN | NO_VIEW) != 0
-        || (flags & INVISIBLE != 0 && !subtype.as_deref().and_then(Object::as_name).is_some_and(pdfcraft_annot::is_standard_subtype))
-}
 
 /// A reply of type R: a markup annotation with an `/IRT` to the annotation it answers and an
 /// `/RT` other than `/Group` (R is the default, so a missing, unknown or malformed `/RT` reads as
@@ -345,9 +334,8 @@ fn undrawn_on(doc: &Document, all: &[pdfcraft_model::Page], pages: &[usize], whi
                 continue;
             }
             let Some(d) = doc.resolve(entry).as_dict().cloned() else { continue };
-            let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
             // A reply is never drawn into the page (`is_reply`), so its text can't bake in a `?`.
-            if !selected(doc, &d, which) || not_shown(doc, &d, flags) || !transferable(doc, &d, usable_properties) || is_reply(doc, &d) {
+            if !selected(doc, &d, which) || not_shown(doc, &d) || !transferable(doc, &d, usable_properties) || is_reply(doc, &d) {
                 continue;
             }
             let widget = d.name(b"Subtype") == Some(b"Widget");
@@ -373,9 +361,8 @@ fn prepare_appearances(doc: &mut Document, list: &[Object], which: Which, retain
         if subtype == b"Widget" || !selected(doc, &d, which) || !transferable(doc, &d, usable_properties) {
             continue;
         }
-        let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
         // A reply is not shown on the page (`is_reply`), so it gets no appearance either.
-        if not_shown(doc, &d, flags) || is_reply(doc, &d) || appearance(doc, &d).is_some() {
+        if not_shown(doc, &d) || is_reply(doc, &d) || appearance(doc, &d).is_some() {
             continue;
         }
         // A subtype this build cannot draw fails here and is kept below, so the comment is not
@@ -507,7 +494,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
             }
             let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
             // Not on the page, so not drawn into it; a reply goes with its comment (below).
-            if not_shown(doc, d, flags) || is_reply(doc, d) {
+            if not_shown(doc, d) || is_reply(doc, d) {
                 continue;
             }
             let rect = nums(doc, d.get(b"Rect")).filter(|r| r.len() == 4).map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
