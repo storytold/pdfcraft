@@ -1235,8 +1235,17 @@ pub(crate) fn remove_counted(
     // widgets included) leaves the structure tree too.
     let listed_before = if annotations { listed_annotations(doc) } else { std::collections::HashSet::new() };
     if fields {
-        // Fields without appearances get one first, so their values stay visible.
-        pdfcraft_forms::redraw_fields(doc, |doc, f| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP"))))?;
+        // Fields without appearances get one first, so their values stay visible. A form that
+        // leaves its appearances to the viewer (`/NeedAppearances`) shows none of the stored ones:
+        // each is drawn again from the value, so a stale one (a value the reading didn't reach)
+        // doesn't become page content below.
+        let unappearanced =
+            |doc: &Document, f: &pdfcraft_forms::Field| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP")));
+        if pdfcraft_forms::need_appearances(doc) {
+            pdfcraft_forms::redraw_fields_from_values(doc, unappearanced)?;
+        } else {
+            pdfcraft_forms::redraw_fields(doc, unappearanced)?;
+        }
         let n = pdfcraft_model::pages(doc).len();
         pdfcraft_edit::flatten(doc, &(0..n).collect::<Vec<_>>(), false, true)?;
         doc.update_dict(root, |d| {

@@ -334,7 +334,7 @@ pub(super) fn redraw_widgets_target(
         .into_iter()
         .find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj))
         .ok_or_else(|| FormError::NoSuchField(name.into()))?;
-    redraw_widgets_of(doc, &f, only, restyled)
+    redraw_widgets_of(doc, &f, only, restyled, false)
 }
 
 /// [`redraw_field`] for each field [`fields`] lists that `keep` accepts. The form's fields are
@@ -342,10 +342,22 @@ pub(super) fn redraw_widgets_target(
 /// for the rest. Looking each one up by name instead reads the whole form again for every field,
 /// which grows with the square of the field count (a laid out XFA form with a thousand rows holds
 /// thousands of fields). A failure names the field it stopped at.
-pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+pub fn redraw_fields(doc: &mut Document, keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+    redraw_fields_with(doc, keep, false)
+}
+
+/// [`redraw_fields`] that draws every widget from the value the reading found, a field whose value
+/// it didn't reach included (drawn blank, as a field with no value). For a caller that makes the
+/// appearances page content (flattening) while the form leaves them to the viewer
+/// (`/NeedAppearances`): a stored appearance that no viewer shows must not become permanent.
+pub fn redraw_fields_from_values(doc: &mut Document, keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+    redraw_fields_with(doc, keep, true)
+}
+
+fn redraw_fields_with(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool, from_values: bool) -> Result<(), FormError> {
     for f in fields(doc) {
         if keep(doc, &f) {
-            redraw_widgets_of(doc, &f, None, false).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
+            redraw_widgets_of(doc, &f, None, false, from_values).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
         }
     }
     Ok(())
@@ -361,7 +373,7 @@ fn has_normal_appearance(doc: &Document, w: &Widget) -> bool {
 }
 
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
-fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>, restyled: bool) -> Result<(), FormError> {
+fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>, restyled: bool, from_values: bool) -> Result<(), FormError> {
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
         if only.is_some_and(|only| only != index) {
@@ -375,7 +387,7 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>, restyle
             // with an appearance keeps it, and one with none is drawn from the value read, so it
             // shows something.
             FieldKind::Text | FieldKind::Combo | FieldKind::List
-                if f.unread.value || (f.unread.format && !restyled && has_normal_appearance(doc, w)) =>
+                if !from_values && (f.unread.value || (f.unread.format && !restyled && has_normal_appearance(doc, w))) =>
             {
                 continue;
             }

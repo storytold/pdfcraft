@@ -7044,6 +7044,34 @@ fn removing_form_fields_takes_hidden_widgets_and_their_values_out_of_the_file() 
     assert!(annots_of(&doc, &pdfcraft_model::pages(&doc).swap_remove(0).dict).is_empty());
 }
 
+/// A form that leaves its appearances to the viewer (`/NeedAppearances`) shows none of the stored
+/// ones, so removing form fields must not turn one into page content: a field whose value the
+/// reading didn't reach has a widget with no appearance and a sibling holding a stale one.
+#[test]
+fn removing_form_fields_does_not_keep_a_stale_appearance_of_a_value_that_was_not_read() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = one_page(
+        b"BT /F1 10 Tf 10 100 Td (Visible) Tj ET",
+        "",
+        vec![
+            // 7 the field, 8 its widget with a stored appearance, 9 its widget with none,
+            // 10 the value (a stream that won't decode), 11 the stored appearance
+            b"<< /FT /Tx /T (f) /V 10 0 R /Kids [8 0 R 9 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 200 150 220] /AP << /N 11 0 R >> >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 230 150 250] >>".to_vec(),
+            stream("/Filter /NoSuchDecode", b"XXXX"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 140 20]", b"BT 0 5 Td (STALE_APPEARANCE) Tj ET"),
+        ],
+    );
+    let mut form = Dict::new();
+    form.set(b"Fields".to_vec(), ref_array(&[7]));
+    form.set(b"NeedAppearances".to_vec(), Object::Bool(true));
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Annots".to_vec(), ref_array(&[8, 9]))).unwrap();
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    assert_no_secret(&doc, b"STALE_");
+}
+
 /// F-021: removing form fields on a document with an AcroForm dictionary (even one with no
 /// enumerable terminal fields) removes the AcroForm dictionary, processes widgets, and requires full save.
 #[test]
