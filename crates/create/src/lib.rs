@@ -820,6 +820,21 @@ pub fn from_images_sized(images: &[(String, Vec<u8>)], sizes: &[(f64, f64)]) -> 
 /// Where an image goes: the page `(width, height)` and the drawn `(width, height, x, y)`.
 type Placement = ((f64, f64), (f64, f64, f64, f64));
 
+/// `v` as a PDF real with three decimals, or more for a small value so it keeps seven significant
+/// digits: a side divided by a large `/UserUnit` stays drawable instead of rounding to zero.
+fn real(v: f64) -> String {
+    let decimals = if v == 0.0 || !v.is_finite() { 3 } else { (6.0 - v.abs().log10().floor()).clamp(3.0, 15.0) as usize };
+    let mut text = format!("{v:.decimals$}");
+    // Zeros past the third decimal say nothing.
+    for _ in 3..decimals {
+        if !text.ends_with('0') {
+            break;
+        }
+        text.pop();
+    }
+    text
+}
+
 /// One page per image (after expanding multi-page images), sized and drawn as `place` says for
 /// the image at that index.
 fn image_pages(
@@ -849,7 +864,7 @@ fn image_pages_with(
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));
         let mut res = Dict::new();
         res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
+        let content = format!("q {} 0 0 {} {} {} cm /Im0 Do Q\n", real(dw), real(dh), real(x), real(y)).into_bytes();
         tree.add_scaled(&mut doc, (pw, ph), unit, res, Some(content));
     }
     tree.finish(&mut doc)?;
