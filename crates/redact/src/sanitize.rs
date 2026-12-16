@@ -1237,12 +1237,16 @@ pub(crate) fn remove_counted(
     if fields {
         // Fields without appearances get one first, so their values stay visible. A form that
         // leaves its appearances to the viewer (`/NeedAppearances`) shows none of the stored ones:
-        // each is drawn again from the value, so a stale one (a value the reading didn't reach)
-        // doesn't become page content below.
+        // each text and choice field is drawn again from its value, so a stale appearance (one
+        // that disagrees with the value, or a value the reading didn't reach) doesn't become page
+        // content below, whether or not every widget has one.
         let unappearanced =
             |doc: &Document, f: &pdfcraft_forms::Field| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP")));
         if pdfcraft_forms::need_appearances(doc) {
-            pdfcraft_forms::redraw_fields_from_values(doc, unappearanced)?;
+            let text_or_choice = |_: &Document, f: &pdfcraft_forms::Field| {
+                matches!(f.kind, pdfcraft_forms::FieldKind::Text | pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List)
+            };
+            pdfcraft_forms::redraw_fields_from_values(doc, |doc, f| text_or_choice(doc, f) || unappearanced(doc, f))?;
         } else {
             pdfcraft_forms::redraw_fields(doc, unappearanced)?;
         }

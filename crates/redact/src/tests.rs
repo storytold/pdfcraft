@@ -7072,6 +7072,29 @@ fn removing_form_fields_does_not_keep_a_stale_appearance_of_a_value_that_was_not
     assert_no_secret(&doc, b"STALE_");
 }
 
+/// The same holds when every widget has a stored appearance: with `/NeedAppearances` none is shown,
+/// so the one that disagrees with the field's value doesn't become page content.
+#[test]
+fn removing_form_fields_does_not_keep_a_stored_appearance_no_viewer_shows() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = one_page(
+        b"BT /F1 10 Tf 10 100 Td (Visible) Tj ET",
+        "",
+        vec![
+            // 7 a field with its widget, drawn from its value by viewers; 8 the stored appearance
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (shown) /Rect [10 200 150 220] /AP << /N 8 0 R >> >>".to_vec(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 140 20]", b"BT 0 5 Td (STALE_APPEARANCE) Tj ET"),
+        ],
+    );
+    let mut form = Dict::new();
+    form.set(b"Fields".to_vec(), ref_array(&[7]));
+    form.set(b"NeedAppearances".to_vec(), Object::Bool(true));
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Annots".to_vec(), ref_array(&[7]))).unwrap();
+    remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    assert_no_secret(&doc, b"STALE_");
+}
+
 /// F-021: removing form fields on a document with an AcroForm dictionary (even one with no
 /// enumerable terminal fields) removes the AcroForm dictionary, processes widgets, and requires full save.
 #[test]
