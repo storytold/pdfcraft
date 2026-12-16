@@ -198,12 +198,21 @@ impl Erased {
 /// Whether a pixel lies on one edge of a square's rim.
 type OnEdge<'a> = Box<dyn Fn(usize, usize) -> bool + 'a>;
 
-/// The ink joined to a square's frame ([`Page::joined`]): its pixels, the set of them (for
-/// telling the ink that floats inside the square), and whether it leads out of the margin.
+/// The ink joined to a square's frame ([`Page::joined`]): its pixels; the set of them plus the
+/// first layer of ink beyond the margin box, which the flood takes before it stops (for telling
+/// the ink that floats inside the square, and for the walk that finds the escaping pieces); and
+/// those of them outside the square that belong to a piece leading out of the margin.
 struct Joined {
     pixels: Vec<(usize, usize)>,
     seen: std::collections::HashSet<(usize, usize)>,
-    escaped: bool,
+    escaping: std::collections::HashSet<(usize, usize)>,
+}
+
+impl Joined {
+    /// Whether any of the ink joined to the frame leads out of the margin.
+    fn escaped(&self) -> bool {
+        !self.escaping.is_empty()
+    }
 }
 
 /// Erase the checkbox squares of `pixels` (`width` × `height`, `channels` 1 or 3 bytes a pixel,
@@ -431,9 +440,13 @@ impl Page<'_> {
     /// The ink joined to a square's frame: every ink pixel reached from the stroke through
     /// eight neighbours — the stroke itself, its ragged edge, a cross or a tick drawn to it, a
     /// glyph the frame runs through — within the square and its `margin` around it, and
-    /// whether that ink leads out of the margin (a stroke drawn well out of the square).
-    /// Touching counts corner to corner, so a tick one pixel thin drawn to the frame is joined
-    /// to it.
+    /// which of that ink leads out of the margin (a stroke drawn well out of the square): the
+    /// pixels outside the square are taken by connected piece, the ink joined to each other
+    /// without passing through the square, and a piece is escaping when one of its pixels
+    /// touches ink beyond the margin. One flag for the whole flood let a rule the frame is
+    /// glued to, which leads out, keep a serif or a tail hanging from the frame elsewhere,
+    /// which does not (CodeRabbit on #10008). Touching counts corner to corner, so a tick one
+    /// pixel thin drawn to the frame is joined to it.
     fn joined(&self, square: &Square) -> Joined {
         let margin = square.margin;
         let (bx0, by0) = (square.x0.saturating_sub(margin), square.y0.saturating_sub(margin));
@@ -447,23 +460,43 @@ impl Page<'_> {
                 }
             }
         }
+        let neighbours = |x: usize, y: usize| {
+            let (left, up) = (x.wrapping_sub(1), y.wrapping_sub(1));
+            [(left, up), (x, up), (x + 1, up), (left, y), (x + 1, y), (left, y + 1), (x, y + 1), (x + 1, y + 1)]
+        };
         let mut pixels = Vec::new();
-        let mut escaped = false;
+        // The pixels outside the square that touch ink beyond the margin, recorded at the first
+        // touch of each pixel beyond: `seen` takes that pixel before the margin-box test, so the
+        // first layer of ink beyond the margin sits in `seen`, and the walk below, over `seen`,
+        // reaches a second piece touching the same pixel beyond through that layer.
+        let mut exits: Vec<(usize, usize)> = Vec::new();
         while let Some((x, y)) = stack.pop() {
             pixels.push((x, y));
-            let (left, up) = (x.wrapping_sub(1), y.wrapping_sub(1));
-            for (nx, ny) in [(left, up), (x, up), (x + 1, up), (left, y), (x + 1, y), (left, y + 1), (x, y + 1), (x + 1, y + 1)] {
+            for (nx, ny) in neighbours(x, y) {
                 if !self.ink(nx, ny) || !seen.insert((nx, ny)) {
                     continue;
                 }
                 if nx < bx0 || ny < by0 || nx >= bx1 || ny >= by1 {
-                    escaped = true;
+                    if !square.contains(x, y) {
+                        exits.push((x, y));
+                    }
                 } else {
                     stack.push((nx, ny));
                 }
             }
         }
-        Joined { pixels, seen, escaped }
+        // The escaping pieces: the joined ink outside the square reached from an exit over
+        // `seen`, the layer beyond the margin included, without passing through the square.
+        let mut escaping = std::collections::HashSet::new();
+        let mut stack: Vec<(usize, usize)> = exits.into_iter().filter(|&p| escaping.insert(p)).collect();
+        while let Some((x, y)) = stack.pop() {
+            for (nx, ny) in neighbours(x, y) {
+                if seen.contains(&(nx, ny)) && !square.contains(nx, ny) && escaping.insert((nx, ny)) {
+                    stack.push((nx, ny));
+                }
+            }
+        }
+        Joined { pixels, seen, escaping }
     }
 
     /// Whether the ink joined to a square's frame is a digit or a letter the frame runs
@@ -485,7 +518,7 @@ impl Page<'_> {
     fn frames_a_glyph(&self, square: &Square, joined: &Joined) -> bool {
         // A square the eraser found crossed is no glyph's frame: a shortcut past the shares,
         // which `self.crossed` below would end the same way.
-        if joined.escaped || square.crossed {
+        if joined.escaped() || square.crossed {
             return false;
         }
         let rim = square.thick + RAGGED;
@@ -1041,11 +1074,16 @@ impl Page<'_> {
     /// the margin, to a tick drawn well out of the square, which keeps every pixel of its own
     /// outside the square: the part inside goes with the frame, since the frame is painted
     /// out whatever hangs from it, and a stub of the tick left inside would be a stray slash
-    /// (CodeRabbit on #9805). The margin is the stroke's thickness plus the ragged margin, or
-    /// over a crossed square the cross's reach plus it ([`CROSS_REACH`]: 8 px at a 30 px word
-    /// height against 5 or 6), so a text line 7 or 8 px above or below a crossed box has the
-    /// anti-aliased fringe of its letters, the grey that is not ink, flattened to paper before
-    /// recognition; no ink goes with it (accepted, from the fourth review).
+    /// (CodeRabbit on #9805). The ink outside the square is judged by connected piece: a rule
+    /// or a label the frame is glued to, leading out of the margin, is kept whole, and a serif
+    /// or a tail hanging from the frame elsewhere, which does not lead out, goes with the
+    /// frame, as it would with no rule there (CodeRabbit on #10008: one flag for the whole
+    /// flood kept the tail with the rule). The margin is the stroke's thickness plus the
+    /// ragged margin, or over a crossed square the cross's reach plus it ([`CROSS_REACH`]:
+    /// 8 px at a 30 px word height against 5 or 6), so a text line 7 or 8 px above or below a
+    /// crossed box has the anti-aliased fringe of its letters, the grey that is not ink,
+    /// flattened to paper before recognition; no ink goes with it (accepted, from the fourth
+    /// review).
     /// Ink inside the square that does not touch the outline is kept when it stands upright
     /// ([`UPRIGHT_SHARE`]): a letter boxed as a drawing's datum symbol, or a form's keyed
     /// option, is read on its own once its frame is gone; a tick or a typed X that stops short
@@ -1065,7 +1103,7 @@ impl Page<'_> {
         }
         let joined = self.joined(square);
         for &(x, y) in &joined.pixels {
-            if square.contains(x, y) || !joined.escaped {
+            if square.contains(x, y) || !joined.escaping.contains(&(x, y)) {
                 out.push((y * self.w + x, paper));
             }
         }
@@ -1907,6 +1945,28 @@ mod tests {
         assert_eq!(ink_in(&out, 62, 20, 70, 76), 104, "the label's stem");
         fill(&mut img, 20, 74, 3, 2, 0);
         assert!(erase_squares(&img.0, 120, 100, 1, WORD).is_none(), "a tail of 10 rows leaves the box whole");
+    }
+
+    /// The tail fixture under a one-row rule glued to the top stroke (CodeRabbit on #10008):
+    /// the rule stops the walk up, the paper test above reads paper over it, and the box is
+    /// the crossed square it was. The rule leads out of the margin and is kept whole; the
+    /// 8-row tail under the left corner does not, and goes with the frame as it does with no
+    /// rule there. At 231afc7b4 one flag for the whole flood kept the tail's 24 pixels with
+    /// the rule.
+    #[test]
+    fn a_rule_that_escapes_keeps_only_its_own_ink_outside_a_crossed_box() {
+        let mut img = page(120, 100, 255);
+        fill(&mut img, 0, 29, 120, 1, 0);
+        hollow(&mut img, 20, 30, 36, 4);
+        typed_x(&mut img, 25, 34, 26, 30, 8, (8, 3));
+        fill(&mut img, 64, 32, 4, 26, 0);
+        fill(&mut img, 20, 66, 3, 8, 0);
+        let e = erase_squares(&img.0, 120, 100, 1, WORD).expect("the crossed box under the rule is a checkbox");
+        assert_eq!(e.squares, vec![Square { x0: 20, y0: 30, x1: 56, y1: 66, thick: 4, margin: 8, crossed: true }], "{:?}", e.squares);
+        let out = (e.pixels, 120, 100);
+        assert_eq!(ink_in(&out, 10, 30, 62, 90), 0, "the box, the X and the tail of 8 rows");
+        assert_eq!(ink_in(&out, 0, 29, 120, 30), 120, "the rule is left whole");
+        assert_eq!(ink_in(&out, 62, 30, 70, 76), 104, "the label's stem");
     }
 
     /// A typed X joins a side on the middle rows: on SD2 an X typed low in its box stood its
