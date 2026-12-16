@@ -42,7 +42,7 @@ pub use image::{CropMode, ImageAction, ImageSelection};
 pub(crate) use image::{PictureMenu, delete_picture, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen};
 pub(crate) use layout::editor_font;
 #[cfg(test)]
-use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job};
+use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
 use layout::{color32, editor_galley, look_of, source_look};
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
@@ -1814,6 +1814,24 @@ mod tests {
         small.prepare(&ctx, doc, Some(&ed), None, 8.0);
         assert_eq!(small.tag, Some(((2048.0 / page.width.max(page.height)) * 1000.0) as u64));
         ctx.end_pass().textures_delta.clear();
+    }
+
+    /// #9469: the document faces are one registry for every open document, so a face is found by
+    /// its key. Two documents' `F1` programs of one length are not one face: the second document's
+    /// editor drew the first one's glyphs, though its save keeps its own program.
+    #[test]
+    fn a_source_face_is_keyed_by_its_program_not_its_length() {
+        let key = |bytes: &[u8]| source_face_keys([("Calibri", "F1", bytes)]).remove(0).2;
+        let (first, second) = (b"first program".as_slice(), b"other program".as_slice());
+        assert_eq!(first.len(), second.len());
+        assert_ne!(key(first), key(second), "each document's program is its own face");
+        // The same program is the same face, so a document opened again finds it loaded.
+        let reopened = first.to_vec();
+        assert_eq!(key(first), key(&reopened));
+        // A subset chains the page's other subsets of its face: one chained to other glyphs is another face.
+        let chained = |sibling: &'static [u8]| source_face_keys([("Calibri", "F1", first), ("Calibri", "F2", sibling)]).remove(0).2;
+        assert_ne!(chained(first), chained(second), "the face its subset chains to differs");
+        assert_eq!(chained(second), chained(second));
     }
 
     #[test]
