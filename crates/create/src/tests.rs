@@ -116,6 +116,20 @@ fn sized_image_pages_take_the_given_sizes_and_refuse_a_count_mismatch() {
     }
 }
 
+/// A size above the 14 400 pt page limit keeps its displayed size through `/UserUnit` instead of
+/// shrinking, so a picture printed at Actual Size is as large as the page it was rendered from.
+#[test]
+fn sized_image_pages_above_the_page_limit_keep_their_size() {
+    let images = [("a.png".into(), png_bytes(true))];
+    let doc = reopen(&from_images_sized(&images, &[(20_000.0, 100.0)]).unwrap());
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let (w, h) = page.display_size(&doc);
+    assert!((w - 20_000.0).abs() < 0.01 && (h - 100.0).abs() < 0.01, "displayed {w} x {h}");
+    assert!(media(&page.dict)[2] <= MAX_SIDE, "the MediaBox stays within the limit");
+    let too_large = MAX_SIDE * pdfcraft_model::MAX_USER_UNIT * 2.0;
+    assert!(matches!(from_images_sized(&images, &[(too_large, 100.0)]), Err(CreateError::Invalid(_))));
+}
+
 #[test]
 fn text_is_wrapped_and_paginated() {
     let long: String = (0..200).map(|i| format!("Line {i} of a plain text file\n")).collect();
