@@ -1084,7 +1084,7 @@ fn printing_a_low_resolution_document_says_what_it_was_held_to() {
     assert!(h.files.file(Path::new(&out(0))).is_some(), "saved");
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
     assert!(notice.starts_with("Saved the print-ready PDF to"), "{notice}");
-    assert!(notice.contains("at 150 dpi: the document allows only low-resolution printing"), "{notice}");
+    assert!(notice.contains("the lowest at 150 dpi. The document allows only low-resolution printing."), "{notice}");
 
     // Sent to a printer, the spooler's notice says the same once the job is done.
     record_spooler(&mut h);
@@ -1096,7 +1096,7 @@ fn printing_a_low_resolution_document_says_what_it_was_held_to() {
     h.ok();
     h.run_print();
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.starts_with("Sent to Test_Queue (") && notice.contains("at 150 dpi: the document allows only"), "{notice}");
+    assert!(notice.starts_with("Sent to Test_Queue (") && notice.contains("the lowest at 150 dpi. The document allows only"), "{notice}");
 }
 
 /// The form, encrypted to allow printing at low resolution only (bit 12 clear).
