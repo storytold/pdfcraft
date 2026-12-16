@@ -15008,6 +15008,36 @@ fn importing_a_pdf_copies_its_comments() {
     assert_eq!(contents(&s), [Some("from the data file".to_string())]);
 }
 
+/// #9783: comments imported from a PDF leave their actions (page-open JavaScript, a Launch) behind,
+/// and the repair log names them, as an FDF import does.
+#[test]
+fn importing_a_pdf_leaves_its_comments_actions_out_and_says_so() {
+    let mut s = Session::new();
+    let id = s.open("doc.pdf", None, Arc::new(pdf_with_annots(&[])), None).unwrap();
+    let review = pdf_with_annots(&[
+        b"<< /Type /Annot /Subtype /Text /NM (note-js) /Rect [10 10 30 30] /Contents (note) /AA << /PO << /S /JavaScript /JS (app.alert(1)) >> >> /P 3 0 R >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [50 50 90 90] /Contents (box) /A << /S /Launch /F (calc.exe) >> /P 3 0 R >>",
+    ]);
+    // Read as a PDF directly, and through the data importers' fallback (bytes before the header).
+    for bytes in [review.clone(), [b"\r\n".as_slice(), &review].concat()] {
+        s.apply(id, Edit::ImportData { name: "review.pdf".into(), bytes: Arc::new(bytes) }).unwrap();
+        let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let page = pdfcraft_model::pages(&saved)[0].clone();
+        let annots = saved.resolve(page.dict.get(b"Annots").unwrap()).as_array().unwrap().clone();
+        assert_eq!(annots.len(), 2, "both comments are imported");
+        for a in &annots {
+            let d = saved.resolve(a).as_dict().unwrap().clone();
+            assert!(d.get(b"A").is_none() && d.get(b"AA").is_none(), "no imported comment keeps an action: {d:?}");
+        }
+        let log = s.get(id).unwrap().repair_log().to_vec();
+        assert!(
+            log.iter().any(|l| l.starts_with("didn't import the actions of 2 comments") && l.contains("note-js") && l.contains("comment")),
+            "{log:?}"
+        );
+        s.undo(id).unwrap();
+    }
+}
+
 /// An XFA form imports the comments of a PDF with binary bytes before its header, instead of
 /// refusing it as a data file in an unknown encoding.
 #[test]
