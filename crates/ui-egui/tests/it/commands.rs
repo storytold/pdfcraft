@@ -344,6 +344,7 @@ type ChordRow = (&'static str, fn(&mut Harness<'static, PdfCraftApp>, &ControlCl
 const CHORDS: &[ChordRow] = &[
     ("Ctrl+M opens the comments panel and keeps it open (Windows)", ctrl_m_opens_comments_on_windows),
     ("Ctrl+M opens the comments panel and keeps it open (Linux)", ctrl_m_opens_comments_on_linux),
+    ("Ctrl+M on Home with a document open says to switch to its tab", ctrl_m_on_home_names_the_document_tab),
     ("Cmd+M is left to the OS for minimize (macOS)", mac_cmd_m_is_left_to_the_os),
     ("Cmd+W closes the clean document tab (macOS)", mac_cmd_w_closes_the_tab),
     ("Ctrl+Tab steps the tabs in order and wraps", ctrl_tab_steps_and_wraps),
@@ -377,6 +378,24 @@ fn ctrl_m_opens_comments(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClien
         h.run_steps(2);
         assert!(comments_panel_open(h, c), "{os:?}: opens rather than toggles");
     }
+}
+
+/// With a document open but Home in front there is no active document, so Ctrl+M can't open
+/// Comments. The notice names what to do: the document is open, in its tab (#8918). Back on that
+/// tab, Ctrl+M opens Comments.
+fn ctrl_m_on_home_names_the_document_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
+    h.ctx.set_os(OperatingSystem::Windows);
+    h.state_mut().active = None;
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    assert_eq!(support::shown_notice(h).as_deref(), Some("Switch to a document tab first"));
+    assert!(!comments_panel_open(h, c), "no document is in front to show comments for");
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::M);
+    h.run_steps(2);
+    assert!(comments_panel_open(h, c), "on the document's tab Ctrl+M opens Comments");
 }
 
 fn mac_cmd_m_is_left_to_the_os(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient) {
@@ -693,6 +712,7 @@ fn palette_search_by_command_id_runs_the_command_in_a_translated_interface() {
 #[test]
 fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
     for (os, modifiers) in [
+        (OperatingSystem::Nix, Modifiers { ctrl: true, command: true, ..Default::default() }),
         (OperatingSystem::Windows, Modifiers { ctrl: true, command: true, ..Default::default() }),
         (OperatingSystem::Mac, Modifiers { mac_cmd: true, command: true, ..Default::default() }),
     ] {
@@ -709,8 +729,11 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
             h.step();
             // Catalog commands run in the next frame's input hook.
             h.step();
+            // Windows' Exit has no keyboard shortcut (#9227): Ctrl+Q does nothing there.
+            let bound = os != OperatingSystem::Windows;
+            let should_close = should_close && bound;
             assert_eq!(close_requested(&h), should_close, "{os:?}, extra={extra:?}, dirty={dirty}");
-            if dirty {
+            if dirty && bound {
                 // The save prompt is a modal laid out after the key pass; let that pass settle
                 // before looking it up.
                 h.run_steps(2);
@@ -719,6 +742,15 @@ fn quit_shortcut_requires_exact_modifiers_and_preserves_unsaved_work() {
                 assert_eq!(h.state().views.len(), 1);
                 assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
                 assert!(!close_requested(&h));
+            } else if dirty {
+                // Ctrl+Q does nothing on Windows: no save prompt opens, and the document stays open and unsaved.
+                h.run_steps(2);
+                let dialog = h.query_by(|n| n.role() == egui::accesskit::Role::AlertDialog);
+                assert!(dialog.is_none(), "no alert dialog is open on {os:?}");
+                assert!(!support::dialog_open(&h), "no dialog is open on {os:?}");
+                assert!(!close_requested(&h), "no close request on {os:?}");
+                assert_eq!(h.state().views.len(), 1);
+                assert!(h.state().session.get(h.state().views[0].id).unwrap().dirty);
             }
         }
     }
