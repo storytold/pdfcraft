@@ -728,11 +728,13 @@ pub(crate) fn is_drawn_from_points(d: &Dict) -> bool {
         || is_callout(d)
 }
 
-/// A free text annotation whose `/CL` is drawn: ISO 32000-2 Table 177 makes `/CL` "meaningful
-/// only if IT is FreeTextCallout", so a text box or typewriter text that carries one draws no
-/// leader line.
-fn is_callout(d: &Dict) -> bool {
-    d.name(b"Subtype") == Some(b"FreeText") && d.name(b"IT") == Some(b"FreeTextCallout") && d.contains(b"CL")
+/// A free text annotation whose `/CL` is drawn ([`pdfcraft_geom::callout::is_callout`]): ISO
+/// 32000-2 Table 177 makes `/CL` "meaningful only if IT is FreeTextCallout", so a text box or
+/// typewriter text that carries one draws no leader line. `d` holds its values directly, as it is
+/// drawn ([`crate::draw::with_direct_values`]); the summaries and edits read a saved one with
+/// `modify::is_callout`.
+pub(crate) fn is_callout(d: &Dict) -> bool {
+    pdfcraft_geom::callout::is_callout(d.name(b"Subtype"), d.name(b"IT"), d.contains(b"CL"))
 }
 
 /// At most this many quadrilaterals widen a text markup's box ([`point_reach`]). Each takes in a

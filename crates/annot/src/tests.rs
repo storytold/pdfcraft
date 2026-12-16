@@ -4810,6 +4810,56 @@ fn summaries_give_no_callout_points_without_a_text_box() {
     }
 }
 
+/// #10170: `/CL` is "meaningful only if IT is FreeTextCallout" (ISO 32000-2 Table 177), so a text
+/// box or typewriter text that carries one, which draws no leader line (#7488), has none to edit
+/// either. The summaries give it no arrow point, knee or callout text box, it offers and takes no
+/// line ending and no points, and resizing it leaves its `/CL` as it was and keeps `/Rect` to the
+/// box, off the line it doesn't draw. A callout, its `/IT` given by reference too, keeps all of
+/// these.
+#[test]
+fn a_text_box_carrying_a_callout_line_has_no_leader_line_to_edit() {
+    let arrow = [200.0, 520.0];
+    let has_arrow = |r: &[f64]| r[0] <= arrow[0] && r[1] <= arrow[1];
+    let set_intent = |doc: &mut Document, c: usize, it: Option<Object>| {
+        let (_, r) = annot_ref(doc, 0, c).unwrap();
+        doc.update_dict(r, |d| match it {
+            Some(it) => d.set(b"IT".to_vec(), it),
+            None => {
+                d.remove(b"IT");
+            }
+        })
+        .unwrap();
+    };
+    for (what, it) in [("typewriter text", Some(Object::name("FreeTextTypeWriter"))), ("a text box", None)] {
+        let (mut doc, c) = callout_fixture();
+        set_intent(&mut doc, c, it);
+        let s = summaries(&doc).into_iter().find(|s| s.index == c).unwrap();
+        assert_eq!((s.points.len(), s.text_box), (0, None), "{what}: no arrow point, knee or callout text box");
+        assert_eq!(props(&doc, 0, c).unwrap().endings, None, "{what}: no line ending is offered");
+        let ending = StyleChange::new(None, None, None, Some(vec![LineEnding::Circle]));
+        assert!(set_style(&mut doc, 0, c, ending, &meta("e")).is_err(), "{what}: nor taken");
+        assert!(set_points(&mut doc, 0, c, &[[150.0, 400.0]], &meta("p")).is_err(), "{what}: no arrow point to move");
+        let cl = format!("{:?}", list(&doc, 0)[c].get(b"CL"));
+        // The side the hidden line met moves: a callout's line would be laid out again.
+        set_rect(&mut doc, 0, c, [320.0, 580.0, 540.0, 640.0], &meta("r")).unwrap();
+        let d = &list(&doc, 0)[c];
+        assert_eq!(format!("{:?}", d.get(b"CL")), cl, "{what}: resizing leaves /CL as it was");
+        assert!(!has_arrow(&rect(d)), "{what}: /Rect doesn't grow over the line it doesn't draw: {:?}", rect(d));
+        reopen(&doc);
+    }
+    // The control: a callout, its `/IT` given by reference.
+    let (mut doc, c) = callout_fixture();
+    let it = doc.add(Object::name("FreeTextCallout"));
+    set_intent(&mut doc, c, Some(Object::Ref(it)));
+    let s = summaries(&doc).into_iter().find(|s| s.index == c).unwrap();
+    assert_eq!((s.points.len(), s.text_box.is_some()), (2, true), "a callout's arrow point, knee and text box");
+    assert!(props(&doc, 0, c).unwrap().endings.is_some(), "its line ending is offered");
+    set_style(&mut doc, 0, c, StyleChange::new(None, None, None, Some(vec![LineEnding::Circle])), &meta("e")).unwrap();
+    set_rect(&mut doc, 0, c, [320.0, 580.0, 540.0, 640.0], &meta("r")).unwrap();
+    assert!(has_arrow(&rect(&list(&doc, 0)[c])), "its /Rect holds its line: {:?}", rect(&list(&doc, 0)[c]));
+    set_points(&mut doc, 0, c, &[[150.0, 400.0]], &meta("p")).unwrap();
+}
+
 /// Review on #4094: a callout given its arrow point alone keeps its knee. The new line was built
 /// from the one point and the end, so a six-number `/CL` silently became four.
 #[test]
