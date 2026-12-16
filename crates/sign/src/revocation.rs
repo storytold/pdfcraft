@@ -2,8 +2,9 @@
 //! status lookup for evidence embedded in a DSS or supplied by the caller. Never fetches:
 //! the transport and the choice of evidence stay with the caller.
 
+use std::collections::HashSet;
+
 use crate::der::Tlv;
-#[cfg(test)]
 use crate::der::tag;
 use crate::keys::{self, DigestAlg, PublicKey};
 use crate::x509::Certificate;
@@ -15,6 +16,8 @@ pub(crate) const MAX_EVIDENCE: usize = 2 * 1024 * 1024;
 #[cfg(test)]
 const ID_PKIX_OCSP_BASIC: &str = "1.3.6.1.5.5.7.48.1.1";
 const EKU_OCSP_SIGNING: &str = "1.3.6.1.5.5.7.3.9";
+/// id-pkix-ocsp-nocheck: the delegated responder's own revocation is not to be checked.
+const OCSP_NOCHECK: &str = "1.3.6.1.5.5.7.48.1.5";
 
 /// What a piece of revocation evidence says about a certificate at a point in time.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +45,93 @@ fn strip(b: &[u8]) -> &[u8] {
 
 fn valid_in_window(this: Time, next: Option<Time>, at: Time) -> bool {
     at >= this && next.is_none_or(|n| at <= n)
+}
+
+/// `producedAt` from a signed OCSP `ResponseData`, after the optional version and the
+/// responderID (RFC 6960 §4.2.1).
+fn produced_at(tbs: &[u8]) -> Option<Time> {
+    let fields = Tlv::parse_all(tbs).ok()?.children().ok()?;
+    let mut f = fields.into_iter().skip_while(|t| t.tag == crate::der::tag::ctx(0));
+    f.next()?;
+    f.next()?.time().ok()
+}
+
+/// CRLReason `certificateHold` (RFC 5280 §5.3.1): a suspension that may be lifted.
+const REASON_CERTIFICATE_HOLD: u64 = 6;
+/// CRLReason `removeFromCRL`: a delta CRL entry that lifts a hold or removes an entry, not a
+/// revocation.
+const REASON_REMOVE_FROM_CRL: u64 = 8;
+const EXT_REASON_CODE: &str = "2.5.29.21";
+
+fn bad_reason() -> SignError {
+    SignError::Malformed("revocation: the revoked entry cannot be read back".into())
+}
+
+/// Whether a revocation whose reason was read back as `reason` may not be permanent: it is a
+/// hold, a removal, or it could not be read.
+fn not_permanent(reason: Result<Option<u64>, SignError>) -> bool {
+    reason.map_or(true, |r| matches!(r, Some(REASON_CERTIFICATE_HOLD | REASON_REMOVE_FROM_CRL)))
+}
+
+/// Whether the CRL entry for `serial` in the signed `tbsCertList` may not be a permanent
+/// revocation (see [`not_permanent`]). The shared parser keeps no reason codes, so this walks
+/// the signed bytes again.
+fn crl_entry_may_be_lifted(tbs: &[u8], serial: &[u8]) -> bool {
+    let reason = || -> Result<Option<u64>, SignError> {
+        let fields = Tlv::parse_all(tbs)?.children()?;
+        // version, signature, issuer, thisUpdate and nextUpdate come first; the list of revoked
+        // certificates is the first SEQUENCE after the times.
+        let Some(time) = fields.iter().position(|t| t.tag == tag::UTC_TIME || t.tag == tag::GENERALIZED_TIME) else { return Err(bad_reason()) };
+        let Some(list) = fields[time + 1..].iter().find(|t| t.tag == tag::SEQUENCE) else { return Err(bad_reason()) };
+        for entry in list.children()? {
+            let e = entry.children()?;
+            if e.first().is_none_or(|s| strip(s.uint_bytes()) != strip(serial)) {
+                continue;
+            }
+            let Some(extensions) = e.get(2) else { return Ok(None) };
+            for ext in extensions.children()? {
+                let x = ext.children()?;
+                if x.first().map(|o| o.oid()).transpose()?.as_deref() == Some(EXT_REASON_CODE) {
+                    let value = x.last().ok_or_else(bad_reason)?.octets("reasonCode")?;
+                    return Ok(Some(Tlv::parse_all(&value)?.enumerated()?));
+                }
+            }
+            return Ok(None);
+        }
+        Err(bad_reason())
+    };
+    not_permanent(reason())
+}
+
+/// For each of the `count` SingleResponses in the signed `ResponseData`, in order, whether its
+/// revoked status may not be a permanent revocation (see [`not_permanent`]). Each flag is read
+/// at parse time and kept with its response, so it stays with the entry it was read from.
+fn ocsp_revocations_may_be_lifted(tbs: &[u8], count: usize) -> Vec<bool> {
+    // RevokedInfo ::= SEQUENCE { revocationTime, revocationReason [0] EXPLICIT CRLReason OPTIONAL },
+    // carried under the IMPLICIT [1] tag. Anything after the time other than that one field
+    // cannot be read.
+    let reason = |single: &Tlv| -> Result<Option<u64>, SignError> {
+        let s = single.children()?;
+        let Some(info) = s.get(1).filter(|t| t.tag == tag::ctx(1)) else { return Ok(None) };
+        match info.children()?.as_slice() {
+            [_] => Ok(None),
+            [_, r] if r.tag == tag::ctx(0) => Ok(Some(r.inner()?.enumerated()?)),
+            _ => Err(bad_reason()),
+        }
+    };
+    let singles = || -> Result<Vec<bool>, SignError> {
+        let fields = Tlv::parse_all(tbs)?.children()?;
+        // [0] version, responderID and producedAt come first; the responses are the SEQUENCE
+        // after the time.
+        let Some(time) = fields.iter().position(|t| t.tag == tag::UTC_TIME || t.tag == tag::GENERALIZED_TIME) else { return Err(bad_reason()) };
+        let Some(list) = fields.get(time + 1) else { return Err(bad_reason()) };
+        let singles = list.children()?;
+        if singles.len() != count {
+            return Err(bad_reason());
+        }
+        Ok(singles.iter().map(|s| not_permanent(reason(s))).collect())
+    };
+    singles().unwrap_or_else(|_| vec![true; count])
 }
 
 /// Verify `signature` over the raw `signed` bytes with `key`, where the signature's algorithm
@@ -121,7 +211,10 @@ impl CertificateList {
     }
 
     /// Check `cert` against this CRL at `at`. The CRL must be issued by `cert`'s issuer, its
-    /// signature must verify with the issuer's key, and `at` must fall inside its window.
+    /// signature must verify with the issuer's key. An entry dated at or before `at` revokes
+    /// whatever the CRL's own window: a list issued later, as long-term validation evidence
+    /// is, still proves the revocation, unless the entry is a `certificateHold` or a
+    /// `removeFromCRL`, neither of which is permanent. Otherwise `at` must fall inside its window.
     pub fn check(&self, cert: &Certificate, issuer: &Certificate, at: Time) -> RevocationStatus {
         if self.issuer_raw != issuer.subject.raw || issuer.subject.raw != cert.issuer.raw {
             return RevocationStatus::Unknown;
@@ -129,13 +222,67 @@ impl CertificateList {
         if !verify_signature(&self.tbs, &self.sig_alg, &self.signature, &issuer.public_key) {
             return RevocationStatus::Unknown;
         }
+        let entry = self.revoked.iter().find(|(serial, _)| strip(serial) == strip(&cert.serial));
+        if let Some((_, t)) = entry
+            && *t <= at
+            && !crl_entry_may_be_lifted(&self.tbs, &cert.serial)
+        {
+            return RevocationStatus::Revoked { at: *t };
+        }
         if !valid_in_window(self.this_update, self.next_update, at) {
             return RevocationStatus::Unknown;
         }
-        match self.revoked.iter().find(|(serial, _)| strip(serial) == strip(&cert.serial)) {
+        match entry {
             Some((_, t)) => RevocationStatus::Revoked { at: *t },
             None => RevocationStatus::Good,
         }
+    }
+}
+
+/// The CRLs that can revoke a delegated OCSP responder certified by one issuer. Each list is
+/// authenticated once here, however many OCSP responses are then checked.
+pub struct ResponderCrls {
+    /// The revoked serials of the kept lists, without a leading zero byte.
+    serials: HashSet<Vec<u8>>,
+    complete: bool,
+}
+
+impl ResponderCrls {
+    /// Keep the lists in `crls` that `issuer` issued and signed. No window is required: a
+    /// list that names the responder says its key was withdrawn, whenever the list is read.
+    /// `complete` says whether `crls` is all of the evidence: when a cap left some unread, a
+    /// list that would revoke the responder may be among them.
+    pub fn new(crls: &[CertificateList], issuer: &Certificate, complete: bool) -> Self {
+        let mut kept = ResponderCrls { serials: HashSet::new(), complete };
+        for list in crls {
+            kept.add(list, issuer);
+        }
+        kept
+    }
+
+    /// Keep `list`'s revoked serials when `issuer` issued and signed it, so a caller can drop
+    /// the list itself before reading the next.
+    pub fn add(&mut self, list: &CertificateList, issuer: &Certificate) {
+        if list.issuer_raw == issuer.subject.raw && verify_signature(&list.tbs, &list.sig_alg, &list.signature, &issuer.public_key) {
+            self.serials.extend(list.revoked.iter().map(|(serial, _)| strip(serial).to_vec()));
+        }
+    }
+
+    /// Record that some evidence was left unread, so a responder cannot be shown unrevoked.
+    pub fn mark_incomplete(&mut self) {
+        self.complete = false;
+    }
+
+    /// No CRLs, and none left unread.
+    pub fn none() -> Self {
+        ResponderCrls { serials: HashSet::new(), complete: true }
+    }
+
+    /// Whether one of the lists names `cert`, which the same issuer certified. The revocation
+    /// date is not compared with `producedAt`: the responder writes that time itself, so a
+    /// revoked key could backdate it.
+    fn revokes(&self, cert: &Certificate) -> bool {
+        self.serials.contains(strip(&cert.serial))
     }
 }
 
@@ -176,6 +323,9 @@ pub struct SingleResponse {
     status: CertStatus,
     pub this_update: Time,
     pub next_update: Option<Time>,
+    /// The signed reason, read when the response was parsed, says a revoked status may be a
+    /// hold or a removal rather than a permanent revocation.
+    may_be_lifted: bool,
 }
 
 enum ResponderId {
@@ -187,6 +337,8 @@ enum ResponderId {
 /// responses, and the delegated responder's certificate when it is embedded.
 pub struct OcspResponse {
     tbs: Vec<u8>,
+    /// When the responder signed the response (`producedAt`), read from the signed `tbs`.
+    produced_at: Option<Time>,
     sig_alg: Vec<u8>,
     signature: Vec<u8>,
     responder_id: ResponderId,
@@ -202,10 +354,12 @@ impl OcspResponse {
             shared::ResponderId::ByName(v) => ResponderId::ByName(v),
             shared::ResponderId::ByKey(v) => ResponderId::ByKey(v),
         };
+        let lifted = ocsp_revocations_may_be_lifted(&parsed.tbs, parsed.responses.len());
         let responses = parsed
             .responses
             .into_iter()
-            .map(|response| {
+            .zip(lifted)
+            .map(|(response, may_be_lifted)| {
                 let (id, status, this_update, next_update) = response.into_parts();
                 let hash_alg = match id.hash_alg {
                     craft_pkcs7::DigestAlg::Sha1 => DigestAlg::Sha1,
@@ -227,10 +381,11 @@ impl OcspResponse {
                     shared::CertStatus::Revoked(at) => CertStatus::Revoked(at),
                     shared::CertStatus::Unknown => CertStatus::Unknown,
                 };
-                SingleResponse { cert_id, status, this_update, next_update }
+                SingleResponse { cert_id, status, this_update, next_update, may_be_lifted }
             })
             .collect();
         Ok(Self {
+            produced_at: produced_at(&parsed.tbs),
             tbs: parsed.tbs,
             sig_alg: parsed.sig_alg,
             signature: parsed.signature,
@@ -266,7 +421,7 @@ impl OcspResponse {
             if t.tag == tag::ctx(0) {
                 for c in t.children()? {
                     if c.tag == tag::SEQUENCE
-                        && let Ok(cert) = Certificate::parse(c.raw)
+                        && let Ok(cert) = Certificate::parse_legacy(c.raw)
                     {
                         responder_cert.get_or_insert(cert);
                     }
@@ -284,7 +439,7 @@ impl OcspResponse {
             t if t == tag::ctx(2) => ResponderId::ByKey(Tlv::parse_all(rid.value)?.expect(tag::OCTET_STRING, "byKey responderID")?.value.to_vec()),
             _ => return Err(bad("responderID")),
         };
-        let _produced_at = f.next().ok_or_else(|| bad("ResponseData"))?.time()?;
+        let produced_at = Some(f.next().ok_or_else(|| bad("ResponseData"))?.time()?);
         let mut responses = Vec::new();
         for single in f.next().ok_or_else(|| bad("ResponseData"))?.children()? {
             let s = single.children()?;
@@ -313,16 +468,30 @@ impl OcspResponse {
             };
             let this_update = s.get(2).ok_or_else(|| bad("SingleResponse"))?.time()?;
             let next_update = s.get(3).filter(|t| t.tag == tag::ctx(0)).map(|t| t.inner().and_then(|g| g.time())).transpose()?;
-            responses.push(SingleResponse { cert_id, status, this_update, next_update });
+            responses.push(SingleResponse { cert_id, status, this_update, next_update, may_be_lifted: false });
         }
-        Ok(OcspResponse { tbs: tbs.raw.to_vec(), sig_alg: alg.raw.to_vec(), signature, responder_id, responses, responder_cert })
+        let lifted = ocsp_revocations_may_be_lifted(tbs.raw, responses.len());
+        for (r, lifted) in responses.iter_mut().zip(lifted) {
+            r.may_be_lifted = lifted;
+        }
+        Ok(OcspResponse { tbs: tbs.raw.to_vec(), produced_at, sig_alg: alg.raw.to_vec(), signature, responder_id, responses, responder_cert })
     }
 
     /// Check `cert` (issued by `issuer`) at `at`. The responder must be the issuer itself, or
     /// a delegated responder with the OCSP-signing EKU whose certificate is issued by the
-    /// issuer; the response signature and CertID must match, and `at` must fall inside the
-    /// response window.
+    /// issuer and valid at `at`; the response signature and CertID must match. A revoked status
+    /// dated at or before `at` and not a `certificateHold` revokes whatever the response's
+    /// window; otherwise `at` must fall inside it.
     pub fn check(&self, cert: &Certificate, issuer: &Certificate, at: Time) -> RevocationStatus {
+        self.check_with_crls(cert, issuer, at, &ResponderCrls::none())
+    }
+
+    /// [`check`](Self::check), where a delegated responder must also be valid at `at` and at
+    /// the response's `producedAt`, and not revoked by any of `crls` (the CRLs that came with
+    /// the response), unless it carries id-pkix-ocsp-nocheck (RFC 6960 §4.2.2.2.1). When
+    /// `crls` is not complete, such a responder cannot be shown unrevoked, so its answer
+    /// counts for nothing.
+    pub fn check_with_crls(&self, cert: &Certificate, issuer: &Certificate, at: Time, crls: &ResponderCrls) -> RevocationStatus {
         // Who signed the response? The issuer identified by responderID, or a delegated,
         // embedded responder identified the same way. Which of the two it is comes from that
         // choice, never from the embedded certificate's names, which anyone can copy.
@@ -351,6 +520,17 @@ impl OcspResponse {
             if !responder.extended_key_usage.as_ref().is_some_and(|e| e.iter().any(|o| o == EKU_OCSP_SIGNING)) {
                 return RevocationStatus::Unknown;
             }
+            // Its certificate must be valid, and not revoked by the evidence beside it: an
+            // expired or revoked responder key proves nothing. It must be valid both when the
+            // answer is used and when it says it signed it. `producedAt` alone is not enough:
+            // the responder writes it, so a retired key could backdate it.
+            let Some(produced) = self.produced_at else { return RevocationStatus::Unknown };
+            if !responder.valid_at(at) || !responder.valid_at(produced) {
+                return RevocationStatus::Unknown;
+            }
+            if !responder.has_extension(OCSP_NOCHECK) && (!crls.complete || crls.revokes(responder)) {
+                return RevocationStatus::Unknown;
+            }
         }
         if !verify_signature(&self.tbs, &self.sig_alg, &self.signature, &responder.public_key) {
             return RevocationStatus::Unknown;
@@ -362,6 +542,15 @@ impl OcspResponse {
             name_hash == r.cert_id.issuer_name_hash && key_hash == r.cert_id.issuer_key_hash && strip(&r.cert_id.serial) == strip(&cert.serial)
         });
         let Some(single) = single else { return RevocationStatus::Unknown };
+        // A response produced after `at`, as long-term validation evidence is, still proves a
+        // revocation it dates at or before `at`, unless it is a hold or a removal, neither of
+        // which is permanent.
+        if let CertStatus::Revoked(t) = single.status
+            && t <= at
+            && !single.may_be_lifted
+        {
+            return RevocationStatus::Revoked { at: t };
+        }
         if !valid_in_window(single.this_update, single.next_update, at) {
             return RevocationStatus::Unknown;
         }
@@ -393,6 +582,30 @@ mod shared_ocsp_tests {
             (Err(a), Err(b)) => assert_eq!(format!("{a:?}"), format!("{b:?}")),
             _ => panic!("shared and retained OCSP parsers disagree"),
         }
+    }
+
+    #[test]
+    fn standard_certificate_wrapper_intentionally_improves_on_legacy() -> Result<(), SignError> {
+        let date = Time { year: 2026, month: 6, day: 15, hour: 12, minute: 0, second: 0 };
+        let cert = crate::pkcs12::open(include_bytes!("../tests/data/ec-p256.p12"), "test")?.certificate;
+        let hash = DigestAlg::Sha256;
+        let id = der::seq(&[&hash.algorithm(), &der::octets(&[1]), &der::octets(&[2]), &der::uint(&[0x80])]);
+        let single = der::seq(&[&id, &der::tlv(tag::ctx_prim(0), &[]), &date.encode()]);
+        let identity = der::tlv(tag::ctx(1), &cert.subject.raw);
+        let tbs = der::seq(&[&identity, &date.encode(), &der::seq(&[&single])]);
+        let basic = der::seq(&[&tbs, &hash.algorithm(), &der::bit_string(&[1, 2, 3]), &der::explicit(0, &der::seq(&[&cert.raw]))]);
+        let response =
+            der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&der::oid(ID_PKIX_OCSP_BASIC), &der::octets(&basic)]))]);
+        let parsed = OcspResponse::parse(&response)?;
+        let legacy = OcspResponse::parse_legacy(&response)?;
+        // Deliberate correction from shared #2245: the frozen oracle dropped the RFC 6960
+        // SEQUENCE OF wrapper. Keep that baseline unchanged rather than hiding the difference.
+        assert_eq!(parsed.responder_cert.as_ref(), Some(&cert));
+        assert!(legacy.responder_cert.is_none());
+        assert_eq!(parsed.responses, legacy.responses);
+        // Finding a certificate must not make this fabricated response trusted.
+        assert_eq!(parsed.check(&cert, &cert, date), RevocationStatus::Unknown);
+        Ok(())
     }
 
     #[test]
