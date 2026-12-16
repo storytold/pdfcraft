@@ -63,27 +63,29 @@ fn finds_the_passage_in_another_open_document_and_goes_there() {
     });
     h.run_steps(6);
     h.state_mut().active = Some(0);
+    h.state_mut().choose_right_panel(Some(pdfcraft_ui_egui::RightPanel::Search));
     h.run_steps(4);
 
     h.get_by_role_and_label(Role::Tab, "Search files").click();
     h.run_steps(4);
     assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Search, "the Search tab shows the Search sidebar");
+    assert!(h.query_by_role_and_label(Role::TextInput, "Search").is_none(), "the word Search panel makes way: one search in sight");
     let files =
         |h: &Harness<'static, PdfCraftApp>| h.query_all_by_role(Role::ListItem).filter_map(|n| n.accesskit_node().label()).collect::<Vec<_>>();
     assert!(files(&h).iter().any(|l| l.contains("lease.pdf")) && files(&h).iter().any(|l| l.contains("house-rules.pdf")), "{:?}", files(&h));
 
     // Typing filters the open files by name; Enter searches inside all of them.
-    h.get_by_role_and_label(Role::TextInput, "Search open files").click();
+    h.get_by_role_and_label(Role::TextInput, "Search files").click();
     h.run_steps(1);
-    h.get_by_role_and_label(Role::TextInput, "Search open files").type_text("house");
+    h.get_by_role_and_label(Role::TextInput, "Search files").type_text("house");
     h.run_steps(3);
     assert!(!files(&h).iter().any(|l| l.contains("lease.pdf")), "the list keeps the files whose name matches: {:?}", files(&h));
-    let field = h.get_by_role_and_label(Role::TextInput, "Search open files");
+    let field = h.get_by_role_and_label(Role::TextInput, "Search files");
     field.click();
     h.run_steps(1);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(1);
-    h.get_by_role_and_label(Role::TextInput, "Search open files").type_text("may I keep a pet");
+    h.get_by_role_and_label(Role::TextInput, "Search files").type_text("may I keep a pet");
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     assert!(crate::support::step_until(&mut h, |h| h.query_by_label_contains("Only with consent").is_some()), "an answer appears");

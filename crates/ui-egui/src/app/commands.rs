@@ -99,6 +99,10 @@ impl PdfCraftApp {
         self.left = LeftPanel::Search;
         self.reveal_tools();
         self.meaning_search.focus_field();
+        // One search in sight at a time: the right-hand word search makes way.
+        if self.right() == Some(RightPanel::Search) {
+            self.choose_right_panel(None);
+        }
     }
 
     /// Changes the workspace and the tool that goes with it. The mode bar (through

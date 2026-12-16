@@ -29,13 +29,13 @@ pub fn embed(texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
         .http_status_as_error(false)
         .build()
         .send(body)
-        .map_err(|_| "Search by meaning needs Ollama running on this computer".to_string())?;
+        .map_err(|_| "Can't reach Ollama on this computer. Start it, then search again.".to_string())?;
     let status = response.status().as_u16();
     if status == 404 {
-        return Err("Search by meaning: the search model isn't installed in Ollama".into());
+        return Err(format!("The search model isn't installed. Run: ollama pull {MODEL}"));
     }
     if !(200..300).contains(&status) {
-        return Err(format!("Search by meaning failed (Ollama status {status})"));
+        return Err(format!("The search failed (Ollama status {status}). Try again."));
     }
     let body = response.body_mut().with_config().limit(256 << 20).read_to_string().map_err(|e| format!("unreadable answer ({e})"))?;
     parse(&body, texts.len())
@@ -66,13 +66,13 @@ pub fn explain(query: &str, passages: &[(String, String)]) -> Result<String, Str
         .http_status_as_error(false)
         .build()
         .send(body)
-        .map_err(|_| "Explanations need Ollama running on this computer".to_string())?;
+        .map_err(|_| "Can't reach Ollama on this computer. Start it to get written answers.".to_string())?;
     let status = response.status().as_u16();
     if status == 404 {
-        return Err("Explanations: the explanation model isn't installed in Ollama".into());
+        return Err(format!("The answer model isn't installed. Run: ollama pull {EXPLAIN_MODEL}"));
     }
     if !(200..300).contains(&status) {
-        return Err(format!("Explanation failed (Ollama status {status})"));
+        return Err(format!("The answer failed (Ollama status {status}). Try again."));
     }
     let body = response.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| format!("unreadable answer ({e})"))?;
     parse_answer(&body)
@@ -80,7 +80,7 @@ pub fn explain(query: &str, passages: &[(String, String)]) -> Result<String, Str
 
 fn parse_answer(body: &str) -> Result<String, String> {
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| format!("unreadable answer ({e})"))?;
-    let text = v["message"]["content"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("no explanation came back")?;
+    let text = v["message"]["content"].as_str().map(str::trim).filter(|t| !t.is_empty()).ok_or("No answer came back. Try again.")?;
     let mut answer: String = text.chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_ANSWER).collect();
     if text.chars().count() > MAX_ANSWER {
         answer.push('…');

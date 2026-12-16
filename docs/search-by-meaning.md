@@ -2,7 +2,7 @@
 
 Status: experimental, desktop only. Revision history: 2026-12-15 first version; 2026-12-16 Search files sidebar.
 
-The **Search files** tab (after E-Sign in the mode bar; also Edit ▸ Search open files…) opens a sidebar with
+The **Search files** tab (after E-Sign in the mode bar; also Edit ▸ Search files) opens a sidebar with
 one field and the list of open PDFs. Typing filters the list by file name; click a file to show it. **Enter**
 searches inside every open file by meaning: the passages closest to the question, best first and grouped by
 file, with a one- or two-sentence answer above them written from the best three, citing file and page. Clicking

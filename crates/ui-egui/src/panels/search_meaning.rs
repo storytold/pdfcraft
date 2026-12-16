@@ -12,9 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
-use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Spinner, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
@@ -23,7 +23,6 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::style::Span;
 use craft::ui::text::TextField;
 use pdfcraft_engine::DocId;
 use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
@@ -129,7 +128,10 @@ impl MeaningSearch {
                 match answer {
                     Ok(found) => self.found(ctx, found, explain),
                     Err(e) if e == meaning::CANCELLED => {}
-                    Err(e) => self.error = Some(e),
+                    Err(e) => {
+                        announce(ctx, e.clone(), Politeness::Assertive);
+                        self.error = Some(e);
+                    }
                 }
             }
         }
@@ -142,8 +144,9 @@ impl MeaningSearch {
             };
             if let Some(answer) = answer {
                 self.explain_rx = None;
-                if let Ok(text) = &answer {
-                    announce(ctx, text.clone(), Politeness::Polite);
+                match &answer {
+                    Ok(text) => announce(ctx, text.clone(), Politeness::Polite),
+                    Err(e) => announce(ctx, e.clone(), Politeness::Assertive),
                 }
                 self.explanation = Some(answer);
             }
@@ -211,7 +214,13 @@ impl MeaningSearch {
 
     /// Forget documents no longer open.
     fn retain_open(&mut self, open: &[(DocId, String)]) {
-        self.indexes.retain(|id, _| open.iter().any(|(o, _)| o == id));
+        let is_open = |id: &DocId| open.iter().any(|(o, _)| o == id);
+        self.indexes.retain(|id, _| is_open(id));
+        if !self.hits.iter().all(|h| is_open(&h.doc)) {
+            self.hits.retain(|h| is_open(&h.doc));
+            // Indices moved: nothing is current until the next click.
+            self.current = None;
+        }
     }
 }
 
@@ -353,37 +362,43 @@ impl ItemSource<Item> for Results {}
 /// Draw the Search sidebar: the field, then the open files, or what the last search found while the field holds it.
 pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // Each document once, in tab order (split view can show one document twice).
-    let mut open: Vec<(DocId, String, usize)> = Vec::new();
+    let mut open: Vec<(DocId, String)> = Vec::new();
     for v in &app.views {
         if !open.iter().any(|(id, ..)| *id == v.id)
             && let Some(doc) = app.session.get(v.id)
         {
-            open.push((v.id, doc.display_name(), doc.info.pages.len()));
+            open.push((v.id, doc.display_name()));
         }
     }
-    let names: Vec<(DocId, String)> = open.iter().map(|(id, name, _)| (*id, name.clone())).collect();
     let ctx = ui.ctx().clone();
     let can_ask = app.meaning_source.is_some();
     let explain = app.explain_source.clone();
     let ms = &mut app.meaning_search;
-    ms.retain_open(&names);
+    ms.retain_open(&open);
     ms.poll(&ctx, explain.as_ref());
 
-    let hint = if can_ask { tl!("Search files or ask a question") } else { tl!("Filter open files") };
-    let field = TextField::search(tl!("Search open files").to_string(), Bind::bound(&mut ms.query)).placeholder(hint).submits().show(ui);
-    if std::mem::take(&mut ms.focus) {
-        focus::request(&ctx, FocusTarget::Id(field.response.id));
+    let hint = if can_ask { tl!("Find a file or ask a question") } else { tl!("Find a file") };
+    let field = TextField::search(tl!("Search files").to_string(), Bind::bound(&mut ms.query)).placeholder(hint).submits().show(ui);
+    // A measuring pass refuses the request: keep asking until one takes.
+    if ms.focus && focus::request(&ctx, FocusTarget::Id(field.response.id)) {
+        ms.focus = false;
     }
-    if can_ask && field.submitted && !ms.query.trim().is_empty() && !names.is_empty() {
-        ask(app, &names);
+    let typed = ms.query.trim().to_owned();
+    // Enter again on the question being searched leaves that search running.
+    let running = ms.job.is_some() && typed == ms.asked;
+    if can_ask && field.submitted && !typed.is_empty() && !open.is_empty() && !running {
+        ask(app, &open);
+        announce(&ctx, tl!("Searching…").to_string(), Politeness::Polite);
     }
     let ms = &mut app.meaning_search;
-    let typed = ms.query.trim().to_owned();
     let answered = !ms.asked.is_empty() && typed == ms.asked;
 
     let mut rows = Vec::new();
-    if answered {
+    // A search under way stays in sight while the field changes.
+    if answered || ms.job.is_some() {
         status(ui, ms);
+    }
+    if answered {
         // Results by document, documents in the order of their best result.
         let mut docs: Vec<DocId> = Vec::new();
         for h in &ms.hits {
@@ -402,17 +417,15 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         if needle.is_empty() {
             rows.push(Item::Open);
         }
-        rows.extend(open.iter().enumerate().filter(|(_, (_, name, _))| name.to_lowercase().contains(&needle)).map(|(at, _)| Item::File(at)));
+        rows.extend(open.iter().enumerate().filter(|(_, (_, name))| name.to_lowercase().contains(&needle)).map(|(at, _)| Item::File(at)));
         if open.is_empty() {
-            Text::new(tl!("Open PDFs show here.").to_string()).show(ui);
-        } else if !needle.is_empty() && can_ask {
-            Text::new(tl!("Press Enter to search inside these files").to_string()).show(ui);
+            Text::new(tl!("No PDFs are open.").to_string()).show(ui);
+        } else if rows.is_empty() {
+            let none = if can_ask { tl!("No file has that name. Press Enter to search inside the files.") } else { tl!("No file has that name.") };
+            Text::new(none.to_string()).show(ui);
         }
     }
     if rows.is_empty() {
-        if !answered {
-            Text::new(tl!("No open file has that name").to_string()).show(ui);
-        }
         return;
     }
 
@@ -425,40 +438,32 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let at = rows.iter().cloned().enumerate().map(|(i, r)| (r, i)).collect();
     let list = Results { rows, at };
     let hits = &ms.hits;
-    let label = if answered { tl!("Search results") } else { tl!("Open files") };
-    let out = List::<Item>::new(label.to_string()).select(SelectMode::Single).selection(Bind::given(current)).natural_height(true).show_items(
-        ui,
-        &list,
-        &mut |key, _| match key {
+    let label = if answered { tl!("Search results") } else { tl!("Files") };
+    // Arrows move through the list; Enter or a click opens what is picked, so browsing never switches documents.
+    let out = List::<Item>::new(label.to_string())
+        .select(SelectMode::Single)
+        .arrows_select(false)
+        .activate(ActivateOn::Click)
+        .selection(Bind::given(current))
+        .natural_height(true)
+        .show_items(ui, &list, &mut |key, _| match key {
             Item::Open => ListRow::new(tl!("Open a file…").to_string()).icon(IconSpec::svg(IconId::new("folder_open"))),
             Item::File(at) => {
-                let Some((_, name, pages)) = open.get(*at) else { return ListRow::new(Label::Empty) };
-                let pages = crate::i18n::fmt(if *pages == 1 { tl!("1 page") } else { tl!("{n} pages") }, &[("n", &pages.to_string())]);
-                ListRow::new(name.clone()).icon(IconSpec::svg(IconId::new("file-text"))).trailing(pages)
+                ListRow::new(open.get(*at).map_or_else(String::new, |(_, name)| name.clone())).icon(IconSpec::svg(IconId::new("file-text")))
             }
-            Item::Doc(at) => ListRow::new(open.get(*at).map_or_else(String::new, |(_, name, _)| name.clone())).section_heading(),
+            Item::Doc(at) => ListRow::new(open.get(*at).map_or_else(String::new, |(_, name)| name.clone())).section_heading(),
             Item::Hit(i) => {
                 let Some(h) = hits.get(*i) else { return ListRow::new(Label::Empty) };
                 let page = crate::i18n::fmt(tl!("Page {label}"), &[("label", &h.page.saturating_add(1).to_string())]);
-                ListRow::new(Label::Empty)
-                    .lines(vec![Span::new(format!("{page} ")).muted(), Span::new(h.snippet.clone())])
-                    .accessible_name(format!("{page}: {}", h.snippet))
-                    .tooltip(tl!("Go to this result").to_string())
+                // The words found lead; the page is the quiet line under them.
+                ListRow::new(h.snippet.clone()).detail(page.clone()).accessible_name(format!("{page}: {}", h.snippet))
             }
-        },
-    );
-    let mut picked = None;
-    for event in &out.events {
-        match event {
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => picked = keys.last().cloned().or(picked),
-            CollectionEvent::Activate(key) => picked = Some(key.clone()),
-            _ => {}
-        }
-    }
+        });
+    let picked = out.events.iter().rev().find_map(|e| if let CollectionEvent::Activate(key) = e { Some(key.clone()) } else { None });
     match picked {
         Some(Item::Hit(i)) => go(app, i),
         Some(Item::File(at)) => {
-            if let Some((id, ..)) = open.get(at) {
+            if let Some((id, _)) = open.get(at) {
                 bring_forward(app, *id);
             }
         }
