@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use craft::host::Wake;
-use pdfcraft_engine::print::record::{Back, SheetPlan};
+use craft::host::{ManualJobs, ScriptedFiles, Wake};
+use pdfcraft_engine::print::record::{Back, Pages, SheetPlan};
 use pdfcraft_engine::print::spool;
 
 use super::super::{PrintTasks, default_printer, offered_printers, picked_again};
@@ -115,8 +115,100 @@ fn cancelling_a_recording_keeps_nothing_and_opens_no_window() {
 /// pages and save its summary.
 #[test]
 fn a_second_recording_waits_for_the_open_one_and_both_can_be_saved() {
-    use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles};
+    use craft::host::Picked;
     use egui_kittest::kittest::Queryable as _;
+    let (mut h, files, host_jobs, print_jobs) = recording_app();
+    let job = || spool::Job { printer: Some(RECORDING_PRINTER.into()), ..spool::Job::default() };
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0), (842.0, 595.0)]), job()).unwrap();
+    print_jobs.run_all();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(1), "the first stays open");
+    assert!(h.query_by_label_contains("Recorded jobs waiting: 1.").is_some(), "the open window says one waits");
+
+    let mut saved = Vec::new();
+    let mut opened = Vec::new();
+    for number in [1usize, 2] {
+        let shown = h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| {
+            (
+                d.number,
+                match &d.recording.pages {
+                    Pages::Read(pages) => pages.len(),
+                    _ => 0,
+                },
+            )
+        });
+        let Some((shown, recorded)) = shown else { panic!("recording {number} is open") };
+        assert_eq!(shown, number);
+        h.get_by_label("Open submitted pages").click();
+        h.run_steps(3);
+        let name = format!("Recorded print job {number} (submitted pages).pdf");
+        let app = h.state();
+        let pages = app.views.iter().find(|v| app.session.get(v.id).is_some_and(|d| d.name == name)).map(|v| v.page_count());
+        assert_eq!(pages, Some(recorded), "{name} opened its own recording's pages");
+        opened.push(recorded);
+        h.get_by_label("Save recording\u{2026}").click();
+        h.run_steps(3);
+        let path = std::path::PathBuf::from(format!("print-recording-{number}.json"));
+        assert!(files.answer(Picked::Paths(vec![path.clone()])).is_some(), "a Save picker was open for {number}");
+        for _ in 0..4 {
+            host_jobs.run_all();
+            h.run_steps(1);
+        }
+        saved.push(String::from_utf8(files.file(&path).expect("the summary was written")).unwrap());
+        // The recording window's Close, not a tab's: the opened pages stay open.
+        let docs = h.state().session.docs().len();
+        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close").last().expect("a Close button").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.docs().len(), docs, "no document closed");
+    }
+    assert!(h.state_mut().dialogs.get_mut::<RecordingDialog>().is_none(), "nothing more waits");
+    opened.sort_unstable();
+    assert_eq!(opened, [1, 2], "the one-page and the two-page job each opened once");
+    assert_ne!(saved[0], saved[1], "each window saved its own recording");
+}
+
+#[test]
+fn waiting_recordings_stop_at_the_count_and_byte_caps() {
+    assert!(has_room(MAX_WAITING - 1, 0, 1));
+    assert!(!has_room(MAX_WAITING, 0, 1), "no more than the count cap");
+    assert!(has_room(1, MAX_WAITING_BYTES - 10, 10));
+    assert!(!has_room(1, MAX_WAITING_BYTES - 10, 11), "no more than the byte cap");
+    assert!(!has_room(0, usize::MAX, 1), "a sum past the address space is refused, not wrapped");
+}
+
+/// Past the cap the next recording is refused with an error and takes no number; those waiting
+/// open in order, and the next recording after them takes the next number.
+#[test]
+fn a_recording_past_the_waiting_cap_is_refused_and_the_rest_open_in_order() {
+    use egui_kittest::kittest::Queryable as _;
+    let (mut h, _, _, print_jobs) = recording_app();
+    let job = || spool::Job { printer: Some(RECORDING_PRINTER.into()), ..spool::Job::default() };
+    for _ in 0..MAX_WAITING + 2 {
+        h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    }
+    print_jobs.run_all();
+    h.run_steps(3);
+    let waiting = format!("Recorded jobs waiting: {MAX_WAITING}.");
+    assert!(h.query_by_label_contains(&waiting).is_some(), "the cap's worth waits");
+    let ctx = h.ctx.clone();
+    let said = crate::notices::texts(h.state_mut(), &ctx);
+    assert!(said.iter().any(|m| m.contains("too many recordings are waiting")), "the refusal says why: {said:?}");
+    for number in 1..=MAX_WAITING + 1 {
+        assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(number));
+        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close").last().expect("a Close button").click();
+        h.run_steps(2);
+    }
+    assert!(h.state_mut().dialogs.get_mut::<RecordingDialog>().is_none(), "nothing more waits");
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    print_jobs.run_all();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(MAX_WAITING + 2), "the refused one took no number");
+}
+
+/// The app in a harness whose host jobs, file pickers and print jobs the test runs by hand.
+fn recording_app() -> (egui_kittest::Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>, Arc<ManualJobs>, Arc<ManualJobs>) {
+    use craft::host::{AppInfo, Host};
     let files = Arc::new(ScriptedFiles::held());
     let host_jobs = Arc::new(ManualJobs::new());
     let print_jobs = Arc::new(ManualJobs::new());
@@ -134,36 +226,5 @@ fn a_second_recording_waits_for_the_open_one_and_both_can_be_saved() {
         app
     });
     h.run_steps(2);
-    let job = || spool::Job { printer: Some(RECORDING_PRINTER.into()), ..spool::Job::default() };
-    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
-    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0), (842.0, 595.0)]), job()).unwrap();
-    print_jobs.run_all();
-    h.run_steps(3);
-    assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(1), "the first stays open");
-    assert!(h.query_by_label_contains("Recorded jobs waiting: 1.").is_some(), "the open window says one waits");
-
-    let mut saved = Vec::new();
-    for number in [1usize, 2] {
-        assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(number));
-        h.get_by_label("Open submitted pages").click();
-        h.run_steps(3);
-        let name = format!("Recorded print job {number} (submitted pages).pdf");
-        assert!(h.state().session.docs().iter().any(|doc| doc.name == name), "{name} opened");
-        h.get_by_label("Save recording\u{2026}").click();
-        h.run_steps(3);
-        let path = std::path::PathBuf::from(format!("print-recording-{number}.json"));
-        assert!(files.answer(Picked::Paths(vec![path.clone()])).is_some(), "a Save picker was open for {number}");
-        for _ in 0..4 {
-            host_jobs.run_all();
-            h.run_steps(1);
-        }
-        saved.push(String::from_utf8(files.file(&path).expect("the summary was written")).unwrap());
-        // The recording window's Close, not a tab's: the opened pages stay open.
-        let docs = h.state().session.docs().len();
-        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close").last().expect("a Close button").click();
-        h.run_steps(3);
-        assert_eq!(h.state().session.docs().len(), docs, "no document closed");
-    }
-    assert!(h.state_mut().dialogs.get_mut::<RecordingDialog>().is_none(), "nothing more waits");
-    assert_ne!(saved[0], saved[1], "each window saved its own recording");
+    (h, files, host_jobs, print_jobs)
 }

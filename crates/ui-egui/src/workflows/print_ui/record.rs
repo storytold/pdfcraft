@@ -2,6 +2,7 @@
 //! `pdfcraft_print::record` instead of a printer, and the window that shows what was recorded.
 //! A recording is what PdfCraft submitted, never what a printer printed.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use craft::host::queue::Priority;
@@ -26,9 +27,11 @@ pub(crate) const RECORDING_PRINTER: &str = "\u{1}recording";
 /// The most sheets the window lists; the rest are counted.
 const LISTED_SHEETS: usize = 500;
 
-/// The most finished recordings that wait for the recording window; past it a recording is
-/// refused, and says so, rather than held without bound.
+/// The most finished recordings that wait for the recording window, and the most submitted-page
+/// bytes they hold together; past either a recording is refused, and says so, rather than held
+/// without bound.
 const MAX_WAITING: usize = 64;
+const MAX_WAITING_BYTES: usize = 1 << 30;
 
 /// The recording printer's entry as the printer list shows it.
 pub(crate) fn recording_printer_label() -> &'static str {
@@ -53,7 +56,20 @@ pub(crate) struct Recordings {
     shown: usize,
     /// Recordings that finished while another's window was open, oldest first, with their
     /// numbers. Each opens in turn as the window before it closes, so none is lost unsaved.
-    waiting: std::collections::VecDeque<(usize, Arc<Recording>)>,
+    waiting: VecDeque<(usize, Arc<Recording>)>,
+}
+
+impl Recordings {
+    /// Whether `recording` can wait without passing the count or byte cap.
+    fn has_room_for(&self, recording: &Recording) -> bool {
+        let held = self.waiting.iter().fold(0usize, |sum, (_, r)| sum.saturating_add(r.pdf.len()));
+        has_room(self.waiting.len(), held, recording.pdf.len())
+    }
+}
+
+/// Whether one more recording of `adding` bytes can join `count` waiting ones holding `held`.
+fn has_room(count: usize, held: usize, adding: usize) -> bool {
+    count < MAX_WAITING && held.saturating_add(adding) <= MAX_WAITING_BYTES
 }
 
 /// What the person asked of the recording window, done by [`PdfCraftApp::recording_pass`].
@@ -316,24 +332,26 @@ impl PdfCraftApp {
         });
         match (result, recording) {
             (Ok(_), Some(recording)) => {
-                self.print_tasks.recordings.shown = self.print_tasks.recordings.shown.saturating_add(1);
-                let number = self.print_tasks.recordings.shown;
                 // The host keeps one recording window, so a recording that finishes while one is
                 // open waits for it to close instead of replacing it.
-                if !self.dialogs.is_open::<RecordingDialog>() {
-                    self.notify(crate::i18n::fmt(tl!("Recorded print job {n}; nothing was sent to a printer"), &[("n", &number.to_string())]));
-                    crate::dialogs::host::open(self, RecordingDialog::new(number, recording));
-                } else if self.print_tasks.recordings.waiting.len() < MAX_WAITING {
+                let open = self.dialogs.is_open::<RecordingDialog>();
+                if open && !self.print_tasks.recordings.has_room_for(&recording) {
+                    self.notify_error(
+                        tl!("Couldn't keep a recorded print job: too many recordings are waiting. Close the recording window first.").to_string(),
+                    );
+                    return;
+                }
+                self.print_tasks.recordings.shown = self.print_tasks.recordings.shown.saturating_add(1);
+                let number = self.print_tasks.recordings.shown;
+                if open {
                     self.print_tasks.recordings.waiting.push_back((number, recording));
                     self.notify(crate::i18n::fmt(
                         tl!("Recorded print job {n}; nothing was sent to a printer. It opens when you close the recording window."),
                         &[("n", &number.to_string())],
                     ));
                 } else {
-                    self.notify_error(crate::i18n::fmt(
-                        tl!("Couldn't keep recorded print job {n}: {max} recordings are already waiting. Close the recording window first."),
-                        &[("n", &number.to_string()), ("max", &MAX_WAITING.to_string())],
-                    ));
+                    self.notify(crate::i18n::fmt(tl!("Recorded print job {n}; nothing was sent to a printer"), &[("n", &number.to_string())]));
+                    crate::dialogs::host::open(self, RecordingDialog::new(number, recording));
                 }
             }
             (Err(e), _) => self.notify_error(crate::i18n::fmt(tl!("Couldn't record the print job: {e}"), &[("e", &e)])),
