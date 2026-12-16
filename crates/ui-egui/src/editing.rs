@@ -810,7 +810,7 @@ impl PdfCraftApp {
             from: id,
             name: doc.name.clone(),
             bytes: doc.bytes.clone(),
-            password: doc.password.clone(),
+            password: doc.password.clone().map(zeroize::Zeroizing::new),
             pages: pages.clone(),
             system_clip_at_copy,
             clipboard_marker,
@@ -828,21 +828,19 @@ impl PdfCraftApp {
 
     /// Organize ▸ Paste: insert the copied pages after the selection (or the current page).
     pub fn paste_pages(&mut self, ctx: &egui::Context) {
-        let Some(clip) = self.page_clipboard.clone() else {
+        let Some(clip) = self.page_clipboard.as_ref() else {
             self.notify_tr("Copy or cut pages first");
             return;
         };
+        // Not the whole clip: a clone of it would be one more copy of its password.
+        let (from, name, bytes, pages) = (clip.from, clip.name.clone(), clip.bytes.clone(), clip.pages.clone());
         let Some(i) = self.active else { return };
         let at = self.views[i].target_pages().into_iter().max().map_or(0, |p| p + 1);
-        let count = clip.pages.len();
+        let count = pages.len();
         // Pasting into the document the pages came from is a duplicate (or, after Cut, a move):
         // its fields keep their names. Pasting into another document renames colliding ones.
-        let field_conflicts =
-            if self.views[i].id == clip.from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
-        if self.apply_edit(
-            ctx,
-            Edit::InsertPagesFrom { name: clip.name.clone(), bytes: clip.bytes.clone(), pages: Some(clip.pages.clone()), at, field_conflicts },
-        ) {
+        let field_conflicts = if self.views[i].id == from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
+        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts }) {
             self.views[i].select_pages(&(at..at + count).collect::<Vec<_>>());
         }
     }
