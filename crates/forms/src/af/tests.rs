@@ -697,6 +697,38 @@ fn a_number_with_a_leading_zero_reads_as_javascript_reads_it() {
     }
 }
 
+/// An octal literal longer than 128 bits still has its value, rounded once as JavaScript rounds
+/// it, and an argument the helper ignores doesn't need a value at all: an unused long octal or
+/// `new Array(1)` leaves the range checked, while `new Array` of a length JavaScript rejects
+/// with a RangeError still leaves the script unread.
+#[test]
+fn an_unused_or_long_literal_leaves_a_range_checked() {
+    let range = parse_validate("AFRange_Validate(true, 0, true, 10);");
+    assert!(range.is_some());
+    let long_octal = format!("01{}", "0".repeat(45));
+    for extra in [long_octal.as_str(), "new Array(1)", "new Array(0)"] {
+        let js = format!("AFRange_Validate(true, 0, true, 10, {extra});");
+        assert_eq!(parse_validate(&js), range, "{js}");
+    }
+    for extra in ["new Array(-1)", "new Array(1.5)", "new Array(4294967296)"] {
+        let js = format!("AFRange_Validate(true, 0, true, 10, {extra});");
+        assert_eq!(parse_validate(&js), None, "{js}");
+    }
+    // 2^135 + 2^82 (+ 1): 46 octal digits. Exactly halfway between two doubles rounds to the even
+    // one, 2^135; any bit further below tips it up to 2^135 + 2^83.
+    let octal = |last: char| {
+        let mut digits = vec!['0'; 46];
+        digits[0] = '1';
+        digits[45 - 27] = '2';
+        digits[45] = last;
+        format!("0{}", digits.into_iter().collect::<String>())
+    };
+    for (last, max) in [('0', 2f64.powi(135)), ('1', 2f64.powi(135) + 2f64.powi(83))] {
+        let js = format!("AFRange_Validate(true, 0, true, {});", octal(last));
+        assert_eq!(parse_validate(&js), Some(Validate::Range { min: Some(0.0), max: Some(max) }), "{js}");
+    }
+}
+
 #[test]
 fn simple_calculations_fold_a_repeated_group_without_collecting_it() {
     let group = |_: &str| vec!["2".to_string(); 3];

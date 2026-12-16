@@ -10,6 +10,8 @@ pub(super) enum Arg {
     Str(String),
     Bool(bool),
     List(Vec<Arg>),
+    /// `new Array(n)`: a list of `n` holes, which exists but holds nothing to read.
+    Holes,
 }
 
 impl Arg {
@@ -18,7 +20,7 @@ impl Arg {
             Arg::Num(n) => Some(*n),
             Arg::Bool(b) => Some(f64::from(u8::from(*b))),
             Arg::Str(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
-            Arg::List(_) => None,
+            Arg::List(_) | Arg::Holes => None,
         }
     }
 
@@ -39,6 +41,7 @@ impl Arg {
             Arg::Num(n) => js_number_text(*n),
             Arg::Bool(b) => Some(b.to_string()),
             Arg::List(l) => Some(l.iter().map(Arg::js_text).collect::<Option<Vec<_>>>()?.join(",")),
+            Arg::Holes => None,
         }
     }
 
@@ -48,6 +51,7 @@ impl Arg {
             Arg::Num(n) => *n != 0.0,
             Arg::Str(s) => !s.is_empty(),
             Arg::List(l) => !l.is_empty(),
+            Arg::Holes => true,
         }
     }
 }
@@ -124,8 +128,19 @@ fn js_number_literal(text: &str) -> Option<f64> {
             return None;
         }
         // The whole integer first, then one rounding to the nearest double, as JavaScript does.
-        let value = int.iter().try_fold(0u128, |v, d| v.checked_mul(8)?.checked_add(u128::from(d - b'0')))? as f64;
-        return Some(if negative { -value } else { value });
+        // Past 124 bits a digit only scales the value, and a nonzero one sets the lowest bit,
+        // far below where it rounds, so the rounding still sees that something lies there.
+        let (mut whole, mut scale) = (0u128, 0i32);
+        for d in int.iter().map(|d| u128::from(d - b'0')) {
+            if whole < 1 << 124 {
+                whole = whole * 8 + d;
+            } else {
+                scale = scale.saturating_add(3);
+                whole |= u128::from(d != 0);
+            }
+        }
+        let value = whole as f64 * 2f64.powi(scale);
+        return Some(if negative { -value } else { value }).filter(|n| n.is_finite());
     }
     text.parse::<f64>().ok().filter(|n| n.is_finite())
 }
@@ -296,9 +311,13 @@ impl Parser<'_> {
                     return None;
                 }
                 self.i += 1;
-                // `new Array(7)` is an empty list of length 7 (or a RangeError), not `[7]`.
+                // `new Array(7)` is a list of 7 holes, not `[7]`; a length that isn't a whole
+                // number from 0 to 2^32 - 1 throws a RangeError.
                 let items = self.nested(b')')?;
-                (!matches!(items.as_slice(), [Arg::Num(_)])).then_some(Arg::List(items))
+                match items.as_slice() {
+                    [Arg::Num(n)] => (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).then_some(Arg::Holes),
+                    _ => Some(Arg::List(items)),
+                }
             }
             _ if self.ident(b"true") => Some(Arg::Bool(true)),
             _ if self.ident(b"false") => Some(Arg::Bool(false)),
