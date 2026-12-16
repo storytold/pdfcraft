@@ -188,7 +188,8 @@ pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 impl PdfCraftApp {
     /// Browse… chose `name` for the Compare Files dialog opened as `serial`: the bytes wait for OK
-    /// and the dialog shows the name.
+    /// and the dialog shows the name. "Old file" empties, so choosing any open document, the one
+    /// it showed too, is an edit that wins over the file.
     fn compare_picked(&mut self, serial: Option<u64>, name: String, bytes: Vec<u8>) {
         let id = dialog_id(DIALOG_KEY);
         if self.dialogs.open_serial(id) != serial {
@@ -197,6 +198,7 @@ impl PdfCraftApp {
         self.compare_file = Some((name.clone(), std::sync::Arc::new(bytes)));
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_field("file", FieldValue::Text(name));
+            dialog.set_field("old", FieldValue::Text(String::new()));
         }
     }
 

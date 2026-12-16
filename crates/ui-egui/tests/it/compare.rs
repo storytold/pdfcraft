@@ -461,3 +461,20 @@ fn compare_files_takes_the_open_document_chosen_after_browsing() {
     let compare = h.state().compare.as_ref().unwrap();
     assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1-open.pdf");
 }
+
+/// #10095: with one other document open, it is shown in "Old file" before Browse…. Choosing it
+/// again after Browse… still makes it the older version.
+#[test]
+fn compare_files_takes_the_only_open_document_chosen_again_after_browsing() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h = versions_open_answering(vec![("v1-open.pdf", "Delivery within a week.")], vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)])]);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Old file").click();
+    h.run_steps(2);
+    // The list's entry: the tab of the same name comes first.
+    h.query_all_by_label("v1-open.pdf").last().expect("listed").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    let compare = h.state().compare.as_ref().unwrap();
+    assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1-open.pdf");
+}
