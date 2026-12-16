@@ -174,12 +174,16 @@ fn decode_cmyk_jpeg(data: &[u8], w: usize, h: usize, decode_parms_color_transfor
     }
 
     if input == ColorSpace::YCCK {
+        // ITU-T T.872: YCCK holds the C, M and Y ink amounts as YCbCr (C for R, M for G,
+        // Y for B), and the complement of K. Decoding YCbCr therefore yields C, M and Y
+        // ink directly, and only K needs inverting.
         for p in px.as_chunks_mut::<4>().0 {
             let (y, cb, cr) = (f32::from(p[0]), f32::from(p[1]) - 128.0, f32::from(p[2]) - 128.0);
-            let ink = |rgb: f32| (255.0 - rgb).round().clamp(0.0, 255.0) as u8;
-            p[0] = ink(y + 1.402 * cr);
-            p[1] = ink(y - 0.344_136 * cb - 0.714_136 * cr);
-            p[2] = ink(y + 1.772 * cb);
+            let sample = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+            p[0] = sample(y + 1.402 * cr);
+            p[1] = sample(y - 0.344_136 * cb - 0.714_136 * cr);
+            p[2] = sample(y + 1.772 * cb);
+            p[3] = 255 - p[3];
         }
     }
 
@@ -995,5 +999,123 @@ mod tests {
         assert_eq!(report.skipped, 0);
         assert_eq!(report.document_skip_reason, None);
         assert_eq!(report.outcome(), "unchanged");
+    }
+
+    #[test]
+    fn ycck_samples_decode_to_cmyk_inks() {
+        // Stored YCCK against the inks it carries: YCbCr holds C, M and Y as ink amounts
+        // (ITU-T T.872), while Adobe stores K complemented.
+        let cases: [([u8; 4], [u8; 4]); 5] = [
+            // White: no ink at all.
+            ([0, 128, 128, 255], [0, 0, 0, 0]),
+            // Black from K alone.
+            ([0, 128, 128, 0], [0, 0, 0, 255]),
+            // Black from C, M and Y ink alone.
+            ([255, 128, 128, 255], [255, 255, 255, 0]),
+            // Neutral: C, M and Y equal the luma; K is complemented.
+            ([100, 128, 128, 178], [100, 100, 100, 77]),
+            // T.871 with Cb 150 and Cr 110: C 74.76, M 105.28 and Y 138.98, rounded.
+            ([100, 150, 110, 178], [75, 105, 139, 77]),
+        ];
+        for (stored, inks) in cases {
+            let jpeg = four_component_cmyk_jpeg(8, 8, Some(2), stored);
+            let samples = decode_cmyk_jpeg(&jpeg, 8, 8, None).expect("YCCK decodes");
+            assert_eq!(&samples[..4], &inks, "stored {stored:?} reads as {inks:?}");
+        }
+    }
+
+    #[test]
+    fn convert_colors_ycck_reencodes_the_ink_colour() {
+        // Stored [100, 128, 128, 178] carries inks C=M=Y=100 and K=77, whose RGB is 108
+        // on every channel. Leaving K complemented gives 70; also inverting C, M and Y
+        // gives 30, so the pixel check below pins all four channels.
+        let mut doc = Document::new_empty();
+        let jpeg = four_component_cmyk_jpeg(8, 8, Some(2), [100, 128, 128, 178]);
+        let mut img = Dict::new();
+        img.set(b"Subtype".to_vec(), Object::name("Image"));
+        img.set(b"Width".to_vec(), Object::Int(8));
+        img.set(b"Height".to_vec(), Object::Int(8));
+        img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        img.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let r = doc.add(Object::Stream(Stream::from_raw(img, jpeg)));
+
+        let report = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!((report.converted, report.skipped), (1, 0));
+
+        let Object::Stream(s) = &*doc.get(r) else { panic!() };
+        assert_eq!(s.dict.name(b"ColorSpace"), Some(b"DeviceRGB".as_slice()));
+        let mut dec = zune_jpeg::JpegDecoder::new(ZCursor::new(&s.raw));
+        let rgb = dec.decode().unwrap();
+        let expected = cmyk_to_rgb(100, 100, 100, 77);
+        assert_eq!(expected, [108, 108, 108]);
+        for px in rgb.as_chunks::<3>().0 {
+            assert!(px.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 4), "{px:?} is not {expected:?}");
+        }
+    }
+
+    #[test]
+    fn cmyk_output_profile_guards_and_override_keeps_profile_and_iccbased_bytes() {
+        let mut doc = Document::new_empty();
+        let root_ref = doc.root().unwrap();
+        // A real, redistributable CMYK output profile (craft-cms generates it), so the
+        // guard fires on /DestOutputProfile and not on an OutputConditionIdentifier keyword.
+        let icc = craft_cms::builtin::COATED_CMYK_ICC;
+        assert_eq!(&icc[16..20], b"CMYK", "the profile's data colour space");
+        let mut profile_dict = Dict::new();
+        profile_dict.set(b"N".to_vec(), Object::Int(4));
+        let profile_ref = doc.add(Object::Stream(Stream::from_raw(profile_dict, icc.to_vec())));
+
+        let mut intent = Dict::new();
+        intent.set(b"Type".to_vec(), Object::name("OutputIntent"));
+        intent.set(b"S".to_vec(), Object::name("ISO_PDFE1"));
+        intent.set(b"OutputConditionIdentifier".to_vec(), Object::String(PdfString::literal(b"Test CMYK press")));
+        intent.set(b"DestOutputProfile".to_vec(), Object::Ref(profile_ref));
+        doc.update_dict(root_ref, |cat| {
+            cat.set(b"OutputIntents".to_vec(), Object::Array(vec![Object::Dict(intent)]));
+        })
+        .unwrap();
+
+        let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), [100, 50, 0, 20]);
+        let mut cmyk_img = Dict::new();
+        cmyk_img.set(b"Subtype".to_vec(), Object::name("Image"));
+        cmyk_img.set(b"Width".to_vec(), Object::Int(8));
+        cmyk_img.set(b"Height".to_vec(), Object::Int(8));
+        cmyk_img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        cmyk_img.set(b"ColorSpace".to_vec(), Object::name("DeviceCMYK"));
+        cmyk_img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let cmyk_ref = doc.add(Object::Stream(Stream::from_raw(cmyk_img, jpeg.clone())));
+
+        let mut icc_img = Dict::new();
+        icc_img.set(b"Subtype".to_vec(), Object::name("Image"));
+        icc_img.set(b"Width".to_vec(), Object::Int(8));
+        icc_img.set(b"Height".to_vec(), Object::Int(8));
+        icc_img.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        icc_img.set(b"ColorSpace".to_vec(), Object::Array(vec![Object::name("ICCBased"), Object::Ref(profile_ref)]));
+        icc_img.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        let icc_img_ref = doc.add(Object::Stream(Stream::from_raw(icc_img, jpeg)));
+
+        let raw = |doc: &Document, r: ObjRef| {
+            let Object::Stream(s) = &*doc.get(r) else { panic!("stream") };
+            s.raw.to_vec()
+        };
+        let (profile_before, cmyk_before, icc_before) = (raw(&doc, profile_ref), raw(&doc, cmyk_ref), raw(&doc, icc_img_ref));
+
+        // Default: the real CMYK output profile alone skips the document; every stream is unchanged.
+        let report = convert_colors(&mut doc, ConvertColorsOptions::default()).unwrap();
+        assert_eq!(report.document_skip_reason, Some(DocumentSkipReason::OutputIntent));
+        assert_eq!(report.outcome(), "skipped_document");
+        assert_eq!(raw(&doc, profile_ref), profile_before);
+        assert_eq!(raw(&doc, cmyk_ref), cmyk_before);
+        assert_eq!(raw(&doc, icc_img_ref), icc_before);
+
+        // Override: only the DeviceCMYK image converts; the profile and the ICCBased image
+        // keep their bytes.
+        let report = convert_colors(&mut doc, ConvertColorsOptions { to_rgb: true, ignore_document_profile: true }).unwrap();
+        assert_eq!((report.converted, report.skipped), (1, 0));
+        let Object::Stream(converted) = &*doc.get(cmyk_ref) else { panic!() };
+        assert_eq!(converted.dict.name(b"ColorSpace"), Some(b"DeviceRGB".as_slice()));
+        assert_eq!(raw(&doc, profile_ref), profile_before);
+        assert_eq!(raw(&doc, icc_img_ref), icc_before);
     }
 }
