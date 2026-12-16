@@ -54,7 +54,7 @@ fn kind_of(id: &str) -> CommandKind {
     match id {
         "view.layout.single" | "view.layout.two_up" => CommandKind::Radio { group: Some("layout".into()) },
         "view.theme.system" | "view.theme.light" | "view.theme.dark" => CommandKind::Radio { group: Some("theme".into()) },
-        PANEL => CommandKind::Radio { group: Some("panel".into()) },
+        id if menus::is_panel_command(id) => CommandKind::Radio { group: Some("panel".into()) },
         "view.continuous"
         | "view.page_gaps"
         | "view.layout.cover"
@@ -106,6 +106,9 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
         }
         push(def, Vec::new());
     }
+    for (_, name, label) in PANELS {
+        push(CommandDef::new(menus::panel_command(name), *label, Scope::app()), Vec::new());
+    }
     // The platform catalogs have different bindings, so switching between them rebuilds the keymap.
     AppCatalog::new(defs, u64::from(mac))
 }
@@ -150,7 +153,7 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     commands.extend(EXTRA.iter().map(|(id, ..)| CommandRef::new(*id)));
     commands.extend((0..app.recent.len()).map(|index| CommandRef::with_params("file.open_recent", serde_json::json!({ "index": index }))));
     commands.extend((0..app.views.len()).map(|index| CommandRef::with_params(DOCUMENT, serde_json::json!({ "index": index }))));
-    commands.extend(PANELS.iter().map(|(_, name, _)| CommandRef::with_params(PANEL, serde_json::json!({ "panel": name }))));
+    commands.extend(PANELS.iter().map(|(_, name, _)| menus::panel_command(name)));
     let mut states = CommandStates::new();
     for command in commands {
         let state = state_of(app, ctx, &command, gated);
@@ -175,20 +178,27 @@ fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated:
     {
         state = state.hint(app.disabled_reason(spec));
     }
-    if menus::panel(command).is_some_and(|panel| has_content(app, panel)) {
-        state = state.marked(true);
+    if menus::is_panel_command(&command.id)
+        && let Some(hint) = menus::panel(command).and_then(|panel| content_hint(app, panel))
+    {
+        state = state.marked(true).hint(tl!(hint));
     }
     state
 }
 
-/// Whether a side panel has something to show in the active document.
-fn has_content(app: &PdfCraftApp, panel: crate::RightPanel) -> bool {
-    let Some((_, id)) = app.active_ids() else { return false };
-    let Some(doc) = app.session.get(id) else { return false };
+/// The meaning of the content dot on a closed panel in the active document.
+fn content_hint(app: &PdfCraftApp, panel: crate::RightPanel) -> Option<&'static str> {
+    use crate::RightPanel;
+    let (_, id) = app.active_ids()?;
+    let doc = app.session.get(id)?;
     match panel {
-        crate::RightPanel::Bookmarks => !doc.info.outline.is_empty(),
-        crate::RightPanel::Layers => !doc.info.layers.is_empty(),
-        _ => false,
+        RightPanel::Comments if doc.info.annotations.iter().any(|a| a.is_comment()) => Some("Has comments"),
+        RightPanel::Bookmarks if !doc.info.outline.is_empty() => Some("Has bookmarks"),
+        RightPanel::Fields if !doc.info.fields.is_empty() => Some("Has form fields"),
+        RightPanel::Layers if !doc.info.layers.is_empty() => Some("Has layers"),
+        RightPanel::Attachments if !doc.info.attachments.is_empty() => Some("Has attachments"),
+        RightPanel::Signatures if doc.is_signed() => Some("Signed"),
+        _ => None,
     }
 }
 
@@ -237,7 +247,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
         PASTE => has_doc,
         SELECT_ALL | DELETE => has_doc || app.combine_showing() && !app.combine_draft.is_empty(),
         id if id.starts_with("view.zoom.") || id.starts_with("view.rotate.") => has_doc,
-        PANEL => menus::panel(command).is_some(),
+        id if menus::is_panel_command(id) => menus::panel(command).is_some(),
         id => enabled_id(id),
     }
 }
@@ -261,7 +271,7 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.theme.system" => app.theme_preference == ModeChoice::System,
         "view.theme.light" => app.theme_preference == ModeChoice::Light,
         "view.theme.dark" => app.theme_preference == ModeChoice::Dark,
-        PANEL => menus::panel(command).is_some_and(|p| app.right() == Some(p)),
+        id if menus::is_panel_command(id) => menus::panel(command).is_some_and(|p| app.right() == Some(p)),
         _ => return None,
     })
 }

@@ -104,6 +104,7 @@ fn main() {
                     // `?control`: `window.pdfcraft`, the page's command API (`api`). Opt-in: the control
                     // channel keeps the accessibility tree of every frame.
                     if query_param("control").is_some() {
+                        craft::ui::runtime::windows::WindowHost::of(&cc.egui_ctx).keep_access_tree();
                         let (requests, receiver) = std::sync::mpsc::channel();
                         app.attach_control(craft::automation::ControlChannel::new(receiver));
                         api::install(requests, wake);
