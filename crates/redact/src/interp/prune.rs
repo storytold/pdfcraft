@@ -150,13 +150,19 @@ pub(crate) fn undrawn_content_reads() -> usize {
 /// entry is replaced by a private copy on its node, as in [`unlink_doomed`]. Returns how many
 /// names went.
 pub(crate) fn unlink_undrawn(doc: &mut Document) -> Result<usize, RedactError> {
+    unlink_undrawn_within(doc, MAX_KEPT_BYTES)
+}
+
+/// [`unlink_undrawn`], keeping what page contents draw for later dictionaries in at most `room`
+/// bytes, counted as [`ContentNames`] counts them.
+pub(crate) fn unlink_undrawn_within(doc: &mut Document, room: usize) -> Result<usize, RedactError> {
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let (holders, whole) = resource_holders(doc);
     if !whole {
         return Ok(0);
     }
     let mut n = 0;
-    let mut contents = ContentNames::default();
+    let mut contents = ContentNames::new(room);
     for (node, users) in holders {
         let Some(mut res) = doc.get(node).as_dict().and_then(|d| d.get(b"Resources")).and_then(|r| doc.resolve(r).as_dict().cloned()) else {
             continue;
@@ -217,18 +223,12 @@ impl ContentKey {
             Some(_) => None,
         }
     }
-
-    fn len(&self) -> usize {
-        match self {
-            Self::One(_) => 1,
-            Self::Many(refs) => refs.len(),
-        }
-    }
 }
 
-/// About the most bytes of names [`ContentNames`] keeps for the dictionaries still to come. Past
-/// it, a content a later dictionary's pages share is read again for that dictionary.
-const MAX_KEPT_NAME_BYTES: usize = 64 << 20;
+/// The most memory, counted high ([`ContentNames::cost`]), that [`ContentNames`] keeps for the
+/// dictionaries still to come. Past it, a content a later dictionary's pages share is read again
+/// for that dictionary.
+const MAX_KEPT_BYTES: usize = 64 << 20;
 
 /// The names page contents use with `Do`, kept for one [`unlink_undrawn`] run by the streams each
 /// content is ([`ContentKey`]), so that a content stream many pages share, under one resource
@@ -238,14 +238,19 @@ const MAX_KEPT_NAME_BYTES: usize = 64 << 20;
 /// whole run.
 /// Each content is read as before, with an allowance of its own ([`page_streams`]): fewer reads,
 /// none with more to spend.
-#[derive(Default)]
 struct ContentNames {
     read: HashMap<ContentKey, Option<HashSet<Vec<u8>>>>,
-    /// Roughly the bytes `read` holds, held under [`MAX_KEPT_NAME_BYTES`].
+    /// What `read` holds, counted high ([`Self::cost`]).
     kept: usize,
+    /// The most `kept` may reach.
+    room: usize,
 }
 
 impl ContentNames {
+    fn new(room: usize) -> Self {
+        Self { read: HashMap::new(), kept: 0, room }
+    }
+
     /// The names of `listed` that the content of `pages` uses with `Do`: `None` when one page's
     /// content doesn't decode. Each distinct content is read once at most.
     fn drawn(&mut self, doc: &Document, pages: &[ObjRef], index: &HashMap<ObjRef, usize>, listed: &[Vec<u8>]) -> Option<HashSet<Vec<u8>>> {
@@ -280,15 +285,33 @@ impl ContentNames {
         Some(drawn)
     }
 
-    /// Keep what the content `key` draws for later dictionaries, while that stays under
-    /// [`MAX_KEPT_NAME_BYTES`].
+    /// Keep what the content `key` draws for later dictionaries, while that stays within `room`.
     fn keep(&mut self, key: ContentKey, names: Option<HashSet<Vec<u8>>>) {
-        let cost =
-            key.len() * std::mem::size_of::<ObjRef>() + names.iter().flatten().map(|n| n.len() + std::mem::size_of::<Vec<u8>>()).sum::<usize>();
-        if self.kept.saturating_add(cost) <= MAX_KEPT_NAME_BYTES {
+        let cost = Self::cost(&key, names.as_ref());
+        if self.kept.saturating_add(cost) <= self.room {
             self.kept += cost;
             self.read.insert(key, names);
         }
+    }
+
+    /// The memory keeping `key` and `names` takes, counted high so that `room` bounds what is
+    /// really held: three of the map's slots for the entry (a table that has just grown has about
+    /// 2.3 for each entry it holds), two of the set's for each name it has room for (at most
+    /// 8 slots for every 7 when large, one more than it has room for when small), each slot with
+    /// its control byte, and every heap allocation rounded up to 16 bytes, with 16 more for the
+    /// allocator's own bookkeeping.
+    fn cost(key: &ContentKey, names: Option<&HashSet<Vec<u8>>>) -> usize {
+        use std::mem::size_of;
+        const GRAIN: usize = 16;
+        let alloc = |bytes: usize| if bytes == 0 { 0 } else { bytes.div_ceil(GRAIN) * GRAIN + GRAIN };
+        let entry = 3 * (size_of::<(ContentKey, Option<HashSet<Vec<u8>>>)>() + 1);
+        let key = match key {
+            ContentKey::One(_) => 0,
+            ContentKey::Many(refs) => alloc(refs.capacity() * size_of::<ObjRef>()),
+        };
+        let names = names
+            .map_or(0, |set| alloc(2 * set.capacity() * (size_of::<Vec<u8>>() + 1) + GRAIN) + set.iter().map(|n| alloc(n.capacity())).sum::<usize>());
+        entry + key + names
     }
 }
 
