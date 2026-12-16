@@ -801,8 +801,9 @@ mod tests {
         assert_eq!(flatten_report(612.0, 792.0, FLATTEN_DPI).2, None);
     }
 
-    /// A sheet whose side limit lands within the `f32` scale's round-off of the dpi asked reports
-    /// that dpi, and so is not reported lowered.
+    /// A sheet reported at the dpi asked is not reported lowered. The width is where the side
+    /// limit in `f64` falls just under 299.5 dpi while the `f32` scale drawn reads just over it,
+    /// so the report snaps to 300: the old check read the `f64` and called it lowered.
     #[test]
     fn a_sheet_reported_at_the_dpi_asked_is_not_lowered() {
         let (_, used, lowered) = flatten_report(3846.410694474124, 100.0, 300.0);
