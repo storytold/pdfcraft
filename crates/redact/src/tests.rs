@@ -8229,3 +8229,94 @@ fn a_jpeg_image_past_the_runs_allowance_stops_the_run() {
     let refused = crate::apply_within(&mut doc, None, pdfcraft_cos::ImageBudget::with_work(0));
     assert!(matches!(refused, Err(crate::RedactError::ImagesPastAllowance)), "{refused:?}");
 }
+
+/// The samples of the cleared copy a run made of the page's image, `None` when it removed it.
+fn cleared_samples(doc: &Document) -> Option<Vec<u8>> {
+    let p = pdfcraft_model::pages(doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources")?).as_dict().cloned()?;
+    let xo = doc.resolve(res.get(b"XObject")?).as_dict().cloned()?;
+    let new = xo.iter().find(|(k, _)| k.starts_with(b"PCRedacted")).map(|(_, v)| v.clone())?;
+    let Object::Stream(s) = &*doc.resolve(&new) else { return None };
+    s.decoded().ok()
+}
+
+/// A 16×16 three-component JPEG of one colour, whose stored samples are not RGB.
+fn colour_jpeg() -> Vec<u8> {
+    let rgb: Vec<u8> = [200u8, 40, 90].repeat(16 * 16);
+    let mut jpeg = Vec::new();
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95).encode(&rgb, 16, 16, ::image::ExtendedColorType::Rgb8).unwrap();
+    jpeg
+}
+
+/// An Adobe APP14 segment with `transform`, put after the SOI marker of `jpeg`.
+fn with_adobe_marker(jpeg: &[u8], transform: u8) -> Vec<u8> {
+    let mut marked = jpeg[..2].to_vec();
+    marked.extend_from_slice(&[0xff, 0xee, 0, 14]);
+    marked.extend_from_slice(b"Adobe\0\x64\0\0\0\0");
+    marked.push(transform);
+    marked.extend_from_slice(&jpeg[2..]);
+    marked
+}
+
+fn rgb_jpeg_page(jpeg: &[u8], extra_dict: &str) -> Document {
+    let dict =
+        format!("/Type /XObject /Subtype /Image /Width 16 /Height 16 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode {extra_dict}");
+    one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![stream(&dict, jpeg)])
+}
+
+/// An unmarked three-component JPEG whose `/ColorTransform` is 0 holds samples that are not YCbCr:
+/// the renderer draws them as they are, so the cleared copy keeps them as they are instead of the
+/// RGB a decoder converts them to.
+#[test]
+fn a_jpeg_scan_with_color_transform_zero_keeps_its_unconverted_samples() {
+    let jpeg = colour_jpeg();
+    // The encoder stored (Y, Cb, Cr) of (200, 40, 90) as about (94, 126, 204).
+    let stored = [94i32, 126, 204];
+    let mut doc = rgb_jpeg_page(&jpeg, "/DecodeParms << /ColorTransform 0 >>");
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (0, 1), "{report:?}");
+    let samples = cleared_samples(&doc).expect("a cleared copy");
+    let pixel = |x: usize, y: usize| samples[(y * 16 + x) * 3..(y * 16 + x + 1) * 3].to_vec();
+    assert_eq!(pixel(7, 7), [0, 0, 0]);
+    let near = pixel(4, 4).iter().zip(stored).all(|(&got, want)| (i32::from(got) - want).abs() <= 8);
+    assert!(near, "unmarked samples stay as stored: {:?}", pixel(4, 4));
+}
+
+/// An APP14 marker that says YCbCr against `/ColorTransform 0` (or the reverse) is a file readers
+/// draw differently: the image is removed whole.
+#[test]
+fn a_jpeg_scan_whose_marker_and_color_transform_disagree_is_removed_whole() {
+    for (transform, parms) in [(1, "/DecodeParms << /ColorTransform 0 >>"), (0, "/DecodeParms << /ColorTransform 1 >>"), (2, "")] {
+        let mut doc = rgb_jpeg_page(&with_adobe_marker(&colour_jpeg(), transform), parms);
+        mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_removed, report.images_cleared), (1, 0), "marker {transform} {parms}: {report:?}");
+    }
+}
+
+/// `/F` names a file a reader may draw instead of the bytes here, so clearing them redacts nothing
+/// that reader shows: a JPEG with data in another file is removed whole.
+#[test]
+fn a_jpeg_scan_with_data_in_another_file_is_removed_whole() {
+    let mut doc = rgb_jpeg_page(&colour_jpeg(), "/F (scan.jpg)");
+    mark(&mut doc, 0, &[[125.0, 125.0, 175.0, 175.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    assert_eq!((report.images_removed, report.images_cleared), (1, 0), "{report:?}");
+}
+
+/// A size given by reference is paid for as one written in the dictionary is.
+#[test]
+fn an_image_whose_size_is_a_reference_is_charged_its_pixels() {
+    let spent = |size: &str| {
+        let dict = format!("/Type /XObject /Subtype /Image /Width {size} /Height 16 /ColorSpace /DeviceGray /BitsPerComponent 8");
+        let doc = one_page(b"q 20 0 0 10 100 100 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(&dict, [255u8; 256]), b"16".to_vec()]);
+        let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
+        let mut budget = pdfcraft_cos::ImageBudget::with_work(1 << 20);
+        let left = [[0.0, 0.0, 0.4, 1.0]];
+        let copy = crate::image::clear(&doc, s, &pdfcraft_content::Matrix::IDENTITY, &left, &mut budget);
+        assert!(matches!(copy, Ok(Some(_))), "{size}: cleared in a copy");
+        budget.work_left()
+    };
+    assert_eq!(spent("8 0 R"), spent("16"));
+}
