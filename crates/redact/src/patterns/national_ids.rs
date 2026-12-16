@@ -459,6 +459,9 @@ mod tests {
         // A label outweighs a next line of the same size and a scale-like number.
         assert_eq!(found(Pattern::CaSin, "SIN 130 692 544 123 Main Street"), ["130 692 544"]);
         assert_eq!(found(Pattern::CaSin, "SIN: 100 150 200"), ["100 150 200"]);
+        // Typeset with en dashes or full-width digits (#7893), read as hyphens and ASCII digits.
+        assert_eq!(found(Pattern::CaSin, "SIN 130–692–544"), ["130–692–544"]);
+        assert_eq!(found(Pattern::CaSin, "SIN １３０ ６９２ ５４４"), ["１３０ ６９２ ５４４"]);
         // ...but not a hyphen or comma into more digits.
         for s in ["SIN 130 692 544-1", "SIN 130 692 544,5"] {
             none(Pattern::CaSin, s);
@@ -472,7 +475,16 @@ mod tests {
         assert_eq!(found(Pattern::DeTaxId, "65102499798"), ["65102499798"]);
         // A wrong check digit, a leading 0 (ELSTER's test numbers), no repeated digit, three in a row,
         // other grouping, a longer run.
-        for s in ["86 095 742 718", "02476291358", "12345678903", "88827964157", "860 957 427 19", "860957427190", "reference 86095742719-0"] {
+        for s in [
+            "86 095 742 718",
+            "02476291358",
+            "12345678903",
+            "88827964157",
+            "860 957 427 19",
+            "860957427190",
+            "reference 86095742719-0",
+            "reference 86095742719–0",
+        ] {
             none(Pattern::DeTaxId, s);
         }
         // Labelled, it may sit above a line that starts with a number the size of its last group.
