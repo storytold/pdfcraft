@@ -153,6 +153,9 @@ fn creating_placing_and_keeping_custom_stamps() {
 
 #[test]
 fn first_custom_stamp_uses_the_current_language_then_keeps_the_saved_category() {
+    if crate::support::skip_without_catalogs("first_custom_stamp_uses_the_current_language_then_keeps_the_saved_category") {
+        return;
+    }
     use pdfcraft_ui_egui::i18n::{Lang, tr};
     let romanian = Lang::from_code("ro").expect("Romanian is available");
     let expected = tr(romanian, "My stamps").to_owned();

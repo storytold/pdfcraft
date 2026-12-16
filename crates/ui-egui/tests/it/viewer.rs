@@ -2631,6 +2631,9 @@ fn picture_menu() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     let (px, mut h) = picture_harness_sized(egui::vec2(1400.0, 1500.0));
     h.set_option("quick", "edit-text").unwrap();
     h.run_steps(3);
+    // With OCR models installed, entering edit-text on an image-only page starts auto-OCR; wait for it to finish
+    // so Recognize Text… isn't refused as already running.
+    assert!(crate::support::step_until(&mut h, |h| h.state().ocr_run.is_none()), "auto-OCR settled");
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     h.hover_at(at);
