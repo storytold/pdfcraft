@@ -16,6 +16,8 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+#[cfg(not(target_arch = "wasm32"))]
+mod record;
 mod setups;
 mod sheet;
 
@@ -109,6 +111,9 @@ pub(crate) struct PrintTasks {
     /// The ticket the next job gets.
     #[cfg(not(target_arch = "wasm32"))]
     next_ticket: u64,
+    /// The jobs sent to the recording printer.
+    #[cfg(not(target_arch = "wasm32"))]
+    recordings: record::Recordings,
     /// Cached papers and default paper per printer so switching printers avoids re-querying.
     #[cfg(not(target_arch = "wasm32"))]
     papers_cache: std::collections::HashMap<String, PaperInfo>,
@@ -147,6 +152,7 @@ impl PrintTasks {
                 jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
                 running: Vec::new(),
                 next_ticket: 0,
+                recordings: record::Recordings::default(),
                 papers_cache: std::collections::HashMap::new(),
                 listed: Vec::new(),
                 wake,
@@ -177,7 +183,12 @@ fn listed_printers() -> Vec<spool::Printer> {
 /// The printers as the dialog offers them. The browser's print dialog decides copies, two-sided
 /// and colour itself, so its entry says so.
 fn offered_printers(list: &[spool::Printer]) -> Vec<craft::print::ui::Printer> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let recording = Some(record::recording_printer());
+    #[cfg(target_arch = "wasm32")]
+    let recording = None;
     list.iter()
+        .chain(recording.as_ref())
         .map(|p| {
             let printer = craft::print::ui::Printer::new(p.name.clone()).label(printer_label(&p.name)).is_default(p.default);
             if p.name == crate::web_print::BROWSER_PRINTER {
@@ -199,13 +210,30 @@ fn still_looking(d: &PrintDraft, discovering: bool) -> bool {
 
 /// A printer's name as the dialog shows it.
 fn printer_label(name: &str) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if name == record::RECORDING_PRINTER {
+        return record::recording_printer_label().to_string();
+    }
     if name == crate::web_print::BROWSER_PRINTER { crate::web_print::browser_printer_label().to_string() } else { name.to_string() }
 }
 
+/// Whether `name` is a printer that prints: the recording printer only records.
+fn prints(name: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    if name == record::RECORDING_PRINTER {
+        return false;
+    }
+    let _ = name;
+    true
+}
+
 /// The printer the dialog preselects: the one printed to last while it is listed (#2001), else
-/// the system default, else the first.
+/// the system default, else the first that prints.
 fn default_printer(d: &PrintDraft, printers: &[craft::print::ui::Printer]) -> Option<String> {
-    d.last_printer(printers).or_else(|| printers.iter().find(|p| p.default)).or(printers.first()).map(|p| p.name.clone())
+    d.last_printer(printers)
+        .or_else(|| printers.iter().find(|p| p.default))
+        .or_else(|| printers.iter().find(|p| prints(&p.name)))
+        .map(|p| p.name.clone())
 }
 
 /// Whether `printer` can still be chosen from `printers`: Save as PDF (`None`) always can.
@@ -271,6 +299,8 @@ impl PdfCraftApp {
     /// list that says whether a driver takes two-sided settings answers that read.
     pub(crate) fn record_listed(&mut self, list: &[spool::Printer]) {
         self.print_tasks.listed = offered_printers(list);
+        #[cfg(not(target_arch = "wasm32"))]
+        let list = &[list, std::slice::from_ref(&record::recording_printer())].concat();
         for p in list {
             // Only a known answer: an inserted `None` would stop `poll_two_sided` asking.
             if let Some(two_sided) = p.two_sided {
@@ -303,6 +333,10 @@ impl PdfCraftApp {
     /// A read already under way for the same printer is left to finish.
     #[cfg(not(target_arch = "wasm32"))]
     fn read_options_in_background(&mut self, printer: String) {
+        if !prints(&printer) {
+            self.receive_options(printer, Vec::new());
+            return;
+        }
         if self.print_tasks.options.contains(&printer) {
             return;
         }
@@ -331,6 +365,10 @@ impl PdfCraftApp {
     /// A read already under way for the same printer is left to finish.
     #[cfg(not(target_arch = "wasm32"))]
     fn read_papers_in_background(&mut self, printer: String) {
+        // The recording printer offers the standard papers.
+        if !prints(&printer) {
+            return;
+        }
         if let Some((papers, default_paper)) = self.print_tasks.papers_cache.get(&printer).cloned() {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
@@ -446,7 +484,11 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result);
+            if prints(&finished.printer) {
+                self.report_print_job(&finished.printer, done.result);
+            } else {
+                self.recording_finished(finished.ticket, done.result);
+            }
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -467,7 +509,10 @@ impl PdfCraftApp {
     /// The progress card for a job to `printer`, counting its sheets as they reach the spooler.
     #[cfg(not(target_arch = "wasm32"))]
     fn show_print_progress(&mut self, printer: &str, sheets: Option<(usize, usize)>) {
+        let recording = !prints(printer);
+        let printer = &printer_label(printer);
         let (label, fraction) = match sheets {
+            _ if recording => (tl!("Recording the print job…").to_string(), 0.0),
             Some((sent, sheets)) if sheets > 0 => {
                 // The sheet on its way: one past those sent, until the last is.
                 let sheet = sent.saturating_add(1).min(sheets).to_string();
@@ -551,7 +596,8 @@ impl PdfCraftApp {
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
-        let to_printer = self.print_draft.printer.is_some();
+        // The recording printer isn't remembered: the next print goes to a printer again.
+        let to_printer = self.print_draft.printer.as_deref().is_some_and(prints);
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
             Some(printer) if printer == crate::web_print::BROWSER_PRINTER => {
@@ -566,6 +612,10 @@ impl PdfCraftApp {
                 let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if !prints(&printer) {
+                    return self.record_print_job(bytes, job);
                 }
                 self.send_to_printer(printer, bytes, job)
             }

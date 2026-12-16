@@ -1,0 +1,63 @@
+use std::sync::Arc;
+
+use craft::host::Wake;
+use pdfcraft_engine::print::record::{Back, SheetPlan};
+use pdfcraft_engine::print::spool;
+
+use super::super::{PrintTasks, default_printer, offered_printers};
+use super::*;
+use crate::workflows::web_print::tests::blank_pdf;
+
+/// A job sent to the recording printer reaches no spooler: it comes back as a recording window
+/// with the sheets as submitted, and no "sent to" notice.
+#[test]
+fn a_job_to_the_recording_printer_opens_its_recording() {
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.set_option(&egui::Context::default(), "language", "en").unwrap();
+    app.print_tasks = PrintTasks::new(jobs.clone(), Wake::none());
+    // Three pages, the middle one landscape, both sides flipped on the short edge.
+    let pdf = blank_pdf(&[(595.0, 842.0), (842.0, 595.0), (595.0, 842.0)]);
+    let job = spool::Job { printer: Some(RECORDING_PRINTER.into()), duplex: Some(spool::Duplex::ShortEdge), ..spool::Job::default() };
+    app.record_print_job(pdf, job).unwrap();
+    jobs.run_all();
+    app.poll_print();
+
+    assert!(app.print_tasks.running.is_empty());
+    let dialog = app.dialogs.get_mut::<RecordingDialog>().expect("the recording shows");
+    assert_eq!(dialog.recording.settings.sides, Sides::ShortEdge);
+    let SheetPlan::Planned(sheets) = &dialog.recording.sheets else { panic!("the sheets are planned") };
+    assert_eq!(sheets.len(), 2, "three pages fill two sheets");
+    assert!(matches!(sheets.last().map(|s| s.back), Some(Back::Blank)), "the odd page's back is blank");
+    let (_, orientation) = paper_and_orientation(&dialog.recording.pages);
+    assert!(orientation.contains("2 portrait") && orientation.contains("1 landscape"), "{orientation}");
+    let ctx = egui::Context::default();
+    let said = crate::notices::texts(&mut app, &ctx);
+    assert!(said.iter().any(|m| m.contains("nothing was sent")), "{said:?}");
+    assert!(!said.iter().any(|m| m.starts_with("Sent to")), "{said:?}");
+}
+
+/// The recording printer is offered after the real ones, but never chosen for the person: with
+/// no printer installed, Save as PDF stays the choice.
+#[test]
+fn the_recording_printer_is_offered_but_never_preselected() {
+    let draft = super::super::PrintDraft::default();
+    let none = offered_printers(&[]);
+    assert!(none.iter().any(|p| p.name == RECORDING_PRINTER));
+    assert_eq!(default_printer(&draft, &none), None);
+    let office = spool::Printer { name: "Office".into(), default: false, two_sided: None, description: String::new() };
+    let some = offered_printers(&[office]);
+    assert_eq!(some.last().map(|p| p.name.as_str()), Some(RECORDING_PRINTER));
+    assert_eq!(default_printer(&draft, &some).as_deref(), Some("Office"));
+}
+
+/// A page turned a quarter prints the other way up.
+#[test]
+fn a_turned_page_counts_as_the_other_orientation() {
+    for rotate in [0, 180] {
+        assert!(!landscape(595.0, 842.0, rotate), "{rotate}");
+    }
+    for rotate in [90, 270] {
+        assert!(landscape(595.0, 842.0, rotate), "{rotate}");
+    }
+}

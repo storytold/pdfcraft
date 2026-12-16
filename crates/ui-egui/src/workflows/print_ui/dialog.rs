@@ -137,7 +137,7 @@ impl PdfCraftApp {
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
         let fields = body::fields_from_draft(&self.print_draft);
-        let no_printers = state.printers.is_empty() && !state.discovering();
+        let no_printers = !state.printers.iter().any(|p| super::prints(&p.name)) && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
         let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
         dialog.set_driver(DriverControls::Properties);
@@ -212,7 +212,7 @@ impl PdfCraftApp {
         let step = dialog.take_preview_step();
         let paper_px = dialog.take_paper_px();
         let ok = dialog.take_ok();
-        let no_printers = dialog.state().printers.is_empty() && !dialog.state().discovering();
+        let no_printers = !dialog.state().printers.iter().any(|p| super::prints(&p.name)) && !dialog.state().discovering();
         if refresh {
             self.refresh_printers();
         }
