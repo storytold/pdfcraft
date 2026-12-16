@@ -5543,6 +5543,46 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     assert!(normal_appearance(&reopen(&doc), refs[n - 3]).is_some(), "a widget whose states draw nothing gets an appearance");
 }
 
+/// An edit of what a widget is drawn from (its font size, a password flag) is drawn even where the
+/// field's Format script was not read: leaving the old appearance would report the edit done and
+/// show nothing of it.
+#[test]
+fn a_look_edit_is_drawn_where_the_format_was_not_read() {
+    let n = 70;
+    let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
+    let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
+    let (mut doc, refs) =
+        fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V (1234.5) /AA << /F 2 0 R >> {} >>", widget_with(ap)));
+    let (name, last) = (format!("f{}", n - 1), refs[n - 1]);
+    assert!(fields(&doc).iter().any(|f| f.obj == last && f.unread.format), "the last Format script is past the allowance");
+    for (what, props) in [
+        ("a font size", FieldProps { font_size: Some(24.0), ..FieldProps::default() }),
+        ("the password flag", FieldProps { flags: vec![(flags::PASSWORD, true)], ..FieldProps::default() }),
+    ] {
+        let before = normal_appearance(&doc, last);
+        set_props(&mut doc, &name, &props).unwrap();
+        assert_ne!(normal_appearance(&doc, last), before, "{what} is drawn");
+    }
+}
+
+/// An edit of the look of a field whose value the reading didn't reach is refused whole: drawing
+/// it would blank the value, and leaving it would report the edit done.
+#[test]
+fn a_look_edit_is_refused_where_the_value_was_not_read() {
+    let n = 70;
+    let shared = [raw_stream(&"v".repeat(1 << 20))];
+    let (mut doc, refs) = fields_after_shared(n, &shared, |i, ap| {
+        let value = if i == 0 { "(typed)" } else { "2 0 R" };
+        format!("<< /FT /Tx /T (f{i}) /V {value} {} >>", widget_with(ap))
+    });
+    let (name, last) = (format!("f{}", n - 1), refs[n - 1]);
+    assert!(fields(&doc).iter().any(|f| f.obj == last && f.unread.value), "the last value is past the allowance");
+    let before = format!("{:?}", doc.get(last));
+    let size = FieldProps { font_size: Some(24.0), ..FieldProps::default() };
+    assert!(matches!(set_props(&mut doc, &name, &size), Err(FormError::Invalid(_))));
+    assert_eq!(format!("{:?}", doc.get(last)), before, "nothing was written");
+}
+
 /// Writing back a field's actions with one of them changed leaves an action whose script the
 /// reading didn't reach as it is, on every widget (#8000). The button's first widget runs one
 /// 33 MiB script on Mouse Up and again on Blur, which is past the script allowance there; its
