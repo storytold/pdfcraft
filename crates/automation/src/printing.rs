@@ -466,8 +466,18 @@ impl Automation {
         let sheets = laid_out.len();
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.
+        let record = a.opt_bool("record")?.unwrap_or(false);
         let destination = match (a.opt_str("path")?, printer) {
-            (Some(p), None) => Destination::File(self.resolve(p, true)?),
+            (None, printer) if record => Destination::Record(spool_job(
+                a,
+                resolved_printer.as_deref().or(printer).unwrap_or("default"),
+                self.doc(a)?.name.clone(),
+                duplex,
+                media.as_deref(),
+                settings.raster.as_ref(),
+                &laid_out,
+            )?),
+            (Some(p), None) if !record => Destination::File(self.resolve(p, true)?),
             (None, Some(printer)) => {
                 let actual_printer = resolved_printer.as_deref().unwrap_or(printer);
                 Destination::Printer(spool_job(
@@ -480,7 +490,11 @@ impl Automation {
                     &laid_out,
                 )?)
             }
-            _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
+            _ => {
+                return Err(bad(
+                    "pass either path (save the print-ready PDF), printer (a name from printers, or \"default\"), or record (the recording printer, without path)",
+                ));
+            }
         };
         // The document's Will Print actions run first: what they change is printed (#269).
         let scripts = if self.doc(a)?.allows_printing() {
@@ -509,6 +523,30 @@ impl Automation {
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
                 out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
             }
+            Destination::Record(mut job) => {
+                // The copy the spooler would get on this system; no driver is asked, so none is
+                // flattened for.
+                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, false);
+                let recording = print::record::record(&bytes, &job, &self.recorder).map_err(|e| failed(e.to_string()))?;
+                out["recording"] = serde_json::to_value(&recording).map_err(|e| failed(e.to_string()))?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The recording printer's jobs this session, without their PDFs; with `save_dir`, each job's
+    /// PDF and a summary written there; with `clear`, the recorder emptied afterwards.
+    pub(crate) fn print_recordings(&mut self, a: &Args) -> Result<Value> {
+        let jobs = self.recorder.recordings();
+        let mut out = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": jobs });
+        if let Some(dir) = a.opt_str("save_dir")? {
+            let dir = self.resolve(dir, true)?;
+            std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+            let files = self.recorder.save(&dir).map_err(|e| failed(e.to_string()))?;
+            out["files"] = json!(files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>());
+        }
+        if a.opt_bool("clear")?.unwrap_or(false) {
+            self.recorder = print::record::Recorder::new();
         }
         Ok(out)
     }
@@ -533,10 +571,12 @@ impl Automation {
     }
 }
 
-/// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.
+/// Where `doc_print` sends the sheets: a print-ready PDF file, a printer's queue, or the
+/// recording printer.
 enum Destination {
     File(std::path::PathBuf),
     Printer(spool::Job),
+    Record(spool::Job),
 }
 
 /// "WxH" with a unit (in, mm, cm or pt) as a portrait paper size in points; each side 1 to 200
