@@ -228,6 +228,12 @@ fn every_registered_command_is_implemented() {
         if spec.id == "view.layout.cover" {
             app.set_option(&egui::Context::default(), "layout", "two-up").unwrap();
         }
+        // Field properties needs a selected form field.
+        if spec.id == "form.field.properties"
+            && let Some(name) = app.session.get(app.views[0].id).and_then(|d| d.info.fields.first().map(|f| f.name.clone()))
+        {
+            app.views[0].session.prepare.selected = Some((name, 0));
+        }
         // History commands need a real jump (and Back first to make Forward available).
         if matches!(spec.id, "view.previous_view" | "view.next_view") {
             app.views[0].go_to_page(1);
