@@ -5,7 +5,7 @@
 //! A worker thread reads each document's page text from its bytes, as copying text does, so a tab that has never
 //! been shown needs nothing from the page view. What it indexed is kept per document until the document changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -25,7 +25,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::text::TextField;
 use pdfcraft_engine::DocId;
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use pdfcraft_render::{PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind};
 
 use crate::PdfCraftApp;
 use crate::meaning::{self, Embedder, IndexedPage};
@@ -55,6 +55,12 @@ impl DocIndex {
     fn matches(&self, bytes: &Arc<Vec<u8>>, config: &RenderConfig) -> bool {
         Arc::ptr_eq(&self.bytes, bytes) && self.password == config.password && self.layers == config.layers
     }
+
+    /// Look up an indexed page's text in O(log n) (`pages` is stored in ascending page order).
+    fn page_text(&self, page: usize) -> Option<&Arc<PageText>> {
+        let at = self.pages.binary_search_by_key(&page, |(p, _)| *p).ok()?;
+        self.pages.get(at).map(|(_, indexed)| &indexed.text)
+    }
 }
 
 /// What the worker needs of a document.
@@ -65,14 +71,17 @@ struct Source {
     config: RenderConfig,
     pages: usize,
     cached: Option<Arc<DocIndex>>,
+    /// Already-extracted page text from open views, avoiding redundant PDF parsing on the worker thread.
+    preloaded: HashMap<usize, Arc<PageText>>,
 }
 
-/// The worker's result: the question's vector, each document's index, and the documents cut at
-/// [`MAX_PAGES_PER_DOC`].
+/// The worker's result: the question's vector, each document's index, whether any searchable text was found,
+/// and the documents cut at [`MAX_PAGES_PER_DOC`].
 struct Found {
     query: Vec<f32>,
     docs: Vec<(DocId, Arc<DocIndex>)>,
     cut: Vec<(DocId, String)>,
+    had_text: bool,
 }
 
 /// A search under way.
@@ -202,12 +211,12 @@ impl MeaningSearch {
             .enumerate()
             .filter_map(|(at, id)| indexes.get(id).map(|ix| (at, ix)))
             .flat_map(|(at, ix)| ix.pages.iter().map(move |(page, indexed)| ((at, *page), indexed)));
-        let ranked = meaning::rank(&found.query, pages);
+        let ranked = if found.had_text { meaning::rank(&found.query, pages) } else { Vec::new() };
         self.hits = ranked
             .into_iter()
             .filter_map(|((at, page), range)| {
                 let doc = *order.get(at)?;
-                let text = &indexes.get(&doc)?.pages.iter().find(|(p, _)| *p == page)?.1.text;
+                let text = indexes.get(&doc)?.page_text(page)?;
                 Some(Hit { doc, page, snippet: snippet(&text.text_of(range.clone())), range })
             })
             .collect();
@@ -219,23 +228,28 @@ impl MeaningSearch {
         }
     }
 
-    /// Ask for a short answer from the best results, citing the file too when several documents were searched.
+    /// Ask for a short answer from the best distinct results, citing the file too when several documents were searched.
     fn start_explain(&mut self, explain: meaning::Explainer) {
         let many = self.searched.len() > 1;
-        let best: Vec<(String, String)> = self
-            .hits
-            .iter()
-            .take(meaning::EXPLAIN_PASSAGES)
-            .filter_map(|h| {
-                let text = &self.indexes.get(&h.doc)?.pages.iter().find(|(p, _)| *p == h.page)?.1.text;
-                let page = format!("page {}", h.page.saturating_add(1));
-                let from = match self.searched.iter().find(|(id, _, _)| *id == h.doc).filter(|_| many) {
-                    Some((_, name, _)) => format!("{name}, {page}"),
-                    None => page,
-                };
-                Some((from, text.text_of(h.range.clone())))
-            })
-            .collect();
+        let mut seen = HashSet::new();
+        let mut best: Vec<(String, String)> = Vec::new();
+        for h in &self.hits {
+            if best.len() == meaning::EXPLAIN_PASSAGES {
+                break;
+            }
+            let Some(text) = self.indexes.get(&h.doc).and_then(|ix| ix.page_text(h.page)) else { continue };
+            let excerpt = text.text_of(h.range.clone());
+            // Skip duplicate boilerplate (such as a repeated header/footer) so the answer reads distinct evidence.
+            if !seen.insert(excerpt.trim().to_owned()) {
+                continue;
+            }
+            let page = format!("page {}", h.page.saturating_add(1));
+            let from = match self.searched.iter().find(|(id, _, _)| *id == h.doc).filter(|_| many) {
+                Some((_, name, _)) => format!("{name}, {page}"),
+                None => page,
+            };
+            best.push((from, excerpt));
+        }
         if best.is_empty() {
             return;
         }
@@ -277,14 +291,19 @@ impl MeaningSearch {
     }
 }
 
-/// `text` on one line, cut to [`SNIPPET_CHARS`].
+/// `text` on one line, cut to [`SNIPPET_CHARS`] on a word boundary when possible.
 fn snippet(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut out: String = flat.chars().take(SNIPPET_CHARS).collect();
-    if flat.chars().count() > SNIPPET_CHARS {
-        out.push('…');
+    let mut chars = flat.chars();
+    let head: String = chars.by_ref().take(SNIPPET_CHARS).collect();
+    if chars.next().is_none() {
+        return head;
     }
-    out
+    let cut = match head.rfind(' ') {
+        Some(at) if at > head.len() / 2 => &head[..at],
+        _ => head.as_str(),
+    };
+    format!("{cut}…")
 }
 
 /// Read each document's pages not indexed yet, index them, and embed the question. Stops once `cancel` is set.
@@ -310,10 +329,14 @@ fn work(embed: &Embedder, question: String, sources: Vec<Source>, cancel: &Atomi
             if cancel.load(Ordering::Relaxed) {
                 return Err(meaning::CANCELLED.into());
             }
-            let r = renderer.get_or_insert_with(|| PageRenderer::new(s.bytes.clone(), s.config.clone()));
-            // A page whose text cannot be read is not searched, as in a search for words.
-            if let Some(text) = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text {
-                texts.push((page, text));
+            if let Some(text) = s.preloaded.get(&page) {
+                texts.push((page, text.clone()));
+            } else {
+                let r = renderer.get_or_insert_with(|| PageRenderer::new(s.bytes.clone(), s.config.clone()));
+                // A page whose text cannot be read is not searched, as in a search for words.
+                if let Some(text) = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() }).text {
+                    texts.push((page, text));
+                }
             }
             read.fetch_add(1, Ordering::Relaxed);
         }
@@ -323,8 +346,13 @@ fn work(embed: &Embedder, question: String, sources: Vec<Source>, cancel: &Atomi
     if cancel.load(Ordering::Relaxed) {
         return Err(meaning::CANCELLED.into());
     }
-    let query = embed(&[question], true)?.into_iter().next().ok_or_else(|| tl!("The search model gave no answer.").to_string())?;
-    Ok(Found { query, docs, cut })
+    let had_text = docs.iter().any(|(_, ix)| ix.pages.iter().any(|(_, p)| !p.passages.is_empty()));
+    let query = if had_text {
+        embed(&[question], true)?.into_iter().next().ok_or_else(|| tl!("The search model gave no answer.").to_string())?
+    } else {
+        Vec::new()
+    };
+    Ok(Found { query, docs, cut, had_text })
 }
 
 /// Search the question in every open document (Enter).
@@ -341,6 +369,7 @@ fn ask(app: &mut PdfCraftApp, open: &[(DocId, String, Arc<Vec<u8>>)]) {
         .iter()
         .filter_map(|(id, name, bytes)| {
             let doc = app.session.get(*id)?;
+            let preloaded = app.views.iter().find(|v| v.id == *id).map(|v| v.session.texts.clone()).unwrap_or_default();
             Some(Source {
                 id: *id,
                 name: name.clone(),
@@ -348,6 +377,7 @@ fn ask(app: &mut PdfCraftApp, open: &[(DocId, String, Arc<Vec<u8>>)]) {
                 config: app.session.render_config(*id).unwrap_or_default(),
                 pages: doc.info.pages.len(),
                 cached: ms.indexes.get(id).cloned(),
+                preloaded,
             })
         })
         .collect();
@@ -583,6 +613,6 @@ mod tests {
     fn snippets_are_one_line_and_capped() {
         assert_eq!(snippet("No cats\n  without   consent."), "No cats without consent.");
         let long = snippet(&"word ".repeat(200));
-        assert!(long.chars().count() <= SNIPPET_CHARS + 1 && long.ends_with('…'));
+        assert!(long.chars().count() <= SNIPPET_CHARS + 1 && long.ends_with("word…"), "{long:?}");
     }
 }

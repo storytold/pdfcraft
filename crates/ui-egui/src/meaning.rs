@@ -5,9 +5,10 @@
 //! computer), so this crate has no network or model code. Without them (the web build, tests that
 //! do not set them) the mode is not offered.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use pdfcraft_render::PageText;
 
@@ -73,28 +74,72 @@ pub struct IndexedPage {
 /// Index `pages` (page number, its text) with `embed`, sending passages of several pages per call. Stops with an
 /// error once `cancel` is set.
 pub fn index(embed: &Embedder, pages: Vec<(usize, Arc<PageText>)>, cancel: &AtomicBool) -> Result<Vec<(usize, IndexedPage)>, String> {
+    index_with_progress(embed, pages, cancel, None, None)
+}
+
+/// Like [`index`], reporting the total unique passages to embed (`total`) and the count embedded so far (`done`).
+/// Identical passages across pages (such as running headers and footers) are embedded once and reused.
+pub fn index_with_progress(
+    embed: &Embedder,
+    pages: Vec<(usize, Arc<PageText>)>,
+    cancel: &AtomicBool,
+    done: Option<&AtomicUsize>,
+    total: Option<&AtomicUsize>,
+) -> Result<Vec<(usize, IndexedPage)>, String> {
     let mut out: Vec<(usize, IndexedPage)> = pages.into_iter().map(|(p, text)| (p, IndexedPage { text, passages: Vec::new() })).collect();
-    // (slot in `out`, passage, its text); blank passages are not searched.
-    let todo: Vec<(usize, Range<usize>, String)> = out
-        .iter()
-        .enumerate()
-        .flat_map(|(slot, (_, page))| {
-            passages(&page.text).into_iter().map(move |r| (slot, r.clone(), page.text.text_of(r))).filter(|(_, _, s)| !s.trim().is_empty())
-        })
-        .collect();
-    for chunk in todo.chunks(BATCH) {
+    // Deduplicate identical passage text (running headers/footers) and skip symbol/whitespace-only noise.
+    let mut unique: Vec<String> = Vec::new();
+    let mut index_by_text: HashMap<String, usize> = HashMap::new();
+    let mut owners: Vec<Vec<(usize, Range<usize>)>> = Vec::new();
+    for (slot, (_, page)) in out.iter().enumerate() {
+        for range in passages(&page.text) {
+            let text = page.text.text_of(range.clone());
+            let trimmed = text.trim();
+            if !trimmed.chars().any(char::is_alphanumeric) {
+                continue;
+            }
+            if let Some(&id) = index_by_text.get(trimmed) {
+                owners[id].push((slot, range));
+            } else {
+                let id = unique.len();
+                let owned = trimmed.to_owned();
+                index_by_text.insert(owned.clone(), id);
+                unique.push(owned);
+                owners.push(vec![(slot, range)]);
+            }
+        }
+    }
+    if let Some(total) = total {
+        total.fetch_add(unique.len(), Ordering::Relaxed);
+    }
+    for (base, chunk) in unique.chunks(BATCH).enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(CANCELLED.into());
         }
-        let strings: Vec<String> = chunk.iter().map(|(_, _, s)| s.clone()).collect();
-        let vectors = embed(&strings, false)?;
+        let vectors = embed(chunk, false)?;
         if vectors.len() != chunk.len() {
-            return Err(format!("the search model gave {} answers for {} passages", vectors.len(), chunk.len()));
+            return Err(crate::i18n::fmt(
+                tl!("The search model gave {got} answers for {want} passages."),
+                &[("got", &vectors.len().to_string()), ("want", &chunk.len().to_string())],
+            ));
         }
-        for ((slot, range, _), v) in chunk.iter().zip(vectors) {
-            if let Some((_, page)) = out.get_mut(*slot) {
-                page.passages.push((range.clone(), v));
+        let offset = base * BATCH;
+        for (i, v) in vectors.into_iter().enumerate() {
+            if let Some(targets) = owners.get(offset + i)
+                && let Some(((last_slot, last_range), rest)) = targets.split_last()
+            {
+                for (slot, range) in rest {
+                    if let Some((_, page)) = out.get_mut(*slot) {
+                        page.passages.push((range.clone(), v.clone()));
+                    }
+                }
+                if let Some((_, page)) = out.get_mut(*last_slot) {
+                    page.passages.push((last_range.clone(), v));
+                }
             }
+        }
+        if let Some(done) = done {
+            done.fetch_add(chunk.len(), Ordering::Relaxed);
         }
     }
     Ok(out)
@@ -118,11 +163,29 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if s.is_finite() { s } else { 0.0 }
 }
 
+/// Cosine similarity using a precomputed `na_sqrt = sqrt(dot(a, a))`.
+fn cosine_with_norm(a: &[f32], na_sqrt: f32, b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    let (mut dot, mut nb) = (0f32, 0f32);
+    for (x, y) in a.iter().zip(b) {
+        dot += x * y;
+        nb += y * y;
+    }
+    let s = dot / (na_sqrt * nb.sqrt());
+    if s.is_finite() { s } else { 0.0 }
+}
+
 /// The passages closest to `query`, best first, as (page key, glyph range): the key is whatever names a page, such as
 /// (document, page). Ties keep key order. Nothing when no passage is closer than unrelated (cosine ≤ 0).
 pub fn rank<'a, K: Ord + Clone>(query: &[f32], pages: impl Iterator<Item = (K, &'a IndexedPage)>) -> Vec<(K, Range<usize>)> {
+    let q_norm = query.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if !q_norm.is_finite() || q_norm == 0.0 {
+        return Vec::new();
+    }
     let mut scored: Vec<(f32, K, Range<usize>)> =
-        pages.flat_map(|(k, page)| page.passages.iter().map(move |(r, v)| (cosine(query, v), k.clone(), r.clone()))).collect();
+        pages.flat_map(|(k, page)| page.passages.iter().map(move |(r, v)| (cosine_with_norm(query, q_norm, v), k.clone(), r.clone()))).collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)).then_with(|| a.2.start.cmp(&b.2.start)));
     let best = scored.first().map_or(0.0, |s| s.0);
     if best <= 0.0 {
@@ -195,6 +258,25 @@ mod tests {
         let wrong: Embedder = Arc::new(|_, _| Ok(Vec::new()));
         assert!(index(&wrong, pages.clone(), &AtomicBool::new(false)).is_err());
         assert_eq!(index(&embed, pages, &AtomicBool::new(true)).err().as_deref(), Some(CANCELLED));
+    }
+
+    #[test]
+    fn indexing_deduplicates_repeated_passages_and_skips_symbol_noise() {
+        let embedded_count = Arc::new(AtomicUsize::new(0));
+        let counter = embedded_count.clone();
+        let embed: Embedder = Arc::new(move |texts, _| {
+            counter.fetch_add(texts.len(), Ordering::Relaxed);
+            Ok(texts.iter().map(|t| vec![t.len() as f32]).collect())
+        });
+        let p0 = Arc::new(page(&["Running header", "---", "Clause one."], &[1, 2]));
+        let p1 = Arc::new(page(&["Running header", "•", "Clause two."], &[1, 2]));
+        let (done, total) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let ix = index_with_progress(&embed, vec![(0, p0), (1, p1)], &AtomicBool::new(false), Some(&done), Some(&total)).unwrap();
+        // "Running header" is embedded once (not twice), and "---" / "•" are skipped as non-alphanumeric noise.
+        assert_eq!(embedded_count.load(Ordering::Relaxed), 3);
+        assert_eq!((done.load(Ordering::Relaxed), total.load(Ordering::Relaxed)), (3, 3));
+        assert_eq!(ix[0].1.passages.len(), 2);
+        assert_eq!(ix[1].1.passages.len(), 2);
     }
 
     #[test]

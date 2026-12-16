@@ -4,6 +4,7 @@
 //! Only loopback is ever contacted, so no document text leaves the machine. Nothing starts or
 //! downloads a model; without Ollama the Search panel says so. Setup: docs/search-by-meaning.md.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 const ENDPOINT: &str = "http://127.0.0.1:11434/api/embed";
@@ -15,14 +16,33 @@ const MAX_ANSWER: usize = 600;
 /// Longer passages are cut here (the model reads about 2k tokens).
 const MAX_CHARS: usize = 2000;
 
+/// Persistent loopback HTTP agents so TCP keep-alive connections are reused across batches and searches.
+static EMBED_AGENT: LazyLock<ureq::Agent> =
+    LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).build().new_agent());
+static CHAT_AGENT: LazyLock<ureq::Agent> =
+    LazyLock::new(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).build().new_agent());
+
+/// Cut `text` to at most `max_chars` characters, preferring a word boundary so truncated text reads cleanly.
+fn truncate_words(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_none() {
+        return head;
+    }
+    let cut = match head.rfind(char::is_whitespace) {
+        Some(at) if at > head.len() / 2 => head[..at].trim_end(),
+        _ => head.trim_end(),
+    };
+    format!("{cut}…")
+}
+
 pub fn embed(texts: &[String], query: bool) -> Result<Vec<Vec<f32>>, String> {
     // The model is trained with these task prefixes.
     let prefix = if query { "task: search result | query: " } else { "title: none | text: " };
     let input: Vec<String> = texts.iter().map(|t| format!("{prefix}{}", t.chars().take(MAX_CHARS).collect::<String>())).collect();
     // Keep the model loaded between searches: loading it again can take most of a minute.
     let body = serde_json::json!({ "model": MODEL, "input": input, "keep_alive": "30m" }).to_string();
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).build().new_agent();
-    let mut response = agent
+    let mut response = EMBED_AGENT
         .post(ENDPOINT)
         .header("Content-Type", "application/json")
         .config()
@@ -58,8 +78,7 @@ pub fn explain(query: &str, passages: &[(String, String)]) -> Result<String, Str
         ],
     })
     .to_string();
-    let agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(180))).build().new_agent();
-    let mut response = agent
+    let mut response = CHAT_AGENT
         .post(CHAT_ENDPOINT)
         .header("Content-Type", "application/json")
         .config()
@@ -86,12 +105,7 @@ fn parse_answer(body: &str) -> Result<String, String> {
     if text.is_empty() {
         return Err("No answer came back. Try again.".into());
     }
-    let mut chars = text.chars();
-    let mut answer: String = chars.by_ref().take(MAX_ANSWER).collect();
-    if chars.next().is_some() {
-        answer.push('…');
-    }
-    Ok(answer)
+    Ok(truncate_words(text, MAX_ANSWER))
 }
 
 fn parse(body: &str, expected: usize) -> Result<Vec<Vec<f32>>, String> {
@@ -134,5 +148,9 @@ mod tests {
         assert!(!parsed.ends_with('…') && parsed.chars().count() == MAX_ANSWER);
         // Control-only content is rejected as empty.
         assert!(parse_answer(r#"{"message":{"content":"\u0000\u0007"}}"#).is_err());
+        // Word-boundary truncation avoids cutting mid-word when spaces exist.
+        let words = format!("{{\"message\":{{\"content\":\"{} trailingword\"}}}}", "word ".repeat(MAX_ANSWER / 5));
+        let parsed = parse_answer(&words).unwrap();
+        assert!(parsed.ends_with("word…"), "expected clean word boundary: {parsed:?}");
     }
 }
