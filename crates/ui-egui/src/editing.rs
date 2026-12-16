@@ -19,6 +19,7 @@ use save::unredacted_file_name;
 
 struct ScrollTarget {
     object: pdfcraft_cos::ObjRef,
+    widget: Option<pdfcraft_cos::ObjRef>,
     xfa: Option<(String, u64)>,
 }
 
@@ -600,7 +601,7 @@ impl PdfCraftApp {
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
         let options = self.queued_choice_form(i);
         let scroll_field = self.queued_scroll_target(i);
-        let committed_field = self.queued_draft_object(i, false);
+        let committed_field = self.queued_committed_object(i);
         let paragraph_page = self.queued_paragraph_page(i);
         let (other_applied, stay, scroll_generation) = self.apply_other_pane_edit(ctx, i);
         self.follow_scroll_target(i, scroll_field);
@@ -707,6 +708,14 @@ impl PdfCraftApp {
         let generation = |app: &Self| app.session.get(id).map(|d| d.edit_generation());
         let (before, modal) = (generation(self), self.modal_open());
         let shared_scroll = self.views[i].id == id && self.views[k].session.forms.scroll_commit.is_some();
+        let focus_target = shared_scroll
+            .then(|| {
+                let draft = self.views[k].session.forms.focus.as_ref()?;
+                let doc = self.session.get(id)?;
+                let field = crate::forms_ui::focused_field(draft, &doc.form)?;
+                Some((field.obj, field.widgets.get(draft.widget)?.obj))
+            })
+            .flatten();
         // A tab settled quietly (a field tool was chosen) reopens nothing, so it does not come forward for a refusal.
         let quiet = self.views.get(k).is_some_and(|v| v.session.forms.settle_quietly);
         self.active = Some(k);
@@ -720,6 +729,20 @@ impl PdfCraftApp {
         if generation(self) != before
             && let Some(doc) = self.session.get(id)
         {
+            // This view already received the edit refresh. Retain its separate open draft if the
+            // same field and widget still exist when the next frame synchronizes the other view.
+            if applied
+                && let Some((object, widget)) = focus_target
+                && let Some(field) = doc.form.iter().find(|f| f.obj == object)
+                && let Some(index) = field.widgets.iter().position(|w| w.obj == widget)
+                && let Some(view) = self.views.get_mut(k)
+                && let Some(draft) = view.session.forms.focus.as_mut()
+                && draft.name == field.name
+            {
+                draft.obj = Some(object);
+                draft.widget = index;
+                view.session.forms.preserve_focus_generation = Some(doc.edit_generation());
+            }
             for (j, v) in self.views.iter_mut().enumerate() {
                 if j != k && v.id == id {
                     v.document_changed(ctx, &doc.info);
@@ -1166,10 +1189,10 @@ impl PdfCraftApp {
         })
     }
 
-    fn queued_draft_object(&self, i: usize, scroll: bool) -> Option<pdfcraft_cos::ObjRef> {
+    fn queued_committed_object(&self, i: usize) -> Option<pdfcraft_cos::ObjRef> {
         let view = self.views.get(i)?;
         let forms = &view.session.forms;
-        let draft = if scroll { &forms.scroll_commit.as_ref()?.1 } else { forms.committed.as_ref()? };
+        let draft = forms.committed.as_ref()?;
         let form = &self.session.get(view.id)?.form;
         crate::forms_ui::focused_field(draft, form).map(|field| field.obj)
     }
@@ -1220,15 +1243,28 @@ impl PdfCraftApp {
 
     /// Capture the field before an earlier edit can rename it or replace XFA's field objects.
     fn queued_scroll_target(&self, i: usize) -> Option<ScrollTarget> {
-        let object = self.queued_draft_object(i, true)?;
-        let doc = self.session.get(self.views[i].id)?;
+        let view = self.views.get(i)?;
+        let draft = &view.session.forms.scroll_commit.as_ref()?.1;
+        let doc = self.session.get(view.id)?;
+        let field = crate::forms_ui::focused_field(draft, &doc.form)?;
+        let object = field.obj;
+        let widget = field.widgets.get(draft.widget).map(|widget| widget.obj);
         let som = doc.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (object == field).then_some((som, doc.xfa_removal_epoch())));
-        Some(ScrollTarget { object, xfa: som })
+        Some(ScrollTarget { object, widget, xfa: som })
     }
 
     fn follow_scroll_target(&mut self, i: usize, target: Option<ScrollTarget>) {
-        if let Some(ScrollTarget { object, xfa }) = target {
-            self.follow_scroll_field(i, Some(object), xfa.as_ref().map(|(som, epoch)| (som.as_str(), *epoch)));
+        let Some(ScrollTarget { object, widget, xfa }) = target else { return };
+        self.follow_scroll_field(i, Some(object), xfa.as_ref().map(|(som, epoch)| (som.as_str(), *epoch)));
+        // The field can survive while another pane removes a preceding widget.
+        if let Some(widget) = widget
+            && let Some(view) = self.views.get_mut(i)
+            && let Some((_, draft)) = view.session.forms.scroll_commit.as_mut()
+            && let Some(doc) = self.session.get(view.id)
+            && let Some(field) = crate::forms_ui::focused_field(draft, &doc.form)
+            && let Some(index) = field.widgets.iter().position(|candidate| candidate.obj == widget)
+        {
+            draft.widget = index;
         }
     }
 
@@ -3452,6 +3488,63 @@ mod revert_draft_tests {
         assert_eq!(forms.focus.as_ref().map(|f| f.widget), Some(0), "the draft follows its widget");
         assert_eq!(forms.refused_off_screen.as_ref().map(|h| h.2), Some(0));
         assert_eq!(app.views[0].session.pending_page.map(|(p, _)| p), second_page);
+    }
+
+    #[test]
+    fn a_split_pane_refusal_follows_the_widget_after_an_earlier_widget_is_deleted() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        date_format_on_name(&mut app, &ctx);
+        for page in 1..=2 {
+            app.try_apply_edit(&ctx, Edit::InsertBlankPage { at: page, width: 612.0, height: 792.0 }).unwrap();
+        }
+        app.try_apply_edit(&ctx, Edit::DuplicateField { name: "name".into(), pages: vec![1, 2] }).unwrap();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        let main = 1 - other;
+        app.active = Some(main);
+        app.views[other].session.pending_edit = Some(Edit::DeleteWidget { name: "name".into(), widget: 0 });
+        let mut draft = focus("12/");
+        draft.widget = 1;
+        app.views[main].session.forms.focus = Some(draft);
+        let form = app.session.get(id).unwrap().form.clone();
+        crate::forms_ui::commit_off_screen(&mut app.views[main].session, &form);
+        assert!(!app.process_pending_edits(&ctx));
+        let forms = &app.views[main].session.forms;
+        assert_eq!(forms.refused_off_screen.as_ref().map(|hold| hold.2), Some(0));
+    }
+
+    #[test]
+    fn split_view_sync_keeps_the_other_panes_open_form_draft_after_a_scroll_commit() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        app.try_apply_edit(
+            &ctx,
+            Edit::AddField {
+                page: 0,
+                rect: [20.0, 50.0, 200.0, 100.0],
+                kind: pdfcraft_engine::NewField::Text { multiline: false },
+                name: Some("other".into()),
+            },
+        )
+        .unwrap();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        app.active = Some(1 - other);
+        app.settle_panes(&ctx);
+        let form = app.session.get(id).unwrap().form.clone();
+        let session = &mut app.views[other].session;
+        session.forms.focus = Some(focus("Scrolled"));
+        crate::forms_ui::commit_off_screen(session, &form);
+        let mut open = crate::forms_ui::open_focus(form.iter().find(|f| f.name == "other").unwrap(), 0);
+        open.text = "Still typing".into();
+        session.forms.focus = Some(open);
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "name"), ["Scrolled"]);
+        app.settle_panes(&ctx);
+        assert_eq!(app.views[other].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Still typing"));
     }
 
     /// Choosing a form-field tool applies a queued scroll commit: the user finished that typing.

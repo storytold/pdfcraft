@@ -204,7 +204,14 @@ impl PdfCraftApp {
             let acting = self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).unwrap_or(k);
             for (j, v) in self.views.iter_mut().enumerate() {
                 if j != acting && v.id == id {
+                    let forms = &mut v.session.forms;
+                    let keep_focus = forms.preserve_focus_generation.take() == Some(generation);
+                    let draft = keep_focus.then(|| forms.focus.take()).flatten();
+                    let focused = keep_focus.then(|| forms.focused.take()).flatten();
                     v.follow_document(ctx, &doc.info);
+                    v.session.forms.refocus = draft.is_some();
+                    v.session.forms.focus = draft;
+                    v.session.forms.focused = focused;
                 }
             }
         }
