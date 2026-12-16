@@ -22,18 +22,24 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
         Param::new(HEADER, row_label(tl!("Header:")), ParamKind::text(d.running_header.clone())),
         Param::new(FOOTER, row_label(tl!("Footer:")), ParamKind::text(d.running_footer.clone())),
         Param::new(ALIGN, row_label(tl!("Align:")), ParamKind::choice(align, Some(current.to_owned()))),
+    ];
+    // Short, and next to the lines: the dialog's full reason sits at the foot of its scroll area.
+    if d.running_refused().is_some() {
+        params.push(note(
+            "note.running_too_wide",
+            tl!("A line is too wide for a page it prints on and would be cut off. Shorten it, or choose smaller margins."),
+        ));
+    }
+    params.extend([
         note(
             "note.running",
             tl!(
                 "Printed on this copy only; the document is not changed and the preview does not show it. For example, <<1>> prints each page's number and <<n>> the page count."
             ),
         ),
-    ];
+    ]);
     if let Some(why) = refusal(d) {
         params.push(note("note.running_refused", why));
-    }
-    if let Some(why) = d.running_refused() {
-        params.push(note("note.running_too_wide", why));
     }
     let any = !d.running_header.trim().is_empty() || !d.running_footer.trim().is_empty();
     // `folded` takes whether the section is open: open with text, folded while both are empty.
