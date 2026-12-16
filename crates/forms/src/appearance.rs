@@ -620,7 +620,9 @@ const MAX_COMB_DIVIDERS: usize = 500;
 /// first cell when left-justified, ⌊(cells − len) / 2⌋ when centred, cells − len when
 /// right-justified. Each character is then centred in its own cell. A field showing as many
 /// characters as it has cells (it draws no more) starts at the first cell whatever its quadding.
-fn comb_first_cell(q: i64, cells: usize, len: usize) -> usize {
+/// The field editor places its caret and characters by this too, so typing shows where the saved
+/// appearance will draw.
+pub fn comb_first_cell(q: i64, cells: usize, len: usize) -> usize {
     let free = cells.saturating_sub(len);
     match q {
         1 => free / 2,

@@ -48,6 +48,8 @@ struct FieldLayout {
     origin: Pos2,
     /// The width of a comb cell, for a comb field.
     cell: Option<f32>,
+    /// The comb a comb field shows its first char in, by its quadding as the page appearance does.
+    first: usize,
     font: f32,
     /// The text as drawn: bullets for a password.
     shown: String,
@@ -103,7 +105,9 @@ impl FieldLayout {
         }
         let row_height = galley.pos_from_cursor(CCursor::new(0)).height().max(1.0);
 
-        let cell = (f.is_comb()).then_some(f.max_len).flatten().filter(|n| *n > 0).map(|n| inner_w / n as f32);
+        let cells = f.is_comb().then_some(f.max_len).flatten().filter(|n| *n > 0);
+        let cell = cells.map(|n| inner_w / n as f32);
+        let first = cells.map_or(0, |n| form_appearance::comb_first_cell(f.quadding, n, count.min(n)));
         let mut origin = upright.min + vec2(3.0, 1.0);
         if cell.is_none() {
             let width = galley.rect.width();
@@ -114,7 +118,7 @@ impl FieldLayout {
                 origin.x += ((inner_w - width) * factor).max(0.0) - (caret_at.max.x - inner_w).max(0.0);
             }
         }
-        Self { frame: geo.frame, galley, rows, row_height, origin, cell, font, shown }
+        Self { frame: geo.frame, galley, rows, row_height, origin, cell, first, font, shown }
     }
 
     fn last_row(&self) -> usize {
@@ -129,14 +133,19 @@ impl FieldLayout {
     /// The caret at `offset` on `row`, from its top to its bottom, in the upright box.
     fn caret_box(&self, offset: usize, row: usize) -> [Pos2; 2] {
         let row = row.min(self.last_row());
-        if let Some(cell) = self.cell {
-            let x = self.origin.x + offset as f32 * cell;
+        if self.cell.is_some() {
+            let x = self.cell_x(offset);
             return [pos2(x, self.origin.y), pos2(x, self.origin.y + self.row_height.max(self.font))];
         }
         let at = self.galley.pos_from_cursor(CCursor { index: CharIndex(offset), prefer_next_row: row == self.row_of(offset) });
         let bottom = at.max.y.max(at.min.y + self.font);
         let x = self.origin.x + at.min.x;
         [pos2(x, self.origin.y + at.min.y), pos2(x, self.origin.y + bottom)]
+    }
+
+    /// The left edge, in the upright box, of the comb a comb field shows char `offset` in.
+    fn cell_x(&self, offset: usize) -> f32 {
+        self.origin.x + self.first.saturating_add(offset) as f32 * self.cell.unwrap_or(0.0)
     }
 
     /// The x of `offset` on `row`, in the upright box.
@@ -150,7 +159,7 @@ impl FieldLayout {
         let row = self.rows.iter().rposition(|r| r.top <= v.y).unwrap_or(0);
         let Some(line) = self.rows.get(row) else { return (0, 0) };
         if let Some(cell) = self.cell {
-            let at = (v.x / cell).round().max(0.0) as usize;
+            let at = ((v.x / cell).round().max(0.0) as usize).saturating_sub(self.first);
             return (at.min(line.chars.end), row);
         }
         let at = self.galley.cursor_from_pos(vec2(v.x, line.top + self.row_height / 2.0)).index.0;
@@ -180,7 +189,7 @@ impl FieldLayout {
         };
         for (i, c) in self.shown.chars().enumerate() {
             let glyph = painter.layout_no_wrap(c.to_string(), FontId::proportional(self.font), Color32::BLACK);
-            let x = self.origin.x + i as f32 * cell + (cell - glyph.size().x) / 2.0;
+            let x = self.cell_x(i) + (cell - glyph.size().x) / 2.0;
             self.frame.paint_galley(painter, pos2(x, self.origin.y), glyph, Color32::BLACK);
         }
     }
@@ -433,4 +442,79 @@ pub(crate) fn show(
         commit(session, form);
     }
     shown
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Rect, pos2};
+    use pdfcraft_engine::{FormField, field_flags, form_appearance};
+
+    use super::super::TextFrame;
+    use super::{FieldLayout, Geometry};
+
+    /// A comb field of `cells` combs with quadding `q`, holding `value`, 200 x 100 points.
+    fn comb(q: i64, cells: usize, value: &str) -> FormField {
+        FormField {
+            name: "code".into(),
+            value: vec![value.into()],
+            flags: field_flags::COMB,
+            max_len: Some(cells),
+            da: "/Helv 12 Tf 0 g".into(),
+            quadding: q,
+            ..super::super::tests::multiline("")
+        }
+    }
+
+    /// Lay `f`'s value out as the editor does, with the caret at its end, and read it with `read`.
+    fn laid_out<R>(f: &FormField, read: impl FnOnce(&FieldLayout) -> R) -> R {
+        let ctx = egui::Context::default();
+        let mut read = Some(read);
+        let mut out = None;
+        let pass = ctx.run_pass(egui::RawInput::default(), |ctx| {
+            let frame = TextFrame::new(Rect::from_min_max(pos2(20.0, 20.0), pos2(220.0, 120.0)), 0, 0, 0);
+            let text = &f.value[0];
+            let laid = FieldLayout::build(ctx, f, &f.widgets[0], Geometry { frame, zoom: 1.0 }, text, text.chars().count());
+            if let Some(read) = read.take() {
+                out = Some(read(&laid));
+            }
+        });
+        pass.drop_without_applying_deltas();
+        out.expect("laid out in the pass")
+    }
+
+    /// For each char of `f`'s value, the comb the editor puts it in: where the caret before it
+    /// stands and where its glyph is centred. And for each, the offset a click a quarter into
+    /// that comb lands on.
+    fn editor_combs(f: &FormField) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+        laid_out(f, |laid| {
+            let cell = laid.cell.expect("a comb field lays its text out in combs");
+            let comb_at = |x: f32| ((x - laid.origin.x) / cell).floor() as usize;
+            let count = laid.shown.chars().count();
+            let carets = (0..count).map(|i| comb_at(laid.x_of(i, 0) + cell / 2.0)).collect();
+            let glyphs = (0..count).map(|i| comb_at(laid.cell_x(i) + cell / 2.0)).collect();
+            let clicks = (0..count).map(|i| laid.hit_box(pos2(laid.x_of(i, 0) + cell / 4.0, laid.origin.y + 1.0)).0).collect();
+            (carets, glyphs, clicks)
+        })
+    }
+
+    /// #10156: the editor puts each typed character, and the caret before it, in the comb the
+    /// saved appearance draws it in (ISO 32000-2 Table 228, Q, and Table 231, Comb), so centred
+    /// and right-aligned comb text stays where it is when editing ends; and a click on a drawn
+    /// character lands on it.
+    #[test]
+    fn the_comb_editor_places_text_in_the_combs_the_appearance_draws() {
+        for (q, value) in [(1, "ABC"), (1, "ABCD"), (2, "ABC"), (2, "ABCDEFGHIJ"), (0, "ABC")] {
+            let f = comb(q, 10, value);
+            let len = value.chars().count();
+            let first = form_appearance::comb_first_cell(q, 10, len);
+            let drawn: Vec<usize> = (first..first + len).collect();
+            let (carets, glyphs, clicks) = editor_combs(&f);
+            assert_eq!(glyphs, drawn, "/Q {q} {value}: each char in the comb the appearance draws it in");
+            assert_eq!(carets, drawn, "/Q {q} {value}: the caret before each char at its comb");
+            assert_eq!(clicks, (0..len).collect::<Vec<_>>(), "/Q {q} {value}: a click on a char lands on it");
+        }
+        // Right-aligned text ends in the last comb; left-aligned starts in the first.
+        assert_eq!(editor_combs(&comb(2, 10, "ABC")).1.last(), Some(&9));
+        assert_eq!(editor_combs(&comb(0, 10, "ABC")).1.first(), Some(&0));
+    }
 }
