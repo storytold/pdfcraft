@@ -439,6 +439,7 @@ impl PdfCraftApp {
         let printers = self.print_tasks.listed.clone();
         let d = &mut self.print_draft;
         // A picked printer that is no longer listed falls back to the default too.
+        // `offered`, not `picked_again`: the recording printer picked in the open dialog stays picked.
         if d.printer_picked && offered(d.printer.as_deref(), &printers) {
             return;
         }
