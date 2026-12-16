@@ -5,7 +5,7 @@ use pdfcraft_cos::{SaveOptions, write_full, write_incremental};
 use pdfcraft_forms::{NewField, add_field, fields, set_value};
 
 use super::common::walk_xfdf;
-use super::xfdf::PDFCRAFT_NS;
+use super::xfdf::{PDFCRAFT_NS, split_choices};
 use super::*;
 
 /// Two blank pages with three fields (text, check box, list).
@@ -919,6 +919,27 @@ fn reimporting_a_note_replaces_its_popup() {
     assert_eq!(popups.len(), 1, "one current pop-up, not one per import");
     let parent = doc.get(popups[0]).as_dict().and_then(|d| d.reference(b"Parent")).unwrap();
     assert!(refs.contains(&parent), "the pop-up belongs to a note that is still on the page");
+}
+
+/// A pop-up's `/Open` may be a reference to the boolean (ISO 32000-2, 7.3.10). The export tested
+/// the entry unresolved, so such a pop-up left as `open="no"` and importing the file closed it.
+#[test]
+fn an_open_popup_exports_as_open_when_its_flag_is_a_reference() {
+    let xfdf = concat!(
+        r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><text page="0" name="n1" rect="10,10,30,30"><contents>body</contents>"#,
+        r#"<popup page="0" rect="40,10,140,60" open="yes"/></text></annots></xfdf>"#,
+    );
+    let mut doc = blank();
+    import(&mut doc, xfdf.as_bytes()).unwrap();
+    assert!(export_xfdf(&doc, true, false, "a.pdf").contains(r#"open="yes""#), "a direct /Open true");
+    let note = find_by_name(&doc, "n1").unwrap();
+    let popup = doc.get(note).as_dict().and_then(|d| d.reference(b"Popup")).unwrap();
+    for (flag, exported) in [(true, r#"open="yes""#), (false, r#"open="no""#)] {
+        let flag = doc.add(Object::Bool(flag));
+        doc.update_dict(popup, |d| d.set(b"Open".to_vec(), Object::Ref(flag))).unwrap();
+        let out = export_xfdf(&doc, true, false, "a.pdf");
+        assert!(out.contains(exported), "{out}");
+    }
 }
 
 /// A partial import updates the parent without detaching replies and review statuses that
@@ -2240,6 +2261,79 @@ fn annots_of(doc: &Document) -> Vec<Dict> {
         .map(|a| doc.resolve(a).as_dict().cloned().unwrap())
         .filter(|d| d.get(b"Subtype") != Some(&Object::name("Widget")))
         .collect()
+}
+
+/// XML, CSV and text write a multi-select list's choices in one cell joined by ", ", and the
+/// import splits the cell at every ", ", so a choice that holds ", " itself was cut apart and the
+/// whole value refused.
+#[test]
+fn multi_select_choices_with_commas_round_trip_through_xml_csv_and_text() {
+    let options = vec!["Smith, John".to_string(), "Doe, Jane".to_string(), "Other".to_string()];
+    let form = || {
+        let mut doc = one_field();
+        add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options: options.clone(), multi: true }, Some("People")).unwrap();
+        doc
+    };
+    let mut src = form();
+    set_value(&mut src, "People", &FieldValue::Choice(vec!["Smith, John".into(), "Doe, Jane".into()])).unwrap();
+    let want = fields(&src).into_iter().find(|f| f.name == "People").unwrap().value;
+    assert_eq!(want, ["Smith, John", "Doe, Jane"]);
+    for format in [Format::Xml, Format::Csv, Format::Txt] {
+        let data = export_data(&src, format);
+        let mut dst = form();
+        let report = import(&mut dst, data.as_bytes());
+        let got = fields(&dst).into_iter().find(|f| f.name == "People").unwrap().value;
+        assert_eq!(got, want, "{format:?}: {report:?}: {data:?}");
+    }
+}
+
+/// An option that is two other options joined by ", " must not swallow them: a cell the old split
+/// reads entirely as options gives what the old split gave.
+#[test]
+fn multi_select_comma_option_does_not_shadow_a_plain_split() {
+    let mut doc = one_field();
+    let options = ["A", "B", "C", "A, B"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let r = import(&mut doc, b"L\n\"A, B, C\"\n").unwrap();
+    let got = fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value;
+    assert_eq!(got, ["A", "B", "C"], "{r:?}");
+}
+
+/// A cell that is a run of the options in two ways (here also what an export of the other
+/// selection writes) isn't imported as either: it is split plainly and the field refused.
+#[test]
+fn multi_select_cell_with_two_readings_is_refused() {
+    let mut doc = one_field();
+    let options = ["A", "B, C", "A, B", "C"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let r = import(&mut doc, b"L\n\"A, B, C\"\n").unwrap();
+    assert_eq!(r.rejected, ["L"], "{r:?}");
+    assert!(fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value.is_empty());
+}
+
+/// Options with an export value apart from the display text ("Smith, John"): the cell holds
+/// display texts, and the reading against the options matches them too.
+#[test]
+fn multi_select_cell_is_read_against_display_texts() {
+    let mut doc = one_field();
+    let options = ["x", "y"].map(String::from).to_vec();
+    add_field(&mut doc, 0, [50.0, 500.0, 250.0, 600.0], &NewField::List { options, multi: true }, Some("L")).unwrap();
+    let obj = fields(&doc).into_iter().find(|f| f.name == "L").unwrap().obj;
+    let pair = |e: &str, d: &str| Object::Array(vec![Object::String(PdfString::text(e)), Object::String(PdfString::text(d))]);
+    doc.update_dict(obj, |d| d.set(b"Opt".to_vec(), Object::Array(vec![pair("1", "Smith, John"), pair("2", "Doe, Jane")]))).unwrap();
+    let r = import(&mut doc, b"L\n\"Smith, John, Doe, Jane\"\n").unwrap();
+    let got = fields(&doc).into_iter().find(|f| f.name == "L").unwrap().value;
+    assert_eq!(got, ["1", "2"], "{r:?}");
+}
+
+/// A cell is read against the options only up to the length of every option picked once (a
+/// selection is a set of option indices, `/I`), so a long unmatched cell is split at every ", "
+/// without the per-byte table: a repeat past that length is not read as options, one at it is.
+#[test]
+fn multi_select_cell_past_every_option_once_is_split_plainly() {
+    let options = [("Smith, John", "Smith, John"), ("o", "Other")].map(|(e, d)| (e.to_string(), d.to_string())).to_vec();
+    assert_eq!(split_choices("Smith, John, Other", &options), ["Smith, John", "Other"]);
+    assert_eq!(split_choices("Smith, John, Smith, John", &options), ["Smith", "John", "Smith", "John"]);
 }
 
 /// An empty text field exports as a `<field>` with no `<value>`, and the import skipped such a

@@ -318,6 +318,8 @@ impl PdfCraftApp {
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
             toolbar_tools_open: true,
+            toolbar_margin: None,
+            toolbar_restored: true,
             place_toolbar: false,
             default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
@@ -396,6 +398,7 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             metal_fullscreen: MetalFullscreen::default(),
             show_secured_notice: true,
+            show_signature_badges: true,
             text_links: true,
             selection_footer_percent: 0,
             always_default_view: false,

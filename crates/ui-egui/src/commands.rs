@@ -427,9 +427,29 @@ impl PdfCraftApp {
             {
                 tl!("The document's security settings don't allow this change").to_string()
             }
-            commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
+            // A document that allows copying disables Copy only while nothing is selected (#8557):
+            // its security is not why.
+            commands::Needs::Copying if self.active.is_some() => match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                // Preparing a form keeps Copy off a selected comment (#7123): something is selected.
+                Some(d)
+                    if d.allows_copying()
+                        && spec.id == "edit.copy"
+                        && self.is_preparing()
+                        && self
+                            .active
+                            .and_then(|i| self.views.get(i))
+                            .is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
+                {
+                    tl!("Copying isn't available while preparing a form").to_string()
+                }
+                Some(d) if d.allows_copying() => tl!("Select text, a picture or a comment to copy").to_string(),
+                _ => crate::copy_refused().to_string(),
+            },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            // Documents are open, but Home or the Combine files tab is in front: the command needs
+            // one of the document tabs, not another file (#8918).
+            _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
@@ -737,6 +757,11 @@ impl PdfCraftApp {
             "page.copy" => self.copy_pages(ctx, false),
             "page.cut" => self.copy_pages(ctx, true),
             "page.paste" => self.paste_pages(ctx),
+            "page.duplicate_before" => {
+                if let Some(at) = targets.iter().copied().min() {
+                    self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: Some(at) });
+                }
+            }
             "page.duplicate" => {
                 self.apply_edit(ctx, Edit::DuplicatePages { pages: targets, at: None });
             }
@@ -769,7 +794,7 @@ impl PdfCraftApp {
             "edit.redo" => self.redo(ctx),
             "edit.find" => {
                 if let Some(i) = active {
-                    self.views[i].open_find();
+                    self.views[i].open_find_for_selection();
                 }
             }
             "comment.list" => self.choose_right_panel(Some(RightPanel::Comments)),

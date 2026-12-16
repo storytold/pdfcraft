@@ -94,6 +94,9 @@ pub struct TextLine {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font's name or italic angle, not the descriptor's flag alone
+    /// ([`pdfcraft_fonts::pdf::Metrics::slanted`]): what reading counts as an italic face.
+    slanted: bool,
     /// The current fill colour as RGB.
     pub color: [f64; 3],
     /// Whether new text in this font can only be shown by substituting another font (no
@@ -247,6 +250,7 @@ mod tests {
             reflow_text: text.into(),
             spans: Vec::new(),
             invisible: false,
+            clips: false,
         }
     }
 

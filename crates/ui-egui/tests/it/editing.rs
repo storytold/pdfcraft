@@ -15,13 +15,18 @@ use crate::support::AppHarness as _;
 
 /// An `n`-page document with a proper xref table; page `i` shows "Page i+1".
 fn fixture(n: usize) -> Vec<u8> {
+    fixture_with(n, |i| format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1))
+}
+
+/// An `n`-page document whose page `i` draws `body(i)` with Helvetica as `/F1`.
+fn fixture_with(n: usize, body: impl Fn(usize) -> String) -> Vec<u8> {
     let mut objs: Vec<String> = vec!["<< /Type /Catalog /Pages 2 0 R >>".into()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
     objs.push(format!("<< /Type /Pages /Kids [{}] /Count {n} /MediaBox [0 0 200 300] >>", kids.join(" ")));
     objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
     for i in 0..n {
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 5 + 2 * i));
-        let body = format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1);
+        let body = body(i);
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
     }
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -2970,6 +2975,37 @@ fn the_security_notice_unlocks_with_the_permissions_password() {
     assert!(!h.state().session.get(h.state().active_ids().unwrap().1).unwrap().dirty, "unlocking is not an edit");
 }
 
+/// The open password is not the permissions password. Opening with it leaves the file restricted,
+/// and entering it again at Unlock… must say what is needed instead of "Incorrect password".
+#[test]
+fn entering_the_open_password_says_which_password_is_needed() {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let path = temp_path(&format!("open-password-{nonce}.pdf"));
+    std::fs::write(&path, protected("reader", "owner", 0b0100)).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app
+        }
+    });
+    h.run_steps(2);
+    h.state_mut().open_path(path.to_str().unwrap());
+    support::wait_until(&mut h, "password prompt", |app| app.password_prompt.is_some());
+    h.state_mut().submit_password(&egui::Context::default(), Some("reader".into()));
+    support::wait_until(&mut h, "opened", |app| app.views.len() == 1);
+    h.get_by_label("Unlock…").click();
+    h.run_steps(2);
+    type_password(&mut h, "not-the-open-password");
+    h.get_by_label("Incorrect password. Try again.");
+    assert!(h.state().unlock_prompt.is_some(), "the prompt stays open");
+    type_password(&mut h, "reader");
+    h.get_by_label_contains("That is the document's open password");
+    assert!(h.state().unlock_prompt.is_some(), "the prompt stays open");
+    std::fs::remove_file(path).unwrap();
+}
+
 /// #4035: the secured-document notice can be turned off for good. "Don't show again" hides it
 /// in every document, the choice is kept in the settings and turned back on in Preferences (or
 /// `--secured-notice`); the document stays restricted and Properties ▸ Security still opens.
@@ -5029,6 +5065,41 @@ fn check_existing_artwork(name: &'static str, bytes: Vec<u8>) {
 }
 
 #[test]
+fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
+    // A Photoshop export draws its text as a mask (`7 Tr`) with artwork painted through it. The
+    // paragraph can't be rewritten (#3447), so a click on it opens nothing and says nothing
+    // (#4786); ordinary text on the same page still opens.
+    let bytes =
+        fixture_with(1, |_| "BT /F1 24 Tf 20 150 Td (Ink) Tj ET q BT /F1 24 Tf 7 Tr 20 220 Td (Mask) Tj ET 1 0 0 rg 0 0 200 300 re f Q".into());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "clip.pdf", None, bytes).expect("fixture opens");
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+    let click = |h: &mut Harness<'static, PdfCraftApp>, x: f32, y: f32| {
+        let at = egui::pos2(r.left() + x / 200.0 * r.width(), r.top() + (300.0 - y) / 300.0 * r.height());
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(3);
+    };
+    click(&mut h, 30.0, 228.0);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the mask paragraph is not opened");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(!notice.contains("clipping"), "and no refusal is shown after the fact: {notice}");
+    click(&mut h, 30.0, 158.0);
+    assert!(h.state().views[0].session.line_editor.is_some(), "ordinary text still opens");
+}
+
+#[test]
 fn image_right_click_context_menu_items_and_actions() {
     let mut png = Vec::new();
     image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
@@ -5985,6 +6056,36 @@ fn dragged_paragraphs(h: &Harness<'static, PdfCraftApp>) -> Vec<pdfcraft_engine:
     app.session.get(app.views[0].id).unwrap().text_blocks(0)
 }
 
+/// The raised marker ends 0.004 pt beyond the rounded anchor of the following run.
+#[test]
+fn double_click_edits_both_rows_around_a_rounded_footnote() {
+    let bytes = paragraph_drag_fixture(
+        "BT /F1 15 Tf 30 400 Td (The plan was filed by Mira L.) Tj ET \
+         BT /F1 15 Tf 30 382 Td (Fenn) Tj ET \
+         BT /F1 9 Tf 64.2 388 Td (3) Tj ET \
+         BT /F1 15 Tf 69.2 382 Td (. The parcel is now surveyed.) Tj ET",
+        0,
+        1,
+    );
+    let mut h = paragraph_drag_harness(bytes, 0);
+    let point = {
+        let app = h.state();
+        let view = &app.views[0];
+        let doc = app.session.get(view.id).unwrap();
+        let xf = pdfcraft_ui_egui::canvas::PageXform {
+            rect: view.page_screen_rect(0).unwrap(),
+            rot: view.view.rotation,
+            pw: doc.info.pages[0].width,
+            ph: doc.info.pages[0].height,
+        };
+        // Inside the following body run, beyond the right edge of the first row.
+        xf.user_rect(&doc.info, 0, [240.0, 384.0, 241.0, 385.0]).center()
+    };
+    crate::support::input::double_click(&mut h, point);
+    let editor = h.state().views[0].session.line_editor.as_ref().expect("the double-click opens Edit text");
+    assert_eq!(editor.text, "The plan was filed by Mira L.\nFenn3. The parcel is now surveyed.");
+}
+
 /// Resolve the current inventory and transform for every gesture, never an old block index
 /// or cached screen position. With identical labels, choose the last (topmost) source box.
 fn paragraph_drag_points(h: &Harness<'static, PdfCraftApp>, text: &str, offset: [f64; 2]) -> (egui::Pos2, egui::Pos2) {
@@ -6295,14 +6396,19 @@ fn an_ordinary_paragraph_drag_refusal_never_rewrites_the_text() {
     let id = h.state().views[0].id;
     let bytes = h.state().session.get(id).unwrap().bytes.clone();
     let generation = h.state().session.get(id).unwrap().edit_generation();
-    drag_paragraph(&mut h, "Clipping text", [30.0, -20.0]);
+    // The paragraph has no box, so the drag starts an area selection over empty page space (which
+    // may select the paragraph, see `a_refused_delete_keeps_the_object_selection`) and grabs nothing.
+    let (from, to) = paragraph_drag_points(&h, "Clipping text", [30.0, -20.0]);
+    drag(&mut h, from, to);
     let doc = h.state().session.get(id).unwrap();
     assert_eq!(doc.bytes, bytes);
     assert_eq!(doc.edit_generation(), generation);
     assert!(doc.can_undo().is_none());
     assert!(!doc.dirty);
     assert_dragged_paragraphs(&dragged_paragraphs(&h), &before);
-    assert!(support::shown_notice(&h).unwrap().contains("Text used as a clipping path cannot be moved with this selection."));
+    // A clipping-path paragraph has no box to grab (#4786), so nothing is refused after the fact.
+    let notice = support::shown_notice(&h).unwrap_or_default();
+    assert!(!notice.contains("clipping path"), "{notice}");
 }
 
 /// A delete the engine refuses (text used as a clipping path) leaves the document as it was and
@@ -6689,6 +6795,149 @@ fn deleting_pages_from_the_pages_panel_menu() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     h.run_steps(3);
     assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3", "Page 4"]);
+}
+
+#[test]
+fn duplicating_pages_from_the_pages_panel_menu_preserves_targets_and_undo() {
+    for (selection, clicked, before, after) in [
+        (vec![], "Page 1", vec!["Page 1", "Page 1", "Page 2", "Page 3"], vec!["Page 1", "Page 1", "Page 2", "Page 3"]),
+        (vec![], "Page 2", vec!["Page 1", "Page 2", "Page 2", "Page 3"], vec!["Page 1", "Page 2", "Page 2", "Page 3"]),
+        (vec![], "Page 3", vec!["Page 1", "Page 2", "Page 3", "Page 3"], vec!["Page 1", "Page 2", "Page 3", "Page 3"]),
+        (vec![0, 2], "Page 3", vec!["Page 1", "Page 3", "Page 1", "Page 2", "Page 3"], vec!["Page 1", "Page 2", "Page 3", "Page 1", "Page 3"]),
+        (vec![0, 2], "Page 2", vec!["Page 1", "Page 2", "Page 2", "Page 3"], vec!["Page 1", "Page 2", "Page 2", "Page 3"]),
+    ] {
+        for (label, expected) in [("Duplicate & insert before", &before), ("Duplicate & insert after", &after)] {
+            let mut h = pages_panel(3);
+            h.state_mut().views[0].select_pages(&selection);
+            h.run_steps(2);
+            let at = panel_thumb(&h, clicked);
+            right_click_at(&mut h, at);
+            for label in ["Extract pages", "Split document…", "Replace pages…", "Cut", "Copy", "Paste after", "Delete pages"] {
+                h.get_by_label(label);
+            }
+            h.get_by_label(label).click();
+            h.run_steps(4);
+            assert_eq!(&page_texts(h.state()), expected);
+            assert!(h.execute("edit.undo"));
+            h.run_steps(3);
+            assert_eq!(page_texts(h.state()), ["Page 1", "Page 2", "Page 3"]);
+            assert!(h.execute("edit.redo"));
+            h.run_steps(3);
+            assert_eq!(&page_texts(h.state()), expected);
+        }
+    }
+}
+
+#[test]
+fn the_pages_menu_duplicates_before_and_after_the_selection() {
+    for (label, command, expected) in [
+        ("Duplicate & insert before", "page.duplicate_before", vec!["Page 1", "Page 3", "Page 1", "Page 2", "Page 3"]),
+        ("Duplicate & insert after", "page.duplicate", vec!["Page 1", "Page 2", "Page 3", "Page 1", "Page 3"]),
+    ] {
+        let mut h = pages_panel(3);
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Pages").hover();
+        h.run_steps(3);
+        support::menu_row(&h, label).click();
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected);
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+        // Existing command callers keep the same placement as the menu, including page.duplicate.
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        assert!(h.execute(command));
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected);
+    }
+}
+
+fn restricted_pages_panel(changes: pdfcraft_engine::Changes) -> Harness<'static, PdfCraftApp> {
+    harness(3, move |app| {
+        let ctx = egui::Context::default();
+        assert!(app.apply_edit(
+            &ctx,
+            pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+                permissions_password: Some("owner".into()),
+                changes,
+                // Allow text extraction for page-order assertions without granting modification.
+                copy: changes == pdfcraft_engine::Changes::Pages,
+                ..Default::default()
+            }),
+        ));
+        let bytes = app.session.save_bytes(app.views[0].id).unwrap();
+        app.close_tab(0);
+        app.open_bytes(&ctx, "restricted.pdf", None, bytes.as_ref().clone()).unwrap();
+        app.set_option(&ctx, "panel", "pages").unwrap();
+    })
+}
+
+#[test]
+fn the_pages_panel_duplicate_menu_allows_assembly_without_modification() {
+    let original = ["Page 1", "Page 2", "Page 3"];
+    for (label, expected) in [
+        ("Duplicate & insert before", ["Page 1", "Page 3", "Page 1", "Page 2", "Page 3"]),
+        ("Duplicate & insert after", ["Page 1", "Page 2", "Page 3", "Page 1", "Page 3"]),
+    ] {
+        let mut h = restricted_pages_panel(pdfcraft_engine::Changes::Pages);
+        let app = h.state();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert!(doc.allows_assembly());
+        assert!(!doc.allows_modification());
+
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        h.run_steps(2);
+        let at = panel_thumb(&h, "Page 1");
+        right_click_at(&mut h, at);
+        let item = h.get_by_label(label);
+        assert!(!item.accesskit_node().is_disabled(), "{label}");
+        item.click();
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected, "thumbnail: {label}");
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+        assert_eq!(page_texts(h.state()), original);
+
+        h.state_mut().views[0].select_pages(&[0, 2]);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Pages").hover();
+        h.run_steps(3);
+        let item = support::menu_row(&h, label);
+        assert!(!item.accesskit_node().is_disabled(), "{label}");
+        item.click();
+        h.run_steps(4);
+        assert_eq!(page_texts(h.state()), expected, "top menu: {label}");
+        assert!(h.execute("edit.undo"));
+        h.run_steps(3);
+        assert_eq!(page_texts(h.state()), original);
+    }
+}
+
+#[test]
+fn the_pages_panel_duplicate_menu_respects_assembly_permissions() {
+    let mut h = restricted_pages_panel(pdfcraft_engine::Changes::None);
+    let at = panel_thumb(&h, "Page 1");
+    right_click_at(&mut h, at);
+    for label in ["Duplicate & insert before", "Duplicate & insert after", "Cut", "Replace pages…", "Delete pages"] {
+        assert!(h.get_by_label(label).accesskit_node().is_disabled(), "{label}");
+    }
+    assert!(!h.get_by_label("Copy").accesskit_node().is_disabled());
+    assert!(!h.execute("page.duplicate"));
+    assert!(!h.execute("page.duplicate_before"));
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    support::open_menu(&mut h, "Edit");
+    support::menu_row(&h, "Pages").hover();
+    h.run_steps(3);
+    for label in ["Duplicate & insert before", "Duplicate & insert after"] {
+        assert!(support::menu_row(&h, label).accesskit_node().is_disabled());
+    }
+    h.run_steps(2);
+    let app = h.state();
+    let doc = app.session.get(app.views[app.active.unwrap()].id).unwrap();
+    assert_eq!(doc.info.pages.len(), 3);
+    assert!(!doc.dirty);
+    assert!(doc.can_undo().is_none());
 }
 
 #[test]

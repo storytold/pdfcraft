@@ -268,31 +268,51 @@ fn starts_list_item(row: &[usize], lines: &[TextLine]) -> bool {
     row.iter().filter_map(|i| lines.get(*i)).map(|l| l.text.trim_start()).find(|t| !t.is_empty()).is_some_and(opens_with_marker)
 }
 
+/// Whether `row` opens a body paragraph under a larger heading `above`: `row` is set distinctly
+/// smaller, the `next` row continues it in the same size from the same left edge (give or take a
+/// first-line indent, up to the heading's size, which `aligned` accepts too), and the step
+/// between those two (the body's leading) differs from `gap`, the step down from the heading.
+fn heading_over_body(above: &[usize], row: &[usize], next: Option<&Vec<usize>>, gap: f64, lines: &[TextLine]) -> bool {
+    let dominant = |row: &[usize]| super::super::row_style::dominant_size(row, lines);
+    let (Some(heading), Some(body), Some(next)) = (dominant(above), dominant(row), next) else { return false };
+    let Some(following) = dominant(next) else { return false };
+    let (Some(first), Some(nfirst)) = (row.first().and_then(|i| lines.get(*i)), next.first().and_then(|i| lines.get(*i))) else { return false };
+    let (Some(frame), Some(nframe)) = (frame_row_rect(row, lines), frame_row_rect(next, lines)) else { return false };
+    let leading = first.frame_origin().1 - nfirst.frame_origin().1;
+    let scale = gap.abs().max(leading.abs());
+    body < heading * 0.9
+        && body.min(following) >= body.max(following) * 0.9
+        && same_plane(first, nfirst)
+        && (nframe[0] - frame[0]).abs() < heading.max(1.0)
+        && leading > body * 0.8
+        && leading < body * 2.05
+        && (leading - gap).abs() > scale * 0.08 + 0.5
+}
+
 fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     let mut rows: Vec<Vec<usize>> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         let joins = rows.last().and_then(|r| r.last()).and_then(|i| lines.get(*i)).is_some_and(|prev| {
             let gap = line.frame_rect()[0] - prev.frame_rect()[2];
+            let rise = prev.frame_origin().1 - line.frame_origin().1;
+            let smaller = prev.size.min(line.size);
+            let larger = prev.size.max(line.size);
+            let smaller_rise = if prev.size < line.size { rise } else { -rise };
             // OCR words (invisible text over a scan) join only across a word space: a wider gap
             // is a table cell or a tab stop, which a rewrite would close up.
             let scanned = !mixed || (invisible(prev) == invisible(line) && (!invisible(line) || gap < prev.size.max(line.size) * 0.6));
             scanned
                 && (mixed || same_style(prev, line))
                 && same_plane(prev, line)
-                // A superscript or subscript run (a footnote marker, say) sits on the same visual
-                // row as the text around it, raised or lowered by `Ts` from the body baseline
-                // (#3252). That shift is typically up to half the body size, not the marker's own
-                // smaller size — but the wider tolerance only applies between a run and a
-                // distinctly smaller or larger one, with no horizontal overlap (`gap >= 0.0`):
-                // two equal-size runs can land within it too, at a baseline shift tight columns
-                // or compressed text (`Tz`) can produce between genuinely separate rows, and the
-                // original 20% tolerance is what keeps those apart.
-                && ((prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.min(line.size) * 0.2
-                    || (gap >= 0.0
-                        && prev.size.min(line.size) < prev.size.max(line.size) * 0.9
-                        && (prev.frame_origin().1 - line.frame_origin().1).abs() < prev.size.max(line.size) * 0.5))
-                && gap >= -prev.size.min(line.size) * 0.2
-                && gap < prev.size.max(line.size) * 1.5
+                // The wider baseline tolerance joins unlike sizes at an adjoining edge (#3252).
+                // A raised smaller run can overlap that edge by rounding its advance (#7190).
+                // Allow only 1% of its size, so overprinted text and truly stacked rows stay apart.
+                && (rise.abs() < smaller * 0.2
+                    || ((gap >= 0.0 || (gap >= -smaller * 0.01 && smaller_rise > 0.0))
+                        && smaller < larger * 0.9
+                        && rise.abs() < larger * 0.5))
+                && gap >= -smaller * 0.2
+                && gap < larger * 1.5
                 // Separate same-style text objects that merely touch or overlap, with no space
                 // between them, are separate labels (for example a paragraph dragged against
                 // another, #594). Style runs and words separated by a space or gap still join.
@@ -400,8 +420,15 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 .or(stated)
                 .or(repeated)
                 .map_or_else(|| following.map_or(tol * 2.05, |lead| (lead * 1.35).min(tol * 2.05)), |lead| lead * 1.5);
+            // A heading over its body (#1756): this row is distinctly smaller than the one above,
+            // and opens rows of its own size at a leading of their own, which the step down from
+            // the larger row is not (a heading's space after it). Joining them let an edit of the
+            // heading rewrite every body line under it. Rows that keep one step, such as a
+            // centred title over its subtitle, still form one region.
+            let heading_above = heading_over_body(prev_row, row, rows.get(row_at.saturating_add(1)), gap, lines);
             // OCR lines stay apart: the scan fixes where each one is, so they never rewrap together.
-            (!mixed || !(invisible(prev) || invisible(first)))
+            !heading_above
+                && (!mixed || !(invisible(prev) || invisible(first)))
                 && (mixed || same_style(prev, first))
                 && same_plane(prev, first)
                 // The rewrite sets every row in the first one's horizontal scale.
@@ -427,6 +454,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 lines: Vec::new(),
                 rows: Vec::new(),
                 invisible: true,
+                clips: false,
             });
         }
         let Some(block) = blocks.last_mut() else { continue };
@@ -453,6 +481,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             block.spans.push((start..block.editor_text.len(), index));
             row_text.push_str(&line.text);
             block.invisible &= line.origin.state.render_mode == 3;
+            block.clips |= line.clips;
             block.lines.push(index);
             prev_in_row = Some(line);
         }

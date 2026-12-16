@@ -85,8 +85,23 @@ impl Session {
             pdfcraft_forms::restore_password_values(&mut editor.cos, &typed).map_err(|e| EditError::Reopen(e.to_string()))?;
             if !typed.is_empty() && doc.info.xfa.is_some() {
                 let mut datasets = None;
-                let _ = xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets);
+                // `eprintln!` panics on a broken stderr pipe, which would leave the document half rebased.
+                match xfa_sync_datasets(&mut editor.cos, doc.xfa_template.as_deref(), &mut datasets) {
+                    Ok(warnings) if warnings.is_empty() => {}
+                    // The warnings can name form fields, so only their number is printed.
+                    Ok(warnings) => {
+                        let _ = std::io::Write::write_fmt(
+                            &mut std::io::stderr(),
+                            format_args!("syncing the XFA datasets after saving was incomplete: {} warning(s)\n", warnings.len()),
+                        );
+                    }
+                    Err(e) => {
+                        let _ =
+                            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("syncing the XFA datasets after saving failed: {e}\n"));
+                    }
+                }
             }
+            editor.file = bytes.clone();
             editor.saved = bytes;
             editor.saved_keys = keys;
             editor.unsaved_file = false;
@@ -161,6 +176,7 @@ impl Session {
         // The changes whose exits ran are gone with the rest: skip no exit.
         doc.xfa_exited.clear();
         doc.generation += 1;
+        doc.content_generation += 1;
         Self::refresh(doc).inspect_err(|_| Self::show_released(doc))?;
         // Reverting reopens the saved file, in a fresh realm: its opening scripts run again,
         // as they do on opening it (#269).
@@ -182,7 +198,7 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation) = (doc.name.clone(), doc.path.clone(), doc.generation);
+        let (name, path, generation, content_generation) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -199,6 +215,7 @@ impl Session {
         }
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
+        doc.content_generation = content_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
         Ok(())

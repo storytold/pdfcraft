@@ -2481,6 +2481,62 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// Issue #5616: a smaller run drawn across a larger one is not a sub- or superscript of it, so
+/// their glyphs are not interleaved.
+#[test]
+fn overlapping_runs_of_different_sizes_stay_separate() {
+    let text = page_text("BT /F1 10 Tf 1 0 0 1 75 122 Tm (Fuel) Tj ET\nBT /F1 16 Tf 1 0 0 1 72 126.69 Tm (COPY ME) Tj ET\n");
+    assert!(text.contains("Fuel") && text.contains("COPY ME"), "{text:?}");
+}
+
+/// #9983: a small stamp overlapping the end of a word is not a superscript; keep the words and
+/// the stamp whole across small position changes. Genuine super/subscripts stay attached (see
+/// stacked_superscript_and_subscript_drawn_after_the_body_stay_on_the_line).
+#[test]
+fn partly_overlapping_small_stamp_does_not_interleave_words() {
+    for dx in [0.0f32, 0.5, 1.0, 1.5, 2.0] {
+        let ops = format!(
+            "BT /F1 10 Tf 1 0 0 1 72 300 Tm (epsilon) Tj 1 0 0 1 114 300 Tm (zeta) Tj 1 0 0 1 138 300 Tm (elm) Tj \
+             1 0 0 1 72 280 Tm (theta) Tj ET\n\
+             BT /F1 5 Tf 1 0 0 1 {} 304 Tm (APPROVED) Tj ET",
+            145.0 + dx
+        );
+        let text = page_text(&ops);
+        assert!(
+            text.contains("epsilon") && text.contains("zeta") && text.contains("elm") && text.contains("theta") && text.contains("APPROVED"),
+            "dx {dx}: words and stamp whole: {text:?}"
+        );
+    }
+}
+
+/// A two-digit reference drawn last, over the spaces after its word, belongs there and not
+/// after the rest of the line. It is not a stamp on top of the letters.
+#[test]
+fn a_two_digit_reference_over_spaces_stays_by_its_word() {
+    let text = page_text("BT /F1 12 Tf 1 0 0 1 40 300 Tm (the word    follows here) Tj /F1 8 Tf 1 0 0 1 88 305.5 Tm (12) Tj ET");
+    assert_eq!(text.split_whitespace().collect::<String>(), "theword12followshere");
+}
+
+/// A superscript and a subscript at the same x, drawn after the body text, both attach to the line: the first
+/// one attached does not count as a glyph the second is drawn across.
+#[test]
+fn stacked_superscript_and_subscript_drawn_after_the_body_stay_on_the_line() {
+    let text = page_text(
+        "BT /F1 12 Tf 1 0 0 1 40 300 Tm (value x) Tj 1 0 0 1 90 300 Tm (= five) Tj \
+         /F1 8 Tf 1 0 0 1 78.5 305.5 Tm (2) Tj 1 0 0 1 78.5 297 Tm (i) Tj ET",
+    );
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.starts_with("value x") && text.ends_with("= five") && text.contains('2') && text.contains('i'), "{text:?}");
+}
+
+/// A footnote number drawn over a run of spaces in its line is not drawn across any text, so it stays on the line.
+#[test]
+fn footnote_number_over_spaces_stays_on_the_line() {
+    let text = page_text("BT /F1 12 Tf 1 0 0 1 40 300 Tm (the word   follows here) Tj /F1 8 Tf 1 0 0 1 88 305.5 Tm (1) Tj ET");
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.contains('1') && text.contains("follows here"), "{text:?}");
+}
+
 #[test]
 fn short_doubled_word_at_same_origin_does_not_interleave() {
     let ops = "BT /F1 12 Tf 50 Tz 1 0 0 1 100 200 Tm (world) Tj ET\n".repeat(2);

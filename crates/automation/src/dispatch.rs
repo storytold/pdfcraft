@@ -64,12 +64,17 @@ impl Automation {
             "doc_bates_multi" => self.doc_bates_multi(&a)?,
             "doc_open" => self.doc_open(&a)?,
             "doc_batch" => self.doc_batch(&a)?,
+            // The listing reads session state only: whether a document may be saved in place
+            // is a filesystem check, so doc_open and doc_info report it, one document at a time.
             "doc_list" => json!({ "documents": self.session.docs().iter().map(summary).collect::<Vec<_>>() }),
             "doc_info" => {
                 let id = self.doc(&a)?.id;
                 let box_pages = if a.get("box_pages").is_some() { self.pages(&a, "box_pages")? } else { Vec::new() };
                 self.session.refresh_fonts(id);
-                info(self.doc(&a)?, &box_pages.into_iter().collect())
+                let doc = self.doc(&a)?;
+                let mut out = info(doc, &box_pages.into_iter().collect());
+                out["document"] = self.with_save_in_place(doc, out["document"].take());
+                out
             }
             "doc_close" => self.doc_close(&a)?,
             "doc_save" => self.doc_save(&a)?,
@@ -539,7 +544,7 @@ impl Automation {
                     .enumerate()
                     .map(|(i, b)| {
                         let (u, v) = (info.user_to_view(b.rect[0] as f32, b.rect[1] as f32), info.user_to_view(b.rect[2] as f32, b.rect[3] as f32));
-                        json!({
+                        let mut p = json!({
                             "paragraph": i + 1,
                             "text": b.text,
                             "editor_text": b.editor_text,
@@ -548,7 +553,12 @@ impl Automation {
                             "rect": [r(u[0].min(v[0])), r(u[1].min(v[1])), r(u[0].max(v[0])), r(u[1].max(v[1]))],
                             "font": b.base_font,
                             "size": (b.size * 100.0).round() / 100.0,
-                        })
+                        });
+                        // Text drawn as a clipping path: text_edit and moves refuse it (#4786).
+                        if b.clips {
+                            p["clipping"] = json!(true);
+                        }
+                        p
                     })
                     .collect();
                 self.record_listing(id, page, &current);

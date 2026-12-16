@@ -947,6 +947,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         let id = s.open("broken.pdf", Some("/tmp/broken.pdf".into()), Arc::new(damaged.clone()), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().iter().any(|l| l.contains("rebuilt cross-reference index")), "{name}: {:?}", doc.repair_log());
+        assert!(doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         assert!(!doc.dirty, "{name}: a repair is not an edit");
         let saved = s.save_bytes(id).unwrap();
@@ -957,6 +958,7 @@ fn a_repaired_file_is_rewritten_by_save_even_without_edits() {
         s.mark_saved(id, saved.clone(), None).unwrap();
         let doc = s.get(id).unwrap();
         assert!(doc.repair_log().is_empty(), "{name}: {:?}", doc.repair_log());
+        assert!(!doc.structure_repaired(), "{name}");
         assert_eq!(doc.info.pages.len(), 2, "{name}");
         // Sound now: saving again without edits writes the same bytes.
         assert_eq!(s.save_bytes(id).unwrap(), saved, "{name}");
@@ -2023,6 +2025,22 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
+/// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
+#[test]
+fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
+    let level = pdfcraft_preflight::Level::A2b;
+    let (mut s, id) = session_with(1);
+    // The fixture has no XMP metadata, so it breaks 6.6.2.1 when it can be read.
+    let issues = s.get(id).unwrap().pdfa_verify(level).unwrap();
+    assert!(issues.iter().any(|i| i.clause == "6.6.2.1"), "{issues:?}");
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().pdfa_verify(level).unwrap_err().to_string();
+    assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.
@@ -2249,6 +2267,27 @@ fn unlocking_needs_the_permissions_password_not_the_open_password() {
     s.unlock(id, "anything").unwrap();
     let plain = s.open("p.pdf", None, Arc::new(fixture(1)), None).unwrap();
     s.unlock(plain, "anything").unwrap();
+}
+
+#[test]
+fn a_document_with_an_empty_owner_password_unlocks_with_no_password() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), Some("reader")).unwrap();
+    assert!(s.get(id).unwrap().can_unlock());
+    s.unlock(id, "").unwrap();
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
+}
+
+/// An empty owner password means the empty password authenticates as the owner. Opening with no
+/// password therefore yields an unrestricted document, and the permissions prompt is unreachable.
+#[test]
+fn a_document_with_an_empty_owner_password_opens_as_the_owner() {
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("reader", "", 0b0100), None).unwrap();
+    assert!(!s.get(id).unwrap().can_unlock());
+    assert!(s.get(id).unwrap().allows_security_change());
+    assert!(s.get(id).unwrap().security_summary().unwrap().owner);
 }
 
 #[test]
@@ -4923,10 +4962,12 @@ fn an_optimize_job_reports_its_stages_and_can_be_cancelled() {
     // Discarding says so when something is. This document has no metadata, which only stops it after
     // the stage is reported.
     let mut with_discard = Vec::new();
-    let _ = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
+    let discarded = s.optimize_job(id, &settings, &[crate::Hidden::Metadata]).unwrap().run(|st| {
         with_discard.push(st);
         true
     });
+    let (_, report) = discarded.unwrap();
+    assert!(report.discarded.is_empty(), "no metadata to discard: {report:?}");
     assert_eq!(with_discard.first(), Some(&OptimizeStage::Discarding));
 
     // Cancelled at the merge: nothing is written, the open document is untouched.
@@ -8335,6 +8376,44 @@ BT /F1 11 Tf 0 g 72 650 Td (Black body text that is long enough to be the body s
     assert!(pptx.windows(b"ppt/slides/slide1.xml".len()).any(|w| w == b"ppt/slides/slide1.xml"));
     let blocks = &d.export_pages()[0].blocks;
     assert!(blocks.iter().any(|b| b.text == "Annual Report" && b.color == [0.05, 0.23, 0.18]), "{blocks:?}");
+}
+
+/// A regular face whose letters the text matrix leans, a word processor's italic for a face
+/// without one, exports as italic.
+#[test]
+fn exporting_office_files_keeps_letters_the_matrix_leans_italic() {
+    let pdf = one_line_page(
+        "/Font << /F1 4 0 R >>",
+        "BT /F1 12 Tf 72 200 Td (Upright words) Tj ET BT /F1 12 Tf 1 0 0.2679 1 72 150 Tm (Leaning words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("slanted.pdf", None, Arc::new(pdf), None).unwrap();
+    let d = s.get(id).unwrap();
+    let pages = d.export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Upright words"), italic("Leaning words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
+    let html = String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap();
+    assert!(html.contains("<em>Leaning words</em>") && !html.contains("<em>Upright"), "{html}");
+}
+
+/// An upright face whose descriptor sets only the Italic flag (a THSarabunPSK subset with
+/// `/Flags 96` and `/ItalicAngle 0`) exports upright; a non-zero italic angle exports italic.
+#[test]
+fn exporting_office_files_takes_italic_from_the_angle_not_the_flag_alone() {
+    let font = |flags: u32, angle: i32| {
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /THSarabunPSK /Encoding /WinAnsiEncoding /FontDescriptor << /Type /FontDescriptor /FontName /THSarabunPSK /Flags {flags} /ItalicAngle {angle} >> >>"
+        )
+    };
+    let pdf = one_line_page(
+        &format!("/Font << /F1 {} /F2 {} >>", font(96, 0), font(32, -12)),
+        "BT /F1 12 Tf 72 200 Td (Flagged words) Tj ET BT /F2 12 Tf 72 150 Td (Angled words) Tj ET",
+    );
+    let mut s = Session::new();
+    let id = s.open("flagged.pdf", None, Arc::new(pdf), None).unwrap();
+    let pages = s.get(id).unwrap().export_pages();
+    let italic = |text: &str| pages[0].blocks.iter().find(|b| b.text == text).map(|b| b.italic);
+    assert_eq!((italic("Flagged words"), italic("Angled words")), (Some(false), Some(true)), "{:?}", pages[0].blocks);
 }
 
 #[test]
@@ -12140,6 +12219,50 @@ fn copy_image_finds_a_picture_inside_form_artwork_under_text() {
     assert!(d.page_image_copy_file(0, 1).is_err());
 }
 
+/// Copy Image (#10127): a picture inside grouped Form artwork whose `/Width`, `/Height` or
+/// `/Subtype` is a reference to another object is found as when they are written in place, alone
+/// in its group and next to a smaller picture. Pasting a picture (`is_picture`) reads such a size
+/// the same way.
+#[test]
+fn copy_image_finds_a_form_picture_whose_size_is_given_by_reference() {
+    let jpeg = jpeg_bytes();
+    let stream = |dict: &str, data: &[u8]| {
+        let mut o = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
+        o.extend_from_slice(data);
+        o.extend_from_slice(b"\nendstream");
+        o
+    };
+    for picture in ["/Subtype /Image /Width 8 0 R /Height 2", "/Subtype /Image /Width 3 /Height 9 0 R", "/Subtype 10 0 R /Width 3 /Height 2"] {
+        for tiny in [false, true] {
+            let resources = if tiny { "/Im1 6 0 R /Tiny 7 0 R" } else { "/Im1 6 0 R" };
+            let objs: Vec<Vec<u8>> = vec![
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm1 5 0 R >> >> >>".to_vec(),
+                stream("", b"q 100 0 0 100 50 50 cm /Fm1 Do Q"),
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << {resources} >> >>"), b"/Im1 Do"),
+                stream(&format!("/Type /XObject {picture} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"), &jpeg),
+                stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[255, 0, 0]),
+                b"3".to_vec(),
+                b"2".to_vec(),
+                b"/Image".to_vec(),
+            ];
+            let mut s = Session::new();
+            let id = s.open("form.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+            let d = s.get(id).unwrap();
+            let case = format!("{picture}, tiny {tiny}");
+            assert_eq!(d.page_image_at(0, [100.0, 100.0]), Some(0), "{case}");
+            assert_eq!(d.page_image_copy_file(0, 0).unwrap(), ("jpg", jpeg.clone()), "{case}");
+            // Pasting reads only the size through a reference: it checks pictures PdfCraft wrote
+            // itself, whose /Subtype is always in place.
+            if picture.contains("/Subtype /Image") {
+                let cos = &d.editor.as_ref().unwrap().cos;
+                assert!(crate::copy_image::is_picture(cos, pdfcraft_cos::ObjRef::new(6, 0), &jpeg), "{case}");
+            }
+        }
+    }
+}
+
 /// Copy Image reads a JBIG2 image's `/JBIG2Globals`: here they hold the page information, and the
 /// image's own stream only an extension segment decoders skip, so it has a picture only through
 /// them. Its default pixel is black.
@@ -14083,6 +14206,57 @@ fn floating_fields_follow_their_data_whoever_writes_it() {
     assert!(after.contains("Edit: start") && !after.contains("Shared"), "reset: {after}");
     assert!(after.contains("Pick: A"), "a reset drop-down list: {after}");
     assert!(after.contains("Stamp:") && !after.contains("Paid"), "a reset page-area field with no widget: {after}");
+}
+
+/// A non-interactive field draws its data as text, with no widget to update, so the page
+/// shows a new value only once the form is laid out again: a calculation after an edit, a
+/// button's script (#8417), and an edit of a widget that shares its data (a field or a radio
+/// group inside an area, which data paths leave out).
+#[test]
+fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Qty" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>1</text></value></field>
+ <field name="Total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <calculate><script contentType="application/x-javascript">"Total " + (Qty.rawValue * 2)</script></calculate></field>
+ <field name="Note" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>Note before</text></value></field>
+ <field name="sign" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">Note.rawValue = "Note after";</script></event></field>
+ <area name="entry"><field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui></field></area>
+ <field name="Who" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <area name="pick"><exclGroup name="Size" layout="lr-tb">
+  <field name="s" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeS</text></items></field>
+  <field name="l" w="0.3in" h="0.3in"><ui><checkButton shape="round"/></ui><items><text>SizeL</text></items></field>
+ </exclGroup></area>
+ <field name="Size" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Who>Who before</Who><Size>SizeS</Size></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("Total 2"), "the calculation's first value: {}", text(&s));
+    let qty = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("Qty")).map(|f| f.name.clone()).expect("the Qty field");
+    s.apply(id, Edit::SetFieldValue { name: qty, value: FieldValue::Text("21".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Total 42") && !after.contains("Total 2"), "the recalculated total is drawn: {after}");
+    let o = s.run_javascript(id, "", Some("sign")).expect("clicks");
+    assert_eq!(o.error, None, "{o:?}");
+    let after = text(&s);
+    assert!(after.contains("Note after") && !after.contains("Note before"), "a button's value is drawn: {after}");
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("Who after".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("Who after") && !after.contains("Who before"), "an edited shared value is drawn: {after}");
+    let size = s.get(id).unwrap().form.iter().find(|f| f.name.contains("Size")).map(|f| f.name.clone()).expect("the Size group");
+    s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
 }
 
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
@@ -17530,6 +17704,63 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     }
     assert_eq!(s.convert_to_pdf_inline("notes.txt", &Arc::new(b"hello".to_vec())).unwrap().0, SourceKind::Text);
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
+}
+
+/// A page tree the viewer reads one way and the object model another (here an intermediate node
+/// without `/Type /Pages`, as in PDFBOX-2250's attachment: the viewer shows the node as one page,
+/// the walk follows its `/Kids` to two). A page edit, Extract and Split name pages as they are
+/// shown and act on the tree the editor walks, so each would act on another page or leave one out:
+/// they are refused, with nothing changed. Other edits go on.
+#[test]
+fn page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 2 >>")
+        .obj("<< /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 3 0 R /MediaBox [0 0 100 100] >>")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("untyped.pdf", None, Arc::new(pdf), None).expect("opens");
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.pages.len(), pdfcraft_model::pages(&d.editor.as_ref().unwrap().cos).len()), (1, 2), "the fixture still diverges");
+    let damaged = |r: Result<String, EditError>| match r {
+        Err(e) => assert!(e.to_string().contains("page tree is damaged: it shows 1 page(s), but its page tree leads to 2"), "{e}"),
+        Ok(what) => panic!("{what} went ahead"),
+    };
+    damaged(s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).map(|_| "rotate".into()));
+    damaged(s.apply(id, Edit::DeletePages { pages: vec![0] }).map(|_| "delete".into()));
+    damaged(s.apply(id, Edit::SpawnTemplate { name: "t".into(), at: 1, rename: false }).map(|_| "template".into()));
+    damaged(s.extract(id, &[0]).map(|_| "extract".into()));
+    damaged(s.split(id, &pdfcraft_organize::SplitBy::PageCount(1)).map(|_| "split".into()));
+    assert!(s.get(id).unwrap().can_undo().is_none(), "nothing was changed");
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Still editable".into() }).expect("other edits go on");
+}
+
+/// An optimized copy is written in full, and a damaged page tree can be rewritten so that it reads
+/// with another number of pages than the one shown: here a page dictionary holds a stray `)`, as in
+/// pdf.js's `issue22011.pdf`. The viewer leaves that page out and shows 1 page; the object layer
+/// reads it, so the rewritten copy reads 2. The copy is refused instead of being handed back with
+/// a page more.
+#[test]
+fn an_optimized_copy_that_reads_with_another_page_count_is_refused() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] ) >>")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("paren.pdf", None, Arc::new(pdf), None).expect("opens");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 1, "the fixture still shows 1 page");
+    match s.optimized_bytes(id, &optimize::Settings::default(), &[]) {
+        Err(EditError::Invalid(m)) => {
+            assert!(m.contains("page tree is damaged: it shows 1 page(s), but the optimized copy would show 2"), "{m}");
+            assert!(m.contains("nothing was written") && !m.contains("reopened"), "{m}");
+        }
+        Err(e) => panic!("refused for another reason: {e}"),
+        Ok((bytes, _)) => panic!("the copy was handed back, reading {:?} page(s)", pdfcraft_render::page_count(bytes, None)),
+    }
 }
 
 /// Planning the untagged-artifact edit on a read-only document is refused as the edit would be,

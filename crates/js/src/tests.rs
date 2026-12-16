@@ -1626,6 +1626,13 @@ mod formcalc {
         assert_eq!(calc("null == null"), "1");
         assert_eq!(calc("1 == null"), "0");
         assert_eq!(calc("1 <> null"), "1");
+        // Equality binds looser than the relational operators (XFA 3.3 p. 1061).
+        assert_eq!(calc("1 < 2 == 3 < 4"), "1");
+        assert_eq!(calc("3 > 2 == 2 > 1"), "1");
+        assert_eq!(calc("3 gt 2 eq 2 gt 1"), "1");
+        assert_eq!(calc("2 > 1 <> 1 > 2"), "1");
+        assert_eq!(calc("2 gt 1 ne 1 ge 2"), "1");
+        assert_eq!(calc("0 == 1 < 2"), "0");
         assert!(go("1 / 0", "form1[0].page1[0].total[0]", "calculate").error.is_some());
         // Comments and newlines inside brackets.
         assert_eq!(calc("; a comment\n// another\nSum(1,\n 2,\n 3)"), "6");
@@ -1668,6 +1675,42 @@ mod formcalc {
         assert_eq!(calc(r#"Format("9.9", 0.25)"#), "0.3");
         assert_eq!(calc(r#"Format("9.9", -0.25)"#), "-0.3");
         assert_eq!(calc(r#"Format("9.99", 2.344)"#), "2.34");
+    }
+
+    /// A numeric built-in given null (`null`, an empty field) gives null, so a total on a blank
+    /// form stays empty; Sum, Avg, Max and Min leave nulls out and give null when nothing is
+    /// left, Count gives 0, and the operators still read null as 0 (XFA 3.3, the Returns of
+    /// Abs, Ceil, Floor, Mod, Round and Sum).
+    #[test]
+    fn numeric_builtins_give_null_for_null_arguments() {
+        // `total` is an empty numeric field, `table.row[*].amount` holds 10 and 5.
+        for script in [
+            "Abs(null)",
+            "Abs(total)",
+            "Ceil(total)",
+            "Floor(null)",
+            "Mod(null, 3)",
+            "Mod(7, total)",
+            "Mod(total, 0)",
+            "Round(total)",
+            "Round(total, 2)",
+            "Round(total * total, 2)",
+            "Sum(null)",
+            "Sum(total, null)",
+            "Avg(total)",
+            "Max(null, total)",
+            "Min(total)",
+        ] {
+            assert_eq!(calc(script), "", "{script}");
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc("Sum(total, 2, null, 3)"), "5");
+        assert_eq!(calc("Sum(table.row[*].amount, total)"), "15");
+        assert_eq!(calc("Max(total, -1)"), "-1");
+        assert_eq!(calc("Count(total, null)"), "0");
+        assert_eq!(calc("Round(2.345, null)"), "2");
+        assert_eq!(calc("5 + null + 3"), "8");
+        assert_eq!(calc("Abs(total) + 1"), "1");
     }
 
     #[test]
@@ -1760,6 +1803,33 @@ mod formcalc {
         assert!(go("Nope(1)", "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("unknown function"));
     }
 
+    /// `IPmt` and `PPmt` take the annual rate and accrue interest monthly; a payment below the
+    /// monthly interest answers 0 (the examples in the FormCalc specification and reference).
+    #[test]
+    fn ipmt_and_ppmt_read_an_annual_rate() {
+        let near = |script: &str, want: f64| {
+            let got = calc(script).parse::<f64>().unwrap_or(f64::NAN);
+            assert!((got - want).abs() < 1e-6, "{script} gave {got}, want {want}");
+        };
+        near("IPmt(30000, 0.085, 295.50, 7, 3)", 624.8839283142);
+        near("PPmt(30000, 0.085, 295.50, 7, 3)", 261.6160716858);
+        near("IPmt(160000, 0.0475, 980, 24, 12)", 7103.80833569485);
+        near("PPmt(160000, 0.0475, 980, 24, 12)", 4656.19166430515);
+        assert_eq!(calc("IPmt(15000, 0.065, 65.50, 15, 1)"), "0");
+        assert_eq!(calc("PPmt(15000, 0.065, 65.50, 15, 1)"), "0");
+        // A payment equal to the monthly interest pays interest only, though `pv * r` rounds up.
+        near("IPmt(35, 0.12, 0.35, 1, 12)", 4.2);
+        assert_eq!(calc("PPmt(35, 0.12, 0.35, 1, 12)"), "0");
+        // A cent short of the interest still answers 0.
+        assert_eq!(calc("IPmt(35, 0.12, 0.34, 1, 12)"), "0");
+        // The margin forgives rounding, not a real shortfall: 0.03125 short of 62,500,000,000.
+        assert_eq!(calc("IPmt(1000000000000, 0.75, 62499999999.96875, 1, 1)"), "0");
+        assert_eq!(calc("PPmt(1000000000000, 0.75, 62499999999.96875, 1, 1)"), "0");
+        // An interest of 1e308 is finite, and so is its margin: a payment of 1 still answers 0.
+        assert_eq!(calc("IPmt(1e308, 12, 1, 1, 1)"), "0");
+        assert_eq!(calc("PPmt(1e308, 12, 1, 1, 1)"), "0");
+    }
+
     #[test]
     fn format_nine_pads_the_integer_part() {
         assert_eq!(calc(r#"Format("99999", 42)"#), "00042");
@@ -1767,6 +1837,33 @@ mod formcalc {
         assert_eq!(calc(r#"Format("999.99", 4.5)"#), "004.50");
         assert_eq!(calc(r#"Format("zzz9", 42)"#), "42");
         assert_eq!(calc(r#"Format("99", 12345)"#), "12345");
+    }
+
+    /// IsoDate2Num reads the shorter ISO 8601 forms the XFA spec lists (`YYYY[MM[DD]]` and
+    /// `YYYY[-MM[-DD]]`): a month or day left out is the first. The spec's example gives 1 for
+    /// `1900` and `1900-01`, the same as for `1900-01-01`.
+    #[test]
+    fn isodate2num_reads_a_year_alone_or_a_year_and_month() {
+        for text in ["1900", "1900-01", "190001", "1900-01-01", "19000101"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "1", "{text}");
+        }
+        assert_eq!(calc(r#"IsoDate2Num("1996")"#), calc(r#"IsoDate2Num("1996-01-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("1996-03")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("199603")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("1996-03T10:00:00")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        // Still not dates: a month past 12, too few digits, a mixed form.
+        for text in ["1900-13", "190", "1996-0301", "1996-3"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+        // A short date with a time reads as its date, whichever ISO time form follows the T.
+        for text in ["1996-03T20", "1996-03T2020", "1996-03T20:20:20", "1996-03T20:20:20.5Z", "199603T202020+0100", "1996-03T20:20-05:00"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), calc(r#"IsoDate2Num("1996-03-01")"#), "{text}");
+        }
+        assert_eq!(calc(r#"IsoDate2Num("19960315T20:20:20")"#), calc(r#"IsoDate2Num("1996-03-15")"#));
+        // A short date followed by a T and no valid time is not a date.
+        for text in ["1996-03T", "1996-03Tnoon", "1996-03Txyz", "1900T", "1996-03T25:00", "1996-03T20:20:20Zjunk"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
     }
 
     #[test]
@@ -1975,8 +2072,9 @@ $host.gotoURL("https://example.org")"#,
         assert!(e.is_some_and(|e| e.contains("too long")));
         let e = run("var s = Space(1000000)\nfor i = 1 upto 3000 do s == \"x\" endfor").error;
         assert!(e.is_some_and(|e| e.contains("too long")));
-        // Each period IPmt and PPmt walk costs a step.
-        let e = run("for i = 1 upto 600 do IPmt(1e9, 0.01, 1, 1, 10000) endfor").error;
+        // Each period IPmt and PPmt walk costs a step (at a tiny rate, a payment one above the
+        // monthly interest of 1000 repays about 1 a month, so the walk takes all 10,000 periods).
+        let e = run("for i = 1 upto 600 do IPmt(1e9, 0.000012, 1001, 1, 10000) endfor").error;
         assert!(e.is_some_and(|e| e.contains("too long")));
         // Exists answers no for a name that isn't there, but a limit inside it still stops the script.
         assert_eq!(run("Exists(nothing.here)").result.as_deref(), Some("0"));

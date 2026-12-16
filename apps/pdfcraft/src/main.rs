@@ -21,7 +21,8 @@
 //! `--control <PORT>` enables the UI control channel (off by default): the app listens on
 //! 127.0.0.1:<PORT> (`0` picks a free one) and asks for the token `--control-token <TOKEN>` or
 //! `--control-token-file <FILE>` gives (or `PDFCRAFT_CONTROL_PORT`, `PDFCRAFT_CONTROL_TOKEN`,
-//! `PDFCRAFT_CONTROL_TOKEN_FILE`). The app doesn't start if it can't listen.
+//! `PDFCRAFT_CONTROL_TOKEN_FILE`). The app doesn't start if it can't listen; once it listens it
+//! prints `pdfcraft: control server listening on 127.0.0.1:<PORT>` to standard error.
 //! Agents then drive it with `pdfcraft-cli ui …`.
 //!
 // PLAN: apps/pdfcraft/Cargo.toml needs `craft = { workspace = true, features = ["automation", "window", "platform", "settings", "host", "ui"] }`; the manifest is not in this set's Files table.
@@ -170,7 +171,7 @@ Options:
   --new-window                open a window of its own instead of passing the files to a running PdfCraft
   --create-images [images…]   put the images in one PDF and ask for the page DPI
   --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
-  --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port)
+  --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
   --page N, --zoom 150, --layout continuous, --theme dark, …
                               view settings applied once the files are open
@@ -268,6 +269,19 @@ fn migrate_legacy_folders() {
     }
 }
 
+/// An argument as text. `std::env::args` panics on one that isn't UTF-8, which a Latin-1 or
+/// Shift-JIS file name on Linux is. The app opens paths as `str`, so such a name can't be opened:
+/// it is logged and becomes `Err` with its name as far as it can be shown, keeping its place so a
+/// flag's value never shifts onto the next argument (`--control <name> report.pdf` must not make
+/// the PDF the control file). The caller reports it in the window once the app exists.
+fn text_arg(arg: std::ffi::OsString) -> Result<String, String> {
+    arg.into_string().map_err(|bad| {
+        let shown = bad.to_string_lossy().into_owned();
+        log::warn!("skipping the argument `{shown}`: it is not UTF-8, so PdfCraft can't use it");
+        shown
+    })
+}
+
 /// Some programs start the PDF reader with the path unquoted (`pdfcraft.exe P:\Docs\01 Contract.PDF`),
 /// so a path with spaces arrives split into several arguments (Acrobat accepts this). When an
 /// argument names no file but it and the ones after it, joined with one space, do, rejoin them
@@ -336,16 +350,26 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
-    let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
+    let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(text_arg), is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
     if startup.help {
         return print_and_exit(USAGE);
     }
+    // Like a control channel that can't be published (`open_control_channel`): `--control` was
+    // asked for, so starting without it would leave a script waiting for a file that never comes,
+    // and the launch could even be handed to a running PdfCraft. After the version and help
+    // answers, so those still work.
+    if let Some((flag, name)) = startup.control_unusable.take() {
+        let message = format!("{flag} {name}: the value is not UTF-8, so PdfCraft can't use it");
+        log::error!("{message}");
+        return Err(eframe::Error::AppCreation(message.into()));
+    }
     startup.files = rejoin_split_paths(startup.files, |p| std::path::Path::new(p).is_file());
     let may_hand_off = startup.may_hand_off();
-    let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, .. } = startup;
+    let startup::Arguments { files, options, control_port, control_token, control_token_file, create_images, combine, two_paged, skipped, .. } =
+        startup;
     // A bad control configuration stops the launch before any window opens.
     // Nightly disables the control server so inherited stable env vars cannot open one.
     let control = if is_nightly() {
@@ -431,6 +455,7 @@ fn main() -> eframe::Result {
         control,
         create_images,
         combine,
+        skipped,
         frame,
         requires_native_frame,
         lang,
@@ -606,6 +631,8 @@ struct Launch {
     create_images: bool,
     /// `--combine`: the files go to the Combine files tab.
     combine: bool,
+    /// Arguments that weren't UTF-8 and were left out.
+    skipped: Vec<String>,
     /// Who draws the root window's frame.
     frame: craft::window::policy::Decision,
     requires_native_frame: bool,
@@ -699,8 +726,20 @@ fn app_creator<'a>(
     instance: Option<&'a single_instance::Server>,
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
-    let Launch { startup_time, files, options, control, create_images, combine, frame, requires_native_frame, lang, two_paged, nightly_watch } =
-        launch;
+    let Launch {
+        startup_time,
+        files,
+        options,
+        control,
+        create_images,
+        combine,
+        skipped,
+        frame,
+        requires_native_frame,
+        lang,
+        two_paged,
+        nightly_watch,
+    } = launch;
     // Whether the app's own bar is the title bar, so the window is undecorated.
     #[cfg(target_os = "windows")]
     let integrated = !matches!(frame.frame, craft::window::policy::Frame::Native);
@@ -779,6 +818,8 @@ fn app_creator<'a>(
             let (requests, listening) =
                 craft::automation::server::listen(*port, token.clone(), host).map_err(|e| format!("--control {port}: {e}"))?;
             launched_control = Some(listening.addr.port());
+            // The bound address, so a caller of `--control 0` learns the port the system picked (#9158).
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: control server listening on {}\n", listening.addr));
             app.attach_control(craft::automation::ControlChannel::new(requests), Some(listening));
         }
         // A nightly lets no agents into the window, nor does a run without a settings folder.
@@ -820,7 +861,11 @@ fn app_creator<'a>(
         startup_stage(startup_time, "restoring session and opening requested documents");
         let defer_layout = two_paged && !files.is_empty() && !create_images;
         if create_images {
-            if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
+            // As for an image that can't be read: the import stops, rather than making a PDF
+            // without the image.
+            if !skipped.is_empty() {
+                app.notify_fmt("Couldn't read {name}: {e}", &[("name", &skipped.join(", ")), ("e", "the name is not UTF-8")]);
+            } else if let Err(e) = app.begin_image_import_paths(&cc.egui_ctx, &files) {
                 app.notify(e);
             }
         } else if combine {
@@ -832,11 +877,21 @@ fn app_creator<'a>(
             app.reopen_last_files(&files);
             startup::open_files(&mut app, &files, two_paged);
         }
+        // An update that failed after the last session closed (#5546). Only the Windows update
+        // helper records one, and only Windows builds take craft-update. After the files open, so
+        // a file error shows with it instead of replacing it.
+        #[cfg(windows)]
+        if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
+            notify_failed_update(&mut app, &paths);
+        }
         for (k, v) in options {
             let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
             if let Err(e) = result {
                 log::warn!("--{k} {v}: {e}");
             }
+        }
+        if !create_images && !skipped.is_empty() {
+            app.notify_fmt("Left out because the name is not UTF-8, so PdfCraft can't use it: {names}", &[("names", &skipped.join(", "))]);
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
@@ -851,6 +906,37 @@ fn app_creator<'a>(
 fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::DeviceType) {
     if device_type == eframe::wgpu::DeviceType::Cpu {
         app.notify_tr("PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
+    }
+}
+
+/// Tell the user why the last update didn't install. On Windows a helper installs it once the app
+/// has closed; when that fails, the helper starts the old copy again and leaves the reason for its
+/// next start. Read by nothing, it left the reporter of #5546 with the same update offered again
+/// and no reason.
+#[cfg(windows)]
+fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
+    // The helper writes one line, but the file sits in the user's folder: a longer one is cut,
+    // so a notice can't fill the window and the log line stays a line. Both ends are kept, since
+    // an update that couldn't put the previous files back ends by saying where they are.
+    const KEEP: usize = 300;
+    if let Some(error) = craft_update::self_update::take_failure(paths) {
+        let error = error.trim();
+        let count = error.chars().count();
+        let shown = if count > KEEP.saturating_mul(2) {
+            let head: String = error.chars().take(KEEP).collect();
+            let tail: String = error.chars().skip(count.saturating_sub(KEEP)).collect();
+            format!("{head} … {tail}")
+        } else {
+            error.to_owned()
+        };
+        log::warn!("the last update didn't install: {shown}");
+        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
+        // such as the software renderer's, above the reason instead of losing it.
+        let earlier = app.toast.take().map(|(message, _)| message);
+        app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
+        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
+            *message = format!("{earlier}\n{message}");
+        }
     }
 }
 
