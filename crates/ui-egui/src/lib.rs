@@ -653,6 +653,12 @@ pub struct PdfCraftApp {
     pub compare_old: Option<DocId>,
     /// The Compare Files dialog's Pages field: the new file's pages to compare, empty for all.
     pub compare_pages: String,
+    /// Compare files: the older version Browse… chose on disk (its name and bytes), for the dialog
+    /// it was chosen in.
+    pub(crate) compare_file: Option<(String, std::sync::Arc<Vec<u8>>)>,
+    /// Compare files: the older version loaded from disk for the comparison. It has no tab and is
+    /// closed with the comparison.
+    pub(crate) compare_loaded: Option<DocId>,
     pub compare: Option<compare_ui::CompareState>,
     /// The JavaScript console.
     pub js_console: js_ui::JsConsole,

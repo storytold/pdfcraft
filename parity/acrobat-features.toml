@@ -9592,6 +9592,18 @@ evidence = ["crates/ui-egui/tests/it/compare.rs::compare_two_versions"]
 notes = "After Compare files the document area splits (when the old version is open in a tab and the window is at least 1000 px wide; the Compare panel's Side by side / New file only toggles it): the old file on the left, the new on the right, each a page view of its own with its shading (deleted and replaced on the old, inserted and replaced on the new, visual differences on both). The half the pointer is over leads: the other takes its zoom, fit, layout, rotation and scroll offset; a change clicked in the panel jumps both halves to their side of it. Clear ends it. Still missing against Acrobat: scrolling by matching content rather than by offset (pages of different sizes drift), and the comparison kept when the old file's tab closes."
 
 [[feature]]
+id = "misc.compare-browse"
+title = "Compare files: choose the older version on disk"
+area = "N"
+tier = "P1"
+milestone = "M12"
+status = "shipped"
+commands = ["doc.compare"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/compare.rs::compare_files_browses_for_the_older_version_on_disk", "crates/ui-egui/tests/it/compare.rs::compare_files_keeps_the_dialog_open_when_the_chosen_file_cannot_be_opened"]
+notes = "Compare Files' Browse… picks the older PDF from disk without opening it in a tab (#10095). The active document stays the new version. A file that can't be opened or compared is reported in the dialog, which stays open, and an open document chosen afterwards wins. The file is closed with the comparison (Clear, the next comparison, or closing the new version's tab), and there is no side-by-side view for it. A password-protected file is refused with its reason (no password prompt yet: open it in a tab to compare it)."
+
+[[feature]]
 id = "misc.compare-report"
 title = "Compare summary report as PDF"
 area = "N"

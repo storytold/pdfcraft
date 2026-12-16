@@ -1240,6 +1240,10 @@ impl PdfCraftApp {
             self.attachment_zones.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
+            // The older version loaded from disk for its comparison goes with it (#10095).
+            if self.compare.as_ref().is_some_and(|c| c.new == id) {
+                self.release_compare_file();
+            }
         }
         self.active = match self.active {
             _ if self.views.is_empty() => None,

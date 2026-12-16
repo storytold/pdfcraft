@@ -283,3 +283,181 @@ fn export_to_word_html_and_rtf() {
         }
     }
 }
+
+/// Only `v2.pdf` open, and a file picker that answers Browse… with `picked`.
+fn only_the_new_version_open(picked: craft::host::Picked) -> Harness<'static, PdfCraftApp> {
+    only_the_new_version_answering(vec![picked])
+}
+
+/// Only `v2.pdf` open, Compare Files open with Browse… clicked, and a file picker that answers
+/// each Browse… with the next of `picks`.
+fn only_the_new_version_answering(picks: Vec<craft::host::Picked>) -> Harness<'static, PdfCraftApp> {
+    versions_open_answering(Vec::new(), picks)
+}
+
+/// `open` (name, text) open in tabs, then `v2.pdf`, the active one, Compare Files open with
+/// Browse… clicked, and a file picker that answers each Browse… with the next of `picks`.
+fn versions_open_answering(open: Vec<(&'static str, &'static str)>, picks: Vec<craft::host::Picked>) -> Harness<'static, PdfCraftApp> {
+    let v2 = Session::new().create_from_text("t", "Delivery within three days. Returns accepted for a week.").unwrap().to_vec();
+    let open: Vec<(&str, Vec<u8>)> =
+        open.into_iter().map(|(name, text)| (name, Session::new().create_from_text("t", text).unwrap().to_vec())).collect();
+    let host = crate::support::host_with_files(craft::host::ScriptedFiles::answering(picks));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        for (name, bytes) in &open {
+            app.open_bytes(&egui::Context::default(), name, None, bytes.clone()).unwrap();
+        }
+        app.open_bytes(&egui::Context::default(), "v2.pdf", None, v2.clone()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("doc.compare"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Browse…").click();
+    h.run_steps(3);
+    h
+}
+
+/// #10095: Compare Files takes the older version from disk through Browse…, without opening it
+/// first. No tab opens for it, and the active document stays the new version.
+#[test]
+fn compare_files_browses_for_the_older_version_on_disk() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h = only_the_new_version_open(craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)]));
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    assert!(!h.state().compare.as_ref().unwrap().result.changes.is_empty(), "the differences are found");
+    assert_eq!(crate::support::right(h.state()), Some(RightPanel::Compare));
+    let state = h.state();
+    assert_eq!(state.views.len(), 1, "no tab for the older version");
+    let new = state.active_ids().unwrap().1;
+    assert_eq!(state.session.get(new).unwrap().name, "v2.pdf");
+    let compare = state.compare.as_ref().unwrap();
+    assert_eq!((compare.new, compare.side_by_side), (new, false));
+    assert_eq!(state.session.get(compare.old).unwrap().name, "v1.pdf");
+    assert!(h.query_by_label("Side by side").is_none(), "no layout choice for a file without a tab");
+}
+
+/// #10095: the older version loaded from disk goes with the comparison: Clear closes it.
+#[test]
+fn compare_files_closes_the_file_from_disk_with_the_comparison() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h = only_the_new_version_open(craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)]));
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    let loaded = h.state().compare.as_ref().unwrap().old;
+    h.get_by_label("Clear").click();
+    h.run_steps(2);
+    assert!(h.state().compare.is_none());
+    assert!(h.state().session.get(loaded).is_none(), "Clear closes the file loaded from disk");
+}
+
+/// #10095: a chosen file that can't be opened is reported in the dialog, which stays open for
+/// another choice.
+#[test]
+fn compare_files_keeps_the_dialog_open_when_the_chosen_file_cannot_be_opened() {
+    let mut h = only_the_new_version_open(craft::host::Picked::Contents(vec![("notes.pdf".into(), b"not a PDF".to_vec())]));
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files");
+    dialog.get_by_label_contains("Couldn't open notes.pdf");
+    assert!(h.state().compare.is_none());
+    assert_eq!(h.state().views.len(), 1);
+}
+
+/// #10095: closing the new version's tab closes the older version loaded for its comparison.
+#[test]
+fn compare_files_closes_the_file_from_disk_with_the_new_version() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h = only_the_new_version_open(craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)]));
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    let loaded = h.state().compare.as_ref().unwrap().old;
+    h.state_mut().close_tab(0);
+    h.run_steps(2);
+    assert!(h.state().session.get(loaded).is_none(), "the file loaded from disk goes with the new version");
+}
+
+/// #10095: the next comparison closes the older version the last one loaded from disk.
+#[test]
+fn compare_files_closes_the_last_file_from_disk_on_the_next_comparison() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let v0 = Session::new().create_from_text("t", "Delivery within a month.").unwrap().to_vec();
+    let picks = vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)]), craft::host::Picked::Contents(vec![("v0.pdf".into(), v0)])];
+    let mut h = only_the_new_version_answering(picks);
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    let first = h.state().compare.as_ref().unwrap().old;
+    assert!(h.execute("doc.compare"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Browse…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    let state = h.state();
+    assert!(state.session.get(first).is_none(), "the first file from disk is closed");
+    assert_eq!(state.session.get(state.compare.as_ref().unwrap().old).unwrap().name, "v0.pdf");
+}
+
+/// A PDF that opens without a password but doesn't allow copying, so it can't be compared.
+fn copy_restricted() -> Vec<u8> {
+    let bytes = Session::new().create_from_text("t", "Delivery within five days.").unwrap().to_vec();
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    })
+    .unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+/// #10095: a file from disk that opens but can't be compared (copying not allowed) is reported
+/// in the dialog, which stays open, and is closed again. Another Browse… then compares.
+#[test]
+fn compare_files_keeps_the_dialog_open_when_the_chosen_file_cannot_be_compared() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let picks = vec![
+        craft::host::Picked::Contents(vec![("restricted.pdf".into(), copy_restricted())]),
+        craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)]),
+    ];
+    let mut h = only_the_new_version_answering(picks);
+    let docs = h.state().session.docs().len();
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files");
+    dialog.get_by_label_contains("copying");
+    assert!(h.state().compare.is_none());
+    assert_eq!(h.state().session.docs().len(), docs, "the file that couldn't be compared is closed");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Browse…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").is_none());
+    let compare = h.state().compare.as_ref().unwrap();
+    assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1.pdf");
+}
+
+/// #10095: choosing an open document after Browse… compares that document: the file row empties.
+#[test]
+fn compare_files_takes_the_open_document_chosen_after_browsing() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h = versions_open_answering(
+        vec![("v0.pdf", "Delivery within a month."), ("v1-open.pdf", "Delivery within a week.")],
+        vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)])],
+    );
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Old file").click();
+    h.run_steps(2);
+    // The list's entry: the tab of the same name comes first.
+    h.query_all_by_label("v1-open.pdf").last().expect("listed").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    let compare = h.state().compare.as_ref().unwrap();
+    assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1-open.pdf");
+}
