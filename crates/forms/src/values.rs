@@ -219,15 +219,13 @@ fn recalculate_values(
     // By object: two fields can share a name in a malformed form, and each calculates.
     let order: Vec<ObjRef> = calc_order::run_order(doc, &all).0.into_iter().filter_map(|(i, _)| all.get(i)).map(|f| f.obj).collect();
     let mut changed = 0;
+    let mut index = name_index(&all);
     for obj in order {
         if scripts.stopped() {
             break;
         }
         let Some(f) = all.iter().find(|f| f.obj == obj).cloned() else { continue };
-        let lookup = |n: &str| -> Vec<String> {
-            let prefix = format!("{n}.");
-            all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
-        };
+        let lookup = |n: &str| named_values(&all, &index, n);
         let current = f.value.first().cloned().unwrap_or_default();
         let v = if let Some(js) = &f.actions.scripts.calculate {
             let r = scripts.run(FieldEvent::Calculate, js, &f, &current, &all, doc);
@@ -244,6 +242,7 @@ fn recalculate_values(
             scripting::apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
             if !r.changes.is_empty() {
                 all = fields(doc);
+                index = name_index(&all);
             }
             if !r.rc {
                 continue;
@@ -292,6 +291,31 @@ fn recalculate_values(
         }
     }
     Ok(changed)
+}
+
+/// The positions of `all`'s fields, ordered by full name, so [`named_values`] finds a name without
+/// reading every field: a calculation may list a million names, each looked up.
+fn name_index(all: &[Field]) -> Vec<usize> {
+    let mut index: Vec<usize> = (0..all.len()).collect();
+    index.sort_by(|&a, &b| name_at(all, a).cmp(name_at(all, b)));
+    index
+}
+
+fn name_at(all: &[Field], i: usize) -> &str {
+    all.get(i).map_or("", |f| f.name.as_str())
+}
+
+/// The values a calculation reads for the name `n`: of the fields named `n` or under it (`n.…`),
+/// in the form's order. In `index` (see [`name_index`]) these are two runs, the names equal to
+/// `n` and those that begin `n.`, as names such as `n-x` sort between them.
+fn named_values(all: &[Field], index: &[usize], n: &str) -> Vec<String> {
+    let prefix = format!("{n}.");
+    let from = |name: &str| index.partition_point(|&i| name_at(all, i) < name);
+    let own = index.iter().skip(from(n)).take_while(|&&i| name_at(all, i) == n);
+    let under = index.iter().skip(from(&prefix)).take_while(|&&i| name_at(all, i).starts_with(&prefix));
+    let mut hits: Vec<usize> = own.chain(under).copied().collect();
+    hits.sort_unstable();
+    hits.into_iter().filter_map(|i| all.get(i)).flat_map(|x| x.value.first().cloned()).collect()
 }
 
 /// The index of the choice option `v` names: the option whose export value it is, else the first
