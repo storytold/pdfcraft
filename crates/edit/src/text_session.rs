@@ -68,7 +68,9 @@ impl TextSession {
             return Err(EditError::Invalid("the paragraph changed while it was being edited".into()));
         }
         let edit = rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)?;
-        push_reached_paragraphs(doc, self.page, &self.lines, self.block);
+        // A move the style asks for is not growth: only the rows the edit added push.
+        let moved_up = style.offset.map_or(0.0, |[_, dy]| dy);
+        push_reached_paragraphs(doc, self.page, &self.lines, self.block, moved_up);
         Ok(edit)
     }
 }
@@ -87,18 +89,17 @@ fn baseline(block: &TextBlock, lines: &[TextLine], row: isize) -> Option<f64> {
     Some(line.origin_baseline())
 }
 
-/// The step from the paragraph's second last row to its last, or for one row the usual 1.2 times
-/// its size.
+/// The paragraph's smallest step from one row to the next, so a wider gap before one row doesn't
+/// set it; for one row, the usual 1.2 times its size.
 fn row_step(block: &TextBlock, lines: &[TextLine]) -> f64 {
-    match (baseline(block, lines, -2), baseline(block, lines, -1)) {
-        (Some(above), Some(last)) if above - last > REACH_TOLERANCE => above - last,
-        _ => block.size * 1.2,
-    }
+    let baselines: Vec<f64> = (0..block.rows.len()).filter_map(|row| baseline(block, lines, isize::try_from(row).ok()?)).collect();
+    baselines.windows(2).map(|w| w[0] - w[1]).filter(|step| *step > REACH_TOLERANCE).min_by(f64::total_cmp).unwrap_or(block.size * 1.2)
 }
 
 /// Moves the paragraphs under paragraph `block` down by as much as the edit grew it, when its new
 /// rows reach them and they were less than a row apart (#9923). `lines` are the page's lines
-/// before the edit.
+/// before the edit; `moved_up` is how far the edit's style moved the paragraph up (negative:
+/// down), which is not growth.
 ///
 /// Paragraphs less than a row apart used to be read as one, so a rewrite reflowed both. Read
 /// apart (#9692), rewriting one changes only its own text, and a row it gains would be drawn over
@@ -109,7 +110,7 @@ fn row_step(block: &TextBlock, lines: &[TextLine]) -> f64 {
 /// Only upright, visible paragraphs move: the words of a scan's invisible text layer must stay
 /// over the image. When a paragraph can't be moved (text drawn as a clip, say), nothing under
 /// the edited paragraph moves and the edit stays as written.
-fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], block: usize) {
+fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], block: usize, moved_up: f64) {
     let before = group_blocks(lines);
     let Some(old) = before.get(block).filter(|b| !b.invisible && upright(b)) else { return };
     let Some(old_last) = baseline(old, lines, -1) else { return };
@@ -127,7 +128,7 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
     }
     let Ok(after) = text_blocks(doc, page) else { return };
     let Some(grown) = block_overlapping(&after, old.rect).and_then(|i| after.get(i)) else { return };
-    let drop = old.rect[1] - grown.rect[1];
+    let drop = old.rect[1] + moved_up - grown.rect[1];
     if !(drop.is_finite() && drop > REACH_TOLERANCE) {
         return;
     }
@@ -152,7 +153,8 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
         return;
     }
     let mut work = doc.clone();
-    if translate_blocks(&mut work, page, &moved, [0.0, -drop]).is_ok() {
+    // As moving objects does: the page must still read after the move.
+    if translate_blocks(&mut work, page, &moved, [0.0, -drop]).is_ok() && text_blocks(&work, page).is_ok() {
         *doc = work;
     }
 }

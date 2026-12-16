@@ -113,7 +113,9 @@ fn separate_body_paragraphs_keep_their_neighbour_when_edited() {
         let (was, now) = (neighbour.rect, saved[1].rect);
         assert!((now[0] - was[0]).abs() < 0.01 && (now[2] - was[2]).abs() < 0.01, "{was:?} -> {now:?}");
         assert!(((now[3] - now[1]) - (was[3] - was[1])).abs() < 0.01, "{was:?} -> {now:?}");
-        assert!(saved[0].rect[1] > now[3], "the grown paragraph reaches its neighbour: {:?} over {now:?}", saved[0].rect);
+        assert!(now[1] < was[1], "the neighbour stayed under the grown paragraph: {was:?} -> {now:?}");
+        let (gap_was, gap_now) = (blocks[0].rect[1] - was[3], saved[0].rect[1] - now[3]);
+        assert!((gap_now - gap_was).abs() < 0.5, "the gap between them was {gap_was} and is {gap_now}");
     }
 }
 
@@ -170,7 +172,22 @@ fn growing_a_paragraph_pushes_a_close_neighbour_down() {
         let text = |rows: &[Row]| rows.iter().map(|(t, _)| t.clone()).collect::<Vec<_>>();
         assert_eq!(text(&moved), text(&neighbour));
         assert!(bottom(&grown) > top(&moved), "the grown paragraph reaches its neighbour: extra spacing {extra}");
+        let (gap_was, gap_now) = (bottom(&was) - top(&neighbour), bottom(&grown) - top(&moved));
+        assert!((gap_now - gap_was).abs() < 0.5, "extra spacing {extra}: the gap was {gap_was} and is {gap_now}");
     }
+}
+
+/// Moving a paragraph down without growing it moves only that paragraph, as moving it on the
+/// page does: the move is asked for, it is not a row the edit added.
+#[test]
+fn moving_a_paragraph_down_leaves_the_neighbour() {
+    let mut doc = two_paragraphs(3.0, 0.0);
+    let (_, neighbour) = saved_rows(&doc);
+    // Far enough that its box now reaches the neighbour's.
+    let down = text::BlockStyle { offset: Some([0.0, -10.0]), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, None, &down).unwrap();
+    let (_, kept) = saved_rows(&doc);
+    assert_eq!(kept, neighbour);
 }
 
 /// Paragraphs a row or more apart keep their place: the new row fits in the space between them.
@@ -197,6 +214,16 @@ fn a_pushed_paragraph_pushes_the_next_one() {
          BT /F1 10 Tf 13.5 TL 72 640 Td (Third body row spans the column.) Tj T* (Third end.) Tj ET",
     );
     assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 3);
+    // Each paragraph's top and bottom.
+    let extents = |doc: &Document| {
+        let mut out = [[f64::NEG_INFINITY, f64::INFINITY]; 3];
+        for line in text::text_lines(&reopen(doc), 0).unwrap() {
+            let at = usize::from(line.text.starts_with("Other")) + 2 * usize::from(line.text.starts_with("Third"));
+            out[at] = [out[at][0].max(line.rect[3]), out[at][1].min(line.rect[1])];
+        }
+        out
+    };
+    let was = extents(&doc);
     grow_first(&mut doc);
     let rows: Vec<[f64; 4]> = text::text_lines(&reopen(&doc), 0).unwrap().iter().map(|l| l.rect).collect();
     assert_eq!(rows.len(), 7, "{rows:?}");
@@ -204,5 +231,11 @@ fn a_pushed_paragraph_pushes_the_next_one() {
         for b in &rows[i + 1..] {
             assert!(a[1] >= b[3] || b[1] >= a[3], "{a:?} and {b:?} overlap");
         }
+    }
+    // Both moved paragraphs keep the gap above them.
+    let now = extents(&doc);
+    for i in 1..3 {
+        let (gap_was, gap_now) = (was[i - 1][1] - was[i][0], now[i - 1][1] - now[i][0]);
+        assert!((gap_now - gap_was).abs() < 0.5, "paragraph {}: the gap was {gap_was} and is {gap_now}", i + 1);
     }
 }
