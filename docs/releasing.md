@@ -139,8 +139,9 @@ neither the MSI nor the portable zip needs the Visual C++ redistributable.
   `msiexec /passive` with no properties) keeps the desktop shortcut only if `PiDF.lnk` is still
   on the all-users desktop, so deleting it once keeps it away (#1058), and keeps each menu only if
   its key path is still in HKLM (#305). Both are AppSearch results read before the old version is
-  removed. An update from a release that didn't have a menu yet (before 0.7.1 for the PDF menu,
-  before 0.4.0 for the image menu, found by `OnlyDetect` Upgrade rows) adds it like a first install.
+  removed. Every PiDF release has had both menus, so an update from any installed version
+  (`WIX_UPGRADE_DETECTED`) keeps a menu the user left out; there is no version floor, which in
+  PdfCraft's numbering (0.7.1, 0.4.0) turned the menus back on for updates from early PiDF releases.
   A value given on the command line wins.
 - The PDF right-click entry (#682) is a classic verb under
   `HKLM\Software\Classes\SystemFileAssociations\.pdf\shell\PiDF.Edit`, so it shows whichever app

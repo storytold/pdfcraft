@@ -147,11 +147,23 @@ $scope = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''ALLUSERS'
 Assert-Equal $scope[0] '2' 'Dual-scope shortcut package'
 
 # Each File Explorer menu remembers whether it was installed by finding its key path in HKLM, in the
-# package's own registry view (64-bit for x64 and arm64). Only a release that offered the menu can
-# leave it out, so the OnlyDetect Upgrade rows start at the first release with that menu.
+# package's own registry view (64-bit for x64 and arm64). Every PiDF release has had both menus, so
+# any installed version may have left one out, and an update is told apart by WIX_UPGRADE_DETECTED
+# alone: MajorUpgrade's row, with no minimum, sets it for every installed version up to this one. No
+# other Upgrade row may gate a menu by version: PdfCraft's floors (0.7.1 for the PDF menu, 0.4.0 for
+# the image one) turned the menus back on for updates from PiDF releases below them.
 $upgradeCode = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''UpgradeCode''' 1
+$productVersion = Read-Row 'SELECT `Value` FROM `Property` WHERE `Property` = ''ProductVersion''' 1
+$detected = Read-Row 'SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes` FROM `Upgrade` WHERE `ActionProperty` = ''WIX_UPGRADE_DETECTED''' 4
+Assert-Equal $detected[0] $upgradeCode[0] 'Update detection upgrade code'
+Assert-Equal $detected[1] '' 'Update detection minimum (every installed version)'
+Assert-Equal $detected[2] $productVersion[0] 'Update detection maximum'
+# msidbUpgradeAttributesOnlyDetect (2) clear: this is the row that removes the old version.
+if (([int] $detected[3] -band 2) -ne 0) { throw "Update detection only detects: attributes $($detected[3])" }
+Assert-NoRow 'SELECT `ActionProperty` FROM `Upgrade` WHERE `ActionProperty` <> ''WIX_UPGRADE_DETECTED'' AND `ActionProperty` <> ''WIX_DOWNGRADE_DETECTED''' 'version-gated release detection'
+if (($secure[0] -split ';') -notcontains 'WIX_UPGRADE_DETECTED') { throw "WIX_UPGRADE_DETECTED is not secure: '$($secure[0])'" }
 $view64 = $Database.SummaryInformation(0).Property(7) -notmatch '^Intel;'
-function Assert-MenuSearch([string] $Found, [string] $Key, [string] $Release, [string] $Since, [string] $What) {
+function Assert-MenuSearch([string] $Found, [string] $Key, [string] $What) {
   foreach ($context in @(@('M', '2'), @('U', '1'))) {
     $cache = ''
     $loaders = $Database.OpenView('SELECT `Action`, `Target` FROM `CustomAction` WHERE `Source` = ''' + $Found + '''')
@@ -168,13 +180,6 @@ function Assert-MenuSearch([string] $Found, [string] $Key, [string] $Release, [s
     Assert-Equal $search[2] '' "$What search reads the default value"
     Assert-Equal ([int] $search[3]) $(if ($view64) { 18 } else { 2 }) "$What search type"
   }
-  $upgrade = Read-Row ('SELECT `UpgradeCode`, `VersionMin`, `VersionMax`, `Attributes` FROM `Upgrade` WHERE `ActionProperty` = ''' + $Release + '''') 4
-  Assert-Equal $upgrade[0] $upgradeCode[0] "$What release detection upgrade code"
-  Assert-Equal $upgrade[1] $Since "$What release detection minimum"
-  Assert-Equal $upgrade[2] '' "$What release detection maximum"
-  # msidbUpgradeAttributesOnlyDetect (2) + VersionMinInclusive (256): never removes anything itself.
-  Assert-Equal ([int] $upgrade[3]) 258 "$What release detection attributes"
-  if (($secure[0] -split ';') -notcontains $Release) { throw "$Release is not secure: '$($secure[0])'" }
 }
 # The old version is removed before the new one is installed, so rows that moved between components
 # (the image menu left PiDFApp after 0.7.1) are removed with it rather than orphaned.
@@ -214,8 +219,8 @@ $imageComponent = Read-Row 'SELECT `KeyPath`, `Attributes` FROM `Component` WHER
 Assert-Equal $imageComponent[0] $imageKeyPath[0] 'Image context menu key path'
 # msidbComponentAttributesRegistryKeyPath (4).
 if (([int] $imageComponent[1] -band 4) -eq 0) { throw "Image context menu key path is not a registry value: attributes $($imageComponent[1])" }
-Assert-KeptOnUpdate 'INSTALLIMAGECONTEXTMENU' 'IMAGECONTEXTMENURELEASE' 'EXISTINGIMAGECONTEXTMENU' 'Create PDF with PiDF…' 'PiDFImageContextMenu' 'Image context menu'
-Assert-MenuSearch 'EXISTINGIMAGECONTEXTMENU' $imageKey 'IMAGECONTEXTMENURELEASE' '0.4.0' 'Image context menu'
+Assert-KeptOnUpdate 'INSTALLIMAGECONTEXTMENU' 'WIX_UPGRADE_DETECTED' 'EXISTINGIMAGECONTEXTMENU' 'Create PDF with PiDF…' 'PiDFImageContextMenu' 'Image context menu'
+Assert-MenuSearch 'EXISTINGIMAGECONTEXTMENU' $imageKey 'Image context menu'
 if (($secure[0] -split ';') -notcontains 'INSTALLIMAGECONTEXTMENU') { throw "INSTALLIMAGECONTEXTMENU is not secure: '$($secure[0])'" }
 
 # PDF context menu (#682): "Edit with PiDF" opens the file in PiDF. Its own component, gated
@@ -239,8 +244,8 @@ Assert-Equal $pdfCommand[1] 'PiDFPdfContextMenu' 'PDF context menu command compo
 $pdfComponent = Read-Row 'SELECT `Condition`, `KeyPath` FROM `Component` WHERE `Component` = ''PiDFPdfContextMenu''' 2
 Assert-Equal $pdfComponent[0] 'INSTALLPDFCONTEXTMENU = 1' 'PDF context menu condition'
 Assert-Equal $pdfComponent[1] $pdfMenu[0] 'PDF context menu key path'
-Assert-KeptOnUpdate 'INSTALLPDFCONTEXTMENU' 'PDFCONTEXTMENURELEASE' 'EXISTINGPDFCONTEXTMENU' 'Edit with PiDF' 'PiDFPdfContextMenu' 'PDF context menu'
-Assert-MenuSearch 'EXISTINGPDFCONTEXTMENU' $pdfKey 'PDFCONTEXTMENURELEASE' '0.7.1' 'PDF context menu'
+Assert-KeptOnUpdate 'INSTALLPDFCONTEXTMENU' 'WIX_UPGRADE_DETECTED' 'EXISTINGPDFCONTEXTMENU' 'Edit with PiDF' 'PiDFPdfContextMenu' 'PDF context menu'
+Assert-MenuSearch 'EXISTINGPDFCONTEXTMENU' $pdfKey 'PDF context menu'
 if (($secure[0] -split ';') -notcontains 'INSTALLPDFCONTEXTMENU') { throw "INSTALLPDFCONTEXTMENU is not secure: '$($secure[0])'" }
 $pdfCheckbox = Read-Row 'SELECT `Type`, `Property`, `Text` FROM `Control` WHERE `Dialog_` = ''InstallWelcome'' AND `Control` = ''PdfContextMenu''' 3
 Assert-Equal $pdfCheckbox[0] 'CheckBox' 'Welcome PDF context-menu control'
