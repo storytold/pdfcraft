@@ -131,6 +131,7 @@ fn restyles(props: &FieldProps) -> bool {
         || props.quadding.is_some()
         || props.multiline.is_some()
         || props.max_len.is_some()
+        || props.options.is_some()
         || props.rect.is_some()
         || props.rotation.is_some()
         || !props.flags.is_empty()
@@ -143,6 +144,15 @@ fn refuse_look_of_unread_value(f: &Field, props: &FieldProps) -> Result<(), Form
         return Err(FormError::Incomplete { omitted: vec![f.name.clone()] });
     }
     Ok(())
+}
+
+/// A calculation written to a form the reading left a field out of is refused before anything is
+/// written: the recalculation after it would refuse and leave the edit made.
+fn refuse_calculation_of_incomplete_form(all: &[Field], props: &FieldProps) -> Result<(), FormError> {
+    match &props.calculate {
+        Some(c) if !matches!(c, crate::af::Calculate::None) => crate::require_complete(all),
+        _ => Ok(()),
+    }
 }
 
 fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
@@ -164,6 +174,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
     let all = fields(doc);
     let f = all.iter().find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj)).ok_or_else(|| FormError::NoSuchField(name.into()))?.clone();
     refuse_look_of_unread_value(&f, props)?;
+    refuse_calculation_of_incomplete_form(&all, props)?;
     let export_options = props.export_value.as_ref().map(|(index, value)| button_export_options(&f, *index, value)).transpose()?;
     if props.export_value.is_some() && props.options.is_some() {
         return invalid("give export_value or options, not both");

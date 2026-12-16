@@ -467,6 +467,14 @@ fn js_color(values: &[String]) -> Result<Option<[f64; 3]>, FormError> {
 /// Apply what a button or console script changed (values, read-only, required, visibility),
 /// then recalculate.
 pub fn apply_script_changes(doc: &mut Document, changes: &[FieldChange], scripts: &mut dyn Scripts) -> Result<(), FormError> {
+    // A value change recalculates after it is written, and the recalculation refuses a form the
+    // reading left a field out of: refused first, so nothing is written.
+    if changes.iter().any(|change| change.value.is_some()) {
+        let all = fields(doc);
+        if all.iter().any(crate::calc_order::is_calculated) {
+            crate::require_complete(&all)?;
+        }
+    }
     apply_changes(doc, changes, "", None, scripts)?;
     // Acrobat's automatic calculation is driven by value changes. A keypad caption,
     // position or visibility update must not execute every calculated field again.

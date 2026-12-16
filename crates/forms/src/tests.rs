@@ -5565,6 +5565,53 @@ fn a_look_edit_is_drawn_where_the_format_was_not_read() {
     }
 }
 
+/// Changing a choice field's options is drawn where the Format script was not read: the old
+/// appearance would keep showing the labels of options the field no longer holds.
+#[test]
+fn an_options_edit_is_drawn_where_the_format_was_not_read() {
+    let n = 70;
+    let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
+    let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
+    let (mut doc, refs) = fields_after_shared(n, &shared, |i, ap| {
+        format!("<< /FT /Ch /Ff 131072 /T (f{i}) /V (ca) /Opt [[(ca) (Canada)]] /AA << /F 2 0 R >> {} >>", widget_with(ap))
+    });
+    let last = refs[n - 1];
+    assert!(fields(&doc).iter().any(|f| f.obj == last && f.unread.format), "the last Format script is past the allowance");
+    let before = normal_appearance(&doc, last);
+    let options = FieldProps { options: Some(vec!["ca".into(), "us".into()]), ..FieldProps::default() };
+    set_props(&mut doc, &format!("f{}", n - 1), &options).unwrap();
+    assert_ne!(normal_appearance(&doc, last), before, "the new options are drawn");
+}
+
+/// A calculation written to a form the reading left a field out of is refused before it is written,
+/// as a value change that would recalculate is: not after the document holds the edit.
+#[test]
+fn a_calculation_edit_refuses_an_incomplete_form_before_writing() {
+    let w = |name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>", y + 20)
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        w("a", 700, "/V (2)"),
+        w("b", 660, "/V 8 0 R"),
+        w("sum", 620, r#"/V (0) /AA << /C << /S /JavaScript /JS (AFSimple_Calculate\("SUM", new Array \("a", "b"\)\);) >> >>"#),
+        "<< /Length 4 /Filter /NoSuchDecode >>\nstream\nXXXX\nendstream".into(),
+    ];
+    let mut doc = document(&objs);
+    let a = ObjRef::new(5, 0);
+    let before = format!("{:?}", doc.get(a));
+    let calc = FieldProps { calculate: Some(af::Calculate::Simple { op: af::CalcOp::Sum, fields: vec!["b".into()] }), ..FieldProps::default() };
+    assert!(matches!(set_props(&mut doc, "a", &calc), Err(FormError::Incomplete { .. })));
+    assert_eq!(format!("{:?}", doc.get(a)), before, "nothing was written");
+    // The same refusal for a value change that recalculates: the value isn't written.
+    let change = FieldChange { name: "a".into(), value: Some(vec!["5".into()]), ..FieldChange::default() };
+    assert!(matches!(apply_script_changes(&mut doc, &[change], &mut NoScripts), Err(FormError::Incomplete { .. })));
+    assert_eq!(field(&fields(&doc), "a").value, ["2"], "the value was not written");
+}
+
 /// An edit of the look of a field whose value the reading didn't reach is refused whole: drawing
 /// it would blank the value, and leaving it would report the edit done.
 #[test]
