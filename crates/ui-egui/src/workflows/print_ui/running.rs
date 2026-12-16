@@ -7,7 +7,7 @@ use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use pdfcraft_engine::HeaderFooter;
 
 use super::body::{lbl, note, row_label};
-use super::draft::{PrintDraft, Which};
+use super::draft::{Handling, PrintDraft, Which};
 
 const HEADER: &str = "running_header";
 const FOOTER: &str = "running_footer";
@@ -45,8 +45,22 @@ pub(super) fn refusal(d: &PrintDraft) -> Option<String> {
     if d.which == Which::Area {
         return Some(tl!("A header or footer can't print with a selected area. Print the whole page, or clear the header and footer.").to_string());
     }
+    // Label printing cuts each sheet to the area the page prints in, which can leave out both lines.
+    if d.handling == Handling::Label {
+        return Some(tl!("A header or footer can't print with Label, which prints only the area of each page that has content. Choose another page handling, or clear the header and footer.").to_string());
+    }
     (d.as_image || d.black_only).then(|| {
         tl!("A header or footer can't print with Print as image or Print colours as black. Turn those off, or clear the header and footer.")
+            .to_string()
+    })
+}
+
+/// Why the lines can't print on `doc`: a document that allows only low-resolution printing
+/// always prints as pictures, which the engine refuses a header or footer with.
+pub(super) fn document_refusal(d: &PrintDraft, doc: &pdfcraft_engine::Document) -> Option<String> {
+    let low_res_only = doc.allows_printing() && doc.permissions().is_some_and(|p| !p.print_high_quality());
+    (low_res_only && running(d).is_some()).then(|| {
+        tl!("This document allows only low-resolution printing, which prints the pages as pictures, so a header or footer can't print with it. Clear the header and footer.")
             .to_string()
     })
 }

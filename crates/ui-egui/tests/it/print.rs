@@ -2030,4 +2030,54 @@ fn header_and_footer_print_on_the_copy_only() {
     h.set("black_only", json!(false));
     h.set("running_footer", json!("\u{E000}"));
     assert!(h.has_note("note.running_refused"), "nor with a character the print fonts can't draw");
+    h.set("running_footer", json!("x"));
+    assert!(!h.has_note("note.running_refused"));
+    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
+    h.run_steps(2);
+    assert!(h.has_note("note.running_refused"), "nor with Label, whose crop can leave both lines out");
+}
+
+/// A footer on a document that allows only low-resolution printing (which prints as pictures)
+/// is refused before the form's Will Print script runs, so the script's change isn't left
+/// behind by a print that fails.
+#[test]
+fn a_footer_on_a_low_resolution_document_is_refused_before_will_print() {
+    let plain = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >> endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+6 0 obj << /S /JavaScript /JS (getField\\('log'\\).value += 'print;';) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(plain.to_vec())).expect("fixture parses");
+    // Print (bit 3) and fill forms (bit 9), without high-quality print (bit 12).
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b1_0000_0100,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .expect("encrypts");
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes");
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "low-res.pdf", None, bytes).expect("opens");
+    });
+    let id = h.state().active_ids().expect("active document").1;
+    let log = |h: &Rig| h.state().session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",");
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Proof"));
+    h.pick(None);
+    h.ok();
+    assert!(h.is_open(), "the footer is refused");
+    assert_eq!(log(&h), "", "Will Print didn't run");
+    // Without the footer the pages print as pictures, and Will Print runs.
+    h.set("running_footer", json!(""));
+    h.ok();
+    assert!(!h.is_open());
+    assert_eq!(log(&h), "print;");
 }

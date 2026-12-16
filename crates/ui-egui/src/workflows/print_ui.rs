@@ -536,6 +536,14 @@ impl PdfCraftApp {
             return Err(tl!("A form field has text that can't be kept yet.").to_string());
         }
         let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
+        // A header or footer that can't print is refused before Will Print runs, so a script
+        // doesn't change the form for a print that then fails.
+        if let Some(why) = running::refusal(&self.print_draft) {
+            return Err(why);
+        }
+        if let Some(why) = self.session.get(id).and_then(|doc| running::document_refusal(&self.print_draft, doc)) {
+            return Err(why);
+        }
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());
@@ -552,9 +560,6 @@ impl PdfCraftApp {
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
         // The header and footer go on the print copy only (`print_pdf_with`), never on the document.
-        if let Some(why) = running::refusal(&self.print_draft) {
-            return Err(why);
-        }
         let running = running::running(&self.print_draft);
         let bytes = self.session.print_pdf_with(id, &settings, None, running.as_ref()).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
