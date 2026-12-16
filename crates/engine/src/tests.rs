@@ -2134,6 +2134,29 @@ fn print_as_image_reports_a_page_lowered_by_the_renderer() {
     assert_eq!((small.lowered, small.index), (None, 1));
 }
 
+/// A page the renderer caps just under the resolution asked is reported at that resolution, but
+/// placed at the one it was drawn at, so its picture keeps the page's size.
+#[test]
+fn print_as_image_keeps_the_size_of_a_page_capped_near_the_dpi_asked() {
+    let width = f64::from(pdfcraft_render::MAX_SIDE) * 72.0 / 299.8;
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} 100] >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF"
+    );
+    let mut s = Session::new();
+    let id = s.open("capped.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+    let raster = print::Raster { dpi: 300.0, grayscale: false, black_only: false, colour: None };
+    let mut report = pdfcraft_print::report::PrintReport::default();
+    let doc = s.get(id).unwrap();
+    let out = crate::print_raster::rasterize_reported(doc, &[0], &raster, print::Content::Document, Some(300.0), &mut report).unwrap();
+    assert_eq!(report.pictures[0].used, 300.0, "{report:?}");
+    let printed = s.open("printed.pdf", None, Arc::new(out), None).unwrap();
+    let printed_width = f64::from(s.get(printed).unwrap().info.pages[0].width);
+    assert!((printed_width - width).abs() < 0.1, "{printed_width} for a {width} pt page");
+}
+
 /// A 100 × 400 pt page with one band per kind of thing that prints, top to bottom: page content
 /// (blue), a filled text field (green), a stamp (red) and a square comment (yellow).
 fn print_content_pdf() -> Vec<u8> {
