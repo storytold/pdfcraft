@@ -82,15 +82,17 @@ impl PdfCraftApp {
         // A Save As during the quit moved a document: reopen the file that was saved, not the one
         // it was saved from (the remembered session has the paths from the quit's start).
         if self.quitting() {
-            for (old, new) in &self.quit_saved_as {
-                for document in &mut session.documents {
-                    if document.path == *old {
-                        document.path.clone_from(new);
-                    }
+            // Each path is looked up once, against the path it had when the quit began: applying
+            // the mappings in sequence would let one Save As rewrite another document's entry.
+            // The last mapping for a repeated old path wins.
+            let remap = |path: &str| self.quit_saved_as.iter().rev().find(|(old, _)| old == path).map(|(_, new)| new.clone());
+            for document in &mut session.documents {
+                if let Some(new) = remap(document.path.as_str()) {
+                    document.path = new;
                 }
-                if session.active.as_deref() == Some(old.as_str()) {
-                    session.active = Some(new.clone());
-                }
+            }
+            if let Some(active) = session.active.as_deref().and_then(remap) {
+                session.active = Some(active);
             }
         }
         session
