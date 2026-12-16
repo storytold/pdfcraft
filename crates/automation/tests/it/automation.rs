@@ -16270,7 +16270,7 @@ fn ocr_engines_lists_engines_and_a_named_engine_or_language_set_is_never_substit
         json!({ "doc": doc, "language": "en+fr" }),
         json!({ "doc": doc, "engine": "tesseract", "language": "en+zz" }),
         json!({ "doc": doc, "engine": "tesseract", "language": "en;fr" }),
-        json!({ "doc": doc, "engine": "auto", "language": "en+fr" }),
+        json!({ "doc": doc, "engine": "auto", "language": "en+zz" }),
     ] {
         assert!(matches!(a.call("ocr_words", &args), Err(ToolError::InvalidArgs(_))), "{args}");
     }

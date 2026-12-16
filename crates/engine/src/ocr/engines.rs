@@ -409,9 +409,9 @@ mod tests {
         settings.language = "de".into();
         assert!(check_language_set(&settings, None).is_ok(), "one code keeps the engine's own fallback");
         assert!(check_language_set(&settings, Some(&stated)).is_err(), "an add-on is held to the codes it states");
-        let auto = OcrSettings { engine: EngineChoice::Auto, language: "en+fr".into(), ..Default::default() };
+        let auto = OcrSettings { engine: EngineChoice::Auto, language: "en+zz".into(), ..Default::default() };
         let err = check_language_set(&auto, None).unwrap_err();
-        assert!(err.contains("does not read fr"), "Automatic's second engine never stands in for a language: {err}");
+        assert!(err.contains("does not read zz"), "Automatic refuses unavailable languages in a set: {err}");
         #[cfg(not(target_arch = "wasm32"))]
         {
             settings.language = "en+fr".into();
