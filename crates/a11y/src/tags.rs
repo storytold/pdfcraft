@@ -111,6 +111,10 @@ pub enum TagError {
     WrongTagType(&'static str, &'static str),
     #[error("a scope must be Row, Column or Both")]
     InvalidScope,
+    #[error(
+        "the tag's {0} comes from structure class {1}, which other tags can share, so it cannot be cleared on this tag alone; set a value instead, or edit or remove the class"
+    )]
+    FromClass(&'static str, String),
     #[error(transparent)]
     Cos(#[from] CosError),
 }
@@ -342,29 +346,40 @@ fn is_table_attributes(doc: &Document, o: &Object) -> bool {
 /// The first Table attribute value for `key`: direct /A attributes take precedence, then
 /// the attributes from each class in /C order.
 fn table_attribute(doc: &Document, d: &Dict, class_map: Option<&Dict>, key: &[u8]) -> Option<Object> {
-    let value_in = |attribute: &Object| {
-        let attribute = doc.resolve(attribute);
-        if !is_table_attributes(doc, &attribute) {
-            return None;
-        }
-        let value = doc.resolve(attribute.as_dict()?.get(key)?);
-        (!matches!(*value, Object::Null)).then(|| (*value).clone())
+    attribute_entries(doc, d)
+        .0
+        .iter()
+        .find_map(|(attribute, _)| table_value_in(doc, attribute, key))
+        .or_else(|| class_table_attribute(doc, d, class_map?, key).map(|(_, value)| value))
+}
+
+/// The non-null value of `key` in attribute object `attribute` when it is a Table attribute object.
+fn table_value_in(doc: &Document, attribute: &Object, key: &[u8]) -> Option<Object> {
+    let attribute = doc.resolve(attribute);
+    if !is_table_attributes(doc, &attribute) {
+        return None;
+    }
+    let value = doc.resolve(attribute.as_dict()?.get(key)?);
+    (!matches!(*value, Object::Null)).then(|| (*value).clone())
+}
+
+/// The first Table attribute value for `key` from the classes in the tag's /C, in order, with the
+/// name of the class that gives it.
+fn class_table_attribute(doc: &Document, d: &Dict, class_map: &Dict, key: &[u8]) -> Option<(Vec<u8>, Object)> {
+    let classes = doc.resolve(d.get(b"C")?);
+    let classes = match &*classes {
+        Object::Array(items) => items.as_slice(),
+        name => std::slice::from_ref(name),
     };
-    attribute_entries(doc, d).0.iter().find_map(|(attribute, _)| value_in(attribute)).or_else(|| {
-        let class_map = class_map?;
-        let classes = doc.resolve(d.get(b"C")?);
-        let classes = match &*classes {
-            Object::Array(items) => items.as_slice(),
-            name => std::slice::from_ref(name),
-        };
-        classes.iter().find_map(|class| {
-            let name = doc.resolve(class);
-            let attributes = doc.resolve(class_map.get(name.as_name()?)?);
-            match &*attributes {
-                Object::Array(items) => items.iter().find_map(value_in),
-                attribute => value_in(attribute),
-            }
-        })
+    classes.iter().find_map(|class| {
+        let name = doc.resolve(class);
+        let name = name.as_name()?;
+        let attributes = doc.resolve(class_map.get(name)?);
+        let value = match &*attributes {
+            Object::Array(items) => items.iter().find_map(|attribute| table_value_in(doc, attribute, key)),
+            attribute => table_value_in(doc, attribute, key),
+        }?;
+        Some((name.to_vec(), value))
     })
 }
 
@@ -428,7 +443,8 @@ fn set_table_attribute(doc: &mut Document, object: ObjRef, key: &[u8], value: Op
 
 /// Change one property of a reachable tag; `None` removes a text property. A table's summary and
 /// a header cell's scope are Table attributes ([`TagProperty::Summary`], [`TagProperty::Scope`]),
-/// set only on tags of that type after the role map.
+/// set only on tags of that type after the role map. Clearing one a structure class gives the tag
+/// fails with [`TagError::FromClass`], as the class can be shared.
 pub fn set_tag_property(doc: &mut Document, object: ObjRef, property: TagProperty, value: Option<&str>) -> Result<(), TagError> {
     let element = find_tag(doc, object)?;
     // ActualText may intentionally contain leading or trailing whitespace; preserve it.
@@ -445,9 +461,20 @@ pub fn set_tag_property(doc: &mut Document, object: ObjRef, property: TagPropert
         let role_map =
             alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
         let ty = tag_type_name(doc, &element.dict).map(|s| alt::standard(doc, &role_map, &s)).unwrap_or_default();
+        let name = if property == TagProperty::Summary { "summary" } else { "scope" };
         if ty != owner.as_bytes() {
-            let name = if property == TagProperty::Summary { "summary" } else { "scope" };
             return Err(TagError::WrongTagType(name, owner));
+        }
+        // A class's value shows through once the tag's own one goes (ISO 32000-2 §14.7.6.2), and
+        // a null in /A is the same as no entry, so clearing can't hide it without changing the
+        // class for every tag that names it: refuse rather than report a clear that didn't happen.
+        if value.is_none() {
+            let class_map = alt::tree_root(doc).and_then(|root| root.get(b"ClassMap").map(|o| doc.resolve(o)));
+            if let Some((class, _)) =
+                class_map.as_deref().and_then(Object::as_dict).and_then(|m| class_table_attribute(doc, &element.dict, m, property.key()))
+            {
+                return Err(TagError::FromClass(name, String::from_utf8_lossy(&class).into_owned()));
+            }
         }
         let value = match value {
             Some(s) if property == TagProperty::Scope => {
@@ -527,6 +554,38 @@ mod tests {
         );
         let th_marks = tag_content(&doc, ObjRef::new(8, 0)).unwrap();
         assert_eq!(th_marks, [TagContentItem { page: Some(0), mcid: 0, text: "Hello".into() }]);
+    }
+
+    /// #10160: a summary or scope a class gives a tag can't be cleared on that tag alone, so
+    /// clearing it fails and changes nothing, while a tag's own value still clears.
+    #[test]
+    fn clearing_a_table_attribute_given_by_a_class_fails_and_changes_nothing() {
+        let mut doc = pdf(&[
+            "<< /Type /Catalog /StructTreeRoot 2 0 R >>".into(),
+            "<< /Type /StructTreeRoot /K 3 0 R /ClassMap 9 0 R >>".into(),
+            "<< /S /Document /P 2 0 R /K [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>".into(),
+            "<< /S /Table /P 3 0 R /C /Shared >>".into(),
+            "<< /S /Table /P 3 0 R /C /Shared >>".into(),
+            "<< /S /TH /P 3 0 R /A << /O /Table /Scope /Row >> /C [/Header 1] >>".into(),
+            "<< /S /TH /P 3 0 R /A << /O /Table /Scope /Row >> >>".into(),
+            "<< /S /Table /P 3 0 R /A << /O /Table /Summary (Own) >> >>".into(),
+            "<< /Shared << /O /Table /Summary (From the class) >> /Header [<< /O /Layout >> << /O /Table /Scope /Column >>] >>".into(),
+        ]);
+        let tag = |doc: &Document, n: u32| tags(doc).into_iter().find(|t| t.object == ObjRef::new(n, 0)).unwrap();
+        let before = tags(&doc);
+
+        let summary = set_tag_property(&mut doc, ObjRef::new(4, 0), TagProperty::Summary, None);
+        assert!(matches!(summary, Err(TagError::FromClass(..))), "{summary:?}");
+        let scope = set_tag_property(&mut doc, ObjRef::new(6, 0), TagProperty::Scope, None);
+        assert!(matches!(scope, Err(TagError::FromClass(..))), "{scope:?}");
+        assert_eq!(tags(&doc), before, "a refused clear changes no tag, the tag's own /A included");
+
+        set_tag_property(&mut doc, ObjRef::new(7, 0), TagProperty::Scope, None).unwrap();
+        set_tag_property(&mut doc, ObjRef::new(8, 0), TagProperty::Summary, None).unwrap();
+        assert_eq!((tag(&doc, 7).scope, tag(&doc, 8).summary), (None, None), "a tag's own value still clears");
+        set_tag_property(&mut doc, ObjRef::new(4, 0), TagProperty::Summary, Some("Own")).unwrap();
+        assert_eq!(tag(&doc, 4).summary.as_deref(), Some("Own"), "a set value takes precedence over the class");
+        assert_eq!(tag(&doc, 5).summary, before.iter().find(|t| t.object == ObjRef::new(5, 0)).unwrap().summary, "the class is unchanged");
     }
 
     #[test]
