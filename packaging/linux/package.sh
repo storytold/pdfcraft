@@ -201,6 +201,12 @@ CLI_WRAPPER
     chmod 755 "$NFPM_STAGE/usr/bin/$NFPM_CLI"
     rm -f "$NFPM_STAGE/usr/bin/pdfcraft-cli"
     mv "$NFPM_STAGE/usr/share/doc/pdfcraft" "$NFPM_STAGE/usr/share/doc/$NFPM_NAME"
+    # The file managers' "Combine files in PdfCraft" entries (#585) run the `pdfcraft` command, which
+    # Nightly does not install, and sit at paths the stable package owns: leave them out of Nightly.
+    rm -rf "$NFPM_STAGE/usr/share/kio/servicemenus" "$NFPM_STAGE/usr/share/nemo/actions" \
+      "$NFPM_STAGE/usr/share/file-manager/actions" "$NFPM_STAGE/usr/share/pdfcraft/nautilus-scripts"
+    rmdir -p --ignore-fail-on-non-empty "$NFPM_STAGE/usr/share/kio" "$NFPM_STAGE/usr/share/nemo" \
+      "$NFPM_STAGE/usr/share/file-manager" 2>/dev/null || true
     if [[ -d "$NFPM_STAGE/usr/share/pdfcraft" ]]; then
       mv "$NFPM_STAGE/usr/share/pdfcraft" "$NFPM_STAGE/usr/share/$NFPM_NAME"
     fi

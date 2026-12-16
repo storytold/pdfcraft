@@ -109,4 +109,10 @@ fn every_file_manager_entry_is_installed_with_the_linux_packages() {
     ] {
         assert!(script.contains(staged), "package.sh must stage {staged}");
     }
+    // The Nightly package has no `pdfcraft` command and the stable package owns these paths, so
+    // its branch removes the entries.
+    let nightly = script.split("IS_NIGHTLY\" = 1 ]]; then\n    NIGHTLY_DESK_ID").nth(1).expect("the Nightly packaging branch");
+    for removed in ["usr/share/kio/servicemenus", "usr/share/nemo/actions", "usr/share/file-manager/actions", "usr/share/pdfcraft/nautilus-scripts"] {
+        assert!(nightly.contains(removed), "the Nightly package must not carry {removed}");
+    }
 }

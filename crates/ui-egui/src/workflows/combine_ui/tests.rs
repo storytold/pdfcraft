@@ -269,5 +269,35 @@ fn files_from_the_file_manager_keep_their_arrival_order_over_a_chosen_sort() {
     let names: Vec<&str> = app.combine_draft.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["b.pdf", "a.pdf"], "arrival order, not name order");
     assert_eq!(app.combine_tab.sort, None);
+    // One undo takes the files out and brings the person's sort back.
+    let ctx = egui::Context::default();
+    app.combine_history_step(&ctx, true);
+    assert!(app.combine_draft.is_empty(), "one undo step for the hand-off");
+    assert_eq!(app.combine_tab.sort, Some((SortKey::Name, true)), "undo restores the chosen sort");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file manager's hand-off reaches the window one file per batch; together they are one undo step,
+/// in the order they arrived, and the person's sort comes back with it.
+#[test]
+fn files_handed_over_in_separate_batches_are_one_undo_step() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-combine-batches-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::none());
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.intake = intake;
+    app.combine_tab.sort = Some((SortKey::Name, true));
+    for name in ["c.pdf", "b.pdf", "a.pdf"] {
+        let path = dir.join(name);
+        std::fs::write(&path, locked()).unwrap();
+        sender.open_for(vec![path], "combine");
+    }
+    let ctx = egui::Context::default();
+    app.open_intake(&ctx);
+    let names: Vec<&str> = app.combine_draft.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["c.pdf", "b.pdf", "a.pdf"], "arrival order");
+    app.combine_history_step(&ctx, true);
+    assert!(app.combine_draft.is_empty(), "one undo takes the whole hand-off out");
+    assert_eq!(app.combine_tab.sort, Some((SortKey::Name, true)));
     std::fs::remove_dir_all(&dir).ok();
 }

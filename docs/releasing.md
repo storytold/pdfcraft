@@ -205,7 +205,7 @@ a Nemo action (`nemo-actions/`, `usr/share/nemo/actions/`) and a libfm action fo
 `usr/share/file-manager/actions/`), each running `pdfcraft --combine %F`. The `.desktop` file's `Combine` action is only a
 launcher quicklist entry (it has no selection). GNOME Files has no declarative menu format: `nautilus-scripts/` holds a
 script the .deb and .rpm put in `usr/share/pdfcraft/nautilus-scripts/`, to copy to `~/.local/share/nautilus/scripts/`.
-The .deb and .rpm install all of these. The AppImage and the .tar.gz carry the files but do not install them (copy them
+The .deb and .rpm install all of these; the Nightly .deb and .rpm leave them out, since Nightly installs no `pdfcraft` command and the stable package owns those paths. The AppImage and the .tar.gz carry the files but do not install them (copy them
 to the file manager's user folder by hand, for example `~/.local/share/kio/servicemenus/`), and the Flatpak exports none.
 
 The binaries are built on Ubuntu 22.04, the oldest GitHub-hosted image, so they need only

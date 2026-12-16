@@ -111,7 +111,8 @@ fn deliver(sender: &IntakeSender, paths: Vec<String>, combine: bool) {
     let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
     if combine {
         // The intake sorts each batch, but takes the batches in the order they came: a single
-        // `--combine a b c` keeps the order given when each file is a batch of its own.
+        // `--combine a b c` keeps the order given when each file is a batch of its own; the UI joins
+        // the consecutive combine batches into one list update, one undo step.
         for path in paths {
             sender.open_for(vec![path], "combine");
         }

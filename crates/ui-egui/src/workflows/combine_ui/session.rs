@@ -310,6 +310,16 @@ impl PdfCraftApp {
 
     /// Add files to the Combine files list, with what can be known about them up front.
     pub(crate) fn stage_combine_with(&mut self, files: Vec<Incoming>) {
+        self.stage_combine_list(files, false);
+    }
+
+    /// Like [`Self::stage_combine_with`], but the list's sort is cleared in the same undo step, so the
+    /// files stay in the order they arrived in.
+    fn stage_combine_with_unsorted(&mut self, files: Vec<Incoming>) {
+        self.stage_combine_list(files, true);
+    }
+
+    fn stage_combine_list(&mut self, files: Vec<Incoming>, clear_sort: bool) {
         let mut added = Vec::new();
         for Incoming { name, bytes, modified, note, open_doc } in files {
             // Images and text files become PDFs as they join the list (#569): from then on they
@@ -371,6 +381,9 @@ impl PdfCraftApp {
         }
         if !added.is_empty() {
             self.combine_edit(tl!("Add files…"), |app| {
+                if clear_sort {
+                    app.combine_tab.sort = None;
+                }
                 for mut f in added {
                     f.id = app.combine_tab.next_id;
                     f.group = f.id;
@@ -491,9 +504,9 @@ impl PdfCraftApp {
         }
         if !incoming.is_empty() {
             // Files handed over by the file manager keep the order they arrived in (the combined
-            // document follows it), not the sort a person last picked in the list.
-            self.combine_tab.sort = None;
-            self.stage_combine_with(incoming);
+            // document follows it), not the sort a person last picked in the list. Clearing the
+            // sort is part of the undo step, so undo brings the sort back too.
+            self.stage_combine_with_unsorted(incoming);
         }
     }
 
