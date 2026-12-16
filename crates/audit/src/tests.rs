@@ -871,6 +871,44 @@ fn thick_stroke_over_text_is_a_cover() {
     }
 }
 
+/// #10235: a marker stroke coloured with `CS` and `SC`/`SCN` is judged by that colour, read in
+/// the stroking colour space as `sc`/`scn` are read in the `cs` one; a colour that cannot be
+/// worked out is taken as black. `Q` restores the stroking space, and `CS` and `cs` set only
+/// their own side.
+#[test]
+fn stroke_colour_set_in_a_colour_space_is_read() {
+    let text = "BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n";
+    let marker = "32 w 70 705 m 400 705 l S\n";
+    let kinds = |content: &str| -> Vec<FindingKind> {
+        let findings = audit_redactions(&open(one_page(format!("{text}{content}").as_bytes(), ""))).expect("audit must run");
+        findings.into_iter().map(|f| f.kind).collect()
+    };
+    // Dark: reported, whatever operators set the colour. A light earlier `G` doesn't linger.
+    for dark in [
+        "0 0 0 RG",
+        "0 G",
+        "0 0 0 1 K",
+        "/DeviceRGB CS 0 0 0 SC",
+        "/DeviceRGB CS 0 0 0 SCN",
+        "/DeviceGray CS 0 SCN",
+        "/DeviceCMYK CS 0 0 0 1 SC",
+        "/DeviceRGB CS",
+        "/Pattern CS /P1 SCN",
+        "/NoSuchSpace CS 0.8 SC",
+    ] {
+        assert_eq!(kinds(&format!("0.8 G {dark} {marker}")), [FindingKind::CoveredText], "{dark}");
+    }
+    // Light: a pale grey stroke leaves the text readable; a white one whites it out.
+    for light in ["0.8 G", "0 G /DeviceRGB CS .8 .8 .8 SC", "0 G /DeviceGray CS .8 SCN", "0 G /Pattern cs /DeviceRGB CS .8 .8 .8 SC"] {
+        assert!(kinds(&format!("{light} {marker}")).is_empty(), "{light}");
+    }
+    assert_eq!(kinds(&format!("0 G /DeviceRGB CS 1 1 1 SC {marker}")), [FindingKind::HiddenUnderWhite]);
+    // `Q` puts back the stroking space `q` saved: here RGB, so the three values read as pale.
+    assert!(kinds(&format!("0 G /DeviceRGB CS q /Pattern CS Q .8 .8 .8 SC {marker}")).is_empty());
+    // `CS` leaves the fill space alone: a pale grey `sc` box is still read as grey.
+    assert!(kinds("0.8 g /DeviceRGB CS 0.8 sc 70 695 330 20 re f\n").is_empty());
+}
+
 /// #2385: a black, opaque Highlight annotation over the text hides it like a cover; a yellow one
 /// or a translucent one doesn't, and a hidden one isn't drawn at all.
 #[test]
