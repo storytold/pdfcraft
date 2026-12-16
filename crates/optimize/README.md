@@ -120,7 +120,9 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
     its bits stay as they are, so it masks as it did. A stencil the pages also draw by name is one
     of the images above; a soft mask they draw is still stored as a mask. It isn't resampled, as its resolution isn't measured (the walk measures the
     picture's), and it shares no JBIG2 dictionary, as only images named directly do. A soft mask of
-    more bits stays as it is, to be resampled with its picture, which wants it at eight. The report
+    more bits stays as it is, to be resampled with its picture, which wants it at eight. A one-bit
+    soft mask whose picture is resampled (its `/Decode`, if any, `[0 1]` or `[1 0]`) goes with it
+    instead, at eight bits. The report
     counts masks as images.
   - Not yet: inline images, a picture's mask resampled, or packed to one bit from more, Group 4
     for rows wider than 32,767 samples, and JBIG2 past 65,535 samples on a side or 2^28 in all,
