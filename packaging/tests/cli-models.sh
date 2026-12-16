@@ -22,7 +22,7 @@ cp "$SOURCE_ROOT/packaging/linux/package.sh" "$SOURCE_ROOT/packaging/linux/ai.st
 printf '[workspace.package]\nversion = "0.0.0"\n' >"$FIXTURE/Cargo.toml"
 printf 'CLI archive fixture\n' >"$FIXTURE/README.md"
 printf 'Synthetic embedded font notices\n' >"$FIXTURE/NOTICE"
-printf '{\rtf1 Synthetic credits}\n' >"$FIXTURE/packaging/macos/Credits.rtf"
+printf '%s\n' '{\rtf1 Synthetic credits}' >"$FIXTURE/packaging/macos/Credits.rtf"
 printf 'Original synthetic test inputs, MIT OR Apache-2.0\n' >"$FIXTURE/LICENSE-MIT"
 mkdir -p "$FIXTURE/assets/app-icon/hicolor"
 printf 'synthetic icon\n' >"$FIXTURE/assets/app-icon/pdfcraft.icns"
@@ -84,7 +84,9 @@ chmod +x "$SHIMS/"*
 export PATH="$SHIMS:$PATH" TEST_MODELS="$MODELS"
 export PDFCRAFT_VERSION=0.0.0 PDFCRAFT_BUILD_SHA=fixture PDFCRAFT_BUILD_DATE=2026-01-01
 export MACOS_SIGN_IDENTITY=- APPLE_ID='' APPLE_PASSWORD='' APPLE_TEAM_ID=''
-unset CRAFT_FONTS_DIR
+# package.sh also reads the caller's build label and cross-compile settings; they would rename the
+# archives or move the binaries this harness looks for.
+unset CRAFT_FONTS_DIR PDFCRAFT_BUILD_LABEL PDFCRAFT_BUILD_CHANNEL CROSS_ARCH CROSS_TARGET CROSS_COMPILE
 
 make_binary() {
   mkdir -p "$(dirname "$1")"
