@@ -540,6 +540,10 @@ impl PdfCraftApp {
             self.typing_refused = true;
         }
         match self.views.get_mut(i).and_then(|v| v.pending_action.take()).filter(|_| applied) {
+            Some(crate::canvas::ViewAction::SearchMeaning(words)) => {
+                self.open_search_sidebar(ctx);
+                self.meaning_search.ask_about(words);
+            }
             Some(crate::canvas::ViewAction::InsertFromFile) => self.insert_from_file_dialog(),
             Some(crate::canvas::ViewAction::InsertFromFileAt(at)) => self.insert_from_file_at(Some(at)),
             Some(crate::canvas::ViewAction::ReplacePages) => self.replace_pages_dialog(),

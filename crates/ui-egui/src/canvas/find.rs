@@ -1,10 +1,14 @@
 // PLAN: the `craft` dependency in crates/ui-egui/Cargo.toml needs the `text` feature for `craft::text` (owner: pdf-hub-w1).
+use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::Align;
 use craft::pages::ui::{PageTexts as _, TextMark, TextSelection};
 use craft::text::find::{FindMatches, FindOptions};
 use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
+use craft::theme::variant::Variant;
+use craft::ui::buttons::Button;
 use craft::ui::canvas_controls::TaskBar;
+use craft::ui::contract::{Props as _, Show as _, clicked};
 
 use std::ops::Range;
 
@@ -311,7 +315,8 @@ impl DocView {
 /// The find bar at the page view's top edge, end-aligned. In Edit text mode (`editing`) it offers a
 /// Replace row: Replace changes the highlighted match, Replace all every match, each inside its own
 /// paragraph.
-pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bool, ui: &mut egui::Ui) {
+/// With `by_meaning`, a Search by meaning button beside the field asks the Search files sidebar the same words.
+pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bool, by_meaning: bool, ui: &mut egui::Ui) {
     let searched = view.session.texts.len() + view.session.text_failed.len();
     let key = view.pane.key;
     let Some(find) = view.find.as_mut() else { return };
@@ -334,13 +339,20 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
                 if editing {
                     find_bar = find_bar.replace(replacement, replacing);
                 }
-                find_bar.show(ui)
+                let out = find_bar.show(ui);
+                let meaning = by_meaning
+                    && !query.trim().is_empty()
+                    && clicked(&Button::new(tl!("Search by meaning").to_string()).variant(Variant::GHOST).icon(IconId::new("file-search")).show(ui));
+                (out, meaning)
             })
         })
         .inner;
     find.bar_rect = Some(shown.response.rect);
     find.bar_pass = ui.ctx().cumulative_pass_nr();
-    let Some(out) = shown.inner else { return };
+    let Some((out, meaning)) = shown.inner else { return };
+    if meaning {
+        view.pending_action = Some(ViewAction::SearchMeaning(find.query.trim().to_owned()));
+    }
     let cleared_by_escape = escape && had_query && view.find.as_ref().is_some_and(|f| f.query.is_empty());
     if out.closed || cleared_by_escape {
         view.find = None;

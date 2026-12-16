@@ -276,3 +276,33 @@ fn retry_and_cancel_buttons_work_for_meaning_search() {
     h.run_steps(4);
     assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_none(), "Cancel stops the search");
 }
+
+/// The find bar's Search by meaning button asks the Search files sidebar the same words, across every open file.
+#[test]
+fn the_find_bar_searches_by_meaning() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "lease.pdf", None, fixture(&["Rent is paid each month.", "The landlord repairs the boiler."])).expect("opens");
+        app.open_bytes(&ctx, "house-rules.pdf", None, fixture(&["Quiet hours start at ten.", "No dogs or cats without consent."])).expect("opens");
+        app.meaning_source = Some(embedder());
+        app.explain_source = Some(Arc::new(|_, passages| Ok(format!("Only with consent ({}).", passages[0].0))));
+        app
+    });
+    h.run_steps(6);
+    h.state_mut().active = Some(0);
+    h.run_steps(4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(4);
+    assert!(h.query_by_label("Search by meaning").is_none(), "the button waits for words");
+    h.state_mut().views[0].find.as_mut().expect("Find opens").query = "may I keep a pet".into();
+    h.run_steps(4);
+    h.get_by_label("Search by meaning").click();
+    h.run_steps(3);
+    assert!(crate::support::step_until(&mut h, |h| h.query_by_label_contains("Only with consent").is_some()), "an answer appears");
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Search, "the answer shows in the Search files sidebar");
+    let answer = h.get_by_label_contains("Only with consent").accesskit_node().label().unwrap_or_default();
+    assert!(answer.contains("house-rules.pdf"), "the other open file was searched too: {answer}");
+}

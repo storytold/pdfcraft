@@ -507,6 +507,8 @@ impl PageSession {
 /// Organize-toolbar actions that need the app (file pickers, new tabs, dialogs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViewAction {
+    /// Ask the Search files sidebar the find bar's words, by meaning.
+    SearchMeaning(String),
     InsertFromFile,
     /// Insert files at a gap of the page grid (0 = before the first page).
     InsertFromFileAt(usize),
@@ -2083,7 +2085,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages);
 
-    find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
+    find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, app.meaning_source.is_some(), ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
     let can_paste_image = true;
     let doc = app.session.get(doc_id)?;

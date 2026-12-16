@@ -102,6 +102,8 @@ pub(crate) struct MeaningSearch {
     query: String,
     /// The field takes the keyboard next pass.
     focus: bool,
+    /// Search the field's words on the next pass (Search by meaning in the find bar).
+    ask_now: bool,
     /// The question the results answer, and the documents searched for it (id, name, bytes) in tab order.
     asked: String,
     searched: Vec<(DocId, String, Arc<Vec<u8>>)>,
@@ -128,6 +130,12 @@ impl MeaningSearch {
     /// Give the field the keyboard when the sidebar next shows.
     pub(crate) fn focus_field(&mut self) {
         self.focus = true;
+    }
+
+    /// Puts `words` in the field and searches them on the sidebar's next pass, as Enter would.
+    pub(crate) fn ask_about(&mut self, words: String) {
+        self.query = words;
+        self.ask_now = true;
     }
 
     fn stop(&mut self) {
@@ -518,7 +526,8 @@ pub(crate) fn sidebar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     // Enter again on the question being searched leaves that search running.
     let running = ms.job.is_some() && typed == ms.asked;
-    if can_ask && field.submitted && !typed.is_empty() && !open.is_empty() && !running {
+    let ask_now = std::mem::take(&mut ms.ask_now);
+    if can_ask && (field.submitted || ask_now) && !typed.is_empty() && !open.is_empty() && !running {
         ask(app, &open);
         announce(&ctx, tl!("Searching…").to_string(), Politeness::Polite);
     }
