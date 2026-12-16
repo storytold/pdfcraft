@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
-use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::text::find::FindMatches;
+use craft::ui::choice::{Checkbox, Segmented};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
@@ -52,8 +53,47 @@ impl DisplayOrder<Hit> for Results {
 
 impl ItemSource<Hit> for Results {}
 
-/// Draw the Search panel with its query, options, progress and clickable result excerpts.
+/// Draw the Search panel: Words | Meaning (when the app can search by meaning), then the mode's search.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+    if app.meaning_source.is_some() {
+        let entries = [Entry::new(false, tl!("Words").to_owned()), Entry::new(true, tl!("Meaning").to_owned())];
+        let landed = Segmented::new(tl!("Search for").to_owned(), Bind::given(app.meaning_search.on), &entries)
+            .tooltip(tl!("Words finds what you type; Meaning finds passages about it and writes a short answer").to_owned())
+            .show(ui)
+            .events
+            .landed()
+            .cloned();
+        if let Some(on) = landed {
+            set_meaning(app, on);
+        }
+        if app.meaning_search.on {
+            return super::search_meaning::show(app, ui);
+        }
+    }
+    words(app, ui)
+}
+
+/// Switch between searching for words and by meaning. Each mode's highlights leave with it.
+fn set_meaning(app: &mut PdfCraftApp, on: bool) {
+    let view = app.active.and_then(|i| app.views.get_mut(i));
+    if on {
+        app.meaning_search.turn_on();
+        if let Some(f) = view.and_then(|v| v.find.as_mut()) {
+            f.matches = FindMatches::new(f.matches.from().unwrap_or(0));
+            // The word search runs again on the way back.
+            f.case_query.clear();
+        }
+    } else {
+        app.meaning_search.on = false;
+        if let Some(view) = view {
+            view.open_find();
+            view.rerun_find();
+        }
+    }
+}
+
+/// The search for words: query, options, progress and clickable result excerpts.
+fn words(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
     let pages = app.session.get(id).map_or(0, |d| d.info.pages.len());
