@@ -95,6 +95,9 @@ pub struct PrintDraft {
     pub running_footer: String,
     /// Where both lines sit: 0 left, 1 centre, 2 right.
     pub running_align: usize,
+    /// Why the last Print refused a header or footer line as too wide for its page, and the
+    /// lines and pages it was refused for: shown under the lines until those change.
+    pub running_too_wide: Option<(RunningKey, String)>,
     /// The printer driver's own options and the printer they were read for (Properties…, CUPS).
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
@@ -170,6 +173,7 @@ impl Default for PrintDraft {
             running_header: String::new(),
             running_footer: String::new(),
             running_align: 1,
+            running_too_wide: None,
             driver_options: None,
             driver_choices: Default::default(),
             show_driver_options: false,
@@ -190,7 +194,25 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
     PAPERS.iter().map(|(n, s)| (n.to_string(), *s)).collect()
 }
 
+/// The header, footer, alignment and pages a header or footer refusal was for.
+pub type RunningKey = (String, String, usize, Which, String, Vec<usize>);
+
 impl PrintDraft {
+    fn running_key(&self) -> RunningKey {
+        let d = self;
+        (d.running_header.clone(), d.running_footer.clone(), d.running_align, d.which, d.range.clone(), d.selected.clone())
+    }
+
+    /// Keeps `why` to show under the header and footer while they and the pages are unchanged.
+    pub(super) fn refuse_running(&mut self, why: &str) {
+        self.running_too_wide = Some((self.running_key(), why.to_owned()));
+    }
+
+    /// The kept refusal, while the header, footer and pages are still the ones it was for.
+    pub(super) fn running_refused(&self) -> Option<&str> {
+        self.running_too_wide.as_ref().filter(|(key, _)| *key == self.running_key()).map(|(_, why)| why.as_str())
+    }
+
     /// Find the index of a paper in `self.papers` matching `size`, allowing for orientation.
     pub fn matching_paper(&self, size: (f64, f64)) -> Option<usize> {
         print::matching_paper(size).or_else(|| {

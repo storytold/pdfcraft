@@ -32,6 +32,9 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
     if let Some(why) = refusal(d) {
         params.push(note("note.running_refused", why));
     }
+    if let Some(why) = d.running_refused() {
+        params.push(note("note.running_too_wide", why));
+    }
     let any = !d.running_header.trim().is_empty() || !d.running_footer.trim().is_empty();
     // `folded` takes whether the section is open: open with text, folded while both are empty.
     PrintSection::new(lbl(tl!("Header & Footer")), params).folded(any)

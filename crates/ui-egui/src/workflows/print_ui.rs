@@ -544,7 +544,12 @@ impl PdfCraftApp {
         if let Some(why) = self.session.get(id).and_then(|doc| running::document_refusal(&self.print_draft, doc)) {
             return Err(why);
         }
-        running::page_refusal(&self.print_draft, &self.session, id)?;
+        // Kept for the Header & Footer section too: the dialog shows the reason below its
+        // settings, out of view while the section is open.
+        if let Err(why) = running::page_refusal(&self.print_draft, &self.session, id) {
+            self.print_draft.refuse_running(&why);
+            return Err(why);
+        }
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());

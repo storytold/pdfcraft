@@ -2110,9 +2110,13 @@ trailer << /Root 1 0 R >>
     assert!(why.contains("wide") && why.contains("page 1"), "{why}");
     h.ok();
     assert!(h.is_open(), "the dialog stays open");
+    h.settle();
+    assert!(h.has_note("note.running_too_wide"), "the reason shows under the lines, not only below the settings");
     assert_eq!(log(&h), "", "Will Print didn't run");
     assert_eq!(h.state().session.get(id).unwrap().export_source().bytes, before, "the document is unchanged");
     h.set("running_footer", json!("<<Page 1 of n>>"));
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "a changed footer drops the old reason");
     h.ok();
     assert!(!h.is_open());
     assert_eq!(log(&h), "print;");
