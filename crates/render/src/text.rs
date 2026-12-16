@@ -143,9 +143,13 @@ impl PageText {
     /// Reading-order text above a horizontal cutoff in the page's top-left-origin view space.
     /// Glyph indices continue to refer to the unfiltered text layer.
     pub fn text_above(&self, range: std::ops::Range<usize>, bottom: f32) -> String {
+        self.text_for_glyphs(range, bottom)
+    }
+
+    fn text_for_glyphs(&self, glyphs: impl Iterator<Item = usize>, bottom: f32) -> String {
         let mut s = String::new();
         let mut prev_line = None;
-        for i in range {
+        for i in glyphs {
             let Some(g) = self.glyphs.get(i) else { break };
             if !g.above(bottom) {
                 continue;
@@ -307,7 +311,8 @@ impl PageText {
     }
 
     /// The word around glyph `i` as its first and last glyph (double-click): it stops at word
-    /// gaps, blank glyphs and line ends.
+    /// gaps, blank glyphs and line ends. Native builds also use Unicode word boundaries within
+    /// each run so that double-clicking a word leaves the adjacent punctuation out.
     pub fn word_at(&self, i: usize) -> Option<(usize, usize)> {
         self.glyphs.get(i)?;
         let blank = |k: usize| self.glyphs.get(k).is_none_or(|g| g.text.trim().is_empty());
@@ -320,6 +325,10 @@ impl PageText {
         let mut last = i;
         while joined(last + 1) && !blank(last + 1) {
             last += 1;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if first < last && !blank(i) {
+            return Some(words::word_in_run(self, first, last, i));
         }
         Some((first, last))
     }
@@ -415,6 +424,10 @@ impl PageText {
     /// (running text, a drag down one article or table column): the reading-order range is the
     /// answer.
     pub fn visual_between(&self, anchor: usize, head: usize, head_x: Option<f32>) -> Option<Vec<usize>> {
+        self.visual_rows(anchor, head, head_x, false)
+    }
+
+    fn visual_rows(&self, anchor: usize, head: usize, head_x: Option<f32>, same_column: bool) -> Option<Vec<usize>> {
         let (a, h) = (self.glyphs.get(anchor)?, self.glyphs.get(head)?);
         if self.line_of.get(anchor)? == self.line_of.get(head)? {
             return None;
@@ -442,7 +455,10 @@ impl PageText {
         let to_x = head_x.unwrap_or((h.rect[0] + h.rect[2]) / 2.0);
         let a_x = (a.rect[0] + a.rect[2]) / 2.0;
         let from = spans.map_or(a_x, |((a0, a1), _)| if to_x >= a_x { a0 } else { a1 });
-        let strip = self.gutter_strip(from, to_x, top, bottom, a.rect[3] - a.rect[1]);
+        // Use the smaller type at either end. A tall cell must not close a
+        // gutter when the drag starts there instead of ending there.
+        let lh = (a.rect[3] - a.rect[1]).min(h.rect[3] - h.rect[1]);
+        let strip = if same_column { None } else { self.gutter_strip(from, to_x, top, bottom, lh) };
         let other_column = strip.is_some();
         if !strays && (one_row || !other_column) {
             return None;
@@ -450,7 +466,6 @@ impl PageText {
         // From one column of running text into the next, reading order carries the text on (the
         // rest of one column, then the start of the next); rows would interleave the columns. One
         // row shows too little of the columns, so a drag along one looks at the rows around it.
-        let lh = a.rect[3] - a.rect[1];
         let (near_top, near_bottom) = if one_row { (top - lh * GUTTER_ROWS, bottom + lh * GUTTER_ROWS) } else { (top, bottom) };
         let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh) } else { strip };
         if let Some(strip) = strip
@@ -476,7 +491,8 @@ impl PageText {
             let right = if other_column { f32::INFINITY } else { a1.max(b1).max(pointer.unwrap_or(f32::NEG_INFINITY)) };
             let mut lines: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
             for (g, &l) in self.glyphs.iter().zip(&self.line_of) {
-                if (top..=bottom).contains(&centre(g)) && !g.text.trim().is_empty() {
+                // A turned margin label crossing the band is not a cell in a horizontal row.
+                if horizontal(g) && (top..=bottom).contains(&centre(g)) && !g.text.trim().is_empty() {
                     let span = lines.entry(l).or_insert((f32::INFINITY, f32::NEG_INFINITY));
                     *span = (span.0.min(g.rect[0]), span.1.max(g.rect[2]));
                 }
@@ -807,8 +823,14 @@ const SIDE_BY_SIDE_LINES: usize = 256;
 use craft_pdf::interpret::TransformExt;
 
 mod device;
+mod fragments;
 mod layout;
 mod order;
+pub mod selection;
+mod taix;
+#[cfg(not(target_arch = "wasm32"))]
+mod words;
+mod xycut;
 
 use device::{CELL_GAP, WORD_GAP};
 #[cfg(test)]

@@ -18,6 +18,7 @@ pub(crate) const BASE_SIDE: f32 = 2048.0;
 /// What a text-layer job found: the layer, or why there is none.
 #[derive(Default)]
 pub(crate) struct TextOutcome {
+    layout: Option<pdfcraft_render::text::selection::SelectionLayout>,
     text: Option<Arc<PageText>>,
     error: Option<String>,
     cut: bool,
@@ -52,14 +53,14 @@ impl DocView {
         self.revisions.bump_all();
         self.session.forms.unbaked.clear();
         self.session.texts.clear();
+        self.session.selection_layouts.clear();
         self.session.text_failed.clear();
         if let Some(queue) = &self.session.text_queue {
             let _dropped = queue.reprioritize(|_, _| None);
         }
         self.reports.clear();
         // Marks a tool waits to make go with the selection: its glyphs may name other text now.
-        self.session.text.selection = None;
-        self.session.marks_waiting = None;
+        self.session.clear_selection();
         self.session.all_text = false;
         // A content change is not reader navigation: keep the automatic anchor so the
         // re-extracted layers still follow it, and keep `follow_ended` so a reader who already
@@ -76,6 +77,7 @@ impl DocView {
     pub fn page_changed(&mut self, page: usize) {
         self.revisions.bump(page);
         self.session.texts.remove(&page);
+        self.session.selection_layouts.remove(&page);
         self.session.text_failed.remove(&page);
         if let Some(queue) = &self.session.text_queue {
             let _dropped = queue.reprioritize(|key, priority| (*key != page).then_some(priority));
@@ -86,8 +88,7 @@ impl DocView {
         self.warn_notice_dismissed.remove(&page);
         if self.session.text.selection.as_ref().is_some_and(|s| s.pages().contains(&page)) {
             // With the marks a tool waits to make on it (#5017 review).
-            self.session.text.selection = None;
-            self.session.marks_waiting = None;
+            self.session.clear_selection();
         }
     }
 
@@ -127,6 +128,9 @@ impl DocView {
             }
             match outcome.text {
                 Some(t) => {
+                    if let Some(layout) = outcome.layout {
+                        self.session.selection_layouts.insert(page, layout);
+                    }
                     self.session.texts.insert(page, t);
                     self.refresh_find_page(page);
                 }
@@ -156,7 +160,13 @@ impl DocView {
                 }
                 let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
                 let out = renderer.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
-                TextOutcome { cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated), text: out.text, error: out.error }
+                let layout = out.text.as_deref().map(pdfcraft_render::text::selection::SelectionLayout::new);
+                TextOutcome {
+                    layout,
+                    cut: out.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated),
+                    text: out.text,
+                    error: out.error,
+                }
             });
         }
     }
@@ -186,6 +196,7 @@ impl DocView {
         rest.sort_by_key(|p| p.abs_diff(current));
         keep.extend(rest.into_iter().take(MAX_CACHED_TEXT_PAGES));
         self.session.texts.retain(|p, _| keep.contains(p));
+        self.session.selection_layouts.retain(|p, _| keep.contains(p));
     }
 
     /// Device scale of a page raster: exactly the device scale, as a raster at any other scale is
