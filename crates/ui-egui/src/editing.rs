@@ -1281,15 +1281,22 @@ impl PdfCraftApp {
             && let Some(Edit::SetFieldValue { name, value: ChoiceIndices(picked) }) = view.session.pending_edit.as_mut()
         {
             let field = |form: &[pdfcraft_engine::FormField]| form.iter().position(|field| field.name == *name);
-            let indices = field(old_form).and_then(|old| {
+            let options = field(old_form).and_then(|old| {
                 let new_form = &self.session.get(view.id)?.form;
                 let new = field(new_form)?;
                 let (old, new) = (&old_form[old], &new_form[new]);
-                if old.obj != new.obj {
-                    return None;
-                }
-                remap_choice_indices(&old.options, &new.options, picked)
+                (old.obj == new.obj).then_some((&old.options, &new.options))
             });
+            if let Some((_, anchor)) = view.session.forms.list_anchor.as_mut().filter(|(field, _)| field.as_str() == name.as_str()) {
+                if let Some(index) =
+                    options.and_then(|(old, new)| remap_choice_indices(old, new, &[*anchor])).and_then(|indices| indices.first().copied())
+                {
+                    *anchor = index;
+                } else {
+                    view.session.forms.list_anchor = None;
+                }
+            }
+            let indices = options.and_then(|(old, new)| remap_choice_indices(old, new, picked));
             if let Some(indices) = indices {
                 *picked = indices;
             } else {
@@ -1568,13 +1575,24 @@ impl PdfCraftApp {
     /// when the others have been committed.
     pub(crate) fn commit_typing_in(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId) -> bool {
         let keep = self.active_ids().filter(|(_, active)| *active == id).and_then(|(i, _)| self.views.get(i)).map(|v| v.pane.key);
-        let tabs: Vec<u64> = self.views.iter().filter(|v| v.id == id).map(|v| v.pane.key).collect();
-        for key in tabs {
-            if let Some(i) = self.tab_with_key(key)
-                && !self.commit_typing_of_tab(ctx, i, id)
-            {
-                return false;
+        // A prior tab can run scripts that reorder the list before this tab's pick is applied.
+        let tabs: Vec<_> = self
+            .views
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.id == id)
+            .map(|(i, v)| (v.pane.key, self.queued_choice_form(i), self.queued_scroll_target(i)))
+            .collect();
+        let mut committed = true;
+        for (key, options, scroll) in tabs {
+            if let Some(i) = self.tab_with_key(key) {
+                self.follow_scroll_target(i, scroll);
+                self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
+                committed = committed && self.commit_typing_of_tab(ctx, i, id);
             }
+        }
+        if !committed {
+            return false;
         }
         if let Some(i) = keep.and_then(|k| self.tab_with_key(k)) {
             self.active = Some(i);
@@ -2560,7 +2578,7 @@ mod revert_draft_tests {
 
     #[test]
     fn a_list_pick_keeps_the_option_the_user_saw_before_a_scroll_commit() {
-        for split in [false, true] {
+        for (split, save) in [(false, false), (true, false), (true, true)] {
             let mut app = app();
             let ctx = egui::Context::default();
             assert!(app.apply_edit(
@@ -2585,7 +2603,7 @@ mod revert_draft_tests {
             let (main, other) = if split {
                 app.split_tab(&ctx, 0, false);
                 let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
-                (1 - other, other)
+                if save { (1, 0) } else { (1 - other, other) }
             } else {
                 (0, 0)
             };
@@ -2594,9 +2612,14 @@ mod revert_draft_tests {
             let form = app.session.get(id).unwrap().form.clone();
             crate::forms_ui::commit_off_screen(&mut app.views[other].session, &form);
             app.views[main].session.pending_edit = Some(Edit::SetFieldValue { name: "colour".into(), value: FieldValue::ChoiceIndices(vec![0]) });
-            assert!(app.process_pending_edits(&ctx));
+            if save {
+                assert!(app.commit_typing_in(&ctx, id));
+            } else {
+                assert!(app.process_pending_edits(&ctx));
+            }
             assert_eq!(value_of(&app, "name"), ["Queued"]);
             assert_eq!(value_of(&app, "colour"), ["Red"], "the clicked option survives the reorder");
+            app.active = Some(main);
             app.undo(&ctx);
             assert_eq!(value_of(&app, "name"), ["Queued"], "the earlier typing survives undoing the selection");
         }
