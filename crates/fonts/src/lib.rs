@@ -10,6 +10,8 @@
 #[cfg(test)]
 mod cjk_scripts;
 mod craft;
+#[cfg(test)]
+mod direct_read_tests;
 pub mod embedding;
 pub mod fallback;
 pub mod pdf;

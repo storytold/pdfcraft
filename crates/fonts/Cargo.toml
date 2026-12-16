@@ -22,3 +22,7 @@ unicode-bidi = "0.3"
 [build-dependencies]
 # `build.rs` reads each craft-fonts manifest with its parser, so the table carries the face index and role.
 craft-fonts-build = { workspace = true }
+
+[dev-dependencies]
+# The source scan for reads that skip references (`src/direct_read_tests.rs`, #7791).
+pdfcraft-testkit = { workspace = true }

@@ -6,6 +6,7 @@ mod efopen;
 mod encryption;
 mod generations;
 mod proptests;
+mod read;
 mod serialize_format;
 mod shared_streams;
 mod writer;

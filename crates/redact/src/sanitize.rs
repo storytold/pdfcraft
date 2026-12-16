@@ -685,7 +685,7 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
     let refs = |o: Option<&Object>| -> Vec<ObjRef> {
         o.and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
     };
-    let all = refs(oc.get(b"OCGs"));
+    let all = listed_layers(doc);
     // sets: the lists are the document's, and a filter over every group would scan them each time
     let (on, off): (std::collections::HashSet<ObjRef>, std::collections::HashSet<ObjRef>) =
         (refs(d.get(b"ON")).into_iter().collect(), refs(d.get(b"OFF")).into_iter().collect());
@@ -726,6 +726,18 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
         }
     }
     hidden
+}
+
+/// The groups `/OCProperties /OCGs` lists, by reference: the ones the renderer evaluates a
+/// visibility expression's operands against, by identity. None without a default configuration
+/// (`/D`), where the renderer reads no group as listed either.
+fn listed_layers(doc: &Document) -> Vec<ObjRef> {
+    let Some((_, cat)) = catalog(doc) else { return Vec::new() };
+    let Some(oc) = sub(doc, &cat, b"OCProperties") else { return Vec::new() };
+    if sub(doc, &oc, b"D").is_none() {
+        return Vec::new();
+    }
+    oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
 }
 
 /// The objects a layer cleanup has reached by reference, and whether the lists naming each keep it.
@@ -826,6 +838,7 @@ fn config_without(doc: &mut Document, mut d: Dict, keep: &impl Fn(&Object) -> bo
 /// Glyphs of hidden text, or content of hidden layers, on every page (`write` = remove them).
 fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Result<(usize, std::collections::HashSet<ObjRef>), RedactError> {
     let off = if layers { hidden_layers(doc) } else { Vec::new() };
+    let listed: std::collections::HashSet<ObjRef> = if layers { listed_layers(doc).into_iter().collect() } else { std::collections::HashSet::new() };
     if !text && !layers {
         return Ok((0, std::collections::HashSet::new()));
     }
@@ -862,6 +875,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             scope.hidden_text = Some([c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3])]);
         }
         scope.hidden_layers = off.iter().copied().collect();
+        scope.listed_layers = listed.clone();
         scope.layers_enabled = layers;
         let out = process(doc, &mut scope, &data, &resources, Matrix::IDENTITY);
         if let Some(error) = out.error {
