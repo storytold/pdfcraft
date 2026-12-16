@@ -232,7 +232,7 @@ fn save_as_remembers_the_destination_across_documents() {
     std::fs::create_dir(&output).unwrap();
     let first = output.join("renamed.pdf");
     let fallback = || Answer::Unavailable("show the in-app chooser".into());
-    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Paths(vec![first.clone()]), fallback(), fallback()]);
+    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: first.clone(), filter: None }, fallback(), fallback()]);
     let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
     let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
     let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
