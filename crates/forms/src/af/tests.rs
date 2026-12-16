@@ -599,7 +599,7 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         match name {
             "a" => vec!["2".into()],
             "b" => vec!["3.5".into()],
-            "7" | "true" | "0" | "b,c" | "1e+300" | "1e+21" | "1e-7" | "100000000000000000000" | "0.000001" => vec!["10".into()],
+            "7" | "true" | "0" | "0.1" | "b,c" | "1e+22" | "1e+21" | "1e-7" | "100000000000000000000" | "0.000001" => vec!["10".into()],
             _ => vec![],
         }
     };
@@ -624,7 +624,8 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         ("AFSimple_Calculate(\"SUM\", [\"a\", [7]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", new Array(\"b\")]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", -0]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0\"]);"),
-        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e300]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+300\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 0.1]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0.1\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e22]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+22\"]);"),
         // JavaScript writes a number in exponent form from 1e21 up and below 1e-6.
         ("AFSimple_Calculate(\"SUM\", [\"a\", 1e21]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+21\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", 1e20]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"100000000000000000000\"]);"),
@@ -640,7 +641,8 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
     // What can't be read here still isn't: a missing field list, an unknown operation, an
     // argument that is not a literal (its value is known only when the script runs), and
     // `new Array` of one number (an empty list that long, or a RangeError, not a list holding
-    // the number).
+    // the number), and a number whose shortest digits JavaScript may round otherwise: halfway
+    // between two (JavaScript takes the even one), or too large or small to check here.
     for js in [
         "AFSimple_Calculate(\"SUM\");",
         "AFSimple_Calculate(\"TOTAL\", \"a, b\");",
@@ -649,6 +651,8 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         "AFSimple_Calculate(\"SUM\", new Array(7));",
         "AFSimple_Calculate(\"SUM\", [\"a\", new Array(3)]);",
         "AFSimple_Calculate(\"SUM\", \"a, b\", new Array(1.5));",
+        "AFSimple_Calculate(\"SUM\", [\"a\", 1000000000000000.25]);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", 1e300]);",
     ] {
         assert_eq!(parse_calculate(js), None, "{js}");
     }
@@ -680,6 +684,9 @@ fn a_number_with_a_leading_zero_reads_as_javascript_reads_it() {
         ("AFSimple_Calculate(\"SUM\", [\"a\", 010]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"8\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", -010]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"-8\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", 08]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"8\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 017]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"15\"]);"),
+        // A long octal rounds once, from its whole value, as the decimal of that value does.
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 010000000000000000021]);", "AFSimple_Calculate(\"SUM\", [\"a\", 144115188075855889]);"),
     ] {
         assert!(parse_calculate(js).is_some(), "{js}");
         assert_eq!(parse_calculate(js), parse_calculate(same), "{js}");

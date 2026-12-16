@@ -31,22 +31,14 @@ impl Arg {
     }
 
     /// The text JavaScript's `String()` gives the literal: a list joins its items with commas.
+    /// `None` when it holds a number this can't print as JavaScript does (see [`js_number_text`]).
     /// Nesting is bounded by the parser's [`MAX_NESTING`].
-    fn js_text(&self) -> String {
+    fn js_text(&self) -> Option<String> {
         match self {
-            Arg::Str(s) => s.clone(),
-            // Exponent form outside [1e-6, 1e21), as JavaScript prints it, which also keeps a
-            // short literal such as `1e300` from spelling out hundreds of digits.
-            Arg::Num(n) if *n != 0.0 && !(1e-6..1e21).contains(&n.abs()) => {
-                let text = format!("{n:e}");
-                match text.split_once('e') {
-                    Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
-                    _ => text,
-                }
-            }
-            Arg::Num(n) => super::format::js_number(*n),
-            Arg::Bool(b) => b.to_string(),
-            Arg::List(l) => l.iter().map(Arg::js_text).collect::<Vec<_>>().join(","),
+            Arg::Str(s) => Some(s.clone()),
+            Arg::Num(n) => js_number_text(*n),
+            Arg::Bool(b) => Some(b.to_string()),
+            Arg::List(l) => Some(l.iter().map(Arg::js_text).collect::<Option<Vec<_>>>()?.join(",")),
         }
     }
 
@@ -58,6 +50,62 @@ impl Arg {
             Arg::List(l) => !l.is_empty(),
         }
     }
+}
+
+/// `n` as JavaScript prints it, or `None` when that can't be known here. Both JavaScript and
+/// Rust print the fewest digits that read back as `n`, and pick the candidate nearest to `n`;
+/// they differ only when `n` lies exactly halfway between two (JavaScript takes the even one,
+/// Rust the one above), so such a number is `None`, as is one too large or small to check.
+fn js_number_text(n: f64) -> Option<String> {
+    if n == 0.0 {
+        return Some("0".to_owned());
+    }
+    let scientific = format!("{:e}", n.abs());
+    let (mantissa, exp) = scientific.split_once('e')?;
+    let digits = mantissa.replace('.', "");
+    let shortest: u128 = digits.parse().ok()?;
+    // `n` is about `shortest · 10^exp`; the halfway points to its neighbours are a digit further.
+    let exp = exp.parse::<i32>().ok()?.checked_sub(i32::try_from(digits.len()).ok()?)?;
+    for halfway in [shortest.checked_mul(10)?.checked_sub(5)?, shortest.checked_mul(10)?.checked_add(5)?] {
+        if equals_decimal(n.abs(), halfway, exp)? {
+            return None;
+        }
+    }
+    // Exponent form outside [1e-6, 1e21), as JavaScript prints it.
+    if !(1e-6..1e21).contains(&n.abs()) {
+        let text = format!("{n:e}");
+        return Some(match text.split_once('e') {
+            Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
+            _ => text,
+        });
+    }
+    Some(super::format::js_number(n))
+}
+
+/// Whether positive, finite `x` is exactly `digits · 10^exp`, worked out in 128-bit integers;
+/// `None` when they would overflow.
+fn equals_decimal(x: f64, digits: u128, exp: i32) -> Option<bool> {
+    let bits = x.to_bits();
+    let biased = i32::try_from((bits >> 52) & 0x7ff).ok()?;
+    let fraction = bits & ((1 << 52) - 1);
+    // x = m · 2^two
+    let (m, two) = if biased == 0 { (fraction, -1074) } else { (fraction | 1 << 52, biased - 1075) };
+    if m == 0 {
+        return Some(digits == 0);
+    }
+    let zeros = m.trailing_zeros();
+    let (m, two) = (u128::from(m >> zeros), two + i32::try_from(zeros).ok()?);
+    // m · 2^two = digits · 5^exp · 2^exp, each negative power moved to the other side.
+    let five = 5u128.checked_pow(exp.unsigned_abs())?;
+    let (mut left, mut right) = if exp >= 0 { (m, digits.checked_mul(five)?) } else { (m.checked_mul(five)?, digits) };
+    let shift = two.checked_sub(exp)?;
+    let side = if shift >= 0 { &mut left } else { &mut right };
+    let by = shift.unsigned_abs();
+    if *side != 0 && by > side.leading_zeros() {
+        return None;
+    }
+    *side = side.checked_shl(by).unwrap_or(0);
+    Some(left == right)
 }
 
 /// A number literal's value as JavaScript's (non-strict) scripts read it, `None` when it is not
@@ -75,8 +123,9 @@ fn js_number_literal(text: &str) -> Option<f64> {
         if digits != body.len() {
             return None;
         }
-        let value = int.iter().fold(0.0f64, |v, d| v * 8.0 + f64::from(d - b'0'));
-        return value.is_finite().then_some(if negative { -value } else { value });
+        // The whole integer first, then one rounding to the nearest double, as JavaScript does.
+        let value = int.iter().try_fold(0u128, |v, d| v.checked_mul(8)?.checked_add(u128::from(d - b'0')))? as f64;
+        return Some(if negative { -value } else { value });
     }
     text.parse::<f64>().ok().filter(|n| n.is_finite())
 }
@@ -391,7 +440,7 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
     };
     let fields = match args.get(1)? {
         // Each item names a field by its text, as `getField` reads a number or `true`.
-        Arg::List(l) => l.iter().map(Arg::js_text).collect(),
+        Arg::List(l) => l.iter().map(Arg::js_text).collect::<Option<Vec<_>>>()?,
         Arg::Str(s) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         _ => return None,
     };
