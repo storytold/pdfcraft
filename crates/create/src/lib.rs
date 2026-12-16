@@ -766,23 +766,57 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
         return Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into()));
     }
     page.check()?;
+    image_pages(images, |_, img| {
+        let dpi = match resolution {
+            ImageResolution::Embedded => img.dpi,
+            ImageResolution::Dpi(dpi) => (dpi, dpi),
+        };
+        let (w, h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+        // Keep huge images within the largest page PDF allows.
+        let k = (MAX_SIDE / w.max(h)).min(1.0);
+        Ok(page.place(w * k, h * k))
+    })
+}
+
+/// One page per image, page `i` exactly `sizes[i]` points with image `i` stretched over it:
+/// pictures rendered from pages of those sizes, whose whole-pixel sizes overshoot the page by
+/// up to a pixel, keep the pages' own sizes. Refuses a size that is not positive and finite, and
+/// a count of images (multi-page TIFFs count each page) other than `sizes.len()`.
+pub fn from_images_sized(images: &[(String, Vec<u8>)], sizes: &[(f64, f64)]) -> Result<Document, CreateError> {
+    if sizes.iter().any(|&(w, h)| !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)) {
+        return Err(CreateError::Invalid("every page size must be positive".into()));
+    }
+    let mut placed = 0usize;
+    let doc = image_pages(images, |i, _| {
+        let &(w, h) = sizes.get(i).ok_or_else(|| CreateError::Invalid("more images than page sizes".into()))?;
+        placed = i.saturating_add(1);
+        let k = (MAX_SIDE / w.max(h)).min(1.0);
+        Ok(((w * k, h * k), (w * k, h * k, 0.0, 0.0)))
+    })?;
+    if placed != sizes.len() {
+        return Err(CreateError::Invalid("fewer images than page sizes".into()));
+    }
+    Ok(doc)
+}
+
+/// Where an image goes: the page `(width, height)` and the drawn `(width, height, x, y)`.
+type Placement = ((f64, f64), (f64, f64, f64, f64));
+
+/// One page per image (after expanding multi-page images), sized and drawn as `place` says for
+/// the image at that index.
+fn image_pages(
+    images: &[(String, Vec<u8>)],
+    mut place: impl FnMut(usize, &Embedded) -> Result<Placement, CreateError>,
+) -> Result<Document, CreateError> {
     if images.is_empty() {
         return Err(CreateError::Invalid("no images".into()));
     }
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
+    let embedded = images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?;
+    for (i, img) in embedded.into_iter().flatten().enumerate() {
+        let ((pw, ph), (dw, dh, x, y)) = place(i, &img)?;
         let xr = add_image(&mut doc, img, &mut profiles);
         let mut xobj = Dict::new();
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));
