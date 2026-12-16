@@ -567,7 +567,7 @@ impl DestScan<'_> {
         match obj {
             // An indirect destination array may also be a remote go-to's `/D`, naming a page of
             // another file: the local reference gets a moved copy and the object stays.
-            Object::Ref(r) if ctx == Ctx::Dest && self.doc.get(*r).as_array().is_some_and(|a| is_destination(self.doc, a)) => {
+            Object::Ref(r) if matches!(ctx, Ctx::Dest | Ctx::Dests) && self.doc.get(*r).as_array().is_some_and(|a| is_destination(self.doc, a)) => {
                 self.moved(self.doc.get(*r).as_array()?).map(Object::Array)
             }
             Object::Ref(r) => {
@@ -588,7 +588,8 @@ impl DestScan<'_> {
                 out.map(Object::Array)
             }
             Object::Dict(d) => {
-                let action = d.get(b"S").map(|s| self.doc.resolve(s).as_name() == Some(b"GoTo"));
+                // An untyped action naming a file (`/F`) is taken as a remote go-to, not a local one.
+                let action = d.get(b"S").map(|s| self.doc.resolve(s).as_name() == Some(b"GoTo")).or_else(|| d.contains(b"F").then_some(false));
                 let bookmark = d.contains(b"Title");
                 let mut out: Option<Dict> = None;
                 for (key, value) in d.iter() {

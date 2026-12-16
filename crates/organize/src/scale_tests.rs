@@ -342,7 +342,8 @@ fn destinations_to_a_scaled_page_move_wherever_they_are() {
     let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
     assert_eq!(report.destinations, 7);
     assert_eq!(doc.get(ObjRef::new(8, 0)).as_f64(), Some(100.0), "a referenced coordinate is replaced, not changed");
-    let named = doc.get(ObjRef::new(11, 0)).as_array().unwrap().clone();
+    let leaf = doc.get(ObjRef::new(10, 0)).as_dict().unwrap().get(b"Names").unwrap().as_array().cloned().unwrap();
+    let named = doc.resolve(&leaf[1]).as_array().unwrap().clone();
     assert!(close(named[2].as_f64().unwrap(), mapped(&doc, 0, 0.0, 500.0).1), "a named destination in the name tree moves");
     assert!(before.0.is_some() && private(&doc) == before, "an application's private data is left alone");
     let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
@@ -493,6 +494,29 @@ fn a_destination_shared_with_a_remote_go_to_is_copied_for_the_local_one() {
     assert_eq!(doc.get(obj(9)).as_array().unwrap()[2], Object::Int(500), "the shared array, which the remote go-to reads, stays");
 }
 
+/// A name-tree destination shared with a remote go-to is copied too, so the remote page number stays.
+#[test]
+fn a_named_destination_shared_with_a_remote_go_to_is_copied() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [(a) 9 0 R] >> >> /OpenAction << /S /GoToR /F (other.pdf) /D 9 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        CONTENT,
+        "null",
+        "null",
+        "null",
+        "[0 /FitH 500]",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let names = doc.get(obj(1)).as_dict().unwrap().get(b"Names").unwrap().as_dict().cloned().unwrap();
+    let tree = names.get(b"Dests").unwrap().as_dict().unwrap().get(b"Names").unwrap().as_array().cloned().unwrap();
+    let local = doc.resolve(&tree[1]).as_array().cloned().unwrap();
+    assert!(close(local[2].as_f64().unwrap(), mapped(&doc, 0, 0.0, 500.0).1), "the named destination goes to the scaled page");
+    assert_eq!(doc.get(obj(9)).as_array().unwrap()[2], Object::Int(500), "the shared array, which the remote go-to reads, stays");
+}
+
 /// Bookmark readers take an action with no `/S` as the go-to its `/D` suggests; a remote go-to's
 /// `/D`, and a `/D` in an untyped action that is not a bookmark's, are left alone.
 #[test]
@@ -503,9 +527,10 @@ fn a_bookmark_action_without_a_type_moves_its_destination() {
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /AA << /O << /D [3 0 R /FitH 500] >> >> >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
         CONTENT,
-        "<< /Type /Outlines /First 7 0 R /Last 8 0 R /Count 2 >>",
+        "<< /Type /Outlines /First 7 0 R /Last 9 0 R /Count 3 >>",
         "<< /Title (One) /Parent 6 0 R /A << /D [3 0 R /FitH 500] >> /Next 8 0 R >>",
-        "<< /Title (Two) /Parent 6 0 R /Prev 7 0 R /A << /S /GoToR /F (other.pdf) /D [0 /FitH 500] >> >>",
+        "<< /Title (Two) /Parent 6 0 R /Prev 7 0 R /A << /S /GoToR /F (other.pdf) /D [0 /FitH 500] >> /Next 9 0 R >>",
+        "<< /Title (Three) /Parent 6 0 R /Prev 8 0 R /A << /F (other.pdf) /D [0 /FitH 500] >> >>",
     ]);
     let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
     assert_eq!(report.destinations, 1);
@@ -515,6 +540,7 @@ fn a_bookmark_action_without_a_type_moves_its_destination() {
     };
     assert!(close(top(&doc, 7), mapped(&doc, 0, 0.0, 500.0).1), "the untyped bookmark action goes to the scaled page");
     assert_eq!(top(&doc, 8), 500.0, "a page number in another file stays");
+    assert_eq!(top(&doc, 9), 500.0, "an untyped action naming a file is a remote go-to");
     let aa = page(&doc, 0).get(b"AA").unwrap().as_dict().unwrap().get(b"O").unwrap().as_dict().cloned().unwrap();
     assert_eq!(aa.get(b"D").unwrap().as_array().unwrap()[2], Object::Int(500), "a page action's untyped /D is not read as a go-to");
 }
