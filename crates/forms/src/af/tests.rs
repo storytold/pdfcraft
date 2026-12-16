@@ -599,7 +599,7 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         match name {
             "a" => vec!["2".into()],
             "b" => vec!["3.5".into()],
-            "7" | "true" | "1e+300" => vec!["10".into()],
+            "7" | "true" | "0" | "b,c" | "1e+300" | "1e+21" | "1e-7" | "100000000000000000000" | "0.000001" => vec!["10".into()],
             _ => vec![],
         }
     };
@@ -619,19 +619,33 @@ fn a_simple_calculation_with_an_extra_argument_or_a_non_string_name_is_calculate
         ("AFSimple_Calculate(\"SUM\", new Array(\"a\", 7.0));", "AFSimple_Calculate(\"SUM\", [\"a\", \"7\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", true]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"true\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", [\"b\", \"c\"]]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"b,c\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", -0]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0\"]);"),
         ("AFSimple_Calculate(\"SUM\", [\"a\", 1e300]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+300\"]);"),
+        // JavaScript writes a number in exponent form from 1e21 up and below 1e-6.
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e21]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e+21\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e20]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"100000000000000000000\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e-7]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"1e-7\"]);"),
+        ("AFSimple_Calculate(\"SUM\", [\"a\", 1e-6]);", "AFSimple_Calculate(\"SUM\", [\"a\", \"0.000001\"]);"),
     ] {
         assert!(total(js).is_some(), "{js}");
         assert_eq!(total(js), total(as_text), "{js}");
         assert_ne!(total(js), total("AFSimple_Calculate(\"SUM\", [\"a\"]);"), "{js} reads its second field");
     }
-    // What can't be read here still isn't: a missing field list, an unknown operation, or an
-    // argument that is not a literal (its value is known only when the script runs).
+    // What can't be read here still isn't: a missing field list, an unknown operation, an
+    // argument that is not a literal (its value is known only when the script runs), `new Array`
+    // of one number (an empty list that long, or a RangeError, not a list holding the number),
+    // and a number with a leading zero (`010` is 8 in JavaScript, not 10).
     for js in [
         "AFSimple_Calculate(\"SUM\");",
         "AFSimple_Calculate(\"TOTAL\", \"a, b\");",
         "AFSimple_Calculate(\"SUM\", \"a, b\", extra);",
         "AFSimple_Calculate(\"SUM\", [\"a\", b]);",
+        "AFSimple_Calculate(\"SUM\", new Array(7));",
+        "AFSimple_Calculate(\"SUM\", [\"a\", new Array(3)]);",
+        "AFSimple_Calculate(\"SUM\", \"a, b\", new Array(1.5));",
+        "AFSimple_Calculate(\"SUM\", [\"a\", 010]);",
+        "AFSimple_Calculate(\"SUM\", [\"a\", -010]);",
     ] {
         assert_eq!(parse_calculate(js), None, "{js}");
     }

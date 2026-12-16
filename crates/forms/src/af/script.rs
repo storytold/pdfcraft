@@ -226,7 +226,9 @@ impl Parser<'_> {
                     return None;
                 }
                 self.i += 1;
-                self.nested(b')').map(Arg::List)
+                // `new Array(7)` is an empty list of length 7 (or a RangeError), not `[7]`.
+                let items = self.nested(b')')?;
+                (!matches!(items.as_slice(), [Arg::Num(_)])).then_some(Arg::List(items))
             }
             _ if self.ident(b"true") => Some(Arg::Bool(true)),
             _ if self.ident(b"false") => Some(Arg::Bool(false)),
@@ -235,7 +237,13 @@ impl Parser<'_> {
                 while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || matches!(self.s[self.i], b'.' | b'-' | b'+' | b'e' | b'E')) {
                     self.i += 1;
                 }
-                std::str::from_utf8(&self.s[start..self.i]).ok()?.parse::<f64>().ok().filter(|n| n.is_finite()).map(Arg::Num)
+                let text = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                // A leading zero before a digit is a legacy octal literal in JavaScript (`010` is
+                // 8) or a syntax error, not the decimal Rust would read.
+                if text.trim_start_matches(['-', '+']).as_bytes().get(..2).is_some_and(|d| d[0] == b'0' && d[1].is_ascii_digit()) {
+                    return None;
+                }
+                text.parse::<f64>().ok().filter(|n| n.is_finite()).map(Arg::Num)
             }
         }
     }
