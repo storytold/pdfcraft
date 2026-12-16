@@ -343,12 +343,13 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
     Ok(())
 }
 
-/// Whether widget `w` names a normal appearance (`/AP /N`) that is a stream or a dictionary of them.
-fn has_normal_appearance(doc: &Document, w: ObjRef) -> bool {
-    let widget = doc.get(w);
+/// Whether widget `w` has a normal appearance (`/AP /N`) to draw for its state, as display and
+/// flattening find one ([`crate::appearances::shows_stream`]).
+fn has_normal_appearance(doc: &Document, w: &Widget) -> bool {
+    let widget = doc.get(w.obj);
     let normal =
         widget.as_dict().and_then(|d| d.get(b"AP")).and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
-    normal.is_some_and(|n| matches!(&*n, Object::Stream(_) | Object::Dict(_)))
+    crate::appearances::shows_stream(doc, normal.as_deref(), w.state.as_deref())
 }
 
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
@@ -360,10 +361,12 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
         }
         let mut missing = None;
         let ap = match f.kind {
-            // A value, or a Format or Keystroke script, the reading didn't reach would be drawn as
-            // none: the widget keeps the appearance the file gives it instead. One with none is
-            // drawn from what was read, as before, so it still shows something.
-            FieldKind::Text | FieldKind::Combo | FieldKind::List if (f.unread.value || f.unread.format) && has_normal_appearance(doc, w.obj) => {
+            // A value the reading didn't reach would be drawn as none: the widget keeps what the
+            // file gives it, its appearance or none, which other viewers then draw from `/V`. A
+            // Format or Keystroke script it didn't reach would show the value unformatted: a widget
+            // with an appearance keeps it, and one with none is drawn from the value read, so it
+            // shows something.
+            FieldKind::Text | FieldKind::Combo | FieldKind::List if f.unread.value || (f.unread.format && has_normal_appearance(doc, w)) => {
                 continue;
             }
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {

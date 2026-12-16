@@ -5464,6 +5464,9 @@ fn widget_with(ap: Option<usize>) -> String {
     ap.map(|ap| format!("/Type /Annot /Subtype /Widget /Rect [50 700 250 720] /AP << /N {ap} 0 R >>")).unwrap_or_default()
 }
 
+/// The entries of a field that is a widget with no appearance of its own.
+const BARE_WIDGET: &str = "/Type /Annot /Subtype /Widget /Rect [50 600 250 620]";
+
 /// The normal appearance a widget names.
 fn normal_appearance(doc: &Document, widget: ObjRef) -> Option<ObjRef> {
     doc.get(widget).as_dict().and_then(|d| d.get(b"AP")?.as_dict()?.get(b"N")?.as_ref())
@@ -5477,9 +5480,11 @@ fn normal_appearance(doc: &Document, widget: ObjRef) -> Option<ObjRef> {
 fn a_property_edit_keeps_the_look_of_a_value_that_was_not_read() {
     let n = 70;
     let shared = [raw_stream(&"v".repeat(1 << 20))];
-    // The first field's value is short, so drawing it is quick.
+    // The first field's value is short, so drawing it is quick; the last but one is a widget
+    // with no appearance of its own.
     let value = |i: usize| if i == 0 { "(typed)" } else { "2 0 R" };
-    let (mut doc, refs) = fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V {} {} >>", value(i), widget_with(ap)));
+    let widget = |i: usize, ap| if i == n - 2 { BARE_WIDGET.to_string() } else { widget_with(ap) };
+    let (mut doc, refs) = fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V {} {} >>", value(i), widget(i, ap)));
     let (first, last) = (refs[0], refs[n - 1]);
     assert!(fields(&doc).iter().any(|f| f.obj == last && f.value.is_empty()), "the last value is past the allowance");
     let shown = normal_appearance(&doc, last);
@@ -5490,6 +5495,11 @@ fn a_property_edit_keeps_the_look_of_a_value_that_was_not_read() {
     assert_eq!(d.get(b"TU").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("Hint"), "the tooltip is written");
     assert_eq!(d.get(b"V").and_then(Object::as_ref), Some(ObjRef::new(2, 0)), "the value is kept");
     assert_eq!(normal_appearance(&saved, last), shown, "the widget still shows the value the file holds");
+    // A widget with no appearance isn't given a blank one: other viewers draw it from `/V`.
+    let bare = refs[n - 2];
+    assert!(fields(&doc).iter().any(|f| f.obj == bare && f.unread.value), "its value is past the allowance too");
+    set_props(&mut doc, &format!("f{}", n - 2), &tooltip).unwrap();
+    assert!(reopen(&doc).get(bare).as_dict().is_some_and(|d| d.get(b"AP").is_none()), "no blank appearance is saved");
     // A field whose value was read is drawn again by the same edit, and clearing a value clears it.
     let read = normal_appearance(&doc, first);
     set_props(&mut doc, "f0", &tooltip).unwrap();
@@ -5505,8 +5515,14 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     let n = 70;
     let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
     let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
-    // The last field but one is a widget with no appearance of its own.
-    let widget = |i: usize, ap| if i == n - 2 { "/Type /Annot /Subtype /Widget /Rect [50 600 250 620]".to_string() } else { widget_with(ap) };
+    // The last field but one is a widget with no appearance of its own, and the one before names
+    // states but has no `/AS` to pick one, so nothing it names is drawn. Fields start at object 4,
+    // and the last one's appearance is object 4 + n + 1.
+    let widget = |i: usize, ap| match i {
+        _ if i == n - 2 => BARE_WIDGET.to_string(),
+        _ if i == n - 3 => format!("{BARE_WIDGET} /AP << /N << /On {} 0 R >> >>", n + 5),
+        _ => widget_with(ap),
+    };
     let (mut doc, refs) =
         fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V (1234.5) /AA << /F 2 0 R >> {} >>", widget(i, ap)));
     let (first, last) = (refs[0], refs[n - 1]);
@@ -5520,8 +5536,11 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     set_props(&mut doc, "f0", &tooltip).unwrap();
     assert_ne!(normal_appearance(&doc, first), read, "a field whose Format script was read is drawn again");
     // A widget with no appearance is still drawn, from the value read, rather than left blank.
+    assert!(all.iter().any(|f| f.obj == refs[n - 2] && f.unread.format), "its Format script is past the allowance too");
     set_props(&mut doc, &format!("f{}", n - 2), &tooltip).unwrap();
     assert!(normal_appearance(&reopen(&doc), refs[n - 2]).is_some(), "a widget with no appearance gets one");
+    set_props(&mut doc, &format!("f{}", n - 3), &tooltip).unwrap();
+    assert!(normal_appearance(&reopen(&doc), refs[n - 3]).is_some(), "a widget whose states draw nothing gets an appearance");
 }
 
 /// Writing back a field's actions with one of them changed leaves an action whose script the
