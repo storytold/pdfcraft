@@ -5,7 +5,7 @@ use super::{
 };
 
 /// Why a printed header or footer was refused for a print that goes as pictures.
-const RUNNING_AS_PICTURES: &str = "a header or footer on the print prints with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
+const RUNNING_AS_PICTURES: &str = "a header or footer on the print prints with the pages as they are, not as pictures: leave out as_image, black_only and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 /// Why printer's marks were refused for a print that goes as pictures.
 const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 

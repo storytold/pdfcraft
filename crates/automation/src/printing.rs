@@ -438,7 +438,7 @@ impl Automation {
         }
         let running = crate::header_footer_args::printed(a)?;
         if running.is_some() && raster.is_some() {
-            return Err(bad("header_footer prints with the pages as they are: leave out as_image and color_management app"));
+            return Err(bad("header_footer prints with the pages as they are: leave out as_image, black_only and color_management app"));
         }
         // A document that allows only low-resolution printing is later forced to print as
         // pictures in Session::print_pdf_marked. Refuse marks here, before Will Print runs
