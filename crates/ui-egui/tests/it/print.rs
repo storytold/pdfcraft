@@ -451,6 +451,59 @@ fn invalid_ranges_are_explained_in_the_preview() {
     assert!(h.preview_says_why(1), "the preview says why");
 }
 
+/// A range typed into the Pages field is what prints: the field takes the keyboard while All is chosen
+/// and typing in it chooses Pages (it was disabled then, so it took no typing and the whole document printed).
+#[test]
+fn a_range_typed_into_the_pages_field_is_what_prints() {
+    use pdfcraft_ui_egui::PrintWhich;
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(200.0, 300.0, 10).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "ten.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.pick(None);
+    assert_eq!(h.state().print_draft.which, PrintWhich::All);
+    h.get_by_role_and_label(Role::TextInput, "Pages").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Pages").type_text("5-6");
+    h.run_steps(3);
+    assert_eq!(h.state().print_draft.which, PrintWhich::Range);
+    assert_eq!(h.state().print_draft.range, "5-6");
+    h.ok();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 2);
+}
+
+/// Tabbing onto and past the Pages field is not choosing Pages: an empty range would print every
+/// page instead of the Selected pages or Current page that was picked.
+#[test]
+fn tabbing_past_the_pages_field_keeps_the_earlier_choice() {
+    use pdfcraft_ui_egui::PrintWhich;
+    for (start, id) in [(PrintWhich::Selected, "selected"), (PrintWhich::Current, "current")] {
+        let mut h = harness();
+        let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();
+        let ctx_h = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx_h, "five.pdf", None, bytes.as_ref().clone()).unwrap();
+        h.run_steps(3);
+        let tab = h.state().views.len() - 1;
+        h.state_mut().views[tab].select_pages(&[1, 3]);
+        h.open();
+        h.set("which", json!(id));
+        assert_eq!(h.state().print_draft.which, start);
+        let mut reached = false;
+        for _ in 0..40 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(2);
+            reached |= h.get_by_role_and_label(Role::TextInput, "Pages").accesskit_node().is_focused();
+            assert_eq!(h.state().print_draft.which, start);
+        }
+        assert!(reached, "Tab never reached the Pages field");
+        assert_eq!(h.state().print_draft.range, "");
+    }
+}
+
 #[test]
 fn print_is_disabled_while_the_page_range_is_invalid() {
     let mut h = harness();
@@ -1816,6 +1869,42 @@ fn each_printer_keeps_what_it_last_printed_with_across_a_restart() {
     gone.open();
     gone.settle();
     assert_eq!(setup(&gone), office);
+}
+
+/// #3377: Ctrl+P, Enter prints. The dialog opens on the default printer with its settings ready, and Enter (with
+/// nothing that takes it focused) presses Print, as the highlighted button promises, so a stack of documents goes out
+/// with Ctrl+P, Enter, Ctrl+W each.
+#[test]
+fn enter_right_after_opening_prints_to_the_default_printer() {
+    let mut h = harness();
+    let jobs = record_spooler(&mut h);
+    list_printers(&mut h, &["Office_Laser"]);
+    h.open();
+    h.settle();
+    assert_eq!(h.destination(), Destination::Printer("Office_Laser".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1, "Enter sent the job");
+    assert!(!h.is_open(), "the dialog closed once the job was sent");
+}
+
+/// #3377, from the keyboard alone: Ctrl+P (⌘P) opens the dialog, and the Enter right after it prints, rather than
+/// opening the printer list the dialog starts on.
+#[test]
+fn ctrl_p_then_enter_prints_without_the_mouse() {
+    let mut h = harness();
+    let jobs = record_spooler(&mut h);
+    list_printers(&mut h, &["Office_Laser"]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::P);
+    h.run_steps(3);
+    assert!(h.is_open(), "Ctrl+P opened the Print dialog");
+    h.settle();
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1, "Enter sent the job");
+    assert!(!h.is_open(), "the dialog closed once the job was sent");
 }
 
 /// Reverse pages belongs to the printer, as a stack that comes out face up does: the printer

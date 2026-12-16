@@ -633,6 +633,34 @@ fn a_label_without_a_width_measures_its_hanging_indent_as_it_is_laid_out() {
     assert!((span.x - (36.0 + 72.0)).abs() < 0.05, "starts at its x: {}", span.x);
 }
 
+/// A row subform outside a table is as tall as its cells and its margins, once (XFA 3.3 pp.
+/// 49-50: the content region is the extent less the margins). Against the same row without
+/// margins: the cell keeps its own height, starts one top margin lower, and what follows the
+/// row starts one bottom margin below the cell.
+#[test]
+fn a_rows_margins_count_once_in_its_height() {
+    let laid_out = |margin: &str| {
+        let xml = format!(
+            r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="line" layout="row">{margin}<field name="a" w="2in" h="0.3in"><ui><textEdit/></ui></field></subform>
+ <field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        let rect = |som: &str| widgets(&form.pages[0]).into_iter().find(|w| w.som == som).map(|w| w.rect).unwrap();
+        (rect("form[0].line[0].a[0]"), rect("form[0].after[0]"))
+    };
+    let (top, bottom) = (18.0, 9.0);
+    let (a0, after0) = laid_out("");
+    let (a, after) = laid_out(r#"<margin topInset="0.25in" bottomInset="0.125in"/>"#);
+    assert!((a.h - a0.h).abs() < 0.01, "the cell keeps its own height: {a:?} vs {a0:?}");
+    assert!((a.y - (a0.y + top)).abs() < 0.01, "the cell starts one top margin lower: {a:?} vs {a0:?}");
+    assert!((after0.y - a0.bottom()).abs() < 0.01, "without margins what follows starts at the cell's end: {a0:?} {after0:?}");
+    assert!((after.y - (a.bottom() + bottom)).abs() < 0.01, "the row's bottom margin once: {a:?} {after:?}");
+}
+
 /// A long table breaks across pages between whole rows, repeats its header row at the top of
 /// each page it continues on, and keeps every row (and field name) once.
 #[test]
@@ -1593,6 +1621,45 @@ fn the_packets_can_be_one_stream_or_named_parts() {
     assert!(p.xdp.starts_with("<template>"), "{:?}", &p.xdp[..20.min(p.xdp.len())]);
 }
 
+/// A template packet written with a namespace prefix (`<xfa:template xmlns:xfa="…">`, the form
+/// XFA 3.3 itself shows) is the same element as one in the default namespace: it is read as one
+/// stream, inside an XDP envelope and as a named part of an array, and lays out the same fields
+/// (#8322). An element whose name only starts with `template` is not one.
+#[test]
+fn a_template_written_with_a_namespace_prefix_is_read() {
+    let ns = "http://www.xfa.org/schema/xfa-template/3.3/";
+    let body = |p: &str| {
+        format!(
+            r#"<{p}subform name="form1" layout="tb"><{p}pageSet><{p}pageArea name="page"><{p}contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><{p}medium short="612pt" long="792pt"/></{p}pageArea></{p}pageSet><{p}field name="first" w="108pt" h="18pt"><{p}ui><{p}textEdit/></{p}ui></{p}field><{p}field name="second" w="108pt" h="18pt"><{p}ui><{p}checkButton/></{p}ui></{p}field></{p}subform>"#
+        )
+    };
+    let plain = format!(r#"<template xmlns="{ns}">{}</template>"#, body(""));
+    let prefixed = format!(r#"<xfa:template xmlns:xfa="{ns}">{}</xfa:template>"#, body("xfa:"));
+    let names = |doc: &Document| -> Vec<String> {
+        let p = read_packets(doc).unwrap().unwrap();
+        layout_xml(&p.xdp).unwrap().pages.iter().flat_map(widgets).map(|w| w.name.clone()).collect()
+    };
+    let expected = names(&Document::open(Arc::new(shell(&plain))).unwrap());
+    assert_eq!(expected, ["first", "second"]);
+    assert_eq!(names(&Document::open(Arc::new(shell(&prefixed))).unwrap()), expected);
+    let enveloped = format!(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{prefixed}</xdp:xdp>"#);
+    assert_eq!(names(&Document::open(Arc::new(shell(&enveloped))).unwrap()), expected);
+    // The template as a named part of an array.
+    let mut doc = Document::open(Arc::new(shell(&prefixed))).unwrap();
+    let parts = vec![Object::String(pdfcraft_cos::PdfString::literal(b"template".to_vec())), Object::Ref(pdfcraft_cos::ObjRef::new(5, 0))];
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        let mut acro = c.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+        acro.set(b"XFA".to_vec(), Object::Array(parts));
+        c.set(b"AcroForm".to_vec(), Object::Dict(acro));
+    })
+    .unwrap();
+    assert_eq!(names(&doc), expected);
+    // `<xfa:templates>` is another element.
+    let other = prefixed.replace("xfa:template", "xfa:templates");
+    assert_eq!(read_packets(&Document::open(Arc::new(shell(&other))).unwrap()).unwrap().unwrap().xdp, "");
+}
+
 /// Like [`shell`], but the packet bytes are given as-is.
 fn shell_bytes(packet: &[u8]) -> Vec<u8> {
     let text = shell("PLACEHOLDER");
@@ -1693,6 +1760,66 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     let by = |n: &str| all.iter().find(|w| w.name == n).unwrap_or_else(|| panic!("no widget {n}"));
     assert_eq!(by("due").value.as_deref(), Some("10/18/2026"));
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
+}
+
+/// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
+/// the template's default, and a date in its display pattern. It used to draw the default.
+#[test]
+fn a_non_interactive_field_draws_its_data() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="total" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>placeholder</text></value></field>
+ <field name="due" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>date{MM/DD/YYYY}</picture></ui><value><date/></value><bind match="once"><picture>date{YYYYMMDD}</picture></bind></field>
+ <field name="kept" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>fallback</text></value></field>
+ <field name="photo" access="nonInteractive" w="1in" h="1in"><ui><imageEdit/></ui></field>
+ <field name="pin" access="nonInteractive" w="2in" h="0.3in"><ui><passwordEdit/></ui></field>
+ <field name="verdict" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Approved</text><text>Rejected</text></items><items save="1" presence="hidden"><text>APR</text><text>REJ</text></items></field>
+ <field name="field" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>static note</text></value></field>
+ <field name="memo" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+ <field name="signed" access="nonInteractive" w="3in" h="0.3in"><ui><dateTimeEdit/></ui><format><picture>date{MMMM D, YYYY}</picture></format><value><date/></value></field>
+ <field name="status" access="nonInteractive" w="2in" h="0.3in"><ui><choiceList/></ui><items><text>Pending review</text><text>Closed</text></items><items save="1" presence="hidden"><text>PND</text><text>CLS</text></items><value><text>PND</text></value></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><due>20261018</due><photo>GIF_DATA</photo><pin>s3cret</pin><verdict>REJ</verdict><field>bound elsewhere</field><memo>data memo</memo><signed>2026-10-18</signed></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    use base64::Engine;
+    let gif = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
+    let xdp = xdp.replace("GIF_DATA", &gif);
+    let form = layout_xml(&xdp).unwrap();
+    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
+    assert!(shown.iter().any(|t| t.contains("42")), "the data's value is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("placeholder")), "the default gives way to the data: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("10/18/2026")), "a date shows in its display pattern: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("fallback")), "with no data the default is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains(&gif[..8])), "an image field's data is a picture, not text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("s3cret")), "a password's data is not drawn in the clear: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("Rejected")), "a list shows the label its saved value names: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("REJ")), "a list's saved value is not drawn as its label: {shown:?}");
+    // A nameless field is not bound, so it keeps its own text and not a named field's data.
+    assert!(shown.iter().any(|t| t.contains("static note")), "a nameless field shows its template text: {shown:?}");
+    assert_eq!(shown.iter().filter(|t| t.contains("bound elsewhere")).count(), 1, "only the named field shows its data: {shown:?}");
+    // A `match="none"` field is not bound either, though a data node has its name.
+    assert!(shown.iter().any(|t| t.contains("template memo")), "an unbound field shows its template text: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("data memo")), "an unbound field does not draw same-named data: {shown:?}");
+    // The display picture (`<format>`) shows a date when the widget has no picture of its own.
+    assert!(shown.iter().any(|t| t.contains("October 18, 2026")), "a date shows in its display picture: {shown:?}");
+    // With no data, a list's template value is a saved value: it shows the label it names.
+    assert!(shown.iter().any(|t| t.contains("Pending review")), "a list's default shows its label: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
+}
+
+/// An interactive `match="none"` field's widget still shows the same-named data, so it grows
+/// to hold those lines, not only the template's default.
+#[test]
+fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
+    let height = |bind: &str| {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="memo" w="2in"><ui><textEdit multiLine="1"/></ui><font typeface="Arial" size="10pt"/><value><text>one line</text></value>{bind}</field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><memo>1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let form = layout_xml(&xdp).unwrap();
+        form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").rect.h
+    };
+    let (unbound, bound) = (height(r#"<bind match="none"/>"#), height(""));
+    assert!((unbound - bound).abs() < 0.01, "as tall as a bound field showing the same lines: {unbound} vs {bound}");
 }
 
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
@@ -4534,6 +4661,52 @@ fn a_caption_without_a_font_of_its_own_takes_its_fields() {
             ("plain:".to_string(), crate::text::Family::Helvetica, 8.0),
             ("own:".to_string(), crate::text::Family::Times, 11.0),
             ("sized:".to_string(), crate::text::Family::Helvetica, 12.0)
+        ]
+    );
+}
+
+/// A caption with a `<font>` of its own that names no colour (no `<fill>`, or one with no
+/// `<color value>`) is drawn black, not in its field's colour (XFA 3.3, the fill element:
+/// without a fill, text "is drawn with a solid black fill").
+/// The field's value is blue, as on forms where Designer colours entered values; the caption
+/// names only a typeface, as those forms' labels do. A caption without a font keeps the field's
+/// colour, one whose font has a fill keeps that, and a check box's caption follows the same
+/// rule as a text field's.
+#[test]
+fn a_caption_font_without_a_fill_draws_black_not_in_its_fields_colour() {
+    let blue = r#"<font typeface="Arial" size="8pt"><fill><color value="0,0,255"/></fill></font>"#;
+    let field = |name: &str, ui: &str, caption_font: &str| {
+        format!(
+            r#"<field name="{name}" w="5in" h="0.4in"><ui>{ui}</ui>{blue}<caption reserve="2in">{caption_font}<value><text>{name}:</text></value></caption></field>"#
+        )
+    };
+    let own = r#"<font typeface="Arial"/>"#;
+    let body = format!(
+        r#"<subform name="body" layout="tb" w="7.5in">{}{}{}{}{}{}</subform>"#,
+        field("own", "<textEdit/>", own),
+        field("filled", "<textEdit/>", r#"<font typeface="Arial"><fill><color value="255,0,0"/></fill></font>"#),
+        field("linear", "<textEdit/>", r#"<font typeface="Arial"><fill><linear/></fill></font>"#),
+        field("bare", "<textEdit/>", r#"<font typeface="Arial"><fill><color/></fill></font>"#),
+        field("none", "<textEdit/>", ""),
+        field("box", "<checkButton/>", own),
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+    let colours: Vec<(String, [f64; 3])> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|i| if let Item::Text(s) = i { Some((s.text.clone(), s.face.color)) } else { None })
+        .filter(|(t, _)| t.ends_with(':'))
+        .collect();
+    let black = [0.0, 0.0, 0.0];
+    assert_eq!(
+        colours,
+        [
+            ("own:".to_string(), black),
+            ("filled:".to_string(), [1.0, 0.0, 0.0]),
+            ("linear:".to_string(), black),
+            ("bare:".to_string(), black),
+            ("none:".to_string(), [0.0, 0.0, 1.0]),
+            ("box:".to_string(), black)
         ]
     );
 }
