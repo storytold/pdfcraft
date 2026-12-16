@@ -1114,3 +1114,50 @@ fn a_reference_of_a_generation_the_file_does_not_accept_is_left_as_it_is() {
     assert_eq!(listed(ObjRef::new(9, 0)), Some(Object::Ref(ObjRef::new(7, 1))), "the form's entry");
     assert!(!full_save_holds(&doc, b"TWOGENERATIONS!"));
 }
+
+/// One page marks text with the property list object 7 (`7 {drawn} R`), which carries an
+/// /ActualText. A /Pages node with no pages lists it in its own resources as `7 {node} R`, and a
+/// form the page draws outside the mark as `7 {form} R`, each where given. When `repaired`, the
+/// cross-reference row gives object 7 generation 0 and its header generation 1, and both read it.
+fn property_list_named_by_two_generations(drawn: u16, node: Option<u16>, form: Option<u16>) -> Document {
+    let props = |g: Option<u16>| g.map(|g| format!("/Properties << /P0 7 {g} R >>")).unwrap_or_default();
+    let bytes = pdfcraft_testkit::Pdf::new()
+        .objs(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 1 >>".to_vec(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /Properties << /P0 7 {drawn} R >> /XObject << /Fm 9 0 R >> >> >>"
+            )
+            .into_bytes(),
+            stream("", b"/Span /P0 BDC BT /F1 10 Tf 10 200 Td (SECRET) Tj ET EMC q 1 0 0 1 200 200 cm /Fm Do Q"),
+            FONT.replace("95 0 R", "6 0 R").into_bytes(),
+            widths(),
+            b"<< /ActualText (TWOGENERATIONS!) >>".to_vec(),
+            format!("<< /Type /Pages /Parent 2 0 R /Kids [] /Count 0 /Resources << {} >> >>", props(node)).into_bytes(),
+            stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << {} >>", props(form)), b"0 0 5 5 re f"),
+        ])
+        .build();
+    let at = bytes.windows(8).position(|w| w == b"\n7 0 obj").unwrap();
+    let bytes = [&bytes[..at], b"\n7 1 obj", &bytes[at + 8..]].concat();
+    Document::open(Arc::new(bytes)).unwrap()
+}
+
+/// As for an image: the page marks text with a property list under one generation of a repaired
+/// file, and a /Pages node with no pages or a form the page still draws lists it under the other.
+/// Its /ActualText, which carries the redacted text, leaves the file.
+#[test]
+fn a_removed_property_list_listed_under_its_other_accepted_generation_leaves_the_file() {
+    for (drawn, listed) in [(0, 1), (1, 0)] {
+        for (holder, node, form) in [("a /Pages node", Some(listed), None), ("a form", None, Some(listed))] {
+            let mut doc = property_list_named_by_two_generations(drawn, node, form);
+            assert_eq!(doc.accepted_generations(7), [0, 1], "both generations read the property list");
+            mark(&mut doc, 0, &[[5.0, 195.0, 60.0, 212.0]], "");
+            apply(&mut doc, None).unwrap();
+            assert!(content(&doc, 0).contains("/Fm Do"), "the form outside the mark is still drawn");
+            assert!(
+                !full_save_holds(&doc, b"TWOGENERATIONS!"),
+                "drawn as 7 {drawn} R, {holder} lists 7 {listed} R: the property list is still reachable"
+            );
+        }
+    }
+}
