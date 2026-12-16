@@ -481,13 +481,11 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left
     if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() || !left_margin.is_finite() {
         return false;
     }
-    // A row that fills the measure is no evidence of right alignment: it
-    // ends on the right margin only because it starts on the left one (#10020).
+    // A row that fills the measure is no evidence of right alignment by its margins alone: it
+    // ends on the right margin only because it starts on the left one (#10020). It still goes on
+    // to the check against other rows below.
     if (right - right_margin).abs() <= tol && (left - left_margin).abs() > tol {
         return true;
-    }
-    if (right - right_margin).abs() <= tol && (left - left_margin).abs() <= tol {
-        return false;
     }
     let mut right_aligned = false;
     let mut left_aligned = false;
