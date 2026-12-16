@@ -48,21 +48,20 @@
          checkbox) and INSTALLIMAGECONTEXTMENU=0. Secure, like the desktop shortcut's.
          An update keeps the installed version's choice (#305) by looking for the menu's registry
          key, the way the desktop shortcut looks for its file: AppSearch runs before the old version
-         is removed. Releases from before a menu existed (the PDF one came in 0.7.1, the image one in
-         0.4.0) never had the key, so updating from one of them counts as a first install; the
-         OnlyDetect rows below tell them apart. A value given on the command line wins. -->
-    <Upgrade Id="91AB6D34-2F72-4841-9ABF-49EA44019617">
-      <UpgradeVersion Minimum="0.7.1" IncludeMinimum="yes" OnlyDetect="yes" Property="PDFCONTEXTMENURELEASE" />
-      <UpgradeVersion Minimum="0.4.0" IncludeMinimum="yes" OnlyDetect="yes" Property="IMAGECONTEXTMENURELEASE" />
-    </Upgrade>
+         is removed. Every PiDF release has had both menus, so any installed version
+         (WIX_UPGRADE_DETECTED, which MajorUpgrade sets for every earlier or equal version) offered
+         them, and a missing key means the user left the menu out. No version floor: PdfCraft's
+         (0.7.1 for the PDF menu, 0.4.0 for the image one) counted updates from PiDF 0.1.0 as
+         updates from a release without the menu and turned it back on. A value given on the
+         command line wins. -->
     <Property Id="INSTALLPDFCONTEXTMENU" Secure="yes" />
     <Property Id="EXISTINGPDFCONTEXTMENU" Secure="yes">
       </Property>
-    <SetProperty Id="INSTALLPDFCONTEXTMENU" Value="1" After="CraftLoadOption2U" Sequence="first" Condition="NOT INSTALLPDFCONTEXTMENU AND (NOT PDFCONTEXTMENURELEASE OR EXISTINGPDFCONTEXTMENU)" />
+    <SetProperty Id="INSTALLPDFCONTEXTMENU" Value="1" After="CraftLoadOption2U" Sequence="first" Condition="NOT INSTALLPDFCONTEXTMENU AND (NOT WIX_UPGRADE_DETECTED OR EXISTINGPDFCONTEXTMENU)" />
     <Property Id="INSTALLIMAGECONTEXTMENU" Secure="yes" />
     <Property Id="EXISTINGIMAGECONTEXTMENU" Secure="yes">
       </Property>
-    <SetProperty Id="INSTALLIMAGECONTEXTMENU" Value="1" After="CraftLoadOption2U" Sequence="first" Condition="NOT INSTALLIMAGECONTEXTMENU AND (NOT IMAGECONTEXTMENURELEASE OR EXISTINGIMAGECONTEXTMENU)" />
+    <SetProperty Id="INSTALLIMAGECONTEXTMENU" Value="1" After="CraftLoadOption2U" Sequence="first" Condition="NOT INSTALLIMAGECONTEXTMENU AND (NOT WIX_UPGRADE_DETECTED OR EXISTINGIMAGECONTEXTMENU)" />
     <UIRef Id="PiDFInstallerUI" />
 
     <StandardDirectory Id="ProgramFiles6432Folder">
