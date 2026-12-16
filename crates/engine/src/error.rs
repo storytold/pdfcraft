@@ -15,6 +15,16 @@ pub enum SourceProblem {
     Unreadable(String),
 }
 
+/// Why [`crate::Session::check_header_footer`] refused a printed header or footer: a line too
+/// wide for its page, told apart so a caller can show it beside the lines, or any other reason.
+#[derive(Debug, thiserror::Error, PartialEq)]
+pub enum RunningRefusal {
+    #[error("{0}")]
+    TooWide(String),
+    #[error(transparent)]
+    Other(#[from] EditError),
+}
+
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum EditError {
     #[error("no such document")]

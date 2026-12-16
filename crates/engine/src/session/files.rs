@@ -16,17 +16,21 @@ fn refuse_too_wide(
     cx: &pdfcraft_edit::Context,
 ) -> Result<(), EditError> {
     match pdfcraft_edit::header_footer_too_wide(cos, pages, running, cx)? {
-        Some(t) => Err(pdfcraft_edit::EditError::Invalid(format!(
-            "the header or footer line \"{}\" is {:.0} pt wide, more than the {:.0} pt page {} has for it: shorten it, or choose a smaller font size or margins",
-            t.line,
-            // Rounded apart, so the two numbers never read the same.
-            t.width.ceil(),
-            t.room.max(0.0).floor(),
-            t.page + 1
-        ))
-        .into()),
+        Some(t) => Err(pdfcraft_edit::EditError::Invalid(too_wide(&t)).into()),
         None => Ok(()),
     }
+}
+
+/// What [`refuse_too_wide`] says of the line `t`.
+fn too_wide(t: &pdfcraft_edit::TooWide) -> String {
+    format!(
+        "the header or footer line \"{}\" is {:.0} pt wide, more than the {:.0} pt page {} has for it: shorten it, or choose a smaller font size or margins",
+        t.line,
+        // Rounded apart, so the two numbers never read the same.
+        t.width.ceil(),
+        t.room.max(0.0).floor(),
+        t.page + 1
+    )
 }
 
 /// Why printer's marks were refused for a print that goes as pictures.
@@ -325,8 +329,15 @@ impl Session {
 
     /// Why [`Session::print_pdf_with`] would refuse to print `running` on `pages` (0-based):
     /// the header and footer drawn on a throwaway copy, so a caller can refuse before anything
-    /// that changes the document (the Will Print actions) runs.
-    pub fn check_header_footer(&self, id: DocId, pages: &[usize], running: &crate::HeaderFooter, content: print::Content) -> Result<(), EditError> {
+    /// that changes the document (the Will Print actions) runs. A line too wide for its page is
+    /// [`crate::RunningRefusal::TooWide`]; every other reason is `Other`.
+    pub fn check_header_footer(
+        &self,
+        id: DocId,
+        pages: &[usize],
+        running: &crate::HeaderFooter,
+        content: print::Content,
+    ) -> Result<(), crate::RunningRefusal> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let mut cos = match doc.editor.as_ref() {
             Some(e) => e.cos.clone(),
@@ -342,8 +353,10 @@ impl Session {
         pages.sort_unstable();
         pages.dedup();
         let cx = pdfcraft_edit::Context { date: self.today() };
-        refuse_too_wide(&cos, &pages, running, &cx)?;
-        pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &cx)?;
+        if let Some(t) = pdfcraft_edit::header_footer_too_wide(&cos, &pages, running, &cx).map_err(EditError::from)? {
+            return Err(crate::RunningRefusal::TooWide(too_wide(&t)));
+        }
+        pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &cx).map_err(EditError::from)?;
         Ok(())
     }
 
