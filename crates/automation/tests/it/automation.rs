@@ -2423,7 +2423,7 @@ fn links_resolve_relative_addresses_and_report_their_quad_points() {
 }
 
 /// `doc_info` spells a named action `menu`, as `form_fields` spells a button's, and reports the
-/// hide and reset-form actions a link chains (ISO 32000-2 §12.6.4.10, 12.6.4.12, 12.7.6.3).
+/// hide and reset-form actions a link chains (ISO 32000-2 §12.6.4.11, 12.6.4.12, 12.7.6.3).
 #[test]
 fn doc_info_reports_named_hide_and_reset_form_link_actions() {
     let dir = workdir("link-named-actions");

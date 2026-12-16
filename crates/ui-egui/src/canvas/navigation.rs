@@ -1,6 +1,6 @@
 use craft::behavior::kurbo::{Point, Rect};
-use craft::pages::Fit;
 use craft::pages::ui::view::GoTo;
+use craft::pages::{Fit, LayoutOptions, shown_row};
 
 use super::selection::DocTexts;
 use super::{DestView, DocInfo, DocView, pos2};
@@ -231,6 +231,30 @@ impl DocView {
         self.end_find_following();
         self.remember_place(before);
         self.view.step(forward);
+    }
+
+    /// [`step_page`](Self::step_page) done now: the page (or spread, in two-page view) after or before
+    /// the one shown, which becomes the current page at once, where `step_page` leaves the turn to the
+    /// page view's next pass, which reads the page it holds then. For a link's chain, whose later
+    /// actions (a go-to, another turn) must start from where this one went. Past either end it does
+    /// nothing. The row is the page view's own rule ([`shown_row`]).
+    pub(crate) fn turn_page_now(&mut self, forward: bool) {
+        let options = LayoutOptions {
+            display: self.view.display,
+            cover: self.view.cover,
+            continuous: self.view.continuous,
+            page_gaps: self.view.page_gaps,
+            ..LayoutOptions::ACROBAT
+        };
+        let row = shown_row(self.page_count, self.view.current, &options);
+        let target = if forward {
+            (row.end < self.page_count).then_some(row.end)
+        } else {
+            row.start.checked_sub(1).map(|before| shown_row(self.page_count, before, &options).start)
+        };
+        if let Some(page) = target {
+            self.go_to_page(page);
+        }
     }
 
     /// Page-editor focus and drafts belong to a document, even while another tab is active.

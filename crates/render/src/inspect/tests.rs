@@ -1921,6 +1921,120 @@ fn links_reset_form_reads_qualified_names_and_rejects_non_array_fields() {
     );
 }
 
+/// Review on #4525: a hide or reset-form entry names a field or nothing. A reference to an
+/// annotation that isn't a widget isn't a field whatever its `/T` (a markup annotation's is its
+/// author), a reference to an indirect string is read as the string (as push buttons read it), a
+/// field nested past 64 levels is unreadable rather than named by the part of its name within
+/// reach, and an empty `/Fields` with the Include flag names nothing to reset, where an omitted
+/// one or an empty one with the Exclude flag is the whole form.
+#[test]
+fn field_references_name_a_whole_field_or_nothing() {
+    let mut pdf = String::from(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [30 0 R 31 0 R 32 0 R 33 0 R 34 0 R 35 0 R 36 0 R] >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) /Kids [12 0 R] >> endobj\n\
+         12 0 obj << /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [0 0 1 1] >> endobj\n\
+         13 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /T (Alice) >> endobj\n\
+         14 0 obj (indirect) endobj\n\
+         30 0 obj << /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /Hide /T [13 0 R] >> >> endobj\n\
+         31 0 obj << /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Hide /T 14 0 R >> >> endobj\n\
+         32 0 obj << /Type /Annot /Subtype /Link /Rect [0 40 10 50] /A << /S /ResetForm /Fields [14 0 R 12 0 R] >> >> endobj\n\
+         33 0 obj << /Type /Annot /Subtype /Link /Rect [0 60 10 70] /A << /S /ResetForm /Fields [] >> >> endobj\n\
+         34 0 obj << /Type /Annot /Subtype /Link /Rect [0 80 10 90] /A << /S /ResetForm /Fields [] /Flags 1 >> >> endobj\n\
+         35 0 obj << /Type /Annot /Subtype /Link /Rect [0 100 10 110] /A << /S /Hide /T 200 0 R >> >> endobj\n\
+         36 0 obj << /Type /Annot /Subtype /Link /Rect [0 120 10 130] /A << /S /ResetForm /Fields [12 0 R 13 0 R] >> >> endobj\n",
+    );
+    // A field 70 levels down: its name would lose its first parts, and match other fields.
+    for k in 0..70 {
+        let parent = if k < 69 { format!("/Parent {} 0 R ", 201 + k) } else { String::new() };
+        pdf.push_str(&format!("{} 0 obj << {parent}/T (p{k}) >> endobj\n", 200 + k));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    let targets: Vec<_> = info.links.iter().map(|l| l.target.clone()).collect();
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        targets,
+        [
+            LinkTarget::Other("Hide".into()),
+            LinkTarget::Hide { fields: names(&["indirect"]), hide: true },
+            LinkTarget::ResetForm { fields: names(&["indirect", "person.name"]), exclude: false },
+            LinkTarget::Other("ResetForm".into()),
+            LinkTarget::ResetForm { fields: Vec::new(), exclude: true },
+            LinkTarget::Other("Hide".into()),
+            LinkTarget::Other("ResetForm".into()),
+        ]
+    );
+}
+
+/// Review on #4525: a field name that doesn't fit what is left of the text budget is unreadable,
+/// not shortened to the parts that did fit: `name` would hide or reset another field, and
+/// `person` a whole group, by prefix.
+#[test]
+fn a_field_name_that_does_not_fit_the_text_budget_is_unreadable() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) >> endobj\n\
+         30 0 obj << /S /Hide /T 11 0 R >> endobj\n\
+         31 0 obj << /S /ResetForm /Fields [11 0 R] >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF";
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let inspector = Inspector::new(&doc);
+    let action = |n| doc.get_dictionary((n, 0)).expect("action");
+    // "name" (the last part spent, being the field's own) fits; "person" doesn't fit after it.
+    for (n, whole) in [
+        (30, LinkTarget::Hide { fields: vec!["person.name".into()], hide: true }),
+        (31, LinkTarget::ResetForm { fields: vec!["person.name".into()], exclude: false }),
+    ] {
+        let mut budget = 100;
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(whole));
+        let mut budget = "name".len() + 1;
+        let unrun = if n == 30 { "Hide" } else { "ResetForm" };
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(LinkTarget::Other(unrun.into())), "{n}");
+    }
+}
+
+/// Review on #4525: the work of reading link actions is bounded for the document, not only for
+/// each link. Links sharing one chain walk it again, and a chain of actions with no names spends
+/// none of the text budget: the document's allowance of chained actions ends the chains, with a
+/// warning. Field references share an allowance of dictionaries visited the same way.
+#[test]
+fn link_actions_read_within_the_documents_work_allowance() {
+    let links = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A 40 0 R >> ".repeat(4);
+    let hides = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A << /S /Hide /T [12 0 R 12 0 R] >> >> ";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [{links} {hides}] >> endobj\n\
+         10 0 obj << /T (person) >> endobj\n\
+         11 0 obj << /Parent 10 0 R /T (name) >> endobj\n\
+         12 0 obj << /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [0 0 1 1] >> endobj\n\
+         40 0 obj << /S /Named /N /A /Next 41 0 R >> endobj\n\
+         41 0 obj << /S /Named /N /B /Next 42 0 R >> endobj\n\
+         42 0 obj << /S /Named /N /C /Next 43 0 R >> endobj\n\
+         43 0 obj << /S /Named /N /D /Next 44 0 R >> endobj\n\
+         44 0 obj << /S /Named /N /E >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF"
+    );
+    let doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let blank = PageInfo { width: 300.0, height: 400.0, crop: [0.0, 0.0, 300.0, 400.0], rotation: 0, label: String::new() };
+    let mut info = DocInfo { pages: vec![blank], ..Default::default() };
+    let inspector = Inspector::new(&doc);
+    // Four chained actions a link: ten in all, then no more.
+    inspector.chain_budget.set(10);
+    // A walk of three dictionaries a reference: one reference in all.
+    inspector.field_walk_budget.set(3);
+    inspector.fill(&mut info);
+    let chained: Vec<usize> = info.links.iter().take(4).map(|l| l.next.len()).collect();
+    assert_eq!(chained, [4, 4, 2, 0]);
+    assert_eq!(info.links[4].target, LinkTarget::Hide { fields: vec!["person.name".into()], hide: true });
+    assert_eq!(info.warnings.iter().filter(|w| w.starts_with("Link actions reached")).count(), 1, "{:?}", info.warnings);
+}
+
 /// `/Next` chains (§12.6.2, Table 196): a dictionary or an array, run depth first ("each
 /// followed in turn by any actions specified in its Next entry"), each action object once so
 /// a cycle ends, and at most `MAX_LINK_ACTIONS` actions in all.

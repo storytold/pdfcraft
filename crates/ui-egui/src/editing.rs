@@ -973,7 +973,8 @@ impl PdfCraftApp {
         }
     }
 
-    /// Apply the edit queued on tab `i` (the active one). Returns false only when it was a
+    /// Apply the edit queued on tab `i` (the active one, or the old half of a side-by-side
+    /// comparison, which is drawn and clicked without being active). Returns false only when it was a
     /// field's typing and the field refused it, after telling the user why, so the caller can
     /// stop. Typing the field's format refuses reopens in its editor (#166), so it isn't lost.
     /// A value the field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped

@@ -268,7 +268,8 @@ pub enum LinkTarget {
     },
     /// A named action (§12.6.4.12, Table 216): `/N` as written. Table 215's NextPage, PrevPage,
     /// FirstPage and LastPage are the ones every processor shall support; an unrecognised name
-    /// "shall take no action". A name too long to be one is kept empty.
+    /// "shall take no action". A name that is missing, not a name, too long to be one, or past the
+    /// text budget is kept empty.
     Named(String),
     /// A hide action (§12.6.4.11, Table 214): the fully qualified names of the fields whose
     /// widgets `/T` names (a field name, a widget or field reference, or an array of them), and
@@ -278,8 +279,10 @@ pub enum LinkTarget {
         hide: bool,
     },
     /// A reset-form action (§12.7.6.3, Tables 241–242): the `/Fields` it names (a reference reads
-    /// as that field's `/T`, as push buttons read it), and whether they are the fields left alone
-    /// (`/Flags` bit 1, Include/Exclude). No fields: the whole form.
+    /// as that field's fully qualified name, §12.7.4.2, as push buttons read it), and whether
+    /// they are the fields left alone (`/Flags` bit 1, Include/Exclude). No fields: the whole
+    /// form (an omitted `/Fields`; an empty one with the Include flag names nothing, so it is not
+    /// read as this).
     ResetForm {
         fields: Vec<String>,
         exclude: bool,

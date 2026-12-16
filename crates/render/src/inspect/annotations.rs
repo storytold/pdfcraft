@@ -52,11 +52,19 @@ pub(super) struct LinkScripts {
     decoded: HashMap<*const lopdf::Stream, String>,
     /// Whether the warning that the budget ran out has been given.
     limit_reported: bool,
+    /// Whether the warning that the link actions' work allowance ran out has been given.
+    work_limit_reported: bool,
 }
 
 impl Default for LinkScripts {
     fn default() -> Self {
-        Self { remaining: 4 << 20, rejected: RejectedJavaScript::default(), decoded: HashMap::new(), limit_reported: false }
+        Self {
+            remaining: 4 << 20,
+            rejected: RejectedJavaScript::default(),
+            decoded: HashMap::new(),
+            limit_reported: false,
+            work_limit_reported: false,
+        }
     }
 }
 
@@ -74,8 +82,24 @@ const MAX_REMOTE_DESTINATION_NAME_BYTES: usize = 1024;
 /// Actions one link runs at most: its own and those its `/Next` entries chain.
 pub(super) const MAX_LINK_ACTIONS: usize = 256;
 
+/// Chained actions (`/Next`) all the links of one document read in all. [`MAX_LINK_ACTIONS`] caps
+/// one link, but many links can share one long chain, each walking it again and keeping its own
+/// copy; past this a link keeps the actions it has read so far, and no more.
+pub(super) const MAX_DOCUMENT_CHAIN_ACTIONS: usize = 1 << 16;
+
+/// Dictionaries all the hide and reset-form actions of one document visit in all to name the
+/// fields they reference: each reference visits its field and every `/Parent` above it. Fields
+/// one action names are capped ([`MAX_ACTION_FIELDS`]) and each walk is bounded, but a chain with
+/// no `/T` text spends none of the text budget, so many links could repeat the walks at will.
+/// Past this a reference names no field.
+pub(super) const MAX_FIELD_REFERENCE_STEPS: usize = 1 << 20;
+
 /// Fields one hide or reset-form action names at most.
 const MAX_ACTION_FIELDS: usize = 1024;
+
+/// Levels of `/Parent` a field reference is followed up to name its field; a deeper field is
+/// unreadable rather than named by part of its name.
+const MAX_FIELD_NAME_DEPTH: usize = 64;
 
 /// Text and geometry `DocInfo::annotations` keeps, as counted by [`retained`]. Past it the rest
 /// are not listed: real comments stay far below, many small ones sharing one long string do not.
@@ -471,7 +495,16 @@ impl<'a> Inspector<'a> {
         scripts: &mut LinkScripts,
     ) {
         info.has_javascript |= self.runs_javascript(d);
-        let Some(link) = self.link(at.0, at.1, d, info.uri_base.as_deref(), text_budget, unfit_quads, scripts) else { return };
+        let link = self.link(at.0, at.1, d, info.uri_base.as_deref(), text_budget, unfit_quads, scripts);
+        // Never silent: a link past the work allowance lost chained actions or field names.
+        if self.link_work_limit_hit.get() && !scripts.work_limit_reported {
+            info.warnings.push(
+                "Link actions reached the document inspection limit; some links' chained actions, or the fields their hide and reset-form actions name, are unavailable."
+                    .into(),
+            );
+            scripts.work_limit_reported = true;
+        }
+        let Some(link) = link else { return };
         let refused = matches!(&link.target, LinkTarget::Other(s) if s == "JavaScript");
         if refused && scripts.remaining == 0 && !scripts.limit_reported {
             info.warnings
@@ -579,6 +612,9 @@ impl<'a> Inspector<'a> {
     /// own chain with it; an action whose operands are unusable is skipped, but its chain still
     /// runs. Each action spends the text it keeps from `text_budget` ([`Self::action_target`]), so
     /// links sharing one long chain keep no more than [`MAX_LINK_ATTACHMENT_TEXT_BYTES`] of it in all.
+    /// The actions all links read are bounded by [`MAX_DOCUMENT_CHAIN_ACTIONS`] too, which text
+    /// spent does not bound (an action with no name keeps none): once it is spent, a chain ends
+    /// where it is.
     fn next_actions(&self, first_ref: &'a Object, first: &'a Dictionary, text_budget: &mut usize) -> Vec<LinkTarget> {
         let mut seen: HashSet<ObjectId> = self.resolved_id(first_ref).into_iter().collect();
         let mut out = Vec::new();
@@ -603,6 +639,13 @@ impl<'a> Inspector<'a> {
             if steps >= MAX_LINK_ACTIONS {
                 break;
             }
+            // Every link sharing a chain walks it again: the document's allowance bounds all of
+            // them together, entries that name no action included.
+            let Some(left) = self.chain_budget.get().checked_sub(1) else {
+                self.link_work_limit_hit.set(true);
+                break;
+            };
+            self.chain_budget.set(left);
             steps += 1;
             if let Some(id) = self.resolved_id(o)
                 && !seen.insert(id)
@@ -627,23 +670,49 @@ impl<'a> Inspector<'a> {
 
     /// The fully qualified name of the field `id` (a field or one of its widgets) belongs to,
     /// from the partial names (`/T`) up its `/Parent` chain (§12.7.4.2). `None` for an
-    /// annotation that belongs to no field.
+    /// annotation that belongs to no field: one that isn't a widget (a markup annotation's `/T` is
+    /// its author), or that has no name. A name that can't be built whole is no name, not a
+    /// shorter one: a part that doesn't fit what is left of `text_budget`, a chain past
+    /// [`MAX_FIELD_NAME_DEPTH`] levels or one that loops, and a walk past what is left of
+    /// [`MAX_FIELD_REFERENCE_STEPS`] all make it `None`, as the shorter name would match another
+    /// field, or a whole group, by prefix.
     fn qualified_field_name(&self, id: ObjectId, text_budget: &mut usize) -> Option<String> {
         let mut parts = Vec::new();
         let mut seen = HashSet::new();
         let mut cur = Some(id);
         while let Some(c) = cur {
-            if seen.len() > 64 || !seen.insert(c) {
-                break;
+            if seen.len() > MAX_FIELD_NAME_DEPTH || !seen.insert(c) {
+                return None;
             }
+            let Some(left) = self.field_walk_budget.get().checked_sub(1) else {
+                self.link_work_limit_hit.set(true);
+                return None;
+            };
+            self.field_walk_budget.set(left);
             let Ok(d) = self.doc.get_dictionary(c) else { break };
-            if let Some(t) = d.get(b"T").ok().and_then(|t| self.budgeted_string(t, text_budget)) {
-                parts.push(t);
+            // A field has no `/Subtype`; its widget has `/Widget`.
+            if self.name(d, b"Subtype").is_some_and(|s| s != "Widget") {
+                return None;
+            }
+            if let Ok(t) = d.get(b"T")
+                && let Object::String(bytes, _) = self.resolve(t)
+            {
+                let part = spend(bytes, text_budget, text_string)?;
+                if !part.is_empty() {
+                    parts.push(part);
+                }
             }
             cur = d.get(b"Parent").ok().and_then(|p| self.resolved_id(p));
         }
         parts.reverse();
         (!parts.is_empty()).then(|| parts.join("."))
+    }
+
+    /// The field name an entry of a hide or reset-form action gives, as push buttons read one
+    /// (`pdfcraft_forms`): a reference to a field or widget by its fully qualified name, else a
+    /// string, direct or the one a reference points at, as written.
+    fn field_name(&self, o: &Object, text_budget: &mut usize) -> Option<String> {
+        self.resolved_id(o).and_then(|id| self.qualified_field_name(id, text_budget)).or_else(|| self.budgeted_string(o, text_budget))
     }
 
     /// A hide action (§12.6.4.11). An annotation reference that belongs to no form field is not
@@ -652,20 +721,15 @@ impl<'a> Inspector<'a> {
     /// hiding only its first fields.
     fn hide(&self, a: &Dictionary, text_budget: &mut usize) -> LinkTarget {
         let mut fields = Vec::new();
-        let target = |o: &Object, budget: &mut usize| match o {
-            Object::Reference(_) => match self.resolved_id(o) {
-                Some(id) => self.qualified_field_name(id, budget),
-                None => None,
-            },
-            other => self.budgeted_string(other, budget),
-        };
         if let Ok(t) = a.get(b"T") {
             match self.resolve(t) {
-                Object::Array(items) if items.len() <= MAX_ACTION_FIELDS => fields.extend(items.iter().filter_map(|o| target(o, text_budget))),
+                Object::Array(items) if items.len() <= MAX_ACTION_FIELDS => {
+                    fields.extend(items.iter().filter_map(|o| self.field_name(o, text_budget)))
+                }
                 // Past the cap the action is not run, as an oversized reset-form one isn't:
                 // hiding only the first fields would leave the rest showing.
                 Object::Array(_) => return LinkTarget::Other("Hide".into()),
-                _ => fields.extend(target(t, text_budget)),
+                _ => fields.extend(self.field_name(t, text_budget)),
             }
         }
         if fields.is_empty() {
@@ -680,27 +744,27 @@ impl<'a> Inspector<'a> {
     /// entry that names no field, or one past [`MAX_ACTION_FIELDS`], leaves the action unrun
     /// rather than resetting fields it didn't name: with the Include flag, dropping it could
     /// leave an empty list, which resets them all. So does a `/Fields` that is present but not an
-    /// array (Table 241 makes it one); only a missing or null one means the whole form.
+    /// array (Table 241 makes it one); only a missing or null one means the whole form. An empty
+    /// array with the Include flag names no field to reset, so it is unrun too, rather than read as
+    /// the whole form.
     fn reset_form(&self, a: &Dictionary, text_budget: &mut usize) -> LinkTarget {
-        let fields = match a.get(b"Fields").map(|f| self.resolve(f)) {
+        let (fields, listed) = match a.get(b"Fields").map(|f| self.resolve(f)) {
             Ok(Object::Array(items)) if items.len() <= MAX_ACTION_FIELDS => {
-                let read: Option<Vec<String>> = items
-                    .iter()
-                    .map(|o| match o {
-                        Object::Reference(_) => self.resolved_id(o).and_then(|id| self.qualified_field_name(id, text_budget)),
-                        other => self.budgeted_string(other, text_budget),
-                    })
-                    .collect();
+                let read: Option<Vec<String>> = items.iter().map(|o| self.field_name(o, text_budget)).collect();
                 match read {
-                    Some(fields) => fields,
+                    Some(fields) => (fields, true),
                     None => return LinkTarget::Other("ResetForm".into()),
                 }
             }
-            Err(_) | Ok(Object::Null) => Vec::new(),
+            Err(_) | Ok(Object::Null) => (Vec::new(), false),
             Ok(_) => return LinkTarget::Other("ResetForm".into()),
         };
         let flags = a.get(b"Flags").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0);
-        LinkTarget::ResetForm { fields, exclude: flags & 1 != 0 }
+        let exclude = flags & 1 != 0;
+        if listed && fields.is_empty() && !exclude {
+            return LinkTarget::Other("ResetForm".into());
+        }
+        LinkTarget::ResetForm { fields, exclude }
     }
 
     fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {

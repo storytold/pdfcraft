@@ -20,6 +20,8 @@ const RESET_F1: f32 = 200.0;
 const RESET_ALL_BUT_F1: f32 = 175.0;
 const NEXT_THEN_GO_TO_4: f32 = 150.0;
 const RESET_THEN_HIDE: f32 = 125.0;
+const NEXT_THEN_GO_TO_3: f32 = 100.0;
+const NEXT_THEN_NEXT: f32 = 75.0;
 /// Every other page has one link at this height: PrevPage on page 2, FirstPage on page 3,
 /// NextPage on page 4 (the last).
 const ROW: f32 = 375.0;
@@ -50,6 +52,8 @@ fn fixture() -> Vec<u8> {
         (RESET_ALL_BUT_F1, "<< /S /ResetForm /Fields [(f1)] /Flags 1 >>"),
         (NEXT_THEN_GO_TO_4, "<< /S /Named /N /NextPage /Next << /S /GoTo /D [6 0 R /Fit] >> >>"),
         (RESET_THEN_HIDE, "<< /S /ResetForm /Fields [(f2)] /Next [<< /S /Hide /T (secret) >>] >>"),
+        (NEXT_THEN_GO_TO_3, "<< /S /Named /N /NextPage /Next << /S /GoTo /D [5 0 R /Fit] >> >>"),
+        (NEXT_THEN_NEXT, "<< /S /Named /N /NextPage /Next << /S /Named /N /NextPage >> >>"),
     ];
     let first_link = 11;
     let refs = |from: usize, n: usize| (from..from + n).map(|k| format!("{k} 0 R")).collect::<Vec<_>>().join(" ");
@@ -89,8 +93,28 @@ fn fixture() -> Vec<u8> {
     out
 }
 
+/// [`fixture`] encrypted so that printing is not allowed (only modifying is).
+fn print_forbidden_fixture() -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(fixture())).expect("fixture parses");
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b1000,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .expect("encrypts");
+    pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes")
+}
+
 /// The app with `files` open, the options applied, in a 1400 × 900 window.
 fn app_with(files: &[&str], options: &[(&str, &str)], step: Option<f32>) -> Harness<'static, PdfCraftApp> {
+    app_opening(files, options, step, fixture)
+}
+
+/// [`app_with`], the files made by `make`.
+fn app_opening(files: &[&str], options: &[(&str, &str)], step: Option<f32>, make: fn() -> Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
     let options: Vec<(String, String)> = options.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let mut b = Harness::builder().with_size(egui::vec2(1400.0, 900.0));
@@ -103,7 +127,7 @@ fn app_with(files: &[&str], options: &[(&str, &str)], step: Option<f32>) -> Harn
         let mut app = crate::control::new_app();
         app.set_option(&ctx, "language", "en").unwrap();
         for f in &files {
-            app.open_bytes(&ctx, f, None, fixture()).unwrap();
+            app.open_bytes(&ctx, f, None, make()).unwrap();
         }
         for (k, v) in &options {
             app.set_option(&ctx, k, v).unwrap();
@@ -190,13 +214,13 @@ fn links_run_the_standard_named_actions() {
 }
 
 /// "If the PDF processor ... does not recognise the name, it shall take no action": no
-/// navigation, no edit and no message.
+/// navigation and no edit; the reader is told it was skipped.
 #[test]
 fn an_unknown_named_action_does_nothing() {
     let mut h = harness();
     click(&mut h, BOGUS);
     assert_eq!(current(&h), 0);
-    assert_eq!(toast(&h), None);
+    assert!(toast(&h).is_some_and(|t| t.contains("Bogus")), "{:?}", toast(&h));
     assert!(!crate::support::dialog_open(&h));
     assert!(!dirty(&h));
 }
@@ -222,6 +246,19 @@ fn go_back_returns_to_the_previous_view_and_print_opens_the_dialog() {
     click(&mut h, GO_BACK);
     assert_eq!(current(&h), 1, "GoBack returns to the previous view");
     assert_eq!(h.state().views[0].forward, [0], "as View ▸ Previous view does: page 1 is the next view");
+}
+
+/// The Print dialog is the Print command's: a document that forbids printing doesn't open it, and
+/// the reader is told why, as for File ▸ Print.
+#[test]
+fn a_print_link_respects_the_print_permission() {
+    let mut h = app_opening(&["locked.pdf"], &[("left", "closed"), ("panel", "none"), ("zoom", "100")], None, print_forbidden_fixture);
+    h.run_steps(8);
+    let id = h.state().views[0].id;
+    assert!(!h.state().session.get(id).expect("document").allows_printing(), "printing is forbidden");
+    click(&mut h, PRINT);
+    assert!(!print_open(&h), "no print dialog for a document that forbids printing");
+    assert!(toast(&h).is_some(), "the reader is told why");
 }
 
 /// A hide action sets and clears the field's Hidden flag as the push-button one does: an
@@ -269,6 +306,18 @@ fn links_run_next_action_chains() {
     assert!(!secret_hidden(&h));
     click(&mut h, NEXT_THEN_GO_TO_4);
     assert_eq!(current(&h), 3, "NextPage, then the chained GoTo");
+}
+
+/// A page turn in a chain is done before the actions after it: a GoTo to page 3 after NextPage
+/// ends on page 3 (not one past it), and two NextPages move two pages.
+#[test]
+fn a_page_turn_in_a_chain_takes_effect_before_the_actions_after_it() {
+    let mut h = harness();
+    click(&mut h, NEXT_THEN_GO_TO_3);
+    assert_eq!(current(&h), 2, "NextPage, then GoTo page 3");
+    let mut h = harness();
+    click(&mut h, NEXT_THEN_NEXT);
+    assert_eq!(current(&h), 2, "NextPage twice");
 }
 
 /// Click `p` in the old half of a side-by-side comparison: the first click makes that half the
