@@ -1821,17 +1821,21 @@ mod tests {
     /// editor drew the first one's glyphs, though its save keeps its own program.
     #[test]
     fn a_source_face_is_keyed_by_its_program_not_its_length() {
-        let key = |bytes: &[u8]| source_face_keys([("Calibri", "F1", bytes)]).remove(0).2;
+        let key = |bytes: &[u8]| source_face_keys([("Calibri", "F1", bytes)]).remove(0).key;
         let (first, second) = (b"first program".as_slice(), b"other program".as_slice());
         assert_eq!(first.len(), second.len());
         assert_ne!(key(first), key(second), "each document's program is its own face");
         // The same program is the same face, so a document opened again finds it loaded.
         let reopened = first.to_vec();
         assert_eq!(key(first), key(&reopened));
-        // A subset chains the page's other subsets of its face: one chained to other glyphs is another face.
-        let chained = |sibling: &'static [u8]| source_face_keys([("Calibri", "F1", first), ("Calibri", "F2", sibling)]).remove(0).2;
-        assert_ne!(chained(first), chained(second), "the face its subset chains to differs");
-        assert_eq!(chained(second), chained(second));
+        // A subset chains the page's other subsets of its face: one chained to another face is another face.
+        let chained = |name: &'static str, sibling: &'static [u8]| source_face_keys([("Calibri", "F1", first), ("Calibri", name, sibling)]);
+        assert_ne!(chained("F2", first).remove(0).key, chained("F2", second).remove(0).key, "the glyphs it chains to differ");
+        assert_ne!(chained("F2", second).remove(0).key, chained("F7", second).remove(0).key, "it chains to another face");
+        // The chain is the keys its key was made from.
+        let page = chained("F7", second);
+        assert_eq!(page[0].chain, [page[1].key.clone()]);
+        assert_eq!(page[1].chain, [page[0].key.clone()]);
     }
 
     #[test]

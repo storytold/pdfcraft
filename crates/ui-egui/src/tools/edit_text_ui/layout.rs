@@ -85,11 +85,10 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     let keys = source_face_keys(programs.iter().map(|p| (p.face.as_str(), p.resource.as_str(), p.bytes.as_slice())));
     let mut faces = BTreeMap::new();
-    for (program, (face, resource, key)) in programs.iter().zip(&keys) {
-        let siblings: Vec<String> = keys.iter().filter(|(f, r, _)| f == face && r != resource).map(|(.., k)| k.clone()).collect();
+    for (program, SourceFaceKey { key, chain }) in programs.iter().zip(keys) {
         // The load runs as a job: it takes the face already made, so the program's bytes are copied once, here.
-        let state = cx.document_face(key, || {
-            let face = FaceBytes::new(Arc::from(program.bytes.as_slice()), 0).chain(siblings);
+        let state = cx.document_face(&key, || {
+            let face = FaceBytes::new(Arc::from(program.bytes.as_slice()), 0).chain(chain);
             move || Some(face)
         });
         if let FaceState::Ready(face) = state {
@@ -99,16 +98,23 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
     faces
 }
 
-/// Each program's face key, its resource and its document-face key, in order, for programs given
-/// as their face name, resource and bytes.
+/// A source font program's document-face key, and the keys of the page's other subsets of its face,
+/// which its face chains to.
+pub(super) struct SourceFaceKey {
+    pub(super) key: String,
+    pub(super) chain: Vec<String>,
+}
+
+/// Each program's [`SourceFaceKey`], in order, for programs given as their face name, resource and
+/// bytes. The subsets of one face are grouped here alone, so the key and the chain take the same ones.
 ///
 /// The document faces are one registry for every open document, and resource names such as `F1`,
 /// and even programs' lengths, repeat across documents. So the document-face key names the program
-/// by its content, and by the content of the page's other subsets of its face, which it chains to:
-/// a face is shared only where it draws the same glyphs, so the editor draws the program the save
+/// by its content, and by the resource and content of each subset it chains to: a face is shared
+/// only where it draws the same glyphs from the same chain, so the editor draws the program the save
 /// keeps (#9469).
-pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>) -> Vec<(String, &'a str, String)> {
-    use std::hash::{DefaultHasher, Hasher};
+pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>) -> Vec<SourceFaceKey> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
     let programs: Vec<(String, &str, u64)> = programs
         .into_iter()
         .map(|(face, resource, bytes)| {
@@ -117,16 +123,28 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
             (pdfcraft_fonts::embedding::face_key(face), resource, content.finish())
         })
         .collect();
-    programs
+    // Each program's siblings: the page's other subsets of its face, by index.
+    let siblings: Vec<Vec<usize>> = programs
         .iter()
-        .map(|(face, resource, content)| {
+        .map(|(face, resource, _)| programs.iter().enumerate().filter(|(_, (f, r, _))| f == face && r != resource).map(|(i, _)| i).collect())
+        .collect();
+    let keys: Vec<String> = programs
+        .iter()
+        .zip(&siblings)
+        .map(|((_, resource, content), siblings)| {
             let mut key = DefaultHasher::new();
             key.write_u64(*content);
-            for (.., sibling) in programs.iter().filter(|(f, r, _)| f == face && r != resource) {
-                key.write_u64(*sibling);
+            for (_, sibling, content) in siblings.iter().filter_map(|i| programs.get(*i)) {
+                sibling.hash(&mut key);
+                key.write_u64(*content);
             }
-            (face.clone(), *resource, format!("pdf-source-{resource}-{:016x}", key.finish()))
+            format!("pdf-source-{resource}-{:016x}", key.finish())
         })
+        .collect();
+    siblings
+        .iter()
+        .zip(&keys)
+        .map(|(siblings, key)| SourceFaceKey { key: key.clone(), chain: siblings.iter().filter_map(|i| keys.get(*i).cloned()).collect() })
         .collect()
 }
 
