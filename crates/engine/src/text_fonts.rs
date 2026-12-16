@@ -9,9 +9,27 @@ pub struct FontFile {
 }
 
 /// The font folders of this platform, the system's and the user's, as the font catalogue lists
-/// them; discovery is performed only on request.
+/// them, and the suite's font store; discovery is performed only on request.
 pub fn installed_directories() -> Vec<PathBuf> {
-    craft_font_catalog::font_dirs(&craft_font_catalog::FontEnv::from_process())
+    let host_data = std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from);
+    directories_in(&craft_font_catalog::FontEnv::from_process(), host_data)
+}
+
+/// [`installed_directories`] for a described environment. `host_data` is `HOST_XDG_DATA_HOME`.
+fn directories_in(env: &craft_font_catalog::FontEnv, host_data: Option<PathBuf>) -> Vec<PathBuf> {
+    let mut dirs = craft_font_catalog::font_dirs(env);
+    let mut store_env = env.clone();
+    if env.flatpak && env.font_store.is_none() {
+        // In a Flatpak `XDG_DATA_HOME` is the sandbox's private folder; the store the suite shares
+        // is the host's, mounted at the host data path.
+        store_env.xdg_data_home = host_data.filter(|p| p.is_absolute()).or_else(|| env.home.as_ref().map(|h| h.join(".local/share")));
+    }
+    if let Some(store) = craft_font_catalog::font_store_dir(&store_env)
+        && !dirs.contains(&store)
+    {
+        dirs.push(store);
+    }
+    dirs
 }
 
 /// Bounded scan with resolved roots and no descendant symlinks.
@@ -91,6 +109,32 @@ fn font_extension(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_font_store_is_listed_and_in_a_flatpak_it_is_the_hosts() {
+        use craft_font_catalog::{FontEnv, Os};
+        let root = std::env::temp_dir().join(format!("pdfcraft-font-store-dirs-{}", std::process::id()));
+        let home = root.join("home");
+        let private = home.join(".var/app/ai.storyteller.pdfcraft/data");
+        let env = FontEnv { os: Os::Unix, root: root.clone(), home: Some(home.clone()), xdg_data_home: Some(private.clone()), ..FontEnv::default() };
+        let outside = directories_in(&env, None);
+        assert!(outside.contains(&private.join("craft-fonts")));
+
+        let flatpak = FontEnv { flatpak: true, ..env.clone() };
+        let default_host = directories_in(&flatpak, None);
+        assert!(default_host.contains(&home.join(".local/share/craft-fonts")));
+        assert!(!default_host.contains(&private.join("craft-fonts")));
+        let host = root.join("host-data");
+        let custom_host = directories_in(&flatpak, Some(host.clone()));
+        assert!(custom_host.contains(&host.join("craft-fonts")));
+        assert!(!custom_host.contains(&private.join("craft-fonts")));
+        let relative_host = directories_in(&flatpak, Some(PathBuf::from("relative")));
+        assert!(relative_host.contains(&home.join(".local/share/craft-fonts")));
+
+        let pinned = root.join("pinned");
+        let pinned_env = FontEnv { font_store: Some(pinned.clone()), ..flatpak };
+        assert!(directories_in(&pinned_env, Some(host)).contains(&pinned));
+    }
 
     #[cfg(unix)]
     #[test]
