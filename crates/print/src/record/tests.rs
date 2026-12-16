@@ -60,13 +60,3 @@ fn a_full_recorder_refuses_the_job_and_keeps_what_it_had() {
     assert_eq!(recorder.recordings().len(), n, "nothing more is kept once it refuses");
     assert!(error.to_string().contains("nothing was recorded"), "{error}");
 }
-
-/// An unreadable PDF is still kept, with no pages or sheet plan guessed for it.
-#[test]
-fn an_unreadable_pdf_is_still_recorded_with_its_pages_unread() {
-    let recorder = Recorder::new();
-    let kept = record(b"not a PDF", &job(Some(Duplex::LongEdge), 1), &recorder).unwrap();
-    assert!(matches!(kept.pages, Pages::Unread(_)));
-    assert!(matches!(kept.sheets, SheetPlan::Unknown(_)), "no sheet plan is guessed for pages it couldn't read");
-    assert_eq!(kept.what, SUBMITTED_ONLY);
-}

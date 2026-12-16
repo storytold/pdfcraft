@@ -243,6 +243,7 @@ fn tools_that_write_a_path_are_held_to_the_write_root() {
             ("doc_reduce", json!({"doc": 1, "path": file("reduced.pdf")})),
             ("doc_optimize", json!({"doc": 1, "path": file("optimized.pdf")})),
             ("doc_print", json!({"doc": 1, "path": file("printed.pdf")})),
+            ("print_recordings", json!({"save_dir": file("recorded")})),
             ("doc_export_text", json!({"doc": 1, "path": file("text.txt")})),
             ("doc_export_office", json!({"doc": 1, "path": file("export.docx")})),
             ("doc_export_data", json!({"doc": 1, "path": file("data.xfdf")})),

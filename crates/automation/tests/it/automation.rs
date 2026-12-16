@@ -7432,13 +7432,22 @@ fn the_recording_printer_keeps_what_was_submitted_through_tools() {
     assert_eq!(sheets[pages.div_ceil(2) - 1]["back"], "blank", "the last back of the first copy stays blank");
     let long = ok(&mut a, "doc_print", json!({ "doc": doc, "record": true, "duplex": "long-edge" }));
     assert_eq!(long["recording"]["settings"]["sides"], "long_edge");
+    assert_eq!(long["recording"]["settings"]["printer_chosen"], false);
+    // A printer named for its paper and two-sided default is recorded as chosen, never by name.
+    let queue = "No_Such_Queue_PdfCraft";
+    let named = ok(&mut a, "doc_print", json!({ "doc": doc, "record": true, "printer": queue }));
+    assert_eq!(named["recording"]["settings"]["printer_chosen"], true);
+    assert!(!named.to_string().contains(queue), "the printer's name isn't in the result");
     assert!(long.get("job").is_none(), "no spooler job");
     assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "record": true, "path": "x.pdf" })), Err(ToolError::InvalidArgs(_))));
     assert!(!dir.join("x.pdf").exists());
     let listed = ok(&mut a, "print_recordings", json!({ "save_dir": "recorded", "clear": true }));
-    assert_eq!(listed["jobs"].as_array().map(Vec::len), Some(2));
+    assert_eq!(listed["jobs"].as_array().map(Vec::len), Some(3));
     let summary = std::fs::read_to_string(dir.join("recorded").join("recording.json")).unwrap();
-    assert!(!summary.contains("a.pdf") && !summary.contains("%PDF"), "the summary holds no document name or content");
+    assert!(
+        !summary.contains("a.pdf") && !summary.contains("%PDF") && !summary.contains(queue),
+        "the summary holds no document, content or printer name"
+    );
     assert!(std::fs::read(dir.join("recorded").join("job-1.pdf")).unwrap().starts_with(b"%PDF"));
     assert_eq!(ok(&mut a, "print_recordings", json!({}))["jobs"].as_array().map(Vec::len), Some(0), "cleared");
 }
