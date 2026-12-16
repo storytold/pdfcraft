@@ -26,6 +26,10 @@ pub(crate) const RECORDING_PRINTER: &str = "\u{1}recording";
 /// The most sheets the window lists; the rest are counted.
 const LISTED_SHEETS: usize = 500;
 
+/// The most finished recordings that wait for the recording window; past it a recording is
+/// refused, and says so, rather than held without bound.
+const MAX_WAITING: usize = 64;
+
 /// The recording printer's entry as the printer list shows it.
 pub(crate) fn recording_printer_label() -> &'static str {
     tl!("Recording printer (test: nothing is sent to a printer)")
@@ -37,13 +41,19 @@ pub(crate) fn recording_printer() -> spool::Printer {
     spool::Printer { name: RECORDING_PRINTER.to_string(), default: false, two_sided: Some(true), description: String::new() }
 }
 
+/// Finished recordings by ticket, shared with the jobs that record them.
+type Finished = Arc<Mutex<Vec<(u64, Arc<Recording>)>>>;
+
 /// The recordings that finished but aren't shown yet, by ticket. Each job gets a recorder of its
 /// own, so a recording is held only until its window closes and no session cap is reached.
 #[derive(Default)]
 pub(crate) struct Recordings {
-    finished: Arc<Mutex<Vec<(u64, Recording)>>>,
+    finished: Finished,
     /// How many jobs were recorded; the window's title counts them.
     shown: usize,
+    /// Recordings that finished while another's window was open, oldest first, with their
+    /// numbers. Each opens in turn as the window before it closes, so none is lost unsaved.
+    waiting: std::collections::VecDeque<(usize, Arc<Recording>)>,
 }
 
 /// What the person asked of the recording window, done by [`PdfCraftApp::recording_pass`].
@@ -57,14 +67,16 @@ enum Action {
 pub(crate) struct RecordingDialog {
     id: DialogId,
     number: usize,
-    recording: Recording,
+    recording: Arc<Recording>,
     action: Option<Action>,
+    /// How many recordings wait to open after this one.
+    waiting: usize,
     form: (),
 }
 
 impl RecordingDialog {
-    fn new(number: usize, recording: Recording) -> Self {
-        RecordingDialog { id: dialog_id("print-recording"), number, recording, action: None, form: () }
+    fn new(number: usize, recording: Arc<Recording>) -> Self {
+        RecordingDialog { id: dialog_id("print-recording"), number, recording, action: None, waiting: 0, form: () }
     }
 }
 
@@ -76,7 +88,7 @@ impl StackDialog for RecordingDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
-        let RecordingDialog { number, recording, action, form, .. } = self;
+        let RecordingDialog { number, recording, action, waiting, form, .. } = self;
         let title = crate::i18n::fmt(tl!("Recorded print job {n}"), &[("n", &number.to_string())]);
         let out = FormDialog::new(title, Bind::bound(form))
             .ok_label(tl!("Save recording…").to_string())
@@ -93,6 +105,10 @@ impl StackDialog for RecordingDialog {
                 )
                 .layout(NoticeLayout::Inline)
                 .show(ui);
+                if *waiting > 0 {
+                    let text = crate::i18n::fmt(tl!("Recorded jobs waiting: {n}. Each opens when you close the window before it."), &[("n", &waiting.to_string())]);
+                    Notice::new(Tone::Info, text).layout(NoticeLayout::Inline).show(ui);
+                }
                 show_settings(ui, recording);
                 show_sheets(ui, recording);
                 Text::new(tl!("Save recording… writes the settings and sheets above to a file on this computer, without the document's content or the printer's name. Nothing is uploaded.").to_string())
@@ -302,18 +318,42 @@ impl PdfCraftApp {
             (Ok(_), Some(recording)) => {
                 self.print_tasks.recordings.shown = self.print_tasks.recordings.shown.saturating_add(1);
                 let number = self.print_tasks.recordings.shown;
-                self.notify(crate::i18n::fmt(tl!("Recorded print job {n}; nothing was sent to a printer"), &[("n", &number.to_string())]));
-                // A second recording replaces an open one: the host keeps one dialog per type.
-                crate::dialogs::host::open(self, RecordingDialog::new(number, recording));
+                // The host keeps one recording window, so a recording that finishes while one is
+                // open waits for it to close instead of replacing it.
+                if !self.dialogs.is_open::<RecordingDialog>() {
+                    self.notify(crate::i18n::fmt(tl!("Recorded print job {n}; nothing was sent to a printer"), &[("n", &number.to_string())]));
+                    crate::dialogs::host::open(self, RecordingDialog::new(number, recording));
+                } else if self.print_tasks.recordings.waiting.len() < MAX_WAITING {
+                    self.print_tasks.recordings.waiting.push_back((number, recording));
+                    self.notify(crate::i18n::fmt(
+                        tl!("Recorded print job {n}; nothing was sent to a printer. It opens when you close the recording window."),
+                        &[("n", &number.to_string())],
+                    ));
+                } else {
+                    self.notify_error(crate::i18n::fmt(
+                        tl!("Couldn't keep recorded print job {n}: {max} recordings are already waiting. Close the recording window first."),
+                        &[("n", &number.to_string()), ("max", &MAX_WAITING.to_string())],
+                    ));
+                }
             }
             (Err(e), _) => self.notify_error(crate::i18n::fmt(tl!("Couldn't record the print job: {e}"), &[("e", &e)])),
             (Ok(_), None) => self.notify_error(tl!("Couldn't record the print job").to_string()),
         }
     }
 
-    /// Does what the open recording window was asked: save its summary, or open its pages.
+    /// Does what the open recording window was asked: save its summary, or open its pages. With
+    /// no window open, opens the oldest waiting recording.
     pub(crate) fn recording_pass(&mut self, ctx: &egui::Context) {
+        // A closed window's answer carries nothing; dropping it keeps the host's results short.
+        let _ = self.dialogs.take::<RecordingDialog>();
+        if !self.dialogs.is_open::<RecordingDialog>()
+            && let Some((number, recording)) = self.print_tasks.recordings.waiting.pop_front()
+        {
+            crate::dialogs::host::open(self, RecordingDialog::new(number, recording));
+        }
+        let waiting = self.print_tasks.recordings.waiting.len();
         let Some(dialog) = self.dialogs.get_mut::<RecordingDialog>() else { return };
+        dialog.waiting = waiting;
         let Some(action) = dialog.action.take() else { return };
         let number = dialog.number;
         match action {

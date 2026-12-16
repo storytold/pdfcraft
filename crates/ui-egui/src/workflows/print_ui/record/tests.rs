@@ -109,3 +109,61 @@ fn cancelling_a_recording_keeps_nothing_and_opens_no_window() {
     let dialog = h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number);
     assert_eq!(dialog, Some(1));
 }
+
+/// Two recordings that finish while the first window is open: neither replaces the other. The
+/// second waits, says so in the first window, and opens when the first closes; each can open its
+/// pages and save its summary.
+#[test]
+fn a_second_recording_waits_for_the_open_one_and_both_can_be_saved() {
+    use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles};
+    use egui_kittest::kittest::Queryable as _;
+    let files = Arc::new(ScriptedFiles::held());
+    let host_jobs = Arc::new(ManualJobs::new());
+    let print_jobs = Arc::new(ManualJobs::new());
+    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(host_jobs.clone()).files(files.clone()).build();
+    let (intake, _) = craft::platform::open::FileIntake::new(Wake::none());
+    let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::EventClipboard::new(|| 0, |_| Ok(0)));
+    let watch = craft::platform::watch::FileWatch::new(Wake::none()).inline();
+    let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, watch);
+    let tasks = print_jobs.clone();
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.print_tasks = PrintTasks::new(tasks.clone(), Wake::none());
+        app
+    });
+    h.run_steps(2);
+    let job = || spool::Job { printer: Some(RECORDING_PRINTER.into()), ..spool::Job::default() };
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0)]), job()).unwrap();
+    h.state_mut().record_print_job(blank_pdf(&[(595.0, 842.0), (842.0, 595.0)]), job()).unwrap();
+    print_jobs.run_all();
+    h.run_steps(3);
+    assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(1), "the first stays open");
+    assert!(h.query_by_label_contains("Recorded jobs waiting: 1.").is_some(), "the open window says one waits");
+
+    let mut saved = Vec::new();
+    for number in [1usize, 2] {
+        assert_eq!(h.state_mut().dialogs.get_mut::<RecordingDialog>().map(|d| d.number), Some(number));
+        h.get_by_label("Open submitted pages").click();
+        h.run_steps(3);
+        let name = format!("Recorded print job {number} (submitted pages).pdf");
+        assert!(h.state().session.docs().iter().any(|doc| doc.name == name), "{name} opened");
+        h.get_by_label("Save recording\u{2026}").click();
+        h.run_steps(3);
+        let path = std::path::PathBuf::from(format!("print-recording-{number}.json"));
+        assert!(files.answer(Picked::Paths(vec![path.clone()])).is_some(), "a Save picker was open for {number}");
+        for _ in 0..4 {
+            host_jobs.run_all();
+            h.run_steps(1);
+        }
+        saved.push(String::from_utf8(files.file(&path).expect("the summary was written")).unwrap());
+        // The recording window's Close, not a tab's: the opened pages stay open.
+        let docs = h.state().session.docs().len();
+        h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Close").last().expect("a Close button").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.docs().len(), docs, "no document closed");
+    }
+    assert!(h.state_mut().dialogs.get_mut::<RecordingDialog>().is_none(), "nothing more waits");
+    assert_ne!(saved[0], saved[1], "each window saved its own recording");
+}
