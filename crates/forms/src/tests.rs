@@ -5583,6 +5583,30 @@ fn a_look_edit_is_refused_where_the_value_was_not_read() {
     assert_eq!(format!("{:?}", doc.get(last)), before, "nothing was written");
 }
 
+/// A form with a calculated field and a field the reading left out refuses a reset before it writes
+/// any default, as it refuses to calculate: not after half the form is reset.
+#[test]
+fn reset_refuses_an_incomplete_form_before_writing() {
+    let w = |name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>", y + 20)
+    };
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        w("a", 700, "/V (2) /DV (7)"),
+        w("b", 660, "/V 8 0 R"),
+        w("sum", 620, r#"/V (0) /AA << /C << /S /JavaScript /JS (AFSimple_Calculate\("SUM", new Array \("a", "b"\)\);) >> >>"#),
+        "<< /Length 4 /Filter /NoSuchDecode >>\nstream\nXXXX\nendstream".into(),
+    ];
+    let mut doc = document(&objs);
+    assert!(matches!(reset(&mut doc, None), Err(FormError::Incomplete { .. })));
+    assert_eq!(field(&fields(&doc), "a").value, ["2"], "no default was written");
+    // With no password field to clear, the field left out doesn't matter.
+    assert_eq!(clear_password_values(&mut doc).unwrap(), 0);
+}
+
 /// Writing back a field's actions with one of them changed leaves an action whose script the
 /// reading didn't reach as it is, on every widget (#8000). The button's first widget runs one
 /// 33 MiB script on Mouse Up and again on Blur, which is past the script allowance there; its

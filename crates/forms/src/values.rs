@@ -894,11 +894,12 @@ fn field_chain(doc: &Document, r: ObjRef) -> Vec<ObjRef> {
 /// password field gets an empty value of its own so it no longer inherits it. Returns how many
 /// fields were cleared.
 pub fn clear_password_values(doc: &mut Document) -> Result<usize, FormError> {
-    crate::require_complete(&fields(doc))?;
     let targets = password_fields(doc);
     if targets.is_empty() {
         return Ok(0);
     }
+    // Only a form with a password field to clear needs to be read whole.
+    crate::require_complete(&fields(doc))?;
     let is_password = |f: &Field| f.kind == FieldKind::Text && f.has(flags::PASSWORD);
     // Each field's ancestors, found once: only values change below, never `/Parent` (#3943
     // review: walking them again for every ancestor of every target was quadratic).
@@ -995,6 +996,11 @@ pub fn reset_with_formatting(
         && let Some(missing) = n.iter().find(|n| !have.contains(n.as_str()))
     {
         return Err(FormError::NoSuchField(missing.clone()));
+    }
+    // The calculations run after the defaults are written (`recalculate_values` refuses an
+    // incomplete reading): refused here, before anything is, not after half the form is reset.
+    if all.iter().any(calc_order::is_calculated) {
+        crate::require_complete(&all)?;
     }
     let named: Option<std::collections::HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
     let mut changed = 0;
