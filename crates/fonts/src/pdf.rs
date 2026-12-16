@@ -2135,6 +2135,16 @@ mod encoding_tests {
         assert_eq!(metrics.width(0x0102), 0.625);
     }
 
+    /// An indirect Type 3 subtype is still read as Type 3, and other subtypes are not.
+    #[test]
+    fn indirect_type3_subtype_sets_the_type3_flag() {
+        let (mut doc, mut font) = simple("Glyphs", None, None);
+        assert!(!Metrics::from_dict(&doc, &font).type3);
+        let subtype = doc.add(Object::name("Type3"));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        assert!(Metrics::from_dict(&doc, &font).type3);
+    }
+
     #[test]
     fn glyph_names_take_uppercase_hex_in_whole_groups() {
         assert_eq!(glyph_text("uni20ac"), None, "the specification's hex digits are uppercase");

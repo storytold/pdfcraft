@@ -7420,6 +7420,32 @@ fn a_membership_dictionary_with_an_indirect_type_is_evaluated() {
     ));
 }
 
+/// A Type 3 run that survives in a clipping mode counts as kept: removing an outline run of the
+/// same text object must not add an empty clip that would hide the later artwork.
+#[test]
+fn a_surviving_type3_run_in_a_clipping_mode_prevents_the_empty_clip() {
+    let t3 = b"<< /Type /Font /Subtype /Type3 /Name /PCOcr /FontBBox [0 0 700 700] /FontMatrix [0.001 0 0 0.001 0 0] \
+        /FirstChar 1 /LastChar 1 /Widths [500] /Encoding << /Type /Encoding /Differences [1 /g01] >> \
+        /CharProcs << /g01 8 0 R >> >>";
+    let charproc = b"500 0 0 0 0 700 700 d1\n0 0 700 700 re f\n";
+    let layer = b"q BT 7 Tr /F1 10 Tf 10 100 Td (TITLE) Tj /T3 10 Tf 100 100 Td (\x01) Tj ET Q";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 6 0 R /T3 5 0 R >> >> >>".to_vec(),
+        stream("", layer),
+        t3.to_vec(),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        stream("", charproc),
+    ]);
+    mark(&mut doc, 0, &[[5.0, 95.0, 40.0, 110.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 5);
+    let c = content(&doc, 0);
+    assert!(!c.contains("TITLE"), "{c}");
+    assert_eq!(text_empty_clips(&c), 0, "{c}");
+}
+
 /// Type 3 glyphs in render modes 3 and 7 are hit-tested using their advances and removed.
 /// A Type 3 show does not contribute a text clipping outline or require an empty clip.
 #[test]

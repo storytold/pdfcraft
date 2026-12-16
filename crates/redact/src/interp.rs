@@ -949,8 +949,8 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
-        if (4..=7).contains(&mode) && !self.gs.font.type3 {
-            self.clip_removed |= removed > 0;
+        if (4..=7).contains(&mode) {
+            self.clip_removed |= removed > 0 && !self.gs.font.type3;
             self.clip_kept |= new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
         }
         if removed == 0 {
