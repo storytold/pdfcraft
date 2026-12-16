@@ -2081,3 +2081,39 @@ trailer << /Root 1 0 R >>
     assert!(!h.is_open());
     assert_eq!(log(&h), "print;");
 }
+
+/// A footer line wider than the narrow page it prints on is refused with the reason before Will
+/// Print runs, and the document is left as it was; a line that fits prints.
+#[test]
+fn a_footer_wider_than_its_page_is_refused_before_will_print() {
+    let plain = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >> endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+6 0 obj << /S /JavaScript /JS (getField\\('log'\\).value += 'print;';) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "narrow.pdf", None, plain.to_vec()).expect("opens");
+    });
+    let id = h.state().active_ids().expect("active document").1;
+    let log = |h: &Rig| h.state().session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",");
+    let before = h.state().session.get(id).unwrap().export_source().bytes.clone();
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Confidential proof copy for review, printed <<mmmm d, yyyy>>, page <<Page 1 of n>>"));
+    h.pick(None);
+    let ctx_h = h.ctx.clone();
+    let why = h.state_mut().print_now(&ctx_h).expect_err("the footer is refused");
+    assert!(why.contains("wide") && why.contains("page 1"), "{why}");
+    h.ok();
+    assert!(h.is_open(), "the dialog stays open");
+    assert_eq!(log(&h), "", "Will Print didn't run");
+    assert_eq!(h.state().session.get(id).unwrap().export_source().bytes, before, "the document is unchanged");
+    h.set("running_footer", json!("<<Page 1 of n>>"));
+    h.ok();
+    assert!(!h.is_open());
+    assert_eq!(log(&h), "print;");
+}

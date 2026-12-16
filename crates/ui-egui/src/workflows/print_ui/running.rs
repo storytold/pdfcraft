@@ -33,6 +33,7 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
         params.push(note("note.running_refused", why));
     }
     let any = !d.running_header.trim().is_empty() || !d.running_footer.trim().is_empty();
+    // `folded` takes whether the section is open: open with text, folded while both are empty.
     PrintSection::new(lbl(tl!("Header & Footer")), params).folded(any)
 }
 
@@ -63,6 +64,16 @@ pub(super) fn document_refusal(d: &PrintDraft, doc: &pdfcraft_engine::Document) 
         tl!("This document allows only low-resolution printing, which prints the pages as pictures, so a header or footer can't print with it. Clear the header and footer.")
             .to_string()
     })
+}
+
+/// Why the engine would refuse the lines on the pages `d` prints, such as a line wider than its
+/// page: the preview doesn't show the lines, so a clipped one would be found only on paper.
+/// Checked before Will Print, so a refused print runs no document script.
+pub(super) fn page_refusal(d: &PrintDraft, session: &pdfcraft_engine::Session, id: pdfcraft_engine::DocId) -> Result<(), String> {
+    let (Some(running), Some(doc)) = (running(d), session.get(id).filter(|doc| doc.allows_printing())) else { return Ok(()) };
+    let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
+    let settings = d.settings(doc.info.pages.len(), &labels)?;
+    session.check_header_footer(id, &settings.pages, &running, settings.content).map_err(|e| e.to_string())
 }
 
 /// The header and footer to print, `None` while both lines are empty.

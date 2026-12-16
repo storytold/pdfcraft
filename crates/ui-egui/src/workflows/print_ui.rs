@@ -544,6 +544,7 @@ impl PdfCraftApp {
         if let Some(why) = self.session.get(id).and_then(|doc| running::document_refusal(&self.print_draft, doc)) {
             return Err(why);
         }
+        running::page_refusal(&self.print_draft, &self.session, id)?;
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());
