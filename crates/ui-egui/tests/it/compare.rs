@@ -479,3 +479,18 @@ fn compare_files_takes_the_only_open_document_chosen_again_after_browsing() {
     let compare = h.state().compare.as_ref().unwrap();
     assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1-open.pdf");
 }
+
+/// #10095: with another document open, the file Browse… chose is the older version when
+/// Compare follows directly, and no tab opens for it.
+#[test]
+fn compare_files_takes_the_browsed_file_over_an_open_document() {
+    let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
+    let mut h =
+        versions_open_answering(vec![("v1-open.pdf", "Delivery within a week.")], vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)])]);
+    let tabs = h.state().views.len();
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Compare Files").get_by_label("Compare").click();
+    h.run_steps(3);
+    let compare = h.state().compare.as_ref().unwrap();
+    assert_eq!(h.state().session.get(compare.old).unwrap().name, "v1.pdf");
+    assert_eq!(h.state().views.len(), tabs);
+}
