@@ -106,8 +106,8 @@ impl PdfCraftApp {
                 }
             }
         });
-        let bytes = match session.combine_each(sources) {
-            Ok(Some(bytes)) => bytes,
+        let combined = match session.combine_each_reporting(sources) {
+            Ok(Some(combined)) => combined,
             Ok(None) => {
                 self.notify_tr("None of those files can be made into a PDF; use PDFs, images or .txt files");
                 return;
@@ -128,7 +128,13 @@ impl PdfCraftApp {
             crate::i18n::fmt(tl!("Created a PDF from {n} files"), &[("n", &n)])
         };
         let before = self.views.len();
-        self.open_created("Combined.pdf", bytes, &message);
+        self.open_created("Combined.pdf", combined.bytes, &message);
+        // The scripts and launch actions the files' pages brought: kept, and said (#9785).
+        let mut carried = pdfcraft_engine::CarriedActions::default();
+        combined.actions_carried.iter().for_each(|(_, c)| carried.add(c));
+        if !carried.is_empty() {
+            self.notify(crate::files::combined_carried_message(&carried));
+        }
         if self.views.len() > before
             && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
         {

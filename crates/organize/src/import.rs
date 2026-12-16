@@ -18,6 +18,10 @@
 //! - named destinations are resolved against the source's name tree and become explicit ones;
 //! - layers (optional content groups) used by the pages are registered in the destination's
 //!   `/OCProperties`, keeping their default on/off state.
+//!
+//! The pages' own actions come along unchanged (page-open scripts, JavaScript and Launch links,
+//! field scripts): they belong to the pages. The ones that run code or reach outside the document
+//! are counted ([`CarriedActions`]), so Insert Pages and Combine can say what came with them.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -26,11 +30,13 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::{INHERITABLE, OrganizeError, pages_root, rebuild, walk};
 
+mod actions;
 mod carry;
 mod combine;
 mod copy;
 mod fields;
 
+pub use actions::CarriedActions;
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
@@ -61,6 +67,8 @@ pub struct ImportOutcome {
     pub pages: Vec<ObjRef>,
     /// Every field renamed to keep its name separate: old fully-qualified name → new one.
     pub renamed_fields: Vec<(String, String)>,
+    /// The actions that run code or reach outside the document which the pages brought with them.
+    pub actions_carried: CarriedActions,
 }
 
 /// Copy pages `src_pages` (0-based, in the given order) of `src` into `dst`, inserting them at
@@ -90,7 +98,7 @@ pub fn import_pages_with(
     };
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
-    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields, actions_carried: imported.actions_carried })
 }
 
 /// The objects in `dst` that are not among `before`, the numbers it held before an import: the
@@ -136,7 +144,7 @@ pub fn insert_file_pages(
             set_attachments(dst, attachments)?;
         }
     }
-    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
+    Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields, actions_carried: imported.actions_carried })
 }
 
 /// Add `mark` (a file's bookmark holding its own, collapsed) to the top level of `doc`'s outline,
@@ -184,6 +192,8 @@ struct Imported {
     objects: HashMap<ObjRef, ObjRef>,
     /// Fields renamed to keep their names separate (old → new fully-qualified name).
     renamed_fields: Vec<(String, String)>,
+    /// The actions that run code or reach outside the document which the pages brought.
+    actions_carried: CarriedActions,
 }
 
 /// The annotations on `pages` and, above each widget among them, its fields up to the top one.
@@ -368,6 +378,8 @@ fn import_pages_mapped(
         new_pages.push(new);
     }
     copier.fix_annotations(dst, &annot_pages)?;
+    // Counted as copied and fixed up: a link to a page left behind is gone by now.
+    let actions_carried = actions::carried_actions(dst, &new_pages, annot_pages.keys().copied());
     let renamed_fields = match conflicts {
         FieldConflicts::Rename => resolve_field_conflicts(dst, &copier.fields)?,
         FieldConflicts::Merge => Vec::new(),
@@ -378,7 +390,7 @@ fn import_pages_mapped(
     let inserted: Vec<(ObjRef, Dict)> = new_pages.iter().map(|r| (*r, Dict::new())).collect();
     existing.splice(at..at, inserted);
     rebuild(dst, &existing)?;
-    Ok(Imported { pages: new_pages, page_map: copier.pages, objects: copier.map, renamed_fields })
+    Ok(Imported { pages: new_pages, page_map: copier.pages, objects: copier.map, renamed_fields, actions_carried })
 }
 
 /// A page's `/Resources` with the names that only its page-tree ancestors list, or `None` when

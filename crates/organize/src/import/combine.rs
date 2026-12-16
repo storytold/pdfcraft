@@ -1,5 +1,5 @@
 use super::carry::{Mark, add_outline, collect_attachments, kept_bookmarks, set_attachments, source_outline, write_outline_level};
-use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
+use super::{CarriedActions, Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
 
 /// A new document containing copies of `pages` from `src` (Extract Pages / Split).
 /// Document information (title, author…) is carried over, and so is the print standard the
@@ -75,12 +75,17 @@ pub fn split(src: &Document, by: &SplitBy) -> Result<Vec<Document>, OrganizeErro
 }
 
 /// What combining produced, beyond the document: the fields renamed to keep colliding names
-/// separate (old fully-qualified name → new one), in order across all sources.
+/// separate (old fully-qualified name → new one), in order across all sources, and the actions
+/// each source's pages brought with them.
 pub struct CombineOutcome {
     /// The combined document.
     pub doc: Document,
     /// Every field renamed while combining.
     pub renamed_fields: Vec<(String, String)>,
+    /// Every source (its title), in the order the sources were added, with how many actions that
+    /// run code or reach outside the document its pages brought, by type (none for most). A file
+    /// split around others is one source.
+    pub actions_carried: Vec<(String, CarriedActions)>,
 }
 
 /// Combine whole documents, in order, into a new document. Each source gets a top-level
@@ -133,6 +138,8 @@ pub struct Combiner {
     field_conflicts: FieldConflicts,
     /// What adding sources renamed (old → new fully-qualified field name), in order.
     renamed_fields: Vec<(String, String)>,
+    /// Every source added (by title), in order, and the actions its pages brought.
+    actions_carried: Vec<(String, CarriedActions)>,
 }
 
 /// The first source's print standard (see [`Combiner`]).
@@ -168,6 +175,7 @@ impl Combiner {
             agreed: true,
             field_conflicts,
             renamed_fields: Vec::new(),
+            actions_carried: Vec::new(),
         }
     }
 
@@ -197,6 +205,7 @@ impl Combiner {
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
+        self.actions_carried.push((title.to_string(), imported.actions_carried));
         if let Some(first) = imported.pages.first() {
             let outline = source_outline(src, imported.page_map);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
@@ -225,7 +234,7 @@ impl Combiner {
 
     /// [`Combiner::finish`] reporting what the combine renamed.
     pub fn finish_with_renames(self) -> Result<CombineOutcome, OrganizeError> {
-        let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, .. } = self;
+        let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, actions_carried, .. } = self;
         if let Some(first) = standard.filter(|_| agreed) {
             crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects)?;
         }
@@ -235,7 +244,7 @@ impl Combiner {
         crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
         add_outline(&mut out, &marks)?;
         set_attachments(&mut out, attachments)?;
-        Ok(CombineOutcome { doc: out, renamed_fields })
+        Ok(CombineOutcome { doc: out, renamed_fields, actions_carried })
     }
 }
 
@@ -290,6 +299,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut attachments = Vec::new();
     let mut copies: Vec<Vec<ObjRef>> = Vec::with_capacity(files.len());
     let mut renamed_fields = Vec::new();
+    let mut actions_carried = Vec::new();
     let mut standard: Option<(crate::pdfx::PrintStandard, &Document, HashMap<ObjRef, ObjRef>)> = None;
     let mut agreed = true;
     for (_, file) in &files {
@@ -297,6 +307,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
+        actions_carried.push((file.title.to_string(), imported.actions_carried));
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
         }
@@ -335,5 +346,5 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     add_outline(&mut out, &marks)?;
     set_attachments(&mut out, attachments)?;
-    Ok(CombineOutcome { doc: out, renamed_fields })
+    Ok(CombineOutcome { doc: out, renamed_fields, actions_carried })
 }

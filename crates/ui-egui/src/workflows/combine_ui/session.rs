@@ -530,11 +530,27 @@ impl PdfCraftApp {
         let sources: Vec<(String, Arc<Vec<u8>>, Option<String>)> =
             files.iter().map(|f| (title_of(&f.name).to_string(), f.bytes.clone(), Some(f.range.clone()).filter(|r| !r.trim().is_empty()))).collect();
         let passwords: Vec<Option<&str>> = files.iter().map(|f| f.password()).collect();
-        match self.session.combine_grouped(&sources, &groups, &passwords) {
-            Ok(bytes) => {
+        match self.session.combine_grouped_reporting(&sources, &groups, &passwords, pdfcraft_engine::FieldConflicts::Rename) {
+            Ok(combined) => {
                 self.close_combine_tab(ctx);
-                let message = crate::i18n::fmt(tl!("Combined {n} files"), &[("n", &count.to_string())]);
-                self.open_created("Combined.pdf", bytes, &message)
+                // The scripts and launch actions the files' pages brought: kept, and said (#9785).
+                let mut carried = pdfcraft_engine::CarriedActions::default();
+                combined.actions_carried.iter().for_each(|(_, c)| carried.add(c));
+                let message = if carried.is_empty() {
+                    crate::i18n::fmt(tl!("Combined {n} files"), &[("n", &count.to_string())])
+                } else {
+                    crate::files::carried_actions_phrase(
+                        &carried,
+                        tl!(
+                            "Combined {files} files. Their pages brought 1 action that can run a script, open another file or send or fetch form data ({types})."
+                        ),
+                        tl!(
+                            "Combined {files} files. Their pages brought {n} actions that can run a script, open another file or send or fetch form data ({types})."
+                        ),
+                        &[("files", &count.to_string())],
+                    )
+                };
+                self.open_created("Combined.pdf", combined.bytes, &message)
             }
             // The list stays, so the user can fix it.
             Err(e) => self.notify_fmt("Couldn't combine files: {e}", &[("e", &e.to_string())]),

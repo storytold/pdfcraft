@@ -9,6 +9,7 @@ mod document_fonts;
 mod form_edit_reads;
 mod form_rotation;
 mod insert_attachments;
+mod inserted_actions;
 mod marked_content_isolation;
 mod ocr_edit;
 mod office_export_images;

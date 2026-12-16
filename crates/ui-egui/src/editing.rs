@@ -287,8 +287,10 @@ impl PdfCraftApp {
                 // Text saved as typed but drawn with `?` (its font can't draw it), or pages whose
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
-                // Before the scripts' output, so an alert they raise still shows.
-                if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
+                // Before the scripts' output, so an alert they raise still shows. The actions inserted
+                // pages brought are said on their own, below, so no other notice hides them.
+                let notices = self.session.get(id).map(|d| d.edit_notices.clone()).unwrap_or_default();
+                if let Some(n) = notices.iter().find(|n| !matches!(n, pdfcraft_engine::EditNotice::ActionsCarried(_))).cloned() {
                     self.notify(match &n {
                         pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
                         pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
@@ -298,7 +300,19 @@ impl PdfCraftApp {
                         pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                             crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                         }
+                        pdfcraft_engine::EditNotice::ActionsCarried(carried) => crate::files::carried_actions_message(carried),
                     });
+                }
+                // The scripts and launch actions inserted pages brought (#9785), whatever came first;
+                // an insert of several files says them all together, after the last.
+                if let Some(carried) = notices.iter().find_map(|n| match n {
+                    pdfcraft_engine::EditNotice::ActionsCarried(c) => Some(*c),
+                    _ => None,
+                }) {
+                    match &mut self.carried_in_insert {
+                        Some(all) => all.add(&carried),
+                        None => self.notify(crate::files::carried_actions_message(&carried)),
+                    }
                 }
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);

@@ -455,6 +455,9 @@ impl PdfCraftApp {
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let start = chosen.unwrap_or(after).min(count);
         let mut at = start;
+        // What the files' pages brought, said once for all of them (two files' equal notices
+        // would show as one card).
+        self.carried_in_insert = Some(Default::default());
         for file in files {
             let (name, bytes) = match file {
                 Ok(file) => file,
@@ -474,6 +477,9 @@ impl PdfCraftApp {
                 }
                 Err(e) => self.notify_error(e),
             }
+        }
+        if let Some(carried) = self.carried_in_insert.take().filter(|c| !c.is_empty()) {
+            self.notify(carried_actions_message(&carried));
         }
         if at > start
             && let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
@@ -777,6 +783,46 @@ impl PdfCraftApp {
         use craft::host::queue::Priority;
         self.font_scan.submit((), Priority::BACKGROUND, move |_| pdfcraft_engine::guard(scan).unwrap_or_default());
     }
+}
+
+/// What copied pages brought that can run a script, open another file or send or fetch form data: `one` or
+/// `many` (each holding `{types}`, and `many` `{n}`), with the count, the actions' PDF types
+/// ("JavaScript 3, Launch 1") and `more` filled in. Inserting and combining keep the actions, and
+/// say so (#9785).
+pub(crate) fn carried_actions_phrase(carried: &pdfcraft_engine::CarriedActions, one: &str, many: &str, more: &[(&str, &str)]) -> String {
+    let types: Vec<String> = carried.by_type().iter().map(|(name, n)| format!("{name} {n}")).collect();
+    let (n, types) = (carried.total().to_string(), types.join(", "));
+    let mut args = vec![("n", n.as_str()), ("types", types.as_str())];
+    args.extend_from_slice(more);
+    crate::i18n::fmt(if carried.total() == 1 { one } else { many }, &args)
+}
+
+/// The notice after Insert Pages or Paste when the pages brought actions of their own.
+pub(crate) fn carried_actions_message(carried: &pdfcraft_engine::CarriedActions) -> String {
+    carried_actions_phrase(
+        carried,
+        tl!(
+            "The inserted pages brought 1 action that can run a script, open another file or send or fetch form data ({types}). It stays with the pages."
+        ),
+        tl!(
+            "The inserted pages brought {n} actions that can run a script, open another file or send or fetch form data ({types}). They stay with the pages."
+        ),
+        &[],
+    )
+}
+
+/// The notice after Create ▸ Multiple files when the files' pages brought actions of their own.
+pub(crate) fn combined_carried_message(carried: &pdfcraft_engine::CarriedActions) -> String {
+    carried_actions_phrase(
+        carried,
+        tl!(
+            "The files' pages brought 1 action that can run a script, open another file or send or fetch form data ({types}). It stays with the pages."
+        ),
+        tl!(
+            "The files' pages brought {n} actions that can run a script, open another file or send or fetch form data ({types}). They stay with the pages."
+        ),
+        &[],
+    )
 }
 
 pub(crate) fn strip_pdf(name: &str) -> &str {

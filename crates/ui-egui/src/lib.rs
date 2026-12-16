@@ -567,6 +567,9 @@ pub struct PdfCraftApp {
     pub(crate) script_shown: Option<js_ui::ScriptShown>,
     /// The notices posted since the last pass, which `notices::show` hands to the toast service.
     pub(crate) posted_notices: Vec<craft::ui::notices::PostedNotice>,
+    /// While Insert Pages inserts several files, the actions their pages brought so far, said
+    /// together after the last file (#9785).
+    pub(crate) carried_in_insert: Option<pdfcraft_engine::CarriedActions>,
     /// The text of the last refused edit's notice, for a dialog that shows the refusal in place.
     pub(crate) last_edit_refusal: Option<String>,
     /// The notice center that posts them and shows the cards.

@@ -107,6 +107,10 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// Inserted pages brought these actions with them, which run a script, open another file or
+    /// send or fetch form data (see [`CarriedActions`](crate::CarriedActions)). They were kept:
+    /// they belong to the pages.
+    ActionsCarried(pdfcraft_organize::CarriedActions),
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -138,6 +142,16 @@ impl std::fmt::Display for EditNotice {
                     Some(lost) => write!(f, "; its {lost} identification couldn't be kept, so the file no longer says it conforms to {lost}"),
                     None => Ok(()),
                 }
+            }
+            EditNotice::ActionsCarried(carried) => {
+                let types: Vec<String> = carried.by_type().iter().map(|(name, n)| format!("{name} {n}")).collect();
+                let n = carried.total();
+                write!(
+                    f,
+                    "the inserted pages brought {n} action{} that can run a script, open another file or send or fetch form data ({}); they were kept with the pages",
+                    if n == 1 { "" } else { "s" },
+                    types.join(", ")
+                )
             }
         }
     }

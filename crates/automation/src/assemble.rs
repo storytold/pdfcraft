@@ -3,6 +3,32 @@ use super::json::{Args, one_based, summary};
 use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
+/// The `actions_carried` of a result: how many actions that run a script, open another file or
+/// send or fetch form data the copied pages brought, in all and by their PDF type name.
+fn carried_json(carried: &pdfcraft_organize::CarriedActions) -> Value {
+    let types: serde_json::Map<String, Value> = carried.by_type().into_iter().map(|(name, n)| (name.to_string(), json!(n))).collect();
+    json!({ "total": carried.total(), "types": types })
+}
+
+/// The `actions_carried` of a combine's result: [`carried_json`] for all sources together, with
+/// `files` listing each source that brought some (its name and counts), or `None` when none did.
+fn combined_carried_json(sources: &[(String, pdfcraft_organize::CarriedActions)]) -> Option<Value> {
+    if sources.iter().all(|(_, carried)| carried.is_empty()) {
+        return None;
+    }
+    let mut all = pdfcraft_organize::CarriedActions::default();
+    let mut files = Vec::new();
+    for (name, carried) in sources.iter().filter(|(_, carried)| !carried.is_empty()) {
+        all.add(carried);
+        let mut file = carried_json(carried);
+        file["name"] = json!(name);
+        files.push(file);
+    }
+    let mut carried = carried_json(&all);
+    carried["files"] = json!(files);
+    Some(carried)
+}
+
 impl Automation {
     /// The sheet image pages go on: `page_size` as a paper name ("A4", "Letter", "ARCH C") or
     /// `[width, height]` in points, with the image scaled to fit and centred. Absent, each page
@@ -184,7 +210,19 @@ impl Automation {
         let bytes = read_input(&path)?;
         let pages = a.opt_ints("pages")?.map(|p| one_based(&p)).transpose()?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply(a, Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: pdfcraft_organize::FieldConflicts::Rename })
+        let mut out = self.apply(
+            a,
+            Edit::InsertPagesFrom { name, bytes: Arc::new(bytes), pages, at, field_conflicts: pdfcraft_organize::FieldConflicts::Rename },
+        )?;
+        // The scripts and launch actions the pages brought (also among the warnings): kept, and said.
+        let carried = self.doc(a)?.edit_notices.iter().find_map(|n| match n {
+            pdfcraft_engine::EditNotice::ActionsCarried(c) => Some(*c),
+            _ => None,
+        });
+        if let Some(carried) = carried {
+            out["actions_carried"] = carried_json(&carried);
+        }
+        Ok(out)
     }
 
     /// Write freshly created bytes to `out` and/or open them as a new document.
@@ -231,8 +269,14 @@ impl Automation {
             let title = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             Ok((title, pdf, range))
         });
-        let bytes = self.session.combine_each(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
-        self.deliver(a, "Combined", bytes)
+        let combined =
+            self.session.combine_each_reporting(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
+        let mut result = self.deliver(a, "Combined", combined.bytes)?;
+        // The scripts and launch actions the files' pages brought, as doc_combine says them (#9785).
+        if let Some(carried) = combined_carried_json(&combined.actions_carried) {
+            result["actions_carried"] = carried;
+        }
+        Ok(result)
     }
 
     /// One PDF per file, written into `out_dir`; a file that fails doesn't stop the others.
@@ -416,6 +460,9 @@ impl Automation {
         let mut result = self.deliver(a, "Combined", combined.bytes)?;
         if !combined.renamed_fields.is_empty() {
             result["renamed_fields"] = json!(combined.renamed_fields.iter().map(|(old, new)| json!([old, new])).collect::<Vec<_>>());
+        }
+        if let Some(carried) = combined_carried_json(&combined.actions_carried) {
+            result["actions_carried"] = carried;
         }
         Ok(result)
     }
