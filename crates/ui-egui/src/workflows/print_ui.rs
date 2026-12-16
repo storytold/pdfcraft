@@ -236,6 +236,12 @@ fn default_printer(d: &PrintDraft, printers: &[craft::print::ui::Printer]) -> Op
         .map(|p| p.name.clone())
 }
 
+/// Whether the dialog opens on the printer picked last time: it is still listed, and it prints, so
+/// a job recorded once doesn't make the next Print record too.
+fn picked_again(d: &PrintDraft, printers: &[craft::print::ui::Printer]) -> bool {
+    d.printer_picked && d.printer.as_deref().is_none_or(prints) && offered(d.printer.as_deref(), printers)
+}
+
 /// Whether `printer` can still be chosen from `printers`: Save as PDF (`None`) always can.
 fn offered(printer: Option<&str>, printers: &[craft::print::ui::Printer]) -> bool {
     printer.is_none_or(|name| printers.iter().any(|p| p.name == name))

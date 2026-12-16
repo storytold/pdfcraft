@@ -4,7 +4,7 @@ use craft::host::Wake;
 use pdfcraft_engine::print::record::{Back, SheetPlan};
 use pdfcraft_engine::print::spool;
 
-use super::super::{PrintTasks, default_printer, offered_printers};
+use super::super::{PrintTasks, default_printer, offered_printers, picked_again};
 use super::*;
 use crate::workflows::web_print::tests::blank_pdf;
 
@@ -60,4 +60,15 @@ fn a_turned_page_counts_as_the_other_orientation() {
     for rotate in [90, 270] {
         assert!(landscape(595.0, 842.0, rotate), "{rotate}");
     }
+}
+
+/// A job recorded once doesn't make the next Print record too: the dialog opens on the recording
+/// printer again only while it is the one picked in it, and a real printer picked stays picked.
+#[test]
+fn the_next_print_dialog_does_not_open_on_the_recording_printer() {
+    let office = spool::Printer { name: "Office".into(), default: false, two_sided: None, description: String::new() };
+    let printers = offered_printers(&[office]);
+    let picked = |name: &str| super::super::PrintDraft { printer: Some(name.into()), printer_picked: true, ..Default::default() };
+    assert!(!picked_again(&picked(RECORDING_PRINTER), &printers));
+    assert!(picked_again(&picked("Office"), &printers));
 }

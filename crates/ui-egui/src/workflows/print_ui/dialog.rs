@@ -8,7 +8,7 @@ use pdfcraft_engine::print::{self, spool};
 
 use super::draft::{Handling, PrintDraft, Which};
 use super::sheet::SheetInput;
-use super::{PREVIEW_MAX_SIDE, PrintStart, body, default_printer, listed_printers, offered, offered_printers, sheet, still_looking};
+use super::{PREVIEW_MAX_SIDE, PrintStart, body, default_printer, listed_printers, offered_printers, picked_again, sheet, still_looking};
 use crate::PdfCraftApp;
 use crate::canvas::pictures::{DocPages, PrintPage};
 
@@ -69,7 +69,7 @@ impl PdfCraftApp {
         }
         let default = default_printer(&keep, &printers);
         // The printer picked last time, Save as PDF included, while it is still listed (#3537).
-        let picked = keep.printer_picked && offered(keep.printer.as_deref(), &printers);
+        let picked = picked_again(&keep, &printers);
         let printer = if picked { keep.printer.clone() } else { default };
         // A printer other than last time's brings back what it was last printed with (#2001);
         // the same one keeps this session's choices.

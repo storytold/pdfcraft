@@ -140,9 +140,20 @@ fn show_settings(ui: &mut Ui, recording: &Recording) {
         row(ui, tl!("Scale"), scale.to_string());
         let colour = if s.grayscale || s.grey_pages { tl!("Grey") } else { tl!("Colour") };
         row(ui, tl!("Colour"), colour.to_string());
-        let options =
-            if s.options.is_empty() { tl!("None").to_string() } else { s.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", ") };
-        row(ui, tl!("Printer options"), options);
+        let options = if s.options.is_empty() {
+            tl!("None").to_string()
+        } else {
+            s.options
+                .iter()
+                .map(|o| match &o.value {
+                    // The value is kept for page-layout options only.
+                    Some(value) => format!("{}={value}", o.name),
+                    None => o.name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        row(ui, tl!("Driver options"), options);
         if s.driver_settings {
             row(ui, tl!("Printer's own settings"), tl!("Set, not recorded").to_string());
         }
@@ -173,7 +184,7 @@ fn paper_and_orientation(pages: &Pages) -> (String, String) {
     let first_size = format!("{:.0} × {:.0} mm", first.width_mm, first.height_mm);
     let paper = if mixed { crate::i18n::fmt(tl!("{size} and other sizes"), &[("size", &first_size)]) } else { first_size };
     let wide = pages.iter().filter(|p| landscape(p.width_pt, p.height_pt, p.rotate)).count();
-    let orientation = match (wide, pages.len() - wide) {
+    let orientation = match (wide, pages.len().saturating_sub(wide)) {
         (0, _) => tl!("Portrait").to_string(),
         (_, 0) => tl!("Landscape").to_string(),
         (wide, tall) => {
@@ -251,6 +262,7 @@ impl PdfCraftApp {
                 self.print_tasks.recordings.shown = self.print_tasks.recordings.shown.saturating_add(1);
                 let number = self.print_tasks.recordings.shown;
                 self.notify(crate::i18n::fmt(tl!("Recorded print job {n}; nothing was sent to a printer"), &[("n", &number.to_string())]));
+                // A second recording replaces an open one: the host keeps one dialog per type.
                 crate::dialogs::host::open(self, RecordingDialog::new(number, recording));
             }
             (Err(e), _) => self.notify_error(crate::i18n::fmt(tl!("Couldn't record the print job: {e}"), &[("e", &e)])),
