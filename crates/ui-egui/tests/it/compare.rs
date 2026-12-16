@@ -467,7 +467,8 @@ fn compare_files_takes_the_open_document_chosen_after_browsing() {
 #[test]
 fn compare_files_takes_the_only_open_document_chosen_again_after_browsing() {
     let v1 = Session::new().create_from_text("t", "Delivery within five days. Returns accepted.").unwrap().to_vec();
-    let mut h = versions_open_answering(vec![("v1-open.pdf", "Delivery within a week.")], vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)])]);
+    let mut h =
+        versions_open_answering(vec![("v1-open.pdf", "Delivery within a week.")], vec![craft::host::Picked::Contents(vec![("v1.pdf".into(), v1)])]);
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Old file").click();
     h.run_steps(2);
     // The list's entry: the tab of the same name comes first.
