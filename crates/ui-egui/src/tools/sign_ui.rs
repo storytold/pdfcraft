@@ -805,28 +805,53 @@ mod tests {
 
     /// A self-signed certificate with the extended key usages `usages` (object identifiers).
     fn certificate_for(usages: &[&str]) -> Certificate {
+        issued_certificate("Test TSA", usages, false, None).0
+    }
+
+    /// The extended key usages of a certificate issued for time stamping and for signing (e-mail
+    /// protection), so both a timestamp entry and a signer entry trust it.
+    const STAMP_AND_SIGN: [&str; 2] = ["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.4"];
+
+    /// A certificate for `subject` with the extended key usages `usages` (object identifiers; none:
+    /// no such extension), a CA that may issue if `ca`, issued by `issuer` (a certificate and its
+    /// key) or else by itself; and its key.
+    fn issued_certificate(subject: &str, usages: &[&str], ca: bool, issuer: Option<(&Certificate, &PrivateKey)>) -> (Certificate, PrivateKey) {
         use sign::der;
         let key = PrivateKey::generate_p256().unwrap();
-        let name = Name::build("Test TSA", "", "PdfCraft Tests", "", "US");
-        let alg = key.preferred_digest();
-        let sig_alg = key.signature_algorithm(alg);
+        let name = Name::build(subject, "", "PdfCraft Tests", "", "US");
+        let (issuer_name, signer) = issuer.map_or((&name.raw, &key), |(c, k)| (&c.subject.raw, k));
+        let alg = signer.preferred_digest();
+        let sig_alg = signer.signature_algorithm(alg);
         let from = sign::Time { year: 2026, month: 10, day: 2, hour: 0, minute: 0, second: 0 };
         let until = sign::Time { year: 2036, ..from };
         let usages: Vec<Vec<u8>> = usages.iter().map(|o| der::oid(o)).collect();
         let usages: Vec<&[u8]> = usages.iter().map(Vec::as_slice).collect();
-        let eku = der::seq(&[&der::oid("2.5.29.37"), &der::boolean(true), &der::octets(&der::seq(&usages))]);
+        let mut extensions = Vec::new();
+        if !usages.is_empty() {
+            extensions.push(der::seq(&[&der::oid("2.5.29.37"), &der::boolean(true), &der::octets(&der::seq(&usages))]));
+        }
+        if ca {
+            extensions.push(der::seq(&[&der::oid("2.5.29.19"), &der::boolean(true), &der::octets(&der::seq(&[&der::boolean(true)]))]));
+        }
+        let extensions: Vec<&[u8]> = extensions.iter().map(Vec::as_slice).collect();
         let tbs = der::seq(&[
             &der::explicit(0, &der::int(2)),
             &der::uint(&[0x31]),
             &sig_alg,
-            &name.raw,
+            issuer_name,
             &der::seq(&[&from.encode(), &until.encode()]),
             &name.raw,
             &key.public_key().spki(),
-            &der::explicit(3, &der::seq(&[&eku])),
+            &der::explicit(3, &der::seq(&extensions)),
         ]);
-        let signature = key.sign(alg, &tbs).unwrap();
-        Certificate::parse(&der::seq(&[&tbs, &sig_alg, &der::bit_string(&signature)])).unwrap()
+        let signature = signer.sign(alg, &tbs).unwrap();
+        (Certificate::parse(&der::seq(&[&tbs, &sig_alg, &der::bit_string(&signature)])).unwrap(), key)
+    }
+
+    /// The chain validation builds from `leaf` through `pool`, the signer first, as the viewer
+    /// shows it.
+    fn chain_of(leaf: &Certificate, pool: &[Certificate]) -> Vec<Certificate> {
+        sign::x509::build_chain(leaf, pool, None).into_iter().cloned().collect()
     }
 
     /// The test identity's certificate, and the self-signed root `chain.p12` embeds: an authority
@@ -842,11 +867,15 @@ mod tests {
 
     /// The app with the Certificate Viewer open on `cert`'s Trust tab, after `setup`.
     fn viewer_on_trust_tab(cert: Certificate, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> egui_kittest::Harness<'static, PdfCraftApp> {
-        viewer_on_chain(vec![cert], setup)
+        viewer_on_chain(vec![cert], 0, setup)
     }
 
-    /// The same, for the chain `chain` with its first certificate selected.
-    fn viewer_on_chain(chain: Vec<Certificate>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> egui_kittest::Harness<'static, PdfCraftApp> {
+    /// The same, for the chain `chain` with its certificate at `selected` selected.
+    fn viewer_on_chain(
+        chain: Vec<Certificate>,
+        selected: usize,
+        setup: impl FnOnce(&mut PdfCraftApp) + 'static,
+    ) -> egui_kittest::Harness<'static, PdfCraftApp> {
         let mut setup = Some(setup);
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
             PdfCraftApp::install_runtime(&cc.egui_ctx);
@@ -855,7 +884,7 @@ mod tests {
             if let Some(setup) = setup.take() {
                 setup(&mut app);
             }
-            app.cert_viewer = Some(CertViewer { chain: chain.clone(), selected: 0, tab: panel::CertTab::Trust });
+            app.cert_viewer = Some(CertViewer { chain: chain.clone(), selected, tab: panel::CertTab::Trust });
             app
         });
         h.run_steps(4);
@@ -880,19 +909,53 @@ mod tests {
     }
 
     /// #6774 and #6788 reviews: a certificate trusted for timestamps whose chain reaches a trusted
-    /// root is trusted as a signer through that root, and the Trust tab does not deny it.
+    /// root, the user's own or one in a loaded trust list, is trusted as a signer through that
+    /// root, and the Trust tab does not deny it.
     #[test]
     fn the_trust_tab_does_not_deny_signer_trust_a_root_gives() {
         use egui_kittest::kittest::Queryable;
-        let cert = certificate_for(&["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.4"]);
-        let (_, root) = signer_and_root();
-        let (stamp, anchor) = (cert.clone(), root.clone());
-        let h = viewer_on_chain(vec![cert, root], move |app| {
-            app.trust_tsa(stamp);
-            app.trust_root(anchor);
+        let (root, root_key) = issued_certificate("Test Root", &[], true, None);
+        let (cert, _) = issued_certificate("Test TSA", &STAMP_AND_SIGN, false, Some((&root, &root_key)));
+        assert!(cert.may_timestamp() && cert.signing_problem().is_none());
+        // Validation goes from the certificate up to the root that issued it.
+        let chain = chain_of(&cert, std::slice::from_ref(&root));
+        assert_eq!(chain, [cert.clone(), root.clone()]);
+        for in_list in [false, true] {
+            let (stamp, anchor) = (cert.clone(), root.clone());
+            let h = viewer_on_chain(chain.clone(), 0, move |app| {
+                app.trust_tsa(stamp);
+                if in_list {
+                    app.session.add_trust_list(sign::trust::TrustList { name: "Test list".into(), certs: std::sync::Arc::new(vec![anchor]) });
+                } else {
+                    app.trust_root(anchor);
+                }
+            });
+            h.get_by_label(
+                "You trust timestamps made with this certificate. Its signatures are trusted through a certificate above it in the chain.",
+            );
+            assert!(h.query_by_label_contains("not trusted as a signer").is_none(), "in a loaded list: {in_list}");
+        }
+    }
+
+    /// #6788 review: a certificate the selected one issued, trusted as a root, vouches for
+    /// nothing above it, so the Trust tab of a timestamp-trusted issuer doesn't claim signer trust
+    /// through it.
+    #[test]
+    fn the_trust_tab_takes_no_signer_trust_from_a_certificate_below() {
+        use egui_kittest::kittest::Queryable;
+        let (root, root_key) = issued_certificate("Test Root", &STAMP_AND_SIGN, true, None);
+        let (ca, _) = issued_certificate("Test CA", &[], true, Some((&root, &root_key)));
+        assert!(root.may_timestamp() && root.signing_problem().is_none());
+        let chain = chain_of(&ca, std::slice::from_ref(&root));
+        assert_eq!(chain, [ca.clone(), root.clone()]);
+        let h = viewer_on_chain(chain, 1, move |app| {
+            app.trust_root(ca);
+            app.trust_tsa(root);
         });
-        h.get_by_label("You trust timestamps made with this certificate. Its signatures are trusted through a certificate above it in the chain.");
-        assert!(h.query_by_label_contains("not trusted as a signer").is_none());
+        h.get_by_label(
+            "You trust timestamps made with this certificate. It is not trusted as a signer and does not vouch for any other certificate.",
+        );
+        assert!(h.query_by_label_contains("trusted through a certificate above it").is_none());
     }
 
     /// #6788 pre-review: an entry the certificate can't be used for (a signer entry for a

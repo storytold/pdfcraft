@@ -160,7 +160,10 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &pdfcraft_engine::TrustS
                     let root = trusted.certs.iter().any(|x| x.raw == c.raw);
                     let signer = trusted.signers.iter().any(|x| x.raw == c.raw);
                     let tsa = trusted.tsas.iter().any(|x| x.raw == c.raw);
-                    let anchored = v.chain.iter().any(|x| trusted.certs.iter().any(|y| y.raw == x.raw));
+                    // Trust through the chain comes from an issuer above the certificate (the chain
+                    // lists the signer first), never one it issued, that anchors signers as
+                    // validation reads them: a root of the user's own or of a loaded trust list.
+                    let anchored = v.chain.iter().skip(v.selected + 1).any(|x| trusted.source_of(x).is_some());
                     // An entry the certificate can't be used for (one added by `sign_trust`, or an old
                     // root migrated as a signer) trusts nothing, so the tab says so rather than that it
                     // is trusted.
