@@ -6610,6 +6610,7 @@ version = "0.23.1"
 dependencies = [
  "aho-corasick",
  "craft-xml",
+ "image",
  "pdfcraft-annot",
  "pdfcraft-content",
  "pdfcraft-cos",
@@ -6685,6 +6686,7 @@ dependencies = [
  "ripemd",
  "rsa",
  "rustls-cng",
+ "schannel",
  "security-framework",
  "sha1 0.11.0",
  "sha2 0.11.1",
