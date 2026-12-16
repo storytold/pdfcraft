@@ -511,6 +511,162 @@ fn collect_owned(o: &Object, role: Held, key: &[u8], depth: usize, found: &mut d
     }
 }
 
+/// The form-field dictionaries under `/AcroForm /Fields` (through `/Kids`), each once. A field's
+/// own `/A` acts when its widgets are used, so action removal must reach it as well as the
+/// widgets the pages list. A field object, and an indirect `/Kids` array, is entered once
+/// however many parents name it, so a field written in place inside a shared array is listed
+/// once and a cyclic or shared graph ends. The walk stops descending past [`MAX_DIRECT_DEPTH`]
+/// (removal refuses such a nest).
+fn field_dicts(doc: &Document) -> Vec<(Option<ObjRef>, Dict)> {
+    let Some((_, cat)) = catalog(doc) else { return Vec::new() };
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = |o: Option<&Object>, depth: usize| -> Vec<(Option<ObjRef>, Dict, usize)> {
+        let Some(o) = o else { return Vec::new() };
+        if o.as_ref().is_some_and(|r| !seen.insert(r)) {
+            return Vec::new();
+        }
+        doc.resolve(o)
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| Some((e.as_ref(), doc.resolve(&e).as_dict().cloned()?, depth)))
+            .collect()
+    };
+    let mut todo = entries(sub(doc, &cat, b"AcroForm").as_ref().and_then(|af| af.get(b"Fields")), 0);
+    let mut listed = std::collections::HashSet::new();
+    let mut fields = Vec::new();
+    while let Some((r, d, depth)) = todo.pop() {
+        if r.is_some_and(|r| !listed.insert(r)) {
+            continue;
+        }
+        if depth < MAX_DIRECT_DEPTH {
+            todo.extend(entries(d.get(b"Kids"), depth + 1));
+        }
+        fields.push((r, d));
+    }
+    fields
+}
+
+/// Widget and Screen annotations that hold an action (`/A`) and that a full save keeps, but that
+/// neither a page's `/Annots` nor the field walk reaches: one only the structure tree names, or a
+/// widget its parent's `/Kids` leaves out (#9438). The owner sweep follows every reference from the
+/// catalog, so it finds them. Each is listed once, in object order.
+fn unreached_actions(doc: &Document) -> Result<Vec<ObjRef>, RedactError> {
+    let (_, holders) = owners(doc, &[b"A"])?;
+    let listed = listed_annotations(doc);
+    let fields: std::collections::HashSet<ObjRef> = field_dicts(doc).into_iter().filter_map(|(r, _)| r).collect();
+    let found: std::collections::BTreeSet<ObjRef> = holders
+        .into_iter()
+        .map(|(r, _)| r)
+        .filter(|r| !listed.contains(r) && !fields.contains(r))
+        .filter(|r| doc.get(*r).as_dict().is_some_and(|d| d.contains(b"A") && matches!(d.name(b"Subtype"), Some(b"Widget" | b"Screen"))))
+        .collect();
+    Ok(found.into_iter().collect())
+}
+
+/// Removes `/A` from every field dictionary, direct ones included: the spec lets a field be
+/// written in place in `/Fields` or `/Kids`, and such a field has no object to update, so the
+/// array that holds it is rewritten instead. Only what changed is written, and an object keeps
+/// its kind (a stream stays a stream). Bounded like the rest of the walk for a malformed nest.
+fn strip_field_actions(doc: &mut Document, cat: &mut Dict) -> Result<(), RedactError> {
+    let acro_ref = cat.get(b"AcroForm").and_then(Object::as_ref);
+    let Some(mut acro) = cat.get(b"AcroForm").map(|o| (*doc.resolve(o)).clone()).filter(|o| o.as_dict().is_some()) else { return Ok(()) };
+    let Some(fields_obj) = acro.as_dict().and_then(|d| d.get(b"Fields")).cloned() else { return Ok(()) };
+    let fields_ref = fields_obj.as_ref();
+    let mut seen = std::collections::HashSet::new();
+    seen.extend(fields_ref);
+    let mut fields = (*doc.resolve(&fields_obj)).clone();
+    if !strip_field_array(doc, &mut fields, 0, &mut seen)? {
+        return Ok(());
+    }
+    match fields_ref {
+        Some(r) => doc.set_existing(r, fields)?,
+        None => {
+            if let Some(d) = acro.as_dict_mut() {
+                d.set(b"Fields".to_vec(), fields);
+            }
+            match acro_ref {
+                Some(r) => doc.set_existing(r, acro)?,
+                None => {
+                    cat.set(b"AcroForm".to_vec(), acro);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Strips `/A` from the fields listed in `array`, and from their `/Kids` below. Returns whether
+/// `array` itself changed (a field written in place was rewritten); indirect fields and
+/// `/Kids` arrays are written where they are, and only when something in them changed.
+fn strip_field_array(
+    doc: &mut Document,
+    array: &mut Object,
+    depth: usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+) -> Result<bool, RedactError> {
+    // Past the limit a deeper `/A` would stay in the file while the removal reported success.
+    if depth > MAX_DIRECT_DEPTH {
+        return Err(RedactError::FieldDepth);
+    }
+    let Object::Array(items) = array else { return Ok(false) };
+    let mut changed = false;
+    for item in items.iter_mut() {
+        // A field, or a `/Kids` array, named more than once is stripped once: revisiting its
+        // subtree for every occurrence is exponential in a small, crafted field graph.
+        if let Some(r) = item.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let mut field = (*doc.resolve(item)).clone();
+        let Some(dict) = field.as_dict_mut() else { continue };
+        let mut edited = dict.remove(b"A").is_some();
+        if let Some(kids) = dict.get(b"Kids").cloned() {
+            // A child list may be an indirect array: it is edited in place, or the actions in it
+            // would stay in the file while the walk reported them removed.
+            let kids_ref = kids.as_ref();
+            if kids_ref.is_none_or(|r| seen.insert(r)) {
+                let mut list = (*doc.resolve(&kids)).clone();
+                if strip_field_array(doc, &mut list, depth + 1, seen)? {
+                    match kids_ref {
+                        Some(r) => doc.set_existing(r, list)?,
+                        None => {
+                            dict.set(b"Kids".to_vec(), list);
+                            edited = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !edited {
+            continue;
+        }
+        match item.as_ref() {
+            Some(r) => doc.set_existing(r, field)?,
+            None => {
+                *item = field;
+                changed = true;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether an annotation holds a primary action (`/A`) that only action removal takes out:
+/// links go whole, and one with `/AA` is counted through it.
+fn primary_action_only(d: &Dict) -> bool {
+    has_primary_action(d) && !d.contains(b"AA") && d.name(b"Subtype") != Some(b"Link")
+}
+
+/// Whether an annotation's `/A` is an action. A Movie annotation's is not: it says whether and how
+/// its movie plays, and playing is the default (ISO 32000, movie annotations), so taking out `/A false`
+/// would turn playback on (#9437).
+fn has_primary_action(d: &Dict) -> bool {
+    d.contains(b"A") && d.name(b"Subtype") != Some(b"Movie")
+}
+
 /// A comment as the comments list sees it, less file attachments (removed with Attachments) and
 /// redaction marks.
 fn is_comment(subtype: &[u8]) -> bool {
@@ -722,12 +878,17 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             total += 1;
             continue;
         }
+        // Vertical text is laid out horizontally here, so whether it lies off the page can't be
+        // told: removal refuses the page, and a scan counts it so that removal runs and refuses.
+        if out.vertical && write {
+            return Err(RedactError::VerticalText(pi + 1));
+        }
         let blocks = scope.layer_blocks;
         let glyphs = scope.report.glyphs;
         let retained_for_page = std::mem::take(&mut scope.retained_off_layers);
         // What the walk leaves of the page's allowance, the cleanups below spend.
         let mut budget = scope.into_budget();
-        total += out.residue + blocks + glyphs;
+        total += out.residue + blocks + glyphs + usize::from(out.vertical);
         retained_off_layers.extend(retained_for_page);
         if !write {
             continue;
@@ -863,10 +1024,20 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 }
                 Hidden::Bookmarks => sub(doc, &cat, b"Outlines").map_or(0, |o| outline_len(doc, o.get(b"First"), 0)),
                 Hidden::LinksActionsScripts => {
+                    let listed = listed_annotations(doc);
                     count_sub(b"Link")
                         + usize::from(cat.get(b"OpenAction").is_some_and(|a| doc.resolve(a).as_dict().is_some()))
                         + owned(Hidden::LinksActionsScripts)
-                        + annots().iter().filter(|a| !a.contains(b"AA") && a.name(b"Subtype") == Some(b"Widget") && a.contains(b"A")).count()
+                        + annots().iter().filter(|a| primary_action_only(a)).count()
+                        // fields no page lists (a listed widget is counted with the annotations above)
+                        + field_dicts(doc)
+                            .into_iter()
+                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&r)) && d.contains(b"A") && !d.contains(b"AA"))
+                            .count()
+                        // widgets and screens reached neither way (one with `/AA` is counted through it)
+                        + unreached_actions(doc).map_or(0, |found| {
+                            found.into_iter().filter(|r| doc.get(*r).as_dict().is_some_and(|d| !d.contains(b"AA"))).count()
+                        })
                         + sub(doc, names(), b"JavaScript").map_or(0, |t| name_tree_len(doc, &t))
                         + outline_action_count(doc, &cat)
                 }
@@ -933,8 +1104,23 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
     remove_counted(doc, which, &counts, false)
 }
 
+/// The reference that holds the object `r` leads to through references to references, followed as
+/// far as `Document::resolve` follows them (32).
+fn last_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
+    for _ in 0..32 {
+        match &*doc.get(r) {
+            Object::Ref(next) => r = *next,
+            _ => break,
+        }
+    }
+    r
+}
+
 /// Take off every page the annotations the chosen categories remove (with `fields`, the widgets
-/// flattening kept), and the actions of those that stay when links, actions and scripts go.
+/// flattening kept), and the actions of those that stay when links, actions and scripts go. A
+/// reply that stays to one that goes (`/IRT`, ISO 32000-2 §12.5.6.2) loses its `/IRT` and `/RT`,
+/// which would keep what it answered, and so an attachment's file or a link's address, in a full
+/// save: it stays as an annotation of its own.
 fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> Result<(), RedactError> {
     // Annotations: comments, attachments, links, actions, and the widgets flattening kept (hidden
     // ones, and ones with nothing to draw), which still hold their field's value and parent.
@@ -954,25 +1140,63 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
         .filter_map(|a| a.as_ref())
         .filter(|&r| doc.get(r).as_dict().is_some_and(drop_annot))
         .collect();
+    // The annotation a `/Parent` or `/IRT` names, followed through references to references.
+    let named = |doc: &Document, d: &Dict, key: &[u8]| d.get(key).and_then(Object::as_ref).map(|r| last_ref(doc, r));
+    // A pop-up goes with the annotation its `/Parent` names, held by reference or written in place.
+    let popup_of_removed = |doc: &Document, d: &Dict| {
+        crate::subtype(doc, d).as_deref() == Some(b"Popup") && named(doc, d, b"Parent").is_some_and(|x| removed.contains(&x))
+    };
+    // What goes: the annotations removed, and the pop-ups that go with them.
+    let gone: std::collections::HashSet<ObjRef> = pages
+        .iter()
+        .flat_map(|p| annots_of(doc, &p.dict))
+        .filter_map(|a| a.as_ref())
+        .filter(|&r| removed.contains(&r) || doc.get(r).as_dict().is_some_and(|d| popup_of_removed(doc, d)))
+        .collect();
     for p in pages {
         let list = annots_of(doc, &p.dict);
         let mut kept = Vec::new();
         for a in list {
             let Some(r) = a.as_ref() else {
-                if !doc.resolve(&a).as_dict().is_some_and(drop_annot) {
-                    kept.push(a);
+                let mut a = a;
+                match doc.resolve(&a).as_dict().cloned() {
+                    Some(d) if drop_annot(&d) || popup_of_removed(doc, &d) => continue,
+                    Some(mut d) if named(doc, &d, b"IRT").is_some_and(|x| gone.contains(&x)) => {
+                        d.remove(b"IRT");
+                        d.remove(b"RT");
+                        a = Object::Dict(d);
+                    }
+                    _ => {}
                 }
+                // a direct annotation holds its own actions: removed from the entry kept in the array
+                if which.contains(&Hidden::LinksActionsScripts)
+                    && let Object::Dict(d) = &mut a
+                {
+                    if has_primary_action(d) {
+                        d.remove(b"A");
+                    }
+                    d.remove(b"AA");
+                }
+                kept.push(a);
                 continue;
             };
-            let d = doc.get(r).as_dict().cloned().unwrap_or_default();
-            let parent_gone = d.get(b"Parent").and_then(Object::as_ref).is_some_and(|x| removed.contains(&x));
-            if removed.contains(&r) || (d.name(b"Subtype") == Some(b"Popup") && parent_gone) {
+            if gone.contains(&r) {
                 continue;
             }
-            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || (d.name(b"Subtype") == Some(b"Widget") && d.contains(b"A"))) {
+            let d = doc.get(r).as_dict().cloned().unwrap_or_default();
+            if named(doc, &d, b"IRT").is_some_and(|x| gone.contains(&x)) {
                 doc.update_dict(r, |d| {
+                    d.remove(b"IRT");
+                    d.remove(b"RT");
+                })?;
+            }
+            // An annotation's `/A` is an action (a Screen's as much as a widget's), but for a Movie's.
+            if which.contains(&Hidden::LinksActionsScripts) && (d.contains(b"AA") || has_primary_action(&d)) {
+                doc.update_dict(r, |d| {
+                    if has_primary_action(d) {
+                        d.remove(b"A");
+                    }
                     d.remove(b"AA");
-                    d.remove(b"A");
                 })?;
             }
             kept.push(a);
@@ -1059,6 +1283,7 @@ pub(crate) fn remove_counted(
                 if cat.get(b"OpenAction").is_some_and(|a| doc.resolve(a).as_dict().is_some()) {
                     cat.remove(b"OpenAction");
                 }
+                strip_field_actions(doc, &mut cat)?;
                 if let Some(n) = names.as_mut() {
                     n.remove(b"JavaScript");
                 }
@@ -1112,6 +1337,16 @@ pub(crate) fn remove_counted(
         cat.set(b"Names".to_vec(), Object::Dict(n));
     }
     doc.set(root, Object::Dict(cat));
+    // Widgets and screens that hold an action but that neither a page nor the field walk reaches
+    // (#9438). The sweep follows the catalog as written above, so the open action and scripts
+    // removed there no longer count, and a chain of them nested past a walk's depth can't stop it.
+    if which.contains(&Hidden::LinksActionsScripts) {
+        for r in unreached_actions(doc)? {
+            doc.update_dict(r, |d| {
+                d.remove(b"A");
+            })?;
+        }
+    }
     // Metadata, private data, associated files and additional actions on every object that
     // still owns them (the catalog and pages included).
     let keys: Vec<&[u8]> = OWNED.iter().filter(|o| which.contains(&o.0)).map(|o| o.1).collect();

@@ -5,8 +5,6 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_full};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, Tile};
 
-use crate::guard;
-
 /// The resolution [`spooler_copy`] flattens a sheet at, unless the sheet is too large for it
 /// ([`MAX_FLATTENED_PIXELS`], [`MAX_FLATTENED_SIDE`]).
 pub const FLATTEN_DPI: f64 = 300.0;
@@ -27,13 +25,16 @@ pub const MAX_FLATTENED_SIDE: f64 = 16_000.0;
 const MAX_FLATTENED_BYTES: usize = 512 << 20;
 
 /// The print-ready PDF `bytes` ([`crate::Session::print_pdf`]) as they go to the system spooler
-/// with `job`. Three things happen on Windows only, in this order; elsewhere the bytes go as they
-/// are.
+/// with `job`, in this order:
 ///
-/// - A job in grayscale is made grey here first ([`greyed`]), and `job.grey_pages` says so.
-///   Windows has no colour conversion of its own, and a driver that lists no grey option (Microsoft
-///   Print to PDF, or one with only a vendor's own grey setting) refused the job outright
-///   (#5806). The driver is still asked for grey where it has it.
+/// - A job in grayscale is made grey here first ([`greyed`]), on every system, and
+///   `job.grey_pages` says so. The driver is still asked for grey, but it can't be relied on:
+///   on Windows a driver that lists no grey option (Microsoft Print to PDF, or one with only a
+///   vendor's own grey setting) refused the job outright (#5806), and under CUPS a vendor driver
+///   that reads only its own colour option (Canon's UFR II) printed in colour (#7192).
+///
+/// Two more things happen on Windows only; elsewhere the bytes go on as they are after greying.
+///
 /// - With `flatten_transparency`, each sheet that uses transparency becomes an opaque picture of
 ///   itself at [`FLATTEN_DPI`] ([`flattened`]). It is meant for GDI (v3) drivers, which get the
 ///   job through Windows' XPS-to-GDI conversion: that conversion fails on soft masks (#6155),
@@ -47,9 +48,6 @@ const MAX_FLATTENED_BYTES: usize = 512 << 20;
 /// and a grayscale job whose pages couldn't be made grey keeps asking the driver for grey,
 /// strictly, as before.
 pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Vec<u8> {
-    if !cfg!(windows) {
-        return bytes;
-    }
     let mut bytes = Arc::new(bytes);
     if job.grayscale {
         match greyed(bytes.clone()) {
@@ -60,6 +58,10 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
             Some(None) => job.grey_pages = true,
             None => {}
         }
+    }
+    if !cfg!(windows) {
+        // `greyed` hands back a new document, so `bytes` has no other owner here: no copy.
+        return Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone());
     }
     if flatten_transparency && let Some(flat) = flattened(bytes.clone(), FLATTEN_DPI) {
         bytes = Arc::new(flat);
@@ -76,11 +78,16 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
 /// (indexed, CMYK, JPEG 2000 …) as they are; the driver is still asked for grey, so a driver with a
 /// grey option makes those grey too, and one without prints them as they are.
 pub fn greyed(bytes: Arc<Vec<u8>>) -> Option<Option<Vec<u8>>> {
-    guard(|| {
+    crate::doc_state::guard_logged("converting to grey", || {
         let mut doc = pdfcraft_cos::Document::open(bytes).ok()?;
         let pages: Vec<usize> = (0..pdfcraft_model::pages(&doc).len()).collect();
-        let settings =
-            pdfcraft_edit::ConvertColours { target: pdfcraft_edit::ColourTarget::Gray, preserve_black: true, images: true, annotations: true };
+        let settings = pdfcraft_edit::ConvertColours {
+            target: pdfcraft_edit::ColourTarget::Gray,
+            preserve_black: true,
+            images: true,
+            annotations: true,
+            keep_unknown_spots: true,
+        };
         let mut recolour = |doc: &pdfcraft_cos::Document, s: &pdfcraft_cos::Stream, _: pdfcraft_edit::ColourTarget| {
             pdfcraft_optimize::recolour_image(doc, s, pdfcraft_optimize::ImageTarget::Gray)
         };
@@ -90,19 +97,17 @@ pub fn greyed(bytes: Arc<Vec<u8>>) -> Option<Option<Vec<u8>>> {
         }
         write_full(&doc, &SaveOptions::default()).ok().map(Some)
     })
-    .ok()
     .flatten()
 }
 
 /// `bytes` with their large images drawn as tiles, or `None` when there is none, or the copy
 /// can't be read or written.
 pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("tiling large images", || {
         let mut doc = pdfcraft_cos::Document::open(bytes).ok()?;
         let report = pdfcraft_optimize::tile_large_images(&mut doc);
         (report.tiled > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()
     })
-    .ok()
     .flatten()
 }
 
@@ -121,7 +126,7 @@ pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
 /// A page whose picture can't be rendered keeps its vectors, as does one whose picture would take
 /// the pictures past 512 MB encoded.
 pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("making transparent pages opaque", || {
         let mut doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
         let pages = pdfcraft_model::pages(&doc);
         let transparent: Vec<usize> =
@@ -163,7 +168,6 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         }
         (done > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()
     })
-    .ok()
     .flatten()
 }
 
@@ -326,9 +330,14 @@ mod tests {
 
     /// A one-page PDF filling the page in red.
     fn red_page() -> Vec<u8> {
+        page_drawing(b"1 0 0 rg 0 0 612 792 re f")
+    }
+
+    /// A one-page PDF whose content is `operators`.
+    fn page_drawing(operators: &[u8]) -> Vec<u8> {
         let mut doc = Document::new_empty();
         let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
-        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"1 0 0 rg 0 0 612 792 re f".to_vec())));
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), operators.to_vec())));
         let mut page = Dict::new();
         page.set("Type", Object::name("Page"));
         page.set("Parent", Object::Ref(pages));
@@ -366,23 +375,75 @@ mod tests {
         assert_eq!(greyed(Arc::new(b"not a PDF".to_vec())), None);
     }
 
-    /// On Windows a grayscale job's copy is grey and the job says its pages are; elsewhere the
-    /// bytes go as they are and the driver is asked, as before. A colour job is never converted.
+    /// A grayscale job's copy is grey and the job says its pages are, on every system: a CUPS
+    /// driver that reads only its own colour option printed the colour copy in colour (#7192).
+    /// A colour job is never converted.
     #[test]
-    fn a_grayscale_job_sends_grey_pages_on_windows_only() {
+    fn a_grayscale_job_sends_grey_pages() {
         let red = red_page();
         let mut job = Job { grayscale: true, ..Job::default() };
         let sent = spooler_copy(red.clone(), &mut job, false);
-        if cfg!(windows) {
-            assert!(job.grey_pages);
-            assert!(!first_page_content(sent).contains(" rg"));
-        } else {
-            assert!(!job.grey_pages);
-            assert_eq!(sent, red);
-        }
+        assert!(job.grey_pages);
+        assert!(!first_page_content(sent).contains(" rg"));
         let mut colour = Job::default();
         assert_eq!(spooler_copy(red.clone(), &mut colour, false), red);
         assert!(!colour.grey_pages);
+    }
+
+    /// A one-page PDF filling the page with a 100% tint of a light spot colour (a yellow
+    /// Separation) whose tint function is a PostScript calculator (Type 4), not an exponential one.
+    fn yellow_spot_page() -> Vec<u8> {
+        let mut doc = Document::new_empty();
+        let pages = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
+        let mut function = Dict::new();
+        function.set("FunctionType", Object::Int(4));
+        function.set("Domain", Object::Array([0, 1].map(Object::Int).to_vec()));
+        function.set("Range", Object::Array([0, 1, 0, 1, 0, 1, 0, 1].map(Object::Int).to_vec()));
+        let function = doc.add(Object::Stream(Stream::from_raw(function, b"{ 0 exch 0 exch 0 }".to_vec())));
+        let space = Object::Array(vec![Object::name("Separation"), Object::name("Yellow"), Object::name("DeviceCMYK"), Object::Ref(function)]);
+        let mut spaces = Dict::new();
+        spaces.set("Spot", space);
+        let mut resources = Dict::new();
+        resources.set("ColorSpace", Object::Dict(spaces));
+        let content = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/Spot cs 1 scn 0 0 612 792 re f".to_vec())));
+        let mut page = Dict::new();
+        page.set("Type", Object::name("Page"));
+        page.set("Parent", Object::Ref(pages));
+        page.set("MediaBox", Object::Array([0, 0, 612, 792].map(Object::Int).to_vec()));
+        page.set("Resources", Object::Dict(resources));
+        page.set("Contents", Object::Ref(content));
+        let page = doc.add(Object::Dict(page));
+        doc.update_dict(pages, |d| {
+            d.set("Count", Object::Int(1));
+            d.set("Kids", Object::Array(vec![Object::Ref(page)]));
+        })
+        .unwrap();
+        write_full(&doc, &SaveOptions::default()).unwrap()
+    }
+
+    /// A light spot colour whose tint function is not an exponential one has no colour Convert
+    /// colours can compute: it is not turned into black (a 100% tint read as a darkness), so the
+    /// driver, which is still asked for grey, makes it grey.
+    #[test]
+    fn a_light_spot_colour_with_a_calculator_tint_is_not_printed_black() {
+        let spot = yellow_spot_page();
+        let mut job = Job { grayscale: true, ..Job::default() };
+        let sent = spooler_copy(spot.clone(), &mut job, false);
+        let content = first_page_content(sent);
+        assert!(!content.contains("0 g"), "{content}");
+        assert!(content.contains("/Spot cs"), "{content}");
+    }
+
+    /// Bra1nZ on #7215: a grayscale job whose pages are already grey goes to the spooler as it is,
+    /// on every system, so a grey that the copy was already made into is never greyed again and
+    /// can't come out darker. The same holds for a copy this greying made.
+    #[test]
+    fn an_already_grey_page_is_not_greyed_again() {
+        for grey in [page_drawing(b"0.5 g 0 0 612 792 re f"), spooler_copy(red_page(), &mut Job { grayscale: true, ..Job::default() }, false)] {
+            let mut job = Job { grayscale: true, ..Job::default() };
+            assert_eq!(spooler_copy(grey.clone(), &mut job, false), grey);
+            assert!(job.grey_pages, "the pages are grey, so the job says so");
+        }
     }
 
     /// On Windows the spooler gets the tiled copy ([`tiled`]); elsewhere the bytes as they are.
