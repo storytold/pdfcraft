@@ -49,7 +49,7 @@ pub struct Candidate {
 /// points along its sides (#2942: a cell drawn with a midpoint on each vertical side).
 const MAX_RECT_POINTS: usize = 16;
 
-/// Maximum rectangle inputs examined for combs and boxes, and maximum combined drawn/existing
+/// Maximum rectangle inputs examined for combs and boxes, and maximum combined drawn/existing/glyph
 /// rectangle inputs examined for check-box labels. Count inputs before filtering or deduplication:
 /// repeated or irrelevant rectangles must not defeat the bound on pairwise comparisons.
 pub const MAX_DETECTION_BOXES: usize = 2000;
@@ -599,11 +599,62 @@ impl WidgetIndex {
     }
 }
 
+/// A standalone empty ballot is often a font glyph. Its advance can be narrower than
+/// the line height, so centre a square on it before the ordinary check-box pass.
+fn ballot_square(word: &Word) -> Option<[f64; 4]> {
+    if word.text != "☐" {
+        return None;
+    }
+    let [x, y, right, top] = word.rect;
+    let (w, h) = (right - x, top - y);
+    if !(5.0..=20.0).contains(&w) || !(5.0..=25.0).contains(&h) || !(0.65..=1.25).contains(&(w / h)) {
+        return None;
+    }
+    let side = w.min(h);
+    let (left, bottom) = (x + (w - side) / 2.0, y + (h - side) / 2.0);
+    Some([left, bottom, left + side, bottom + side])
+}
+
+/// Index horizontal borders by left edge and height. Adjacent rows can span
+/// different numbers of columns, so only the left endpoint needs to line up.
+fn rule_order(a: &[f64; 4], b: &[f64; 4]) -> std::cmp::Ordering {
+    a[0].total_cmp(&b[0]).then_with(|| a[1].total_cmp(&b[1]))
+}
+
+fn rule_field(r: [f64; 4], borders: &[[f64; 4]], labels: &[Word]) -> Option<[f64; 4]> {
+    let [left, y, right, _] = r;
+    let next = borders.partition_point(|b| rule_order(b, &r).is_le());
+    let above = borders.get(next).filter(|b| b[0] == left && (12.0..=60.0).contains(&(b[1] - y)));
+    // Leave clearance for an underscore blank just below a shared border.
+    let mut rect = [left, y + 1.0, right, y + 17.0];
+    if let Some(b) = above {
+        rect[1] = y + 2.0;
+        rect[3] = rect[3].min(b[1] - 1.0);
+    }
+    for word in labels {
+        if !rectangles_overlap(word.rect, rect) {
+            continue;
+        }
+        // A short caption tucked into the top left of a ruled cell can leave
+        // a full writing line below it. Keep ordinary underlined text excluded.
+        let border = above?;
+        let [x0, y0, x1, y1] = word.rect;
+        if border[2] != right || !(0.0..=10.0).contains(&(x0 - left)) || x1 > (left + right) / 2.0 || (border[1] - y1).abs() > 4.0 {
+            return None;
+        }
+        rect[3] = rect[3].min(y0 - 1.0);
+        if rect[3] - rect[1] < 9.0 {
+            return None;
+        }
+    }
+    Some(rect)
+}
+
 /// Propose fields for a page. `existing` are the page's widget rectangles (no candidate
 /// overlaps them); names are unique against `taken`.
 ///
 /// Box detection considers only the first [`MAX_DETECTION_BOXES`] drawn rectangles in input
-/// order, and check-box labelling considers at most that many drawn/existing rectangles combined.
+/// order, and check-box labelling considers at most that many drawn/existing rectangles and glyphs combined.
 /// Limits apply before pairwise comb/overlap/label work, not just to accepted candidates. This
 /// heuristic can return a partial set on unusually complex pages, like raster shape detection;
 /// the retained candidates are still returned in reading order. Every existing widget remains
@@ -644,14 +695,15 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
     // `existing` contains geometry only: a small square widget of any type reserves its label.
     // Cap examined inputs, not accepted boxes, so duplicates cannot keep this pass running.
     let mut checkboxes: Vec<[f64; 4]> = Vec::new();
-    for r in boxes.iter().chain(existing.iter()).take(MAX_DETECTION_BOXES) {
+    let ballots = labels.iter().filter_map(ballot_square);
+    for r in boxes.iter().chain(existing).copied().chain(ballots).take(MAX_DETECTION_BOXES) {
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
         if (5.0..=20.0).contains(&w)
             && (5.0..=20.0).contains(&h)
             && (w / h - 1.0).abs() < 0.25
-            && !out.iter().map(|c| &c.rect).chain(checkboxes.iter()).any(|e| overlaps(*e, *r))
+            && !out.iter().map(|c| &c.rect).chain(checkboxes.iter()).any(|e| overlaps(*e, r))
         {
-            checkboxes.push(*r);
+            checkboxes.push(r);
         }
     }
     let checkboxes = sort_reading_order(checkboxes, |r| *r);
@@ -660,27 +712,35 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
         let l = checkbox_label(&labels, *r, &checkboxes, &mut used_words);
         push(Kind::CheckBox, *r, l, &mut out);
     }
+    let mut occupied = Vec::new();
     // Empty boxes big enough to write in: text fields inside them.
     for r in boxes {
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
         let has_text = labels.iter().any(|x| overlaps(x.rect, *r));
-        if w >= 40.0 && (12.0..=60.0).contains(&h) && !has_text {
+        if has_text {
+            occupied.push(*r);
+            occupied.push([r[0], r[3], r[2], r[3]]);
+        } else if w >= 40.0 && (12.0..=60.0).contains(&h) {
             let inner = [r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0];
             let l = label_for(&labels, *r);
             push(Kind::Text, inner, l, &mut out);
         }
     }
-    // Rules: a text field sitting on the line.
+    // A filled label cell can have both a background box and separate horizontal
+    // borders. Neither the caption nor the gap above the cell is a blank.
+    occupied.sort_unstable_by(rule_order);
+    let mut borders: Vec<_> = shapes.rules.iter().copied().filter(|r| r[2] - r[0] >= 40.0).collect();
+    borders.sort_unstable_by(rule_order);
     for r in &shapes.rules {
         let w = r[2] - r[0];
         if w < 40.0 {
             continue;
         }
-        // A line that underlines text (or a table border with text on it) isn't a blank.
-        let rect = [r[0], r[1] + 1.0, r[2], r[1] + 17.0];
-        if labels.iter().any(|x| overlaps(x.rect, rect)) {
+        let start = occupied.partition_point(|b| rule_order(b, &[r[0], r[1] - 1.0, r[2], r[3]]).is_lt());
+        if occupied.get(start).is_some_and(|b| b[0] == r[0] && (b[1] - r[1]).abs() <= 1.0 && (b[2] - r[2]).abs() <= 1.0) {
             continue;
         }
+        let Some(rect) = rule_field(*r, &borders, &labels) else { continue };
         let l = label_for(&labels, rect);
         push(Kind::Text, rect, l, &mut out);
     }
@@ -841,5 +901,71 @@ mod work_bound_tests {
         many.extend(std::iter::repeat_n(row[1], 5000));
         assert_eq!(combs(&row), vec![([10.0, 10.0, 40.0, 22.0], 3)]);
         assert_eq!(combs(&many), combs(&row));
+    }
+}
+
+#[cfg(test)]
+mod printed_form_tests {
+    use super::*;
+
+    fn word(text: &str, rect: [f64; 4]) -> Word {
+        Word { text: text.into(), rect }
+    }
+
+    #[test]
+    fn ballot_glyphs_share_labels_and_exclusions_with_drawn_boxes() {
+        let words = [
+            word("☐", [10.0, 50.0, 17.5, 60.0]),
+            word("One", [20.0, 50.0, 36.0, 60.0]),
+            word("☐", [52.0, 50.0, 59.5, 60.0]),
+            word("Two", [62.0, 50.0, 78.0, 60.0]),
+            word("☑", [90.0, 50.0, 97.5, 60.0]),
+            word("A☐B", [10.0, 20.0, 18.0, 30.0]),
+        ];
+        let shapes = Shapes { boxes: vec![[10.0, 51.0, 17.5, 58.5]], rules: vec![] };
+        let fields = detect(&words, &shapes, &[], &[]);
+        let names: Vec<_> = fields.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["One", "Two"]);
+        assert!(fields.iter().all(|c| c.kind == Kind::CheckBox));
+        let existing: Vec<_> = fields.iter().map(|c| c.rect).collect();
+        assert!(detect(&words, &shapes, &existing, &[]).is_empty());
+    }
+
+    #[test]
+    fn compact_rows_keep_each_blank_and_clear_the_next_underline() {
+        let words = [word("Title", [30.0, 80.0, 55.0, 90.0]), word("____", [45.0, 23.5, 80.0, 33.5])];
+        let shapes = Shapes {
+            boxes: vec![],
+            rules: vec![[20.0, 50.0, 90.0, 50.0], [20.0, 79.8, 90.0, 79.8], [20.0, 35.1, 140.0, 35.1], [20.0, 64.9, 90.0, 64.9]],
+        };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 4, "{fields:?}");
+        for pair in fields.windows(2) {
+            assert!(!rectangles_overlap(pair[0].rect, pair[1].rect));
+        }
+        assert!(fields[2].rect[2] > fields[1].rect[2]);
+    }
+
+    #[test]
+    fn reserve_space_below_corner_caption_but_skip_filled_label_and_underlined_text() {
+        let words = [
+            word("Heading", [15.0, 75.0, 58.0, 84.0]),
+            word("Member", [15.0, 64.0, 48.0, 72.0]),
+            word("Category", [150.0, 46.0, 185.0, 57.0]),
+            word("Underlined", [15.0, 24.0, 58.0, 32.0]),
+        ];
+        let shapes = Shapes {
+            boxes: vec![[110.0, 30.2, 230.0, 73.8]],
+            rules: vec![
+                [10.0, 74.0, 110.0, 74.0],
+                [10.0, 52.0, 110.0, 52.0],
+                [110.0, 30.0, 230.0, 30.0],
+                [110.0, 74.0, 230.0, 74.0],
+                [10.0, 23.0, 110.0, 23.0],
+            ],
+        };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 1, "{fields:?}");
+        assert!(fields[0].rect[3] <= words[1].rect[1] && fields[0].rect[1] > 52.0);
     }
 }
