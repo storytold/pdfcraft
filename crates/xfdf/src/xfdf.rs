@@ -527,7 +527,7 @@ pub fn export_xfdf_comments(doc: &Document, which: &[(usize, usize)], file: &str
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outline {
     /// A box: notes, squares, text boxes, stamps, attachments, carets (`round` for a circle).
-    Rect { rect: [f64; 4], round: bool, color: Option<[f64; 3]> },
+    Rect { rect: [f64; 4], round: bool, no_rotate: bool, color: Option<[f64; 3]> },
     /// A line or arrow, and a callout's leader.
     Line { points: Vec<[f64; 2]>, color: Option<[f64; 3]> },
     /// A polygon (closed) or connected lines.
@@ -560,6 +560,7 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
         }
         let tag = node.local().to_ascii_lowercase();
         let color = node.attr("color").and_then(parse_hex);
+        let no_rotate = has_no_rotate(node.attr("flags"));
         let rect = node
             .attr("rect")
             .map(csv)
@@ -593,7 +594,7 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
                 let quads: Vec<[f64; 8]> = coords.as_chunks::<8>().0.to_vec();
                 if quads.is_empty() {
                     if let Some(rect) = rect {
-                        out.push(Outline::Rect { rect, round: false, color });
+                        out.push(Outline::Rect { rect, round: false, no_rotate, color });
                     }
                 } else {
                     out.push(Outline::Quads { quads, color });
@@ -607,7 +608,7 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
                 if mark == pdfcraft_annot::FillMark::Dot {
                     let r = (rect[2] - rect[0]).min(rect[3] - rect[1]) * 0.3;
                     let (cx, cy) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
-                    out.push(Outline::Rect { rect: [cx - r, cy - r, cx + r, cy + r], round: true, color });
+                    out.push(Outline::Rect { rect: [cx - r, cy - r, cx + r, cy + r], round: true, no_rotate: false, color });
                 }
                 for points in mark.strokes(rect) {
                     out.push(Outline::Line { points, color });
@@ -615,7 +616,7 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
             }
             _ => {
                 if let Some(rect) = rect {
-                    out.push(Outline::Rect { rect, round: tag == "circle", color });
+                    out.push(Outline::Rect { rect, round: tag == "circle", no_rotate, color });
                 }
                 // A callout's leader, from the box to what it points at.
                 let callout = node.attr("callout").map(csv).filter(|c| c.len() == 4 || c.len() == 6);
@@ -707,11 +708,15 @@ pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
         if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
             && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
         {
-            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
+            let no_rotate = has_no_rotate(node.attr("flags"));
             out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
         }
     });
     out
+}
+
+fn has_no_rotate(flags: Option<&str>) -> bool {
+    flags.is_some_and(|flags| flags.split(',').any(|flag| flag.trim().eq_ignore_ascii_case("norotate")))
 }
 
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
