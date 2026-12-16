@@ -232,17 +232,18 @@ fn flatten_scale(w: f64, h: f64, dpi: f64) -> f64 {
     (dpi / 72.0).min((MAX_FLATTENED_PIXELS / (w * h)).sqrt()).min(MAX_FLATTENED_SIDE / w.max(h))
 }
 
-/// The limit that lowers a `w` × `h` pt sheet flattened at `dpi` ([`flatten_scale`]), if any.
-fn flatten_lowered(w: f64, h: f64, dpi: f64) -> Option<Lowered> {
+/// How a `w` × `h` pt sheet is flattened for `dpi`: the `f32` scale it is drawn at, the
+/// resolution that reports, and the limit that lowered it, if it was lowered. Whether it was
+/// lowered is read from the reported resolution, so a report never says lowered at the dpi asked.
+fn flatten_report(w: f64, h: f64, dpi: f64) -> (f32, f64, Option<Lowered>) {
+    let scale = flatten_scale(w, h, dpi) as f32;
+    let used = pdfcraft_print::report::snapped(f64::from(scale) * 72.0, dpi);
+    if used >= dpi {
+        return (scale, used, None);
+    }
     let (w, h) = (w.max(1.0), h.max(1.0));
     let (by_pixels, by_side) = ((MAX_FLATTENED_PIXELS / (w * h)).sqrt(), MAX_FLATTENED_SIDE / w.max(h));
-    if by_pixels.min(by_side) * 72.0 >= dpi - 0.5 {
-        None
-    } else if by_side <= by_pixels {
-        Some(Lowered::SheetSide)
-    } else {
-        Some(Lowered::SheetPixels)
-    }
+    (scale, used, Some(if by_side <= by_pixels { Lowered::SheetSide } else { Lowered::SheetPixels }))
 }
 
 /// Page `index` of `doc` rendered by `renderer` as tiles at `dpi` (see [`flattened`]), with the
@@ -261,7 +262,7 @@ fn sheet_picture(
     // The renderer draws the page as displayed (crop box, `/UserUnit`, `/Rotate`), y down; the
     // view matrix takes that display space (y up) back to the page's user space.
     let (w, h) = page.display_size(doc);
-    let scale = flatten_scale(w, h, dpi) as f32;
+    let (scale, reported, lowered) = flatten_report(w, h, dpi);
     if !(scale.is_finite() && scale > 0.0) {
         return Err(Unflattened::NotDrawn);
     }
@@ -305,15 +306,7 @@ fn sheet_picture(
     }
     content.push_str("Q\n");
     *budget -= used;
-    report.pictures.push(Drawn {
-        step: Step::Flatten,
-        index,
-        asked: Some(dpi),
-        used: pdfcraft_print::report::snapped(s * 72.0, dpi),
-        lowered: flatten_lowered(w, h, dpi),
-        width,
-        height,
-    });
+    report.pictures.push(Drawn { step: Step::Flatten, index, asked: Some(dpi), used: reported, lowered, width, height });
     report.charge(LimitKind::FlattenedSheetPixels, u64::from(width) * u64::from(height), MAX_FLATTENED_PIXELS as u64);
     report.charge(LimitKind::FlattenedSheetSide, u64::from(width.max(height)), MAX_FLATTENED_SIDE as u64);
     Ok(Picture { content: content.into_bytes(), tiles })
@@ -804,7 +797,17 @@ mod tests {
         let [picture] = report.pictures.as_slice() else { panic!("{report:?}") };
         assert_eq!(picture.lowered, Some(Lowered::SheetSide));
         assert!(picture.used < FLATTEN_DPI && f64::from(picture.width.max(picture.height)) <= MAX_FLATTENED_SIDE, "{picture:?}");
-        assert_eq!(flatten_lowered(36.0 * 72.0, 48.0 * 72.0, FLATTEN_DPI), Some(Lowered::SheetPixels), "a large sheet is lowered by its pixels");
-        assert_eq!(flatten_lowered(612.0, 792.0, FLATTEN_DPI), None);
+        assert_eq!(flatten_report(36.0 * 72.0, 48.0 * 72.0, FLATTEN_DPI).2, Some(Lowered::SheetPixels), "a large sheet is lowered by its pixels");
+        assert_eq!(flatten_report(612.0, 792.0, FLATTEN_DPI).2, None);
+    }
+
+    /// A sheet whose side limit lands within the `f32` scale's round-off of the dpi asked reports
+    /// that dpi, and so is not reported lowered.
+    #[test]
+    fn a_sheet_reported_at_the_dpi_asked_is_not_lowered() {
+        let (_, used, lowered) = flatten_report(3846.410694474124, 100.0, 300.0);
+        assert_eq!((used, lowered), (300.0, None));
+        let (_, used, lowered) = flatten_report(4000.0, 100.0, 300.0);
+        assert!(used < 300.0 && lowered == Some(Lowered::SheetSide), "{used} {lowered:?}");
     }
 }

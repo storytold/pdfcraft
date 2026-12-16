@@ -58,11 +58,13 @@ pub(crate) fn rasterize_reported(
     for &page in pages {
         let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
         let scale = pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32);
-        // The scale is an `f32`: a page drawn at the resolution asked reads as that resolution.
-        let page_dpi = snapped(f64::from(scale) * 72.0, dpi);
+        let raw = f64::from(scale) * 72.0;
+        // The scale is an `f32`: a page drawn at the resolution asked reads as that resolution
+        // in the report. Placement keeps the raw value, or a capped page would change size.
+        let page_dpi = snapped(raw, dpi);
         // Every page of the image document shares one resolution, so its pages keep the
         // source's sizes; the lowest a page needed is used for all.
-        used = Some(used.map_or(page_dpi, |u: f64| u.min(page_dpi)));
+        used = Some(used.map_or(raw, |u: f64| u.min(raw)));
         let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));
