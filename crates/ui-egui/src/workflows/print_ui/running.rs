@@ -75,7 +75,8 @@ pub(super) fn document_refusal(d: &PrintDraft, doc: &pdfcraft_engine::Document) 
 pub(super) fn page_refusal(d: &PrintDraft, session: &pdfcraft_engine::Session, id: pdfcraft_engine::DocId) -> Result<(), String> {
     let (Some(running), Some(doc)) = (running(d), session.get(id).filter(|doc| doc.allows_printing())) else { return Ok(()) };
     let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
-    let settings = d.settings(doc.info.pages.len(), &labels)?;
+    // A draft that names no job is refused by Print itself, not as a header or footer refusal.
+    let Ok(settings) = d.settings(doc.info.pages.len(), &labels) else { return Ok(()) };
     session.check_header_footer(id, &settings.pages, &running, settings.content).map_err(|e| e.to_string())
 }
 
