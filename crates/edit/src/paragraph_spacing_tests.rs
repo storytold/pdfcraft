@@ -283,3 +283,17 @@ fn a_paragraph_is_not_pushed_off_the_page() {
     let (_, kept) = saved_rows(&doc);
     assert_eq!(kept, second);
 }
+
+/// Emptying a paragraph while moving it down leaves the neighbour its moved box now overlaps:
+/// the neighbour isn't the edited paragraph grown, and nothing grew to push it.
+#[test]
+fn emptying_a_moved_paragraph_leaves_the_neighbour() {
+    for family in [None, Some((crate::added::Family::Helvetica, false, false))] {
+        let mut doc = two_paragraphs(3.0, 0.0);
+        let (_, neighbour) = saved_rows(&doc);
+        let down = text::BlockStyle { offset: Some([0.0, -20.0]), family, ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some(""), &down).unwrap();
+        let (_, kept) = saved_rows(&doc);
+        assert_eq!(kept, neighbour, "{family:?}");
+    }
+}

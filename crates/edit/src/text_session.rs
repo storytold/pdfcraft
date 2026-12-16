@@ -130,7 +130,13 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
     // The paragraph is found where the style moved it.
     let [dx, dy] = offset;
     let moved_box = [old.rect[0] + dx, old.rect[1] + dy, old.rect[2] + dx, old.rect[3] + dy];
-    let Some(grown) = block_overlapping(&after, moved_box).and_then(|i| after.get(i)) else { return };
+    // Only a paragraph the edit wrote: a neighbour the moved box overlaps, found as it was, isn't
+    // the edited one grown (as when the edit emptied it).
+    let overlaps = |b: &TextBlock| block_overlapping(std::slice::from_ref(b), moved_box).is_some();
+    let untouched: Vec<usize> =
+        before.iter().enumerate().filter(|(i, b)| *i != block && overlaps(b)).filter_map(|(i, b)| BlockKey::of(b).find(&after, i)).collect();
+    let written: Vec<TextBlock> = after.iter().enumerate().filter(|(i, b)| !untouched.contains(i) && overlaps(b)).map(|(_, b)| b.clone()).collect();
+    let Some(grown) = block_overlapping(&written, moved_box).and_then(|i| written.get(i)) else { return };
     let drop = moved_box[1] - grown.rect[1];
     if !(drop.is_finite() && drop > REACH_TOLERANCE) {
         return;
