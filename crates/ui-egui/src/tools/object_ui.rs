@@ -254,9 +254,9 @@ impl ObjectSelection {
         self.cache.get(&page).map(|(_, inventory, _)| inventory.clone()).unwrap_or_else(|| Err("the page's objects can't be listed".into()))
     }
 
-    /// Whether the page's vector graphics could not be listed with its text and images.
-    pub(crate) fn graphics_omitted(&self, page: usize) -> bool {
-        self.cache.get(&page).is_some_and(|(_, _, omitted)| *omitted)
+    /// Whether the cached inventory of `page` for `generation` omits its vector graphics.
+    pub(crate) fn graphics_omitted(&self, page: usize, generation: u64) -> bool {
+        self.cache.get(&page).is_some_and(|(at, _, omitted)| *at == generation && *omitted)
     }
 }
 

@@ -147,7 +147,7 @@ pub(super) fn notices(
     }
     // Text and images stay selectable when a page's vector artwork is too complex to list, but
     // a click on that artwork would otherwise find nothing and say nothing.
-    if view.session.objects.graphics_omitted(view.current()) {
+    if view.session.objects.graphics_omitted(view.current(), doc.edit_generation()) {
         bar(
             Tone::Info,
             IconId::new("triangle-alert"),

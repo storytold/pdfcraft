@@ -11,10 +11,10 @@
 //! it can't be moved or resized, because that would move or scale the clip of the content after
 //! it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_content::{Matrix, Op, serialize_ops};
-use pdfcraft_cos::{Document, Object};
+use pdfcraft_cos::{Document, ObjRef, Object};
 
 use crate::EditError;
 use crate::text::content_streams;
@@ -418,18 +418,30 @@ struct ClipShape {
 }
 
 impl ClipShape {
-    /// Whether the region this clip leaves visible reaches `b`. An edge through the box has the
-    /// region on one side of it under either fill rule; with no edge in it, the box lies wholly
-    /// inside or outside, which its centre tells.
-    fn meets(&self, b: [f64; 4], work: &mut usize) -> bool {
+    /// Whether the filled region this clip leaves visible reaches `b`. A box near an edge is not
+    /// enough: the edge must enclose a surviving visible region inside the box. When the scan
+    /// cannot establish that within its budget, `None` reports that the visibility is unknown.
+    fn meets(&self, b: [f64; 4], work: &mut usize) -> Option<bool> {
         if b[2] < self.bbox[0] || b[0] > self.bbox[2] || b[3] < self.bbox[1] || b[1] > self.bbox[3] {
-            return false;
+            return Some(false);
         }
         *work += self.edges.len();
-        if self.edges.iter().any(|e| segment_meets_box(*e, b)) {
-            return true;
+        for i in 1..=5 {
+            let x = b[0] + (b[2] - b[0]) * i as f64 / 6.0;
+            for j in 1..=5 {
+                let y = b[1] + (b[3] - b[1]) * j as f64 / 6.0;
+                if self.contains((x, y), work) {
+                    return Some(true);
+                }
+                if *work > MAX_CLIP_WORK {
+                    return None;
+                }
+            }
         }
-        self.contains(((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0), work)
+        if self.edges.iter().any(|e| segment_meets_box(*e, b)) {
+            return None;
+        }
+        Some(self.contains(((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0), work))
     }
 
     /// Whether the region this clip leaves visible holds `p`, under its fill rule.
@@ -487,7 +499,7 @@ const CLIP_SAMPLES: usize = 12;
 /// Whether the region every non-rectangular clip in effect leaves visible reaches `rect`. One clip
 /// is tested directly; nested ones are tested on a grid of the common region, since a box can meet
 /// each outline on its own while no point survives both.
-fn shapes_meet(shapes: &[ClipShape], head: Option<usize>, rect: [f64; 4], work: &mut usize) -> bool {
+fn shapes_meet(shapes: &[ClipShape], head: Option<usize>, rect: [f64; 4], work: &mut usize) -> Option<bool> {
     let grown = [rect[0] - CLIP_SLACK, rect[1] - CLIP_SLACK, rect[2] + CLIP_SLACK, rect[3] + CLIP_SLACK];
     let mut active = Vec::new();
     let mut at = head;
@@ -504,14 +516,14 @@ fn shapes_meet(shapes: &[ClipShape], head: Option<usize>, rect: [f64; 4], work: 
         for j in 0..=CLIP_SAMPLES {
             let y = grown[1] + (grown[3] - grown[1]) * j as f64 / CLIP_SAMPLES as f64;
             if active.iter().all(|a| shapes[*a].contains((x, y), work)) {
-                return true;
+                return Some(true);
             }
             if *work > MAX_CLIP_WORK {
-                return false;
+                return None;
             }
         }
     }
-    false
+    Some(false)
 }
 
 /// Whether `op` only affects the graphics state or paints paths, so a scope holding just these
@@ -648,6 +660,122 @@ fn extgstates(doc: &Document, page: &pdfcraft_cos::Dict) -> Option<pdfcraft_cos:
     doc.resolve(resources.as_dict()?.get(b"ExtGState")?).as_dict().cloned()
 }
 
+/// Optional-content groups hidden by the document's default configuration (`/OCProperties /D`).
+#[derive(Clone, Debug, Default)]
+struct OcConfig {
+    off: BTreeSet<ObjRef>,
+    on: BTreeSet<ObjRef>,
+    base_off: bool,
+    unsupported: bool,
+}
+
+fn oc_unknown() -> EditError {
+    EditError::Invalid("optional content on this page can't be resolved, so its graphics can't be listed".into())
+}
+
+fn oc_config(doc: &Document) -> OcConfig {
+    let mut cfg = OcConfig::default();
+    let Some(catalog) = doc.root().and_then(|r| doc.get(r).as_dict()) else { return cfg };
+    let Some(raw) = catalog.get(b"OCProperties") else { return cfg };
+    let Some(props) = doc.resolve(raw).as_dict() else {
+        cfg.unsupported = true;
+        return cfg;
+    };
+    let Some(raw_d) = props.get(b"D") else { return cfg };
+    let Some(d) = doc.resolve(raw_d).as_dict() else {
+        cfg.unsupported = true;
+        return cfg;
+    };
+    if d.get(b"AS").map(|a| doc.resolve(a)).and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty()) {
+        cfg.unsupported = true;
+    }
+    match d.get(b"BaseState").map(|b| doc.resolve(b)).and_then(|b| b.as_name()) {
+        Some(b"OFF") => cfg.base_off = true,
+        Some(b"ON") | None => {}
+        Some(_) => cfg.unsupported = true,
+    }
+    for (key, off) in [(b"OFF".as_slice(), true), (b"ON".as_slice(), false)] {
+        if let Some(raw_list) = d.get(key) {
+            let Some(list) = doc.resolve(raw_list).as_array() else {
+                cfg.unsupported = true;
+                continue;
+            };
+            for item in list {
+                if let Object::Ref(r) = item {
+                    if off {
+                        cfg.off.insert(*r);
+                    } else {
+                        cfg.on.insert(*r);
+                    }
+                } else {
+                    cfg.unsupported = true;
+                }
+            }
+        }
+    }
+    cfg
+}
+
+fn oc_listed_state(cfg: &OcConfig, r: &ObjRef) -> bool {
+    if cfg.off.contains(r) {
+        false
+    } else if cfg.on.contains(r) {
+        true
+    } else {
+        !cfg.base_off
+    }
+}
+
+fn oc_visible_of(doc: &Document, cfg: &OcConfig, obj: &Object) -> Result<bool, EditError> {
+    if cfg.unsupported {
+        return Err(oc_unknown());
+    }
+    match obj {
+        Object::Ref(r) => {
+            if let Some(d) = doc.resolve(obj).as_dict() {
+                let is_membership =
+                    d.get(b"OCGs").is_some() || d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name()) == Some(b"OCMD".as_slice());
+                if is_membership {
+                    return Err(oc_unknown());
+                }
+            }
+            Ok(oc_listed_state(cfg, r))
+        }
+        Object::Dict(d) => {
+            if let Some(inner) = d.get(b"OC") {
+                return oc_visible_of(doc, cfg, inner);
+            }
+            if d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name()) == Some(b"OCG".as_slice()) {
+                return Ok(true);
+            }
+            Err(oc_unknown())
+        }
+        _ => Err(oc_unknown()),
+    }
+}
+
+fn oc_visible_operand(doc: &Document, page: &pdfcraft_cos::Dict, cfg: &OcConfig, operand: &Object) -> Result<bool, EditError> {
+    if cfg.unsupported {
+        return Err(oc_unknown());
+    }
+    match operand {
+        Object::Name(name) => {
+            let properties = page
+                .get(b"Resources")
+                .map(|r| doc.resolve(r))
+                .and_then(|r| r.as_dict())
+                .and_then(|d| d.get(b"Properties"))
+                .map(|p| doc.resolve(p))
+                .and_then(|p| p.as_dict())
+                .ok_or_else(oc_unknown)?;
+            let value = properties.get(name).ok_or_else(oc_unknown)?;
+            oc_visible_of(doc, cfg, value)
+        }
+        Object::Ref(_) | Object::Dict(_) => oc_visible_of(doc, cfg, operand),
+        _ => Err(oc_unknown()),
+    }
+}
+
 /// The line width `w` sets, or the one a `gs` operator's ExtGState gives (its `/LW`, ISO 32000-1
 /// Table 58), when it is usable.
 fn line_width_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op: &Op) -> Option<f64> {
@@ -733,6 +861,8 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut clip = crop;
     let mut stroke_width = 1.0f64;
     let gstates = extgstates(doc, &p.dict);
+    let oc_cfg = oc_config(doc);
+    let mut hidden_oc = 0usize;
     let mut path = Bounds::new();
     let mut path_start: Option<usize> = None;
     let mut path_matrix = Matrix::IDENTITY;
@@ -826,6 +956,27 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
         } else if keyword == b"W" || keyword == b"W*" {
             pending_clip = true;
             pending_even_odd = keyword == b"W*";
+        } else if matches!(keyword, b"BMC" | b"BDC" | b"EMC") {
+            match keyword {
+                b"BMC" => {
+                    if hidden_oc > 0 {
+                        hidden_oc += 1;
+                    }
+                }
+                b"BDC" => {
+                    let hidden = if hidden_oc == 0 && op.name(0) == Some(b"OC") {
+                        let operand = op.operands.get(1).ok_or_else(oc_unknown)?;
+                        !oc_visible_operand(doc, &p.dict, &oc_cfg, operand)?
+                    } else {
+                        false
+                    };
+                    if hidden || hidden_oc > 0 {
+                        hidden_oc += 1;
+                    }
+                }
+                b"EMC" => hidden_oc = hidden_oc.saturating_sub(1),
+                _ => {}
+            }
         } else if keyword == b"w" || keyword == b"gs" {
             stroke_width = line_width_operator(doc, gstates.as_ref(), op).unwrap_or(stroke_width);
         } else if keyword == b"cm" {
@@ -844,10 +995,23 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 // A path can paint and set a clip in the same operator (`re W f`): include it in
                 // the inventory when it paints, while still applying its clip. A stroked line has
                 // no area of its own, so its own box (possibly flat) comes from `path`.
-                if painted
+                let visible = if painted
+                    && hidden_oc == 0
                     && let Some(rect) = intersection(bounds, clip)
-                    && shapes_meet(&shapes, shape_head, rect, &mut work)
                 {
+                    match shapes_meet(&shapes, shape_head, rect, &mut work) {
+                        Some(true) => Some(rect),
+                        Some(false) => None,
+                        None => {
+                            return Err(EditError::Invalid(
+                                "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    None
+                };
+                if let Some(rect) = visible {
                     if runs.len() >= MAX_PAGE_GRAPHICS {
                         return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
                     }
@@ -951,23 +1115,13 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
 /// separate. Page-spanning artwork is split back into its paths so the icons printed into it
 /// stay selectable, while its background path is skipped.
 fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &[(usize, usize, Matrix, usize)]) -> Vec<PageGraphic> {
+    // all_paths is recorded in operator order, so its path ranges are already sorted: a scope's
+    // members are the painted paths whose start lies between the scope's own start and end.
     let scope_members = |scope: usize| -> Vec<(usize, usize, Matrix)> {
-        let mut paths: Vec<_> = all_paths
-            .iter()
-            .filter(|(_, _, _, id)| {
-                let mut at = Some(*id);
-                while let Some(id) = at {
-                    if id == scope {
-                        return true;
-                    }
-                    at = scopes.get(id).and_then(|s| s.parent);
-                }
-                false
-            })
-            .map(|(start, end, matrix, _)| (*start, *end, *matrix))
-            .collect();
-        paths.sort_by_key(|(start, ..)| *start);
-        paths
+        let s = &scopes[scope];
+        let lo = all_paths.partition_point(|(start, ..)| *start < s.start);
+        let hi = all_paths.partition_point(|(start, ..)| *start < s.end);
+        all_paths[lo..hi].iter().map(|(start, end, matrix, _)| (*start, *end, *matrix)).collect()
     };
     // A run belongs to the outermost pure scope around it; its siblings then stay one icon or
     // logo rather than one object per filled bar. Runs outside any pure scope stay separate.
@@ -1101,18 +1255,16 @@ fn fit_stroke_extent(
         let relative = boxes
             .iter()
             .flat_map(|(p, q)| {
-                [
-                    (p[lo_axis] - origin).abs(),
-                    (p[hi_axis] - origin).abs(),
-                    (p[lo_axis] - q[lo_axis]).abs(),
-                    (q[hi_axis] - p[hi_axis]).abs(),
-                ]
+                [(p[lo_axis] - origin).abs(), (p[hi_axis] - origin).abs(), (p[lo_axis] - q[lo_axis]).abs(), (q[hi_axis] - p[hi_axis]).abs()]
             })
             .fold(base, f64::max);
         let eps = 1e-9 * relative.max(1.0);
         let reach = |p: &[f64; 4], q: &[f64; 4]| (p[lo_axis] - q[lo_axis]).max(q[hi_axis] - p[hi_axis]);
         let r = boxes.iter().map(|(p, q)| reach(p, q)).fold(f64::NEG_INFINITY, f64::max);
-        let widest: Vec<_> = boxes.iter().filter(|(p, q)| r - reach(p, q) <= eps).collect();
+        // Compare reaches with the precision of the reach values themselves, not the distance
+        // between paths: two different stroke widths must not be treated as one widest reach.
+        let reach_eps = 1e-9 * r.max(1.0);
+        let widest: Vec<_> = boxes.iter().filter(|(p, q)| r - reach(p, q) <= reach_eps).collect();
         let c = widest.first().map_or(0.0, |(p, _)| p[lo_axis] - origin);
         let held = widest.iter().all(|(p, _)| (p[hi_axis] - p[lo_axis]).abs() <= eps && (p[lo_axis] - origin - c).abs() <= eps);
         let mut limit = f64::INFINITY;
@@ -1615,10 +1767,10 @@ fn page_ops(doc: &Document, page: usize) -> Result<Vec<Op>, EditError> {
     Ok(crate::text::joined(&all).parse().ops)
 }
 
-/// Whether any path of `graphic` is stroked.
+/// Whether any path of `graphic` is stroked, including members that do not paint visibly.
 fn stroked(ops: &[Op], graphic: &PageGraphic) -> bool {
     graphic
-        .runs
+        .members
         .iter()
         .any(|(_, end, _)| ops.get(end.saturating_sub(1)).is_some_and(|op| matches!(op.op.as_slice(), b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*")))
 }

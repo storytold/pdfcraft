@@ -559,10 +559,18 @@ impl Automation {
         let page = self.page(a)?;
         let mut clipboard = self.objects_clipboard.take().ok_or_else(|| failed("copy objects first (object_copy)"))?;
         let count = clipboard.clip().objects().len();
+        let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
         let edit = self.doc(a).and_then(|doc| clipboard.paste(doc, page).map_err(failed));
         self.objects_clipboard = Some(clipboard);
         let mut result = self.apply(a, edit?)?;
         result["pasted"] = json!(count);
+        let omitted = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).is_ok_and(|inv| inv.graphics_omitted);
+        if omitted {
+            result["graphicsOmitted"] = json!(true);
+            if contains_graphic {
+                result["selectionLost"] = json!(true);
+            }
+        }
         Ok(result)
     }
 }

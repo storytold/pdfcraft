@@ -335,6 +335,9 @@ impl PdfCraftApp {
         {
             ObjectClipMark::Picture(picture_hash(*w as usize, *h as usize, rgba))
         } else {
+            // Nothing text or image-based goes to the system clipboard: clear it so an older
+            // copy or a later copy in another application cannot be mistaken for this artwork.
+            let _ = self.clipboard.write(&[]);
             ObjectClipMark::None
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
@@ -349,12 +352,12 @@ impl PdfCraftApp {
     fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>) -> bool {
         let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
             ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
-            ObjectClipMark::None => !pdfcraft_engine::is_xfdf_comments(text),
+            ObjectClipMark::None => false,
             ObjectClipMark::Picture(_) => false,
         });
         let image_is_ours = image.is_none_or(|image| match &self.object_clip_mark {
             ObjectClipMark::Picture(hash) => picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash,
-            ObjectClipMark::None => true,
+            ObjectClipMark::None => false,
             ObjectClipMark::Text(_) => false,
         });
         text_is_ours && image_is_ours
@@ -369,6 +372,7 @@ impl PdfCraftApp {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;
         }
+        let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
         let before = doc.editable_objects(page).unwrap_or_default();
         let edit = match clipboard.paste(doc, page) {
             Ok(edit) => edit,
@@ -380,8 +384,14 @@ impl PdfCraftApp {
         if !self.apply_edit(ctx, edit) {
             return false;
         }
+        let selectable = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
         if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
             view.session.objects.select_pasted(page, &before, after);
+        }
+        if contains_graphic && !selectable {
+            self.notify(
+                tl!("The objects were pasted, but this page's vector graphics can't be listed, so the pasted artwork can't be selected.").to_string(),
+            );
         }
         true
     }

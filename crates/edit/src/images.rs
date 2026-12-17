@@ -2348,12 +2348,13 @@ fn image_scopes_of(
         matrix: Matrix,
         inherited_clip: bool,
         inherited_path: bool,
-        /// How many things it paints, and the first of them.
-        paints: usize,
-        first_paint: usize,
+        /// How many things the page had painted when this scope opened.
+        paint_start: usize,
         other_paint: bool,
     }
     let mut stack: Vec<Scope> = Vec::new();
+    let mut paints = 0usize;
+    let mut paint_indices: Vec<usize> = Vec::new();
     let mut matrix = Matrix::IDENTITY;
     let mut clipped = false;
     let mut path = false;
@@ -2372,26 +2373,24 @@ fn image_scopes_of(
             b"q" => {
                 // Deep nesting elsewhere on the page must not block a bare image's move: keep
                 // reading, with the operator count as the bound.
-                stack.push(Scope {
-                    start: index,
-                    matrix,
-                    inherited_clip: clipped,
-                    inherited_path: path,
-                    paints: 0,
-                    first_paint: 0,
-                    other_paint: false,
-                });
+                stack.push(Scope { start: index, matrix, inherited_clip: clipped, inherited_path: path, paint_start: paints, other_paint: false });
             }
             b"Q" => {
                 if let Some(scope) = stack.pop() {
                     // Only an image the scope holds alone, with nothing else drawn in it.
-                    if scope.paints == 1 && targets.contains(&scope.first_paint) && !scope.other_paint && !scope.inherited_path {
+                    let count = paints.saturating_sub(scope.paint_start);
+                    if count == 1
+                        && let Some(&first_paint) = paint_indices.get(scope.paint_start)
+                        && targets.contains(&first_paint)
+                        && !scope.other_paint
+                        && !scope.inherited_path
+                    {
                         let found = (scope.start, index, scope.matrix);
                         if !scope.inherited_clip {
-                            isolated.entry(scope.first_paint).or_insert(found);
+                            isolated.entry(first_paint).or_insert(found);
                         }
                         // Scopes close inner first, so the last one recorded is the outermost.
-                        outermost.insert(scope.first_paint, found);
+                        outermost.insert(first_paint, found);
                     }
                     matrix = scope.matrix;
                     clipped = scope.inherited_clip;
@@ -2422,12 +2421,8 @@ fn image_scopes_of(
                 b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
             )
         {
-            for scope in &mut stack {
-                if scope.paints == 0 {
-                    scope.first_paint = index;
-                }
-                scope.paints = scope.paints.saturating_add(1);
-            }
+            paint_indices.push(index);
+            paints = paints.saturating_add(1);
         }
         if matches!(op.op.as_slice(), b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*") {
             clipped |= pending_clip;
