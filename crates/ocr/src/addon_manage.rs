@@ -496,16 +496,34 @@ mod tests {
         at.to_path_buf()
     }
 
+    /// A ZIP of `entries`. The writer refuses a name that climbs out (`../x`), which is what a
+    /// hostile pack holds, so such a name is written as a stand-in of the same length and put
+    /// back in the finished archive: a ZIP stores names as they are, in the local and central
+    /// headers, and no checksum covers them.
     fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut w = craft_zip::Writer::new();
+        let mut hostile = Vec::new();
         for (name, data) in entries {
+            let written = name.replace("..", "~~");
+            if written != *name {
+                hostile.push((written.clone(), (*name).to_owned()));
+            }
             if name.ends_with('/') {
-                w.add_directory(name).unwrap();
+                w.add_directory(&written).unwrap();
             } else {
-                w.add(name, data, craft_zip::Compression::Deflated).unwrap();
+                w.add(&written, data, craft_zip::Compression::Deflated).unwrap();
             }
         }
-        w.finish().unwrap()
+        let mut zip = w.finish().unwrap();
+        for (written, name) in hostile {
+            let (from, to) = (written.as_bytes(), name.as_bytes());
+            let mut at = 0;
+            while let Some(found) = zip.get(at..).and_then(|rest| rest.windows(from.len()).position(|w| w == from)) {
+                zip.splice(at + found..at + found + from.len(), to.iter().copied());
+                at += found + from.len();
+            }
+        }
+        zip
     }
 
     fn listed(folder: &Path) -> Vec<String> {
