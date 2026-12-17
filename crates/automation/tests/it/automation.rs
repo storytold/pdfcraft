@@ -17291,6 +17291,7 @@ fn optimizing_refuses_a_copy_that_does_not_reopen_through_tools() {
     let padded = ok(&mut a, "doc_open", json!({ "path": "padded.pdf" }))["doc"].as_u64().unwrap();
     for (tool, args, copy) in [
         ("doc_reduce", json!({ "doc": padded, "path": "out.pdf" }), "reduced copy"),
+        ("doc_reduce", json!({ "doc": padded, "path": "out.pdf", "quality": "print" }), "reduced copy"),
         ("doc_optimize", json!({ "doc": padded, "path": "out.pdf" }), "optimized copy"),
         ("doc_optimize", json!({ "doc": padded, "path": "out.pdf", "target_bytes": 1 }), "optimized copy"),
     ] {
@@ -17300,10 +17301,12 @@ fn optimizing_refuses_a_copy_that_does_not_reopen_through_tools() {
     }
     // The same document's copy without the padding is larger than the file.
     let small = ok(&mut a, "doc_open", json!({ "path": "small.pdf" }))["doc"].as_u64().unwrap();
-    let reduced = ok(&mut a, "doc_reduce", json!({ "doc": small, "path": "out.pdf" }));
-    assert_eq!(reduced["written"], false, "{reduced}");
-    assert!(reduced["bytes_after"].as_u64() >= reduced["bytes_before"].as_u64(), "{reduced}");
-    assert!(!dir.join("out.pdf").exists());
+    for args in [json!({ "doc": small, "path": "out.pdf" }), json!({ "doc": small, "path": "out.pdf", "quality": "print" })] {
+        let reduced = ok(&mut a, "doc_reduce", args);
+        assert_eq!(reduced["written"], false, "{reduced}");
+        assert!(reduced["bytes_after"].as_u64().unwrap() >= reduced["bytes_before"].as_u64().unwrap(), "{reduced}");
+        assert!(!dir.join("out.pdf").exists());
+    }
     // Printing to a PDF still works, and its output opens.
     ok(&mut a, "doc_print", json!({ "doc": small, "path": "printed.pdf" }));
     ok(&mut a, "doc_open", json!({ "path": "printed.pdf" }));
