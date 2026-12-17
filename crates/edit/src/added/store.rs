@@ -448,9 +448,8 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     // shows it now) taken back to it, so a restyle doesn't move it (#7248). The
     // recorded basis maps its stored coordinates to user space; when the page moved to another
     // view the box is converted back into it, and text points are brought to that frame's unit.
-    let old_params = obj.and_then(|r| {
-        doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())
-    });
+    let old_params =
+        obj.and_then(|r| doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()));
     let written = old_params.as_ref().map(written_user_unit).unwrap_or(user_unit);
     let kept = match (obj, &old_params) {
         (Some(r), Some(params)) => Some(basis(doc, r, params, now, user_unit)),
@@ -488,6 +487,13 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
             Some((forward, inverse))
         }
         _ => None,
+    };
+    // The placement's action in the recorded basis frame, for every placement (identity
+    // included). The stored box is always derived from the item's own source box through this.
+    let frame_forward = match already {
+        Some(placement) => crate::transform::inverted(basis_view)
+            .map(|inverse_basis| crate::transform::followed(crate::transform::followed(basis_view, placement), inverse_basis)),
+        None => Some([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
     };
     let view = match already {
         Some(placement) if affine.is_none() => match crate::transform::inverted(placement) {
@@ -540,23 +546,30 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     sd.set(b"PCMark".to_vec(), Object::name(TAG));
     let mut added = params(c);
     let arr = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
-    let actual_rect = drawn.custom_rect.or_else(|| {
-        let drawn_params = params(drawn_content);
-        let values: Vec<f64> = drawn_params.get(b"Rect")?.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
-        values.try_into().ok()
-    });
-    if let Some((forward, _)) = affine {
-        // The box the drawing actually used is in the preimage's coordinates for an affine
-        // placement. Record it mapped forward through the basis, so the record still holds the
-        // whole drawing (and not the unscaled line height of a text box the page has scaled).
-        if let Some(pre_rect) = actual_rect {
-            let rect = Matrix(forward).bbox(pre_rect);
-            added.set(b"Rect".to_vec(), arr(&rect));
-            added.set(b"SourceRect".to_vec(), arr(&pre_rect));
-        }
-    } else if let Some(rect) = drawn.custom_rect {
-        added.set(b"Rect".to_vec(), arr(&rect));
-    }
+    let actual_rect = drawn
+        .custom_rect
+        .or_else(|| {
+            let drawn_params = params(drawn_content);
+            let values: Vec<f64> = drawn_params.get(b"Rect")?.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
+            values.try_into().ok()
+        })
+        .unwrap_or_else(|| drawn_content.rect());
+    // The box the drawing actually used in its source frame. An affine placement keeps the
+    // wrapper in force, so the stream itself is drawn in the basis frame; a translation (or no
+    // placement) draws in a view shifted by the wrapper, so undo the placement to get the source
+    // box. The stored box is then always mapped from the source through the whole placement,
+    // including an identity or translation-only one, so undoing an affine edit shrinks it back.
+    let source_new = match (affine, frame_forward) {
+        (Some(_), _) => actual_rect,
+        (None, Some(forward)) => match crate::transform::inverted(forward) {
+            Some(inverse) => Matrix(inverse).bbox(actual_rect),
+            None => actual_rect,
+        },
+        (None, None) => actual_rect,
+    };
+    let rect = affine.map(|(forward, _)| forward).or(frame_forward).map_or(actual_rect, |forward| Matrix(forward).bbox(source_new));
+    added.set(b"Rect".to_vec(), arr(&rect));
+    added.set(b"SourceRect".to_vec(), arr(&source_new));
     // The frame recorded in `/DrawBasis` is the one the stored coordinates and text points are in.
     let frame_unit = if obj.is_some() { written } else { user_unit };
     if frame_unit != 1.0 {

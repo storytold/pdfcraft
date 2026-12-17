@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use pdfcraft_content::Matrix;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use crate::EditError;
@@ -278,23 +279,46 @@ fn placed_added_item(
         return Err(EditError::Invalid("an added item's recorded view cannot be inverted, so its box cannot be moved with the page".into()));
     };
     let box_matrix = followed(followed(basis, m), inverse);
-    // The box before the page matrix is composed: kept across later transforms so the drawing's
-    // own geometry (and not the growing axis-aligned bounds of an earlier one) drives the record.
-    let source = crate::added::source_rect(doc, &params)
-        .or_else(|| stored_rect(doc, &params, b"Rect"))
-        .ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
-    let rect = params.get(b"Rect").ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
-    let rect = mapped_box(doc, rect, box_matrix)
-        .ok_or_else(|| EditError::Invalid("an added item's recorded box could not be read or placed with the page".into()))?;
-    params.set(b"Rect".to_vec(), rect);
-    params.set(b"SourceRect".to_vec(), Object::Array(source.iter().map(|v| Object::Real(*v)).collect()));
-    // Record the view this record is now in, so a later list reads the same frame the box was
-    // just moved in. An item that recorded one already keeps it.
-    params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
-    let placement = stored_matrix(doc, &params, b"PCPlacement").map_or(m, |already| followed(already, m));
+    let old_rect =
+        stored_rect(doc, &params, b"Rect").ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
+    let already = stored_matrix(doc, &params, b"PCPlacement");
+    // The item's own box before any page placement. Deriving the stored box from it through the
+    // whole composed placement keeps a shear and its undo exact: mapping the previous `/Rect`
+    // instead would grow it to the axis-aligned bounds after each step and never shrink back.
+    // A record written before `/SourceRect` existed recovers its pre-placement box by undoing
+    // the placement it already records; one whose old placement cannot be inverted falls back to
+    // mapping its current box by this step alone rather than failing the page transform.
+    let source = match crate::added::source_rect(doc, &params) {
+        Some(source) => Some(source),
+        None => match already {
+            Some(old) => inverted(followed(followed(basis, old), inverse)).map(|undo| Matrix(undo).bbox(old_rect)),
+            None => Some(old_rect),
+        },
+    };
+    let placement = already.map_or(m, |old| followed(old, m));
     if !placement.iter().all(|v| v.is_finite()) {
         return Err(EditError::Invalid("an added item's placement cannot be represented".into()));
     }
+    let rect = match source {
+        Some(source) => {
+            let rect = Matrix(followed(followed(basis, placement), inverse)).bbox(source);
+            if !rect.iter().all(|v| v.is_finite()) {
+                return Err(EditError::Invalid("an added item's recorded box could not be placed with the page".into()));
+            }
+            params.set(b"SourceRect".to_vec(), Object::Array(source.iter().map(|v| Object::Real(*v)).collect()));
+            Object::Array(rect.iter().map(|v| Object::Real(*v)).collect())
+        }
+        None => mapped_box(
+            doc,
+            params.get(b"Rect").ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?,
+            box_matrix,
+        )
+        .ok_or_else(|| EditError::Invalid("an added item's recorded box could not be read or placed with the page".into()))?,
+    };
+    params.set(b"Rect".to_vec(), rect);
+    // Record the view this record is now in, so a later list reads the same frame the box was
+    // just moved in. An item that recorded one already keeps it.
+    params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
     params.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
     Ok(params)
 }
