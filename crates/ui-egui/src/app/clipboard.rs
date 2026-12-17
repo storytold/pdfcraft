@@ -20,6 +20,9 @@ pub(super) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::
         move || pass.cumulative_pass_nr(),
         move |flavors: &[Flavor]| {
             if flavors.is_empty() {
+                // An empty write is a real clear: issue it so old system content cannot be mistaken
+                // for this internal object transfer on the next paste.
+                out.copy_text(String::new());
                 return Ok(0);
             }
             let (index, text) = flavors.iter().enumerate().find(|(_, f)| f.mime == TEXT).ok_or(ClipboardError::NoFormat)?;
@@ -379,6 +382,7 @@ impl PdfCraftApp {
             return false;
         }
         let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
+        let pasted_graphics = clipboard.clip().objects().iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
         let before = doc.editable_objects(page).unwrap_or_default();
         let backup = clipboard.clone();
         let edit = match clipboard.paste(doc, page) {
@@ -392,14 +396,25 @@ impl PdfCraftApp {
             self.object_clipboard = Some(backup);
             return false;
         }
-        let selectable = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
-        if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
+        let graphics_listed = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
+        let after = self.session.get(id).map(|d| d.editable_objects(page));
+        let before_graphics = before.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let lost_graphics = match (&after, graphics_listed) {
+            (Some(Ok(after)), true) => {
+                let after_graphics = after.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+                pasted_graphics.saturating_sub(after_graphics.saturating_sub(before_graphics))
+            }
+            _ => 0,
+        };
+        if let (Some(Ok(after)), Some(view)) = (after, self.views.get_mut(i)) {
             view.session.objects.select_pasted(page, &before, after);
         }
-        if contains_graphic && !selectable {
+        if contains_graphic && !graphics_listed {
             self.notify(
                 tl!("The objects were pasted, but this page's vector graphics can't be listed, so the pasted artwork can't be selected.").to_string(),
             );
+        } else if lost_graphics > 0 {
+            self.notify(tl!("The objects were pasted, but some pasted vector graphics lie outside the page and can't be selected.").to_string());
         }
         true
     }

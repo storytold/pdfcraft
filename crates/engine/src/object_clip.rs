@@ -172,20 +172,41 @@ pub(crate) fn delete(
     // paths, which would move the graphic index the selection still names.
     targets.sort_by_key(|t| (t.kind != ObjectKind::Graphic, t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
     targets.dedup();
+    // Paragraph identities are captured before any deletion: removing a graphic can regroup the
+    // text around it, so an index or box read afterwards may name another block.
+    let blocks = pdfcraft_edit::text_blocks(doc, page)?;
+    let mut keys = std::collections::BTreeMap::new();
+    for t in targets.iter().filter(|t| t.kind == ObjectKind::Text) {
+        let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {
+            EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
+        })?;
+        keys.insert(t.index, key);
+    }
     // All graphics together in one rewrite, resolved against the original content before any
     // removal: deleting them one at a time lets regrouping move the next index.
     let graphics: Vec<usize> = targets.iter().filter(|t| t.kind == ObjectKind::Graphic).map(|t| t.index).collect();
     if !graphics.is_empty() {
         run(doc, &Edit::DeletePageGraphics { page, indexes: graphics })?;
     }
-    let blocks = pdfcraft_edit::text_blocks(doc, page)?;
+    let mut removed_keys = Vec::new();
     for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
-                let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {
+                let key = keys.remove(&t.index).ok_or_else(|| {
                     EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
                 })?;
-                let Some(block) = key.find(&pdfcraft_edit::text_blocks(doc, page)?, t.index) else { continue };
+                let blocks = pdfcraft_edit::text_blocks(doc, page)?;
+                let Some(block) = key.find(&blocks, t.index) else {
+                    // A paragraph drawn exactly over another may already be gone with it; a
+                    // regrouped block is a different object and refuses the whole deletion.
+                    if removed_keys.iter().any(|removed| *removed == key) {
+                        continue;
+                    }
+                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
+                        "a selected paragraph changed while deleting; nothing was deleted".into(),
+                    )));
+                };
+                removed_keys.push(key);
                 delete_one(page, ObjectTarget { kind: t.kind, index: block })
             }
             _ => delete_one(page, t),

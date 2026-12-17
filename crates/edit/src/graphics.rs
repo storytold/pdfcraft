@@ -474,25 +474,24 @@ impl ClipShape {
 
 /// Whether the filled region of `polygons` has a positive-area part inside `rect`, under the
 /// fill rule. `None` when the sample budget cannot settle it.
-fn fill_has_area(polygons: &[Vec<P>], even_odd: bool, rect: [f64; 4]) -> Option<bool> {
+fn fill_has_area(polygons: &[Vec<P>], even_odd: bool, rect: [f64; 4], work: &mut usize) -> Option<bool> {
     let edges: Vec<[f64; 4]> =
         polygons.iter().flat_map(|poly| (0..poly.len()).map(|i| (poly[i], poly[(i + 1) % poly.len()]))).map(|(a, b)| [a.0, a.1, b.0, b.1]).collect();
     if edges.is_empty() {
         return Some(false);
     }
     let shape = ClipShape { edges, even_odd, bbox: rect, parent: None };
-    let mut work = 0usize;
     let mut inside = |p: P| -> Option<bool> {
         if p.0 < rect[0] || p.0 > rect[2] || p.1 < rect[1] || p.1 > rect[3] {
             return Some(false);
         }
-        if work > MAX_CLIP_WORK {
+        if *work > MAX_CLIP_WORK {
             return None;
         }
-        let hit = shape.contains(p, &mut work);
+        let hit = shape.contains(p, work);
         if hit {
             Some(true)
-        } else if work > MAX_CLIP_WORK {
+        } else if *work > MAX_CLIP_WORK {
             None
         } else {
             Some(false)
@@ -1138,7 +1137,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
                         if fill_only {
-                            listed_fill = fill_has_area(&polys, keyword == b"f*", rect).ok_or_else(|| {
+                            listed_fill = fill_has_area(&polys, keyword == b"f*", rect, &mut work).ok_or_else(|| {
                                 EditError::Invalid(
                                     "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
                                 )
@@ -1406,7 +1405,7 @@ fn fit_stroke_extent(
             let drop = c - (p[lo_axis] - origin);
             let room = |own: f64| {
                 let room = r - own;
-                if room <= eps { 0.0 } else { room }
+                if room <= reach_eps { 0.0 } else { room }
             };
             if rise > eps {
                 limit = limit.min(room(q[hi_axis] - p[hi_axis]) / rise);

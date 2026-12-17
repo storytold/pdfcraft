@@ -91,8 +91,9 @@ occupy. Its paths are scaled and moved so the old box fills `rect`: a point at a
 the old box lands at the same position in `rect`; stroke widths, dashes and colours keep their own
 size rather than scaling with the box. A
 stroked graphic is resized by rewriting its path coordinates (a transform around a stroke would
-scale its line, unevenly when the box changes shape), so a stroked graphic that carries a clip of
-its own is refused; fill-only artwork is resized as one piece, clip and all. A path that also
+scale its line, unevenly when the box changes shape), so a graphic that carries a non-rectangular
+clip of its own is refused, whether filled or stroked; fill-only artwork with a rectangular own
+clip is resized as one piece, clip and all. A path that also
 clips the content after it can be neither resized nor moved, since that would move or scale the
 clip of that content; the edit, or a group move that includes it, is refused.
 A whole `q … Q` graphic moves and scales as one piece, so a clip box that wraps its artwork (as
@@ -171,7 +172,10 @@ using the same generation guard:
 `object_list` adds `"graphicsOmitted": true` when the page's vector graphics could not be listed (they
 could not be read, or there are more than the inventory takes); its text and images are still listed.
 `all: true` in `object_move` and `object_copy` is refused for such a page, since the omitted graphics
-would be left out: pass the `objects` from `object_list` instead.
+would be left out: pass the `objects` from `object_list` instead. When `object_paste` commits pasted
+graphics outside the destination page crop that cannot be listed there, it reports `placementLost`
+(the count), separately from `graphicsOmitted`, and sets `selectionLost` when pasted artwork cannot
+be selected. The Desktop app shows a separate warning for the same placement loss.
 
 `graphic_resize` takes the displayed box it should occupy, `[left, top, right, bottom]` in points
 (positive width and height). `graphic_delete`, with the same `index` and `generation`, removes the

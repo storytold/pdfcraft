@@ -561,6 +561,8 @@ impl Automation {
         let before = clipboard.clone();
         let count = clipboard.clip().objects().len();
         let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
+        let pasted_graphics = clipboard.clip().objects().iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let before_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
         let edit = self.doc(a).and_then(|doc| clipboard.paste(doc, page).map_err(failed));
         let edit = match edit {
             Ok(edit) => edit,
@@ -578,10 +580,21 @@ impl Automation {
         };
         self.objects_clipboard = Some(clipboard);
         result["pasted"] = json!(count);
-        let omitted = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).is_ok_and(|inv| inv.graphics_omitted);
+        let after_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
+        let omitted = after_inventory.as_ref().is_some_and(|inv| inv.graphics_omitted);
         if omitted {
             result["graphicsOmitted"] = json!(true);
             if contains_graphic {
+                result["selectionLost"] = json!(true);
+            }
+        } else if let (Some(before), Some(after)) = (before_inventory, after_inventory)
+            && !before.graphics_omitted
+        {
+            let before_graphics = before.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+            let after_graphics = after.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+            let lost = pasted_graphics.saturating_sub(after_graphics.saturating_sub(before_graphics));
+            if lost > 0 {
+                result["placementLost"] = json!(lost);
                 result["selectionLost"] = json!(true);
             }
         }

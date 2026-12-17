@@ -724,8 +724,8 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 };
                 leave_single(session);
                 if commit.is_some() {
-                    // The edit changes the generation: select the graphic through the pending
-                    // remap, which resolves it against the inventory after the commit.
+                    // The edit changes the generation and can insert graphics before the clicked
+                    // one: remap by the clicked graphic's geometry, not its old index.
                     let object = session
                         .objects
                         .inventory(doc, page)
@@ -735,7 +735,6 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                     if let Some(object) = object {
                         session.objects.page = Some(page);
                         session.objects.pending = Some(vec![object]);
-                        session.objects.pending_by_index = true;
                     }
                     session.pending_page = Some((page, None));
                     return commit;

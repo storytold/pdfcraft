@@ -151,15 +151,26 @@ fn replay(
     let mut out = Vec::new();
     let (mut depth, mut in_text) = (0usize, false);
     let (mut path, mut clips) = (Vec::new(), false);
+    let mut matrix_stack = Vec::new();
+    let mut ctm = Matrix::IDENTITY;
+    let mut surviving_clips: Vec<(Vec<Op>, usize)> = Vec::new();
     for (i, op) in ops.iter().enumerate().take(last.saturating_add(1)) {
         let kept = keep.contains(&i);
         if let Some(&[x0, y0, x1, y1]) = crop_starts.get(&i) {
             out.push(Op::new("q", Vec::new()));
-            out.extend([
-                Op::new("re", vec![Object::Real(x0), Object::Real(y0), Object::Real(x1 - x0), Object::Real(y1 - y0)]),
-                Op::new("W", Vec::new()),
-                Op::new("n", Vec::new()),
-            ]);
+            // Express the page-space crop in the coordinate system in effect at this point.
+            if let Some(inverse) = ctm.invert() {
+                let corners = [inverse.apply(x0, y0), inverse.apply(x1, y0), inverse.apply(x1, y1), inverse.apply(x0, y1)];
+                if corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+                    out.extend(
+                        corners
+                            .iter()
+                            .enumerate()
+                            .map(|(n, (x, y))| Op::new(if n == 0 { "m" } else { "l" }, vec![Object::Real(*x), Object::Real(*y)])),
+                    );
+                    out.extend([Op::new("h", Vec::new()), Op::new("W", Vec::new()), Op::new("n", Vec::new())]);
+                }
+            }
         }
         match op.op.as_slice() {
             b"q" => {
@@ -167,11 +178,13 @@ fn replay(
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
                 depth += 1;
+                matrix_stack.push(ctm);
                 out.push(op.clone());
             }
             // An unmatched `Q` restores nothing; the renderer ignores it too.
             b"Q" if depth > 0 => {
                 depth -= 1;
+                ctm = matrix_stack.pop().unwrap_or(Matrix::IDENTITY);
                 out.push(op.clone());
             }
             b"BT" if !in_text => {
@@ -190,6 +203,11 @@ fn replay(
             }
             b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                 if kept || clips {
+                    // A clip set by copied artwork may outlive the graphic's crop wrapper: replay
+                    // it again after the wrapper when its original graphics-state scope still holds.
+                    if kept && clips {
+                        surviving_clips.push((path.clone(), depth));
+                    }
                     out.append(&mut path);
                     out.push(if kept { op.clone() } else { Op::new("n", Vec::new()) });
                 }
@@ -226,6 +244,12 @@ fn replay(
                 }
             }
             b"Td" | b"Tm" | b"T*" | b"BDC" | b"BMC" | b"EMC" | b"MP" | b"DP" => {}
+            b"cm" => {
+                if let Some(m) = op.nums::<6>().filter(|m| m.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)) {
+                    ctm = Matrix(m).then(&ctm);
+                }
+                out.push(op.clone());
+            }
             b"Do" | b"sh" | b"BI" => {
                 if kept {
                     out.push(op.clone());
@@ -235,6 +259,12 @@ fn replay(
         }
         if crop_ends.contains(&(i + 1)) {
             out.push(Op::new("Q", Vec::new()));
+            for (clip_path, clip_depth) in surviving_clips.drain(..) {
+                if clip_depth == depth {
+                    out.extend(clip_path);
+                    out.push(Op::new("n", Vec::new()));
+                }
+            }
         }
     }
     if in_text {

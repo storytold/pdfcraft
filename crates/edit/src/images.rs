@@ -2858,11 +2858,10 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         }
         if let Some((at, cm)) = enclosing_transform(&ops, start, end, hidden) {
             let folded = local.then(&cm);
-            if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                return Err(EditError::Invalid("the image move is too large".into()));
+            if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+                folds.insert(at, folded);
+                continue;
             }
-            folds.insert(at, folded);
-            continue;
         }
         // Just inside the scope: before its clip, or before the `Do` when it has none.
         let at = if start == end { start } else { start + 1 };
