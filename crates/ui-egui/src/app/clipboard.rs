@@ -381,8 +381,10 @@ impl PdfCraftApp {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;
         }
-        let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
-        let pasted_graphics = clipboard.clip().objects().iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let pasted_graphics: Vec<[f64; 4]> =
+            clipboard.clip().objects().iter().filter_map(|o| (o.target.kind == pdfcraft_engine::ObjectKind::Graphic).then_some(o.rect)).collect();
+        let contains_graphic = !pasted_graphics.is_empty();
+        let page_crop = doc.info.pages.get(page).map(|p| p.crop.map(f64::from));
         let before = doc.editable_objects(page).unwrap_or_default();
         let backup = clipboard.clone();
         let edit = match clipboard.paste(doc, page) {
@@ -392,18 +394,24 @@ impl PdfCraftApp {
                 return false;
             }
         };
+        let offset = match &edit {
+            pdfcraft_engine::Edit::PasteObjects { offset, .. } => *offset,
+            _ => [0.0, 0.0],
+        };
         if !self.apply_edit(ctx, edit) {
             self.object_clipboard = Some(backup);
             return false;
         }
         let graphics_listed = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
         let after = self.session.get(id).map(|d| d.editable_objects(page));
-        let before_graphics = before.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
-        let lost_graphics = match (&after, graphics_listed) {
-            (Some(Ok(after)), true) => {
-                let after_graphics = after.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
-                pasted_graphics.saturating_sub(after_graphics.saturating_sub(before_graphics))
-            }
+        let lost_graphics = match (&after, graphics_listed, page_crop) {
+            (Some(Ok(_)), true, Some(crop)) => pasted_graphics
+                .iter()
+                .filter(|r| {
+                    let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+                    !(moved[0] < crop[2] && moved[2] > crop[0] && moved[1] < crop[3] && moved[3] > crop[1])
+                })
+                .count(),
             _ => 0,
         };
         if let (Some(Ok(after)), Some(view)) = (after, self.views.get_mut(i)) {

@@ -472,60 +472,215 @@ impl ClipShape {
     }
 }
 
-/// Whether the filled region of `polygons` has a positive-area part inside `rect`, under the
-/// fill rule. `None` when the sample budget cannot settle it.
-fn fill_has_area(polygons: &[Vec<P>], even_odd: bool, rect: [f64; 4], work: &mut usize) -> Option<bool> {
+/// One filled region for the scanline area check: its closed polygon edges and fill rule.
+struct RegionShape<'a> {
+    edges: &'a [[f64; 4]],
+    even_odd: bool,
+}
+
+/// The y coordinate where segments `a` and `b` cross, when they cross at an interior point.
+fn segment_intersection_y(a: [f64; 4], b: [f64; 4]) -> Option<f64> {
+    let (x1, y1, x2, y2) = (a[0], a[1], a[2], a[3]);
+    let (x3, y3, x4, y4) = (b[0], b[1], b[2], b[3]);
+    let (dx1, dy1, dx2, dy2) = (x2 - x1, y2 - y1, x4 - x3, y4 - y3);
+    let denom = dx1 * dy2 - dy1 * dx2;
+    if denom == 0.0 || !denom.is_finite() {
+        return None;
+    }
+    let (qx, qy) = (x3 - x1, y3 - y1);
+    let t = (qx * dy2 - qy * dx2) / denom;
+    let u = (qx * dy1 - qy * dx1) / denom;
+    (t > 0.0 && t < 1.0 && u > 0.0 && u < 1.0).then_some(y1 + t * dy1)
+}
+
+/// The x intervals where a shape is inside at scanline `y`, clipped to `rect`'s x range.
+fn scanline_inside(edges: &[[f64; 4]], even_odd: bool, y: f64, rect: [f64; 4], work: &mut usize) -> Option<Vec<(f64, f64)>> {
+    let mut events: Vec<(f64, i32)> = Vec::new();
+    for e in edges {
+        *work += 1;
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
+        let [x0, y0, x1, y1] = *e;
+        if (y0 <= y && y < y1) || (y1 <= y && y < y0) {
+            let x = x0 + (x1 - x0) * (y - y0) / (y1 - y0);
+            events.push((x, if y1 > y0 { 1 } else { -1 }));
+        }
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
+    if even_odd {
+        let mut i = 0;
+        while i + 1 < events.len() {
+            let a = events[i].0.max(rect[0]);
+            let b = events[i + 1].0.min(rect[2]);
+            if b > a {
+                out.push((a, b));
+            }
+            i += 2;
+        }
+    } else {
+        let mut winding = 0i32;
+        let mut start = 0.0;
+        for (x, delta) in events {
+            let was = winding != 0;
+            winding += delta;
+            let now = winding != 0;
+            if !was && now {
+                start = x;
+            } else if was && !now {
+                let a = start.max(rect[0]);
+                let b = x.min(rect[2]);
+                if b > a {
+                    out.push((a, b));
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn intersect_intervals(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let lo = a[i].0.max(b[j].0);
+        let hi = a[i].1.min(b[j].1);
+        if hi > lo {
+            out.push((lo, hi));
+        }
+        if a[i].1 < b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Whether the common area of every shape in `shapes` inside `rect` is positive. Scanlines at
+/// every critical y (vertices, edge/rect crossings, and edge crossings) find regions a grid misses;
+/// `None` when the work budget cannot settle it.
+fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize) -> Option<bool> {
+    if shapes.is_empty() {
+        return Some(false);
+    }
+    let mut ys = vec![rect[1], rect[3]];
+    let mut all_edges: Vec<[f64; 4]> = Vec::new();
+    for shape in shapes {
+        *work += 1;
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
+        all_edges.extend_from_slice(shape.edges);
+        for e in shape.edges {
+            let [x0, y0, x1, y1] = *e;
+            for y in [y0, y1] {
+                if y > rect[1] && y < rect[3] {
+                    ys.push(y);
+                }
+            }
+            let dx = x1 - x0;
+            if dx != 0.0 {
+                for xb in [rect[0], rect[2]] {
+                    let t = (xb - x0) / dx;
+                    if t > 0.0 && t < 1.0 {
+                        let y = y0 + (y1 - y0) * t;
+                        if y > rect[1] && y < rect[3] {
+                            ys.push(y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..all_edges.len() {
+        let a = all_edges[i];
+        let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
+        let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
+        for b in &all_edges[i + 1..] {
+            if b[0].max(b[2]) < ax0 || b[0].min(b[2]) > ax1 || b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
+                continue;
+            }
+            *work += 1;
+            if *work > MAX_CLIP_WORK {
+                return None;
+            }
+            if let Some(y) = segment_intersection_y(a, *b)
+                && y > rect[1]
+                && y < rect[3]
+            {
+                ys.push(y);
+            }
+        }
+    }
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.dedup();
+    for band in ys.windows(2) {
+        let (lo, hi) = (band[0], band[1]);
+        if hi <= lo {
+            continue;
+        }
+        let y = (lo + hi) / 2.0;
+        let mut common = vec![(rect[0], rect[2])];
+        for shape in shapes {
+            let intervals = scanline_inside(shape.edges, shape.even_odd, y, rect, work)?;
+            common = intersect_intervals(&common, &intervals);
+            if common.is_empty() {
+                break;
+            }
+        }
+        if common.iter().any(|(a, b)| b > a) {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Whether the fill polygons and all active clips share a positive-area region inside `rect`.
+fn visible_fill_has_area(
+    polygons: &[Vec<P>],
+    even_odd: bool,
+    shapes: &[ClipShape],
+    head: Option<usize>,
+    rect: [f64; 4],
+    work: &mut usize,
+) -> Option<bool> {
     let edges: Vec<[f64; 4]> =
         polygons.iter().flat_map(|poly| (0..poly.len()).map(|i| (poly[i], poly[(i + 1) % poly.len()]))).map(|(a, b)| [a.0, a.1, b.0, b.1]).collect();
     if edges.is_empty() {
         return Some(false);
     }
-    let shape = ClipShape { edges, even_odd, bbox: rect, parent: None };
-    let mut inside = |p: P| -> Option<bool> {
-        if p.0 < rect[0] || p.0 > rect[2] || p.1 < rect[1] || p.1 > rect[3] {
-            return Some(false);
-        }
-        if *work > MAX_CLIP_WORK {
-            return None;
-        }
-        let hit = shape.contains(p, work);
-        if hit {
-            Some(true)
-        } else if *work > MAX_CLIP_WORK {
-            None
-        } else {
-            Some(false)
-        }
+    let fill = ClipShape { edges, even_odd, bbox: rect, parent: None };
+    let mut active = Vec::new();
+    let mut at = head;
+    while let Some(i) = at {
+        active.push(i);
+        at = shapes[i].parent;
+    }
+    let inside_all = |p: P, work: &mut usize| -> bool {
+        p.0 >= rect[0]
+            && p.0 <= rect[2]
+            && p.1 >= rect[1]
+            && p.1 <= rect[3]
+            && fill.contains(p, work)
+            && active.iter().all(|i| shapes[*i].contains(p, work))
     };
-    // Grid samples find ordinary interiors; points just either side of each edge find thin
-    // shapes. Cancelled even-odd contours have no inside on either side of any edge.
     for i in 1..=5 {
         let x = rect[0] + (rect[2] - rect[0]) * i as f64 / 6.0;
         for j in 1..=5 {
             let y = rect[1] + (rect[3] - rect[1]) * j as f64 / 6.0;
-            if inside((x, y))? {
+            if inside_all((x, y), work) {
                 return Some(true);
+            }
+            if *work > MAX_CLIP_WORK {
+                return None;
             }
         }
     }
-    let span = (rect[2] - rect[0]).max(rect[3] - rect[1]).max(1.0);
-    let eps = span * 1e-7;
-    for e in &shape.edges {
-        let [x0, y0, x1, y1] = *e;
-        let (dx, dy) = (x1 - x0, y1 - y0);
-        let len = dx.hypot(dy);
-        if len == 0.0 || !len.is_finite() {
-            continue;
-        }
-        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-        let (nx, ny) = (-dy / len * eps, dx / len * eps);
-        for p in [(mx + nx, my + ny), (mx - nx, my - ny)] {
-            if inside(p)? {
-                return Some(true);
-            }
-        }
-    }
-    Some(false)
+    let mut regions: Vec<RegionShape<'_>> = active.iter().map(|i| RegionShape { edges: &shapes[*i].edges, even_odd: shapes[*i].even_odd }).collect();
+    regions.push(RegionShape { edges: &fill.edges, even_odd });
+    region_has_area(&regions, rect, work)
 }
 
 /// Liang-Barsky: whether the segment `e` touches the box `b`.
@@ -585,7 +740,8 @@ fn shapes_meet(shapes: &[ClipShape], head: Option<usize>, rect: [f64; 4], work: 
             }
         }
     }
-    Some(false)
+    let active: Vec<RegionShape<'_>> = active.iter().map(|i| RegionShape { edges: &shapes[*i].edges, even_odd: shapes[*i].even_odd }).collect();
+    region_has_area(&active, grown, work)
 }
 
 /// Whether `op` only affects the graphics state or paints paths, so a scope holding just these
@@ -941,6 +1097,8 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let streams = content_streams(doc, &p.dict)?;
     complete(&streams)?;
     let wrap_streams: Vec<bool> = streams.iter().map(|s| crate::place::wrapper_role(doc, &s.entry) == Some(true)).collect();
+    let paste_streams: Vec<bool> = streams.iter().map(|s| crate::place::stream_tag(doc, &s.entry).as_deref() == Some("Pasted")).collect();
+    let mut paste_opened = vec![false; streams.len()];
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
     if ops.len() > MAX_OPERATIONS {
@@ -996,7 +1154,14 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
                 let parent = current(&stack);
-                let wrap = wrap_streams.get(pieces.pieces_of(op).0).copied().unwrap_or(false);
+                let piece = pieces.pieces_of(op).0;
+                let wrap = if paste_streams.get(piece).copied().unwrap_or(false) {
+                    let first = !paste_opened[piece];
+                    paste_opened[piece] = true;
+                    first
+                } else {
+                    wrap_streams.get(piece).copied().unwrap_or(false)
+                };
                 scopes.push(Scope {
                     start: index,
                     end: ops.len(),
@@ -1137,7 +1302,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
                         if fill_only {
-                            listed_fill = fill_has_area(&polys, keyword == b"f*", rect, &mut work).ok_or_else(|| {
+                            listed_fill = visible_fill_has_area(&polys, keyword == b"f*", &shapes, shape_head, rect, &mut work).ok_or_else(|| {
                                 EditError::Invalid(
                                     "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
                                 )

@@ -560,8 +560,10 @@ impl Automation {
         let mut clipboard = self.objects_clipboard.take().ok_or_else(|| failed("copy objects first (object_copy)"))?;
         let before = clipboard.clone();
         let count = clipboard.clip().objects().len();
-        let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
-        let pasted_graphics = clipboard.clip().objects().iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let pasted_graphics: Vec<[f64; 4]> =
+            clipboard.clip().objects().iter().filter_map(|o| (o.target.kind == pdfcraft_engine::ObjectKind::Graphic).then_some(o.rect)).collect();
+        let contains_graphic = !pasted_graphics.is_empty();
+        let page_crop = self.doc(a).and_then(|doc| doc.info.pages.get(page).map(|p| p.crop.map(f64::from)));
         let before_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
         let edit = self.doc(a).and_then(|doc| clipboard.paste(doc, page).map_err(failed));
         let edit = match edit {
@@ -570,6 +572,10 @@ impl Automation {
                 self.objects_clipboard = Some(before);
                 return Err(e);
             }
+        };
+        let offset = match &edit {
+            pdfcraft_engine::Edit::PasteObjects { offset, .. } => *offset,
+            _ => [0.0, 0.0],
         };
         let mut result = match self.apply(a, edit) {
             Ok(result) => result,
@@ -587,12 +593,18 @@ impl Automation {
             if contains_graphic {
                 result["selectionLost"] = json!(true);
             }
-        } else if let (Some(before), Some(after)) = (before_inventory, after_inventory)
+        } else if let (Some(before), Some(_)) = (before_inventory, after_inventory)
             && !before.graphics_omitted
         {
-            let before_graphics = before.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
-            let after_graphics = after.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
-            let lost = pasted_graphics.saturating_sub(after_graphics.saturating_sub(before_graphics));
+            let lost = page_crop.map_or(0, |crop| {
+                pasted_graphics
+                    .iter()
+                    .filter(|r| {
+                        let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+                        !(moved[0] < crop[2] && moved[2] > crop[0] && moved[1] < crop[3] && moved[3] > crop[1])
+                    })
+                    .count()
+            });
             if lost > 0 {
                 result["placementLost"] = json!(lost);
                 result["selectionLost"] = json!(true);

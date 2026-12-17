@@ -156,6 +156,19 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
+            // A graphic-only Copy/Cut wrote an empty string to the system clipboard, so the web
+            // paste listener has no event to deliver: paste the app's own objects directly.
+            if !organize
+                && !ctx.text_edit_focused()
+                && self.quick_tool == crate::QuickTool::EditText
+                && self.object_clipboard.is_some()
+                && matches!(&self.object_clip_mark, crate::app::ObjectClipMark::None)
+            {
+                if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
+                    self.paste_from_clipboard(ctx, i);
+                }
+                return;
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             return;
         }

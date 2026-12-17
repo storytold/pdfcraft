@@ -171,7 +171,7 @@ pub(crate) fn set_layers(doc: &mut Document, layers: &[(usize, bool)]) -> bool {
         }
     }
     if changed {
-        crate::layers::use_layer_choices(doc);
+        crate::layers::apply_layer_visibility(doc);
     }
     changed
 }

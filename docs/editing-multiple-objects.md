@@ -87,9 +87,10 @@ path that also sets a clip (`re W f`) keeps its path and clip, and only its pain
 the content after it is clipped as before. The edit is one undo step and is refused without a partial change when the index no longer exists.
 
 `Edit::ResizePageGraphic { page, index, rect }` gives one graphic the user-space `rect` it should
-occupy. Its paths are scaled and moved so the old box fills `rect`: a point at a given position in
-the old box lands at the same position in `rect`; stroke widths, dashes and colours keep their own
-size rather than scaling with the box. A
+occupy. Its painted bounds are fitted to `rect`; stroke widths, dashes and colours keep their own
+size rather than scaling with the box. For filled paths a point at a given position in the old box
+lands at the same position in `rect`; stroked paths adjust their points so the painted extent,
+including the stroke, fits `rect`. A
 stroked graphic is resized by rewriting its path coordinates (a transform around a stroke would
 scale its line, unevenly when the box changes shape), so a graphic that carries a non-rectangular
 clip of its own is refused, whether filled or stroked; fill-only artwork with a rectangular own
@@ -179,8 +180,7 @@ be selected. The Desktop app shows a separate warning for the same placement los
 
 `graphic_resize` takes the displayed box it should occupy, `[left, top, right, bottom]` in points
 (positive width and height). `graphic_delete`, with the same `index` and `generation`, removes the
-paths instead. `graphic_resize` scales and moves them so the old box fills `rect`, keeping each
-point's relative position, while stroke widths and colours keep their size. A stale `generation`, an unknown reference or a refusal changes nothing. Run a script with
+paths instead. `graphic_resize` fits the painted bounds to `rect`, while stroke widths and colours keep their size. A stale `generation`, an unknown reference or a refusal changes nothing. Run a script with
 `pdfcraft-cli run --script steps.json --root DIR` or call these tools through the opt-in MCP
 server.
 
