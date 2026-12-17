@@ -3,7 +3,8 @@
 //! downloaded. The whole module is compiled out for wasm32, where nothing may spawn.
 //!
 //! Security posture (hard rules): the program path comes from the PATH, a user-configured
-//! location or (on Windows) the folders Tesseract's installer uses, never from document data; the language code is allow-listed before it reaches a
+//! location or (on Windows) Tesseract's install folder under the program folders, which only
+//! administrators can write to, never from document data; the language code is allow-listed before it reaches a
 //! process; the page image goes to a private temp file (a fresh 0700 directory holding a 0600
 //! file on Unix) that is deleted afterwards; the run has a timeout and an output size cap; and
 //! every failure comes back through [`OcrError`] with its cause named.
@@ -144,9 +145,9 @@ fn locate(configured: Option<std::ffi::OsString>, search: impl FnOnce() -> Optio
 /// directory, which is neither stable nor a safe place to find a program. Also named by
 /// `ocr_status` (the engine reports where it would look, without probing).
 ///
-/// On Windows, when none is on the PATH, the folders Tesseract's installer uses are looked in
-/// too ([`install_dirs`]): the usual Windows build (UB Mannheim) adds itself to no PATH, so a
-/// plain install went unseen and the Tesseract engine stayed unavailable.
+/// On Windows, when none is on the PATH, Tesseract's install folder under the program folders is
+/// looked in too ([`install_dirs`]): the usual Windows build (UB Mannheim) adds itself to no
+/// PATH, so a plain install went unseen and the Tesseract engine stayed unavailable.
 pub fn path_search() -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|path| path_search_in(std::env::split_paths(&path))).or_else(|| path_search_in(install_dirs().into_iter()))
 }
@@ -156,23 +157,19 @@ fn install_dirs() -> Vec<PathBuf> {
     if cfg!(windows) { install_dirs_from(|var| std::env::var_os(var)) } else { Vec::new() }
 }
 
-/// `Tesseract-OCR` under the program folders (an install for every user: `ProgramW6432`,
-/// `ProgramFiles`, `ProgramFiles(x86)`) and under the user's local programs (an install for one
-/// user: `LOCALAPPDATA\Programs`, `LOCALAPPDATA`), in that order. Each base comes from the
-/// environment variable `var` reads; an unset or relative one is skipped, as a relative PATH
-/// entry is.
+/// `Tesseract-OCR` under the program folders (`ProgramW6432`, `ProgramFiles`,
+/// `ProgramFiles(x86)`), where an install for every user goes, in that order. Only these: their
+/// default access lets administrators alone write there, so a program found there is one an
+/// administrator installed. A per-user install (under `LOCALAPPDATA`) is left out on purpose, as
+/// any process of that user could put a `tesseract.exe` there for a PdfCraft run with more rights
+/// to start; it goes on the PATH or in `PDFCRAFT_TESSERACT`. Each base comes from the environment
+/// variable `var` reads; an unset or relative one is skipped, as a relative PATH entry is.
 fn install_dirs_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
-    const DIRS: &[(&str, &[&str])] = &[
-        ("ProgramW6432", &["Tesseract-OCR"]),
-        ("ProgramFiles", &["Tesseract-OCR"]),
-        ("ProgramFiles(x86)", &["Tesseract-OCR"]),
-        ("LOCALAPPDATA", &["Programs", "Tesseract-OCR"]),
-        ("LOCALAPPDATA", &["Tesseract-OCR"]),
-    ];
+    const BASES: &[&str] = &["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"];
     let mut out: Vec<PathBuf> = Vec::new();
-    for (name, sub) in DIRS {
+    for name in BASES {
         let Some(base) = var(name).map(PathBuf::from).filter(|b| b.is_absolute()) else { continue };
-        let dir = sub.iter().fold(base, |d, s| d.join(s));
+        let dir = base.join("Tesseract-OCR");
         if !out.contains(&dir) {
             out.push(dir);
         }
@@ -1165,35 +1162,43 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Windows install folders: `Tesseract-OCR` under the program folders, then under the
-    /// user's local programs; unset and relative bases are skipped and a repeated folder (both
-    /// program variables naming one) is looked in once. A program found there is found.
+    /// The Windows install folders: `Tesseract-OCR` under the program folders only; unset and
+    /// relative bases are skipped and a repeated folder (both program variables naming one) is
+    /// looked in once. A program the user's own local folders hold is not found, one in a program
+    /// folder is.
     #[test]
-    fn install_dirs_are_the_windows_installer_folders() {
+    fn install_dirs_are_the_program_folders_only() {
         let base = std::env::temp_dir().join(format!("pdfcraft-tess-install-{}", std::process::id()));
         let pf = base.join("pf");
+        let x86 = base.join("pf86");
         let local = base.join("local");
         let vars = |name: &str| -> Option<std::ffi::OsString> {
             match name {
                 "ProgramW6432" | "ProgramFiles" => Some(pf.clone().into_os_string()),
-                "ProgramFiles(x86)" => Some("relative".into()),
+                "ProgramFiles(x86)" => Some(x86.clone().into_os_string()),
                 "LOCALAPPDATA" => Some(local.clone().into_os_string()),
                 _ => None,
             }
         };
         let dirs = install_dirs_from(vars);
-        assert_eq!(dirs, vec![pf.join("Tesseract-OCR"), local.join("Programs").join("Tesseract-OCR"), local.join("Tesseract-OCR")]);
-        assert!(install_dirs_from(|_| None).is_empty());
-        // Installed for one user only: found in the local programs folder.
-        let dir = local.join("Programs").join("Tesseract-OCR");
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join(program_file_names()[0]);
-        std::fs::write(&exe, b"").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        assert_eq!(dirs, vec![pf.join("Tesseract-OCR"), x86.join("Tesseract-OCR")]);
+        assert!(dirs.iter().all(|d| !d.starts_with(&local)), "no folder the user writes to");
+        assert!(install_dirs_from(|name| (name == "ProgramFiles").then(|| "relative".into())).is_empty());
+        let place = |dir: &std::path::Path| {
+            std::fs::create_dir_all(dir).unwrap();
+            let exe = dir.join(program_file_names()[0]);
+            std::fs::write(&exe, b"").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            exe
+        };
+        // A per-user copy is not picked up; an administrator's install is.
+        place(&local.join("Programs").join("Tesseract-OCR"));
+        assert_eq!(path_search_in(install_dirs_from(vars).into_iter()), None);
+        let exe = place(&x86.join("Tesseract-OCR"));
         assert_eq!(path_search_in(install_dirs_from(vars).into_iter()), Some(exe));
         let _ = std::fs::remove_dir_all(&base);
     }
