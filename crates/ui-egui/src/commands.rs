@@ -40,6 +40,11 @@ pub(crate) fn mac_shortcuts(ctx: &egui::Context) -> bool {
     ctx.os() == egui::os::OperatingSystem::Mac
 }
 
+/// Whether this is Windows, where File > Exit has no shortcut (#9227). Linux keeps Ctrl+Q and macOS ⌘Q.
+pub(crate) fn windows_shortcuts(ctx: &egui::Context) -> bool {
+    ctx.os() == egui::os::OperatingSystem::Windows
+}
+
 /// How a shortcut is written in the current interface language: `⇧⌘S` on macOS, and elsewhere the key names
 /// of the catalog's `key` context (`Strg+Umschalt+S`), which fall back to the English names.
 pub(crate) fn shortcut_text(shortcut: Shortcut, mac: bool) -> String {
@@ -398,7 +403,9 @@ impl PdfCraftApp {
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
-            commands::Needs::FillForms if self.active.is_some() => tl!("This document has no form fields you can fill in").to_string(),
+            commands::Needs::FillForms | commands::Needs::ImportFields if self.active.is_some() => {
+                tl!("This document has no form fields you can fill in").to_string()
+            }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
             commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
             commands::Needs::HasRedactions if self.active.is_some() => {
@@ -422,14 +429,38 @@ impl PdfCraftApp {
                 }
             }
             commands::Needs::Unlock if self.active.is_some() => tl!("This document has no restrictions to lift").to_string(),
-            commands::Needs::Assembly | commands::Needs::PageExtraction | commands::Needs::Modification | commands::Needs::Annotate
+            commands::Needs::Assembly
+            | commands::Needs::PageExtraction
+            | commands::Needs::Modification
+            | commands::Needs::Annotate
+            | commands::Needs::Import
                 if self.active.is_some() =>
             {
                 tl!("The document's security settings don't allow this change").to_string()
             }
-            commands::Needs::Copying if self.active.is_some() => crate::copy_refused().to_string(),
+            // A document that allows copying disables Copy only while nothing is selected (#8557):
+            // its security is not why.
+            commands::Needs::Copying if self.active.is_some() => match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                // Preparing a form keeps Copy off a selected comment (#7123): something is selected.
+                Some(d)
+                    if d.allows_copying()
+                        && spec.id == "edit.copy"
+                        && self.is_preparing()
+                        && self
+                            .active
+                            .and_then(|i| self.views.get(i))
+                            .is_some_and(|v| v.session.comments.primary().is_some() && v.selected_text().is_none_or(|t| t.is_empty())) =>
+                {
+                    tl!("Copying isn't available while preparing a form").to_string()
+                }
+                Some(d) if d.allows_copying() => tl!("Select text, a picture or a comment to copy").to_string(),
+                _ => crate::copy_refused().to_string(),
+            },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            // Documents are open, but Home or the Combine files tab is in front: the command needs
+            // one of the document tabs, not another file (#8918).
+            _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
             _ => tl!("Open a document first").to_string(),
         }
     }
