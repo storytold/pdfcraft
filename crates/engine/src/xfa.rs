@@ -722,7 +722,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+        // A bound non-interactive field draws its data as text, with no widget to update: a new
+        // value there is drawn only by laying the form out again.
+        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -922,7 +924,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path);
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -1270,8 +1272,8 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
 }
 
 /// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list or check box is embedded in rich text (a floating field, whose value that text
-/// shows). The datasets must
+/// choice list, check box or radio group is embedded in rich text (a floating field, whose value
+/// that text shows) or shares its data with a field drawn as text. The datasets must
 /// already hold the final values, including calculation results. Fixed-height fields keep
 /// their existing geometry; forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
@@ -1288,7 +1290,7 @@ pub(crate) fn relayout_changed_text(
         .iter()
         .filter(|f| {
             use pdfcraft_forms::FieldKind as K;
-            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox)
+            matches!(f.kind, K::Text | K::Combo | K::List | K::CheckBox | K::Radio)
         })
         .filter_map(|f| {
             let object = current.get(f.obj);
@@ -1306,7 +1308,11 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
-    let reflow = changed.any(|som| pdfcraft_xfa::field_grows_with_text(&template, &som) || pdfcraft_xfa::field_is_embedded(&template, &som));
+    let reflow = changed.any(|som| {
+        pdfcraft_xfa::field_grows_with_text(&template, &som)
+            || pdfcraft_xfa::field_is_embedded(&template, &som)
+            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+    });
     drop(changed);
     if !reflow {
         return Ok(None);
