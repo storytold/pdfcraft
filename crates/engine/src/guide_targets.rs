@@ -1,9 +1,6 @@
 //! The boxes on a page that a moved box can line up with (smart guides), in user space, and how
 //! the page is shown, for [`crate::guides::snap_user`].
 
-use pdfcraft_geom::Rotation;
-use pdfcraft_render::PageInfo;
-
 use crate::guides::PageFrame;
 use crate::{Document, ObjectTarget};
 
@@ -35,22 +32,13 @@ pub struct GuideTargets {
     pub hidden: Vec<GuideSource>,
 }
 
-/// How `info`'s page is shown, as [`PageInfo::user_to_view_f64`] maps it.
-pub fn page_frame(info: &PageInfo) -> PageFrame {
-    PageFrame {
-        crop: info.crop.map(f64::from),
-        rotation: Rotation::from_degrees(i64::from(info.rotation)),
-        size: [f64::from(info.width), f64::from(info.height)],
-    }
-}
-
 impl Document {
     /// The boxes on `page` (0-based) a moved box can line up with: editable paragraphs, images
     /// and added items, comments, and visible form field widgets, in user space, with the frame
     /// the page is shown through and the hidden widgets left out.
     pub fn guide_targets(&self, page: usize) -> Result<GuideTargets, String> {
         let info = self.info.pages.get(page).ok_or("the page no longer exists")?;
-        let mut out = GuideTargets { frame: page_frame(info), boxes: Vec::new(), objects_unread: None, hidden: Vec::new() };
+        let mut out = GuideTargets { frame: info.frame(), boxes: Vec::new(), objects_unread: None, hidden: Vec::new() };
         match self.editable_objects(page) {
             Ok(objects) => out.boxes.extend(objects.into_iter().map(|o| (GuideSource::Object(o.target), o.rect))),
             Err(why) => out.objects_unread = Some(why),
@@ -69,29 +57,5 @@ impl Document {
             }
         }
         Ok(out)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The frame snapping uses shows every point where the viewer draws it, for each rotation, a
-    /// crop box away from the origin and a `/UserUnit` that scales the shown size: the two maps
-    /// are written twice (geometry can't depend on the renderer), so this keeps them together.
-    #[test]
-    fn the_snapping_frame_shows_points_where_the_viewer_draws_them() {
-        for rotation in [0u16, 90, 180, 270] {
-            let turned = rotation % 180 == 90;
-            let (w, h) = if turned { (440.0, 300.0) } else { (300.0, 440.0) };
-            let info = PageInfo { width: w * 2.0, height: h * 2.0, label: String::new(), crop: [-30.0, 25.0, 270.0, 465.0], rotation };
-            let frame = page_frame(&info);
-            for p in [[-30.0, 25.0], [270.0, 465.0], [12.5, 300.25], [100.0, 40.0]] {
-                let (ours, theirs) = (frame.to_view(p), info.user_to_view_f64(p[0], p[1]));
-                assert!(ours.iter().zip(theirs).all(|(a, b)| (a - b).abs() < 1e-9), "{rotation}: {p:?} -> {ours:?} vs {theirs:?}");
-                let back = frame.to_user(ours);
-                assert!(back.iter().zip(p).all(|(a, b)| (a - b).abs() < 1e-9), "{rotation}: {p:?} came back as {back:?}");
-            }
-        }
     }
 }

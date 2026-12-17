@@ -2,52 +2,15 @@
 //! along the axes the page is shown with, and the answer given back in user space.
 
 use super::{Axis, Edge, MAX_COORDINATE, Motion, Snap, SnapError, SnapRequest, Target, ViewRect, snap};
-use crate::Rotation;
-
-/// How a page is shown: which part of user space it shows, turned how far, and how large.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PageFrame {
-    /// The crop box in user space, `[x0, y0, x1, y1]` with `x0 < x1` and `y0 < y1`.
-    pub crop: [f64; 4],
-    /// The page's `/Rotate`, clockwise.
-    pub rotation: Rotation,
-    /// The shown width and height in points, after `/Rotate` and `/UserUnit`.
-    pub size: [f64; 2],
-}
+pub use crate::PageFrame;
 
 impl PageFrame {
-    /// Finite, within [`MAX_COORDINATE`], with a crop box and a size larger than nothing.
+    /// Finite, within [`MAX_COORDINATE`], with crop box sides and a shown size of at least
+    /// [`Self::MIN_SIDE`], so [`Self::to_view`] and [`Self::to_user`] undo each other.
     pub fn is_valid(&self) -> bool {
         let [x0, y0, x1, y1] = self.crop;
         let ok = |v: &f64| v.is_finite() && v.abs() <= MAX_COORDINATE;
-        self.crop.iter().all(ok) && x1 > x0 && y1 > y0 && self.size.iter().all(|v| ok(v) && *v > 0.0)
-    }
-
-    /// A user-space point where the page shows it: points from its top-left corner, y down. The
-    /// same map as the renderer's `PageInfo::user_to_view_f64`.
-    pub fn to_view(&self, [x, y]: [f64; 2]) -> [f64; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
-        let (u, v) = ((x - cx0) / (cx1 - cx0), (cy1 - y) / (cy1 - cy0));
-        let (a, b) = match self.rotation {
-            Rotation::R90 => (1.0 - v, u),
-            Rotation::R180 => (1.0 - u, 1.0 - v),
-            Rotation::R270 => (v, 1.0 - u),
-            Rotation::R0 => (u, v),
-        };
-        [a * self.size[0], b * self.size[1]]
-    }
-
-    /// A shown point back in user space: the inverse of [`Self::to_view`].
-    pub fn to_user(&self, [x, y]: [f64; 2]) -> [f64; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
-        let (a, b) = (x / self.size[0], y / self.size[1]);
-        let (u, v) = match self.rotation {
-            Rotation::R90 => (b, 1.0 - a),
-            Rotation::R180 => (1.0 - a, 1.0 - b),
-            Rotation::R270 => (1.0 - b, a),
-            Rotation::R0 => (a, b),
-        };
-        [cx0 + u * (cx1 - cx0), cy1 - v * (cy1 - cy0)]
+        self.crop.iter().all(ok) && x1 - x0 >= Self::MIN_SIDE && y1 - y0 >= Self::MIN_SIDE && self.size.iter().all(|v| ok(v) && *v >= Self::MIN_SIDE)
     }
 
     /// A user-space rectangle `[x0, y0, x1, y1]` where the page shows it.
@@ -160,6 +123,7 @@ pub fn snap_user(request: &UserSnapRequest<'_>) -> Result<UserSnap, SnapError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Rotation;
 
     /// On a page turned a quarter clockwise, user-space y runs left to right as shown: a box whose
     /// bottom edge (user space) is 3 points above a target's lands on it, moving only in y, and the
@@ -190,12 +154,15 @@ mod tests {
         assert!((s.rect[0] - 7.0).abs() < 1e-9, "{s:?}");
     }
 
-    /// A crop box with no area, a zero size or a non-finite number is refused before snapping.
+    /// A crop box with no area or a side under a thousandth of a point, such a shown size, or a
+    /// non-finite number is refused before snapping.
     #[test]
     fn an_unusable_frame_is_refused() {
         let ok = PageFrame { crop: [0.0, 0.0, 200.0, 300.0], rotation: Rotation::R0, size: [200.0, 300.0] };
         for frame in [
             PageFrame { crop: [0.0, 0.0, 0.0, 300.0], ..ok },
+            PageFrame { crop: [0.0, 0.0, 5e-4, 300.0], ..ok },
+            PageFrame { size: [200.0, 5e-4], ..ok },
             PageFrame { size: [0.0, 300.0], ..ok },
             PageFrame { crop: [f64::NAN, 0.0, 200.0, 300.0], ..ok },
             PageFrame { size: [f64::INFINITY, 300.0], ..ok },
