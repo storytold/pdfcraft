@@ -855,9 +855,9 @@ fn an_accent_drawn_over_its_letter_joins_it() {
 #[test]
 fn a_join_leaves_actual_text_replacements_as_they_are() {
     // An empty replacement over an accented "o", then one over a plain "o" at the same place and
-    // an "x" below it (two lines, so its glyphs stay as they are).
+    // an "x" below it, which the page never closes (two lines, so its glyphs keep their own text).
     let spans = b"BT /F1 20 Tf 20 250 Td /Span <</ActualText ()>> BDC (o) Tj [444.5 (\xb4)] TJ EMC ET \
-                  BT /F1 20 Tf 20 250 Td /Span <</ActualText (ox)>> BDC (o) Tj 0 -100 Td (x) Tj EMC ET";
+                  BT /F1 20 Tf 20 250 Td /Span <</ActualText (ox)>> BDC (o) Tj 0 -100 Td (x) Tj ET";
     // A replacement reading "o", then an accented "o" drawn at its place outside it.
     let outside = b"BT /F1 20 Tf 20 250 Td /Span <</ActualText (o)>> BDC (o) Tj EMC ET \
                     BT /F1 20 Tf 20 250 Td (o) Tj [444.5 (\xb4)] TJ ET";
@@ -866,6 +866,19 @@ fn a_join_leaves_actual_text_replacements_as_they_are() {
     let texts = |n| extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().glyphs.into_iter().map(|g| g.text).collect::<Vec<_>>();
     assert_eq!(texts(0), ["o", "x"]);
     assert_eq!(texts(1), ["o", "ó"]);
+}
+
+/// Review on #10070: a word whose accent is drawn after its letter, painted twice at the same place
+/// (a redraw), reads once. The letter's copy takes the joined text, and the accent painted again
+/// over it goes with it: before, it stayed a spacing accent of its own ("Gourié\u{b4}roux").
+#[test]
+fn a_word_painted_again_with_its_accent_after_the_letter_reads_once() {
+    let word = b"BT /F1 20 Tf 20 250 Td [(Gourie) 444.5 (\xb4) -111.5 (roux)] TJ ET ";
+    let page = [&word[..], &word[..]].concat();
+    let win = lopdf::Object::Name(b"WinAnsiEncoding".to_vec());
+    let pdf = encoded_pages(&[(win, &page[..])]);
+    let text = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap().plain_text();
+    assert_eq!(text.trim(), "Gouriéroux");
 }
 
 /// A font without `đ` makes TeX draw a macron across the stem of a `d` (review on #10070). That is

@@ -646,10 +646,13 @@ fn join_accent(prev: &Drawn, next: &Drawn) -> Option<Drawn> {
     let fits = wa > 0.0 && wb > 0.0 && ha.min(hb) >= ha.max(hb) / 2.0;
     // An accent wider than its letter reaches over the letter beside it too: it is centred on its own.
     let centred = (on[0]..=on[1]).contains(&((over[0] + over[1]) / 2.0));
-    // A letter drawn twice (fake bold) gets its accent twice, and keeps it once.
-    let again = letter.2.text.nfd().any(|c| c == mark);
-    if !(fits && centred && !again && apart < ha.max(hb) / 2.0) {
+    if !(fits && centred && apart < ha.max(hb) / 2.0) {
         return None;
+    }
+    // A letter drawn twice (fake bold, or a string painted again) gets its accent twice, and keeps
+    // it once: the accent painted again goes into the letter, which already has it.
+    if letter.2.text.nfd().any(|c| c == mark) {
+        return Some(letter.clone());
     }
     let (lq, ld, l) = letter;
     Some((*lq, *ld, TextGlyph { text: accented(&l.text, mark), ..l.clone() }))
