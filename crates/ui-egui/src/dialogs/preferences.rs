@@ -947,7 +947,8 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
-        self.app.comment_prefs.author = d.author;
+        // A name of only spaces is no name, as it is when the settings are read back.
+        self.app.comment_prefs.author = d.author.trim().to_string();
         self.app.comment_prefs.hide_empty_highlight_hover = d.hide_empty_highlight_hover;
         self.app.flatten_fill_sign_on_save = d.flatten_fill_sign_on_save;
         self.app.ask_to_lock_signatures = d.ask_to_lock_signatures;
@@ -1035,9 +1036,13 @@ impl Prefs<'_> {
         );
         rows.push(
             RowSpec::new("general.title_bar", tl!("Use system title bar"), RowKind::Bool(d.system_title_bar))
-                .help(tl!(
-                    "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
-                ))
+                .help(if cfg!(target_os = "linux") {
+                    tl!(
+                        "Show a basic title bar for the window buttons instead of the tab strip. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme."
+                    )
+                } else {
+                    tl!("Show a basic title bar for the window buttons instead of the tab strip.")
+                })
                 .visible(self.app.system_title_bar_available(self.ctx)),
         );
         PageSpec::new("general", tl!("General & Interface"), rows)
