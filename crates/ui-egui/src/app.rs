@@ -652,6 +652,9 @@ impl PdfCraftApp {
             .set(craft::ui::sections::DialogButtonLook::Quiet)
             .set(craft::pages::ui::PageInsets::Theme)
             .set(craft::review::ui::thread::NoteReplyLook::Flat);
+        // Every zoom readout (the rail's field, the status bar's) shows a whole percent: a fit's 133.33 % has no room
+        // in the rail, and its decimals tell nothing (#10269). A typed fraction still applies.
+        root.values.set(craft::ui::runtime::env::ZoomPrecision::Whole);
         root.motion = self.animation_effects;
         // Today is the session's day, the one its date formats and Fill & Sign's Date tool use: the calendars ring it
         // and pick it.
