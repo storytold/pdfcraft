@@ -21,6 +21,27 @@ const MAX_COMPONENT: f64 = 1e7;
 /// content to wrap. Either the page content, its annotations and its added items' records all
 /// move together, or nothing is written and an error says what could not follow.
 pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<bool, EditError> {
+    transform_page_content_with(doc, page, m, None)
+}
+
+/// [`transform_page_content`] using annotation ownership prepared once for a batch with
+/// [`pdfcraft_annot::annotation_owners`]. The batch keeps the same prepared ownership across its
+/// pages, so marking a set of pages does not walk the whole document's annotations once per page.
+pub fn transform_page_content_prepared(
+    doc: &mut Document,
+    page: usize,
+    m: [f64; 6],
+    owners: &pdfcraft_annot::AnnotationOwners,
+) -> Result<bool, EditError> {
+    transform_page_content_with(doc, page, m, Some(owners))
+}
+
+fn transform_page_content_with(
+    doc: &mut Document,
+    page: usize,
+    m: [f64; 6],
+    owners: Option<&pdfcraft_annot::AnnotationOwners>,
+) -> Result<bool, EditError> {
     let [a, b, c, d, e, f] = m;
     if !m.iter().all(|x| x.is_finite()) || [a, b, c, d].iter().all(|x| *x == 0.0) {
         return Err(EditError::Invalid("the page transform must be finite, and must not scale both axes to zero".into()));
@@ -80,8 +101,11 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     }
     // The annotations map all their geometry before writing and refuse the page for geometry they
     // cannot represent, so a refusal here leaves no wrapper behind and no annotation changed.
-    pdfcraft_annot::transform_annotations(doc, page, m)
-        .map_err(|e| EditError::Invalid(format!("the annotations of page {} could not be placed with it: {e}", page.saturating_add(1))))?;
+    let placed = match owners {
+        Some(owners) => pdfcraft_annot::transform_annotations_with_owners(doc, page, m, owners),
+        None => pdfcraft_annot::transform_annotations(doc, page, m),
+    };
+    placed.map_err(|e| EditError::Invalid(format!("the annotations of page {} could not be placed with it: {e}", page.saturating_add(1))))?;
     // The wrapper gets two streams of its own. An added-content item's stream can be the page's
     // first or last (`added::store::write`), and deleting that item deletes its whole stream
     // (`added::store::delete_content`), which would take the matrix with it and leave the rest of

@@ -1066,6 +1066,48 @@ fn an_unreadable_linked_popup_leaves_the_whole_page_unchanged() {
     assert!(!doc.is_modified(), "a refused transform writes nothing");
 }
 
+/// Three pages whose `/Annots` lists share annotation objects between neighbouring pages.
+fn shared_annotation_batch_document() -> Document {
+    document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [8 0 R 9 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [100 100 150 150] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [200 200 250 250] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [300 300 350 350] >>",
+    ])
+}
+
+#[test]
+fn a_batch_prepares_shared_annotation_ownership_once_and_matches_page_by_page() {
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    let mut batch = shared_annotation_batch_document();
+    super::modify::ANNOTATION_OWNERS_BUILT.with(|c| c.set(0));
+    let owners = annotation_owners(&batch).unwrap();
+    for page in 0..3 {
+        transform_annotations_with_owners(&mut batch, page, m, &owners).unwrap();
+    }
+    assert_eq!(super::modify::ANNOTATION_OWNERS_BUILT.with(std::cell::Cell::get), 1, "one ownership walk for the whole batch");
+    let mut singly = shared_annotation_batch_document();
+    for page in 0..3 {
+        transform_annotations(&mut singly, page, m).unwrap();
+    }
+    let batch = reopen(&batch);
+    let singly = reopen(&singly);
+    for page in 0..3 {
+        assert_eq!(list(&batch, page), list(&singly, page), "page {page} matches the page-by-page transforms");
+    }
+    assert_eq!(rect(&list(&batch, 0)[0]), [20.0, 30.0, 70.0, 80.0], "the shared annotation moved once, on its owner");
+    assert_eq!(rect(&list(&batch, 0)[1]), [110.0, 120.0, 160.0, 170.0]);
+    assert_eq!(rect(&list(&batch, 1)[0]), [20.0, 30.0, 70.0, 80.0]);
+    assert_eq!(rect(&list(&batch, 1)[1]), [210.0, 220.0, 260.0, 270.0]);
+    assert_eq!(rect(&list(&batch, 2)[0]), [210.0, 220.0, 260.0, 270.0]);
+    assert_eq!(rect(&list(&batch, 2)[1]), [310.0, 320.0, 360.0, 370.0]);
+}
+
 #[test]
 fn scaling_a_callout_maps_its_text_box_inset_with_its_outer_box() {
     let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
