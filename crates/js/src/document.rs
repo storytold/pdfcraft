@@ -1,5 +1,6 @@
 use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
+    write_value,
 };
 use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
@@ -45,7 +46,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let vals = value_for(kind_of(c, name)?, strings(&arg(args, 0), c)?);
             charge(c, name, |f| text_bytes(&f.value), text_bytes(&vals))?;
-            write(c, name, |f| f.value = vals)?;
+            write_value(c, name, vals)?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -357,7 +358,12 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let button_set_caption = NativeFunction::from_copy_closure_with_captures(button_set_caption, n.clone());
     let button_get_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::get, n.clone());
     let button_set_icon = NativeFunction::from_copy_closure_with_captures(crate::icons::set, n.clone());
+    // The owning Doc is the realm itself, not a snapshot of its current metadata.
+    // Keep this back-reference non-enumerable so JSON.stringify(field) does not
+    // recurse through its document. See the Acrobat API Reference, Field.doc.
+    let document = ctx.global_object();
     ObjectInitializer::new(ctx)
+        .property(js_string!("doc"), document, Attribute::READONLY)
         .accessor(js_string!("value"), Some(value_get), Some(value_set), rw)
         .accessor(js_string!("valueAsString"), Some(as_string), None, rw)
         .accessor(js_string!("defaultValue"), Some(default), None, rw)

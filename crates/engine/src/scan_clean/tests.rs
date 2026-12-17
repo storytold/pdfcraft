@@ -329,6 +329,29 @@ fn a_scan_drawn_inside_a_form_xobject_is_reported_not_called_no_scan() {
 }
 
 #[test]
+fn a_scan_in_a_form_whose_size_is_given_by_reference_is_reported_too() {
+    // #10127: the picture's /Width and /Height are references to other objects.
+    let bytes = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Resources << /XObject << /Fm0 4 0 R >> >> /Contents 6 0 R >>"))
+        .stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 {W} {H}] /Resources << /XObject << /Im0 5 0 R >> >>"),
+            format!("q {W} 0 0 {H} 0 0 cm /Im0 Do Q"),
+        )
+        .stream("/Type /XObject /Subtype /Image /Width 7 0 R /Height 8 0 R /ColorSpace /DeviceGray /BitsPerComponent 8", scan_pixels(1))
+        .stream("", "/Fm0 Do")
+        .obj(format!("{W}"))
+        .obj(format!("{H}"))
+        .build();
+    let (mut s, id) = open(bytes);
+    let report = s.enhance_scanned_pages(id, &[], ScanCleanSettings::at(100)).unwrap();
+    assert!(report.not_scanned.is_empty(), "{report:?}");
+    assert_eq!(report.skipped.len(), 1, "{report:?}");
+    assert!(report.skipped[0].reason.contains("form XObject"), "{report:?}");
+}
+
+#[test]
 fn a_page_mixing_its_own_image_and_a_scan_in_a_form_cleans_the_one_and_reports_the_other() {
     // Page 1: its own image covers 40% and a Form holding a scan 20%: a scan only together.
     // Page 2: its own image covers the page and the Form 20% more. Both pages clean Im1 and
