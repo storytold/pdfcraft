@@ -545,18 +545,14 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, drawn_content, view, &taken, obj.is_some())?;
+    // Draw on a staged copy: whether the new source box fits the bound the reader enforces is
+    // only known once layout has given the drawing's actual box, and a refused regeneration must
+    // leave the document untouched, including the fonts `draw` adds.
+    let mut staged = doc.clone();
+    let drawn = draw(&mut staged, drawn_content, view, &taken, obj.is_some())?;
     if obj.is_none() {
-        crate::check_on_top(doc, p)?;
+        crate::check_on_top(&staged, p)?;
     }
-    for (k, v) in drawn.resources.iter() {
-        let mut sub = pres.get(k).map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()).unwrap_or_default();
-        for (n2, o) in v.as_dict().into_iter().flat_map(|d| d.iter()) {
-            sub.set(n2.clone(), o.clone());
-        }
-        pres.set(k.clone(), Object::Dict(sub));
-    }
-    doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(pres)))?;
     let mut sd = Dict::new();
     sd.set(b"PCMark".to_vec(), Object::name(TAG));
     let mut added = params(c);
@@ -583,6 +579,25 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         (None, None) => actual_rect,
     };
     let rect = affine.map(|(forward, _)| forward).or(frame_forward).map_or(actual_rect, |forward| Matrix(forward).bbox(source_new));
+    // A recorded source outside the same coordinate bound [`source_rect`] reads back would make
+    // the next rewrite discard it and fall back to the inverse bounding box, which enlarges a
+    // turned or sheared picture. As with a move that cannot keep its source box in step, refuse
+    // the whole regeneration before anything is written rather than store a record the reader
+    // will not keep.
+    if !source_new.iter().all(|v| v.is_finite() && v.abs() <= crate::objects::MAX_COORDINATE) {
+        return Err(EditError::Invalid(
+            "the item's source box cannot be recorded within the supported coordinate range, so the edit would not keep its picture's size".into(),
+        ));
+    }
+    *doc = staged;
+    for (k, v) in drawn.resources.iter() {
+        let mut sub = pres.get(k).map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()).unwrap_or_default();
+        for (n2, o) in v.as_dict().into_iter().flat_map(|d| d.iter()) {
+            sub.set(n2.clone(), o.clone());
+        }
+        pres.set(k.clone(), Object::Dict(sub));
+    }
+    doc.update_dict(p.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(pres)))?;
     added.set(b"Rect".to_vec(), arr(&rect));
     added.set(b"SourceRect".to_vec(), arr(&source_new));
     // The frame recorded in `/DrawBasis` is the one the stored coordinates and text points are in.

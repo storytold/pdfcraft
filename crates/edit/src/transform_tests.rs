@@ -1333,6 +1333,70 @@ fn resizing_an_image_under_a_45_degree_placement_changes_the_box() {
     close_to(&drawn, &[65.0, 25.0, 155.0, 115.0], "the drawn resized box");
 }
 
+/// A resize whose solved source box lies outside the bound `source_rect` reads back used to be
+/// stored, then discarded by the next unchanged replacement, which enlarged the picture from its
+/// inverse bounding box. The regeneration is refused before writing anything instead, and an
+/// unchanged replacement afterwards keeps both the box and the readable source box in step.
+#[test]
+fn a_regeneration_whose_source_box_exceeds_the_reader_bound_is_refused() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let tiny = [1e-8, 1e-8, -1e-8, 1e-8, 0.0, 0.0];
+    transform_page_content(&mut doc, 0, tiny).unwrap();
+    let mut doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the source box the transform recorded");
+    assert_eq!(crate::added::source_rect(&doc, &params), Some([20.0, 20.0, 60.0, 40.0]));
+    let before_rect = numbers_in(&doc, &params, b"Rect");
+    let before_params = params.clone();
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    // Solving this displayed box through the tiny placement gives a source of about
+    // [3e9, -1e9, 7e9, 1e9], past the 1e9 bound `source_rect` accepts.
+    let resized = crate::Content::Image(crate::AddedImage { rect: [20.0, 20.0, 80.0, 80.0], ..old.clone() });
+    let refused = crate::update_content(&mut doc, 0, 0, &resized);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "the oversized source box is refused: {refused:?}");
+    assert!(!doc.is_modified(), "a refused regeneration writes nothing");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no staged drawing or font was kept");
+    assert_eq!(added_parameters(&doc, 0), before_params, "the stored record is unchanged");
+    assert_eq!(
+        crate::added::source_rect(&doc, &added_parameters(&doc, 0)),
+        Some([20.0, 20.0, 60.0, 40.0]),
+        "the readable source box is still the one that was recorded"
+    );
+    // Replacing the picture with its listed box unchanged draws from the same source, so neither
+    // the displayed box nor the source box grows, and the stored source still reads back.
+    let listed = crate::list_added(&doc)[0].content.clone();
+    crate::update_content(&mut doc, 0, 0, &listed).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &before_rect, "the unchanged replacement keeps its box");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the source box stays readable");
+    assert_eq!(crate::added::source_rect(&doc, &params), Some([20.0, 20.0, 60.0, 40.0]));
+    let crate::Content::Image(kept) = &crate::list_added(&doc)[0].content else { panic!("an image item") };
+    close_to(&kept.rect, &before_rect, "the listed box did not become the inverse bounding box");
+}
+
+/// An ordinary resize under a scale still solves and stores its source box normally, and what is
+/// stored is what `source_rect` reads back.
+#[test]
+fn an_ordinary_resize_stores_its_source_box() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    let resized = crate::Content::Image(crate::AddedImage { rect: [60.0, 60.0, 180.0, 120.0], ..old.clone() });
+    crate::update_content(&mut doc, 0, 0, &resized).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[60.0, 60.0, 180.0, 120.0], "the resized displayed box");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[30.0, 30.0, 90.0, 60.0], "the solved source box is stored");
+    assert_eq!(crate::added::source_rect(&doc, &params), Some([30.0, 30.0, 90.0, 60.0]), "the reader reads the stored source back");
+}
+
 /// CodeRabbit finding: a shear and its undo must restore the item's own box instead of keeping
 /// the axis-aligned bounds the first edit grew it to. The composed placement is the identity and
 /// the picture is back at its original place, so the stored box is too.
