@@ -899,6 +899,27 @@ fn a_popup_listed_and_named_moves_once_and_one_only_named_still_moves() {
 }
 
 #[test]
+fn a_radius_and_a_diameter_move_the_points_they_were_fitted_to() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>",
+        b"<< /Type /Annot /Subtype /Line /Rect [10 10 120 120] /L [20 20 106 32] /IT /LineDimension /Subj (Radius) /PCMeasurePoints 5 0 R >>",
+        b"[10 20 30 40 50 60]",
+        b"<< /Type /Annot /Subtype /Line /Rect [30 30 140 140] /L [40 40 126 52] /IT /LineDimension /Subj (Diameter) /PCMeasurePoints 7 0 R >>",
+        b"[20 30 40 50 60 70]",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    let points = |d: &Dict| -> Vec<f64> { d.get(b"PCMeasurePoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect() };
+    assert_eq!(points(&all[0]), [20.0, 40.0, 40.0, 60.0, 60.0, 80.0], "the radius's fitted points moved");
+    assert_eq!(points(&all[1]), [30.0, 50.0, 50.0, 70.0, 70.0, 90.0], "the diameter's fitted points moved");
+    let line: Vec<f64> = all[0].get(b"L").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(line, [30.0, 40.0, 116.0, 52.0], "the leader moved with them");
+}
+
+#[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
     let r = add_annotation(&mut doc, &new(0, Shape::Rectangle { rect: [10.0, 10.0, 110.0, 60.0] }), &meta("r")).unwrap();
