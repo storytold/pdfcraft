@@ -1034,6 +1034,13 @@ fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> Result<bool, Annot
             let inner = callout_text_box(doc, d).ok_or_else(|| unreadable_geometry("callout text box"))?;
             if !is_translation {
                 let inner = mapped_rect_values(inner, m)?;
+                // `callout_text_box` and the annotation listing only accept a text box at least
+                // one point wide and high. Committing a smaller inset would make the reader drop
+                // the callout's text box and `set_points` refuse to edit its leader, and a later
+                // scale could not restore it because the stored box would be rejected first.
+                if inner[2] - inner[0] < 1.0 || inner[3] - inner[1] < 1.0 {
+                    return Err(AnnotError::Invalid("the transformed callout's text box is smaller than one point in a direction".into()));
+                }
                 let [ox0, oy0, ox1, oy1] = rect;
                 let [ix0, iy0, ix1, iy1] = inner;
                 let rd = [ix0 - ox0, iy0 - oy0, ox1 - ix1, oy1 - iy1].map(|v| v.max(0.0));
