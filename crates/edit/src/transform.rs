@@ -73,7 +73,8 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
         for k in [&b"Length"[..], b"Filter", b"DecodeParms", b"DL"] {
             local.remove(k);
         }
-        local.set(b"PCAdded".to_vec(), Object::Dict(placed_added_item(doc, *stream, &params, view, m, unit)?));
+        let stream_basis = crate::added::stream_basis(&data);
+        local.set(b"PCAdded".to_vec(), Object::Dict(placed_added_item(doc, &params, stream_basis, view, m, unit)?));
         planned.push((*stream, local, data));
     }
     // The annotations map all their geometry before writing and refuse the page for geometry they
@@ -153,15 +154,11 @@ fn stored_matrix(doc: &Document, d: &Dict, key: &[u8]) -> Option<[f64; 6]> {
     m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
-/// `o`'s four corners through `m`, as the axis-aligned box around them. The numbers are in the
-/// unit the item was written in; `scale` converts them to display points (and back), so `m` is
-/// read in display space.
-fn mapped_box(doc: &Document, o: &Object, m: [f64; 6], scale: f64) -> Option<Object> {
+/// `o`'s four corners through `m`, as the axis-aligned box around them. Both the box and `m` are
+/// in the item's recorded display frame.
+fn mapped_box(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
     let [x0, y0, x1, y1] = <[f64; 4]>::try_from(numbers_of(doc, o)?).ok()?;
-    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
-        let (x, y) = (x * scale, y * scale);
-        ((m[0] * x + m[2] * y + m[4]) / scale, (m[1] * x + m[3] * y + m[5]) / scale)
-    });
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]));
     let xs = corners.map(|p| p.0);
     let ys = corners.map(|p| p.1);
     let r = [
@@ -257,23 +254,26 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
 /// now applies recorded so regenerating its stream later keeps the item at that box. `Err` when
 /// the record cannot be read or moved, so the caller can leave the whole page as it was rather
 /// than write a placement that does not describe it.
-fn placed_added_item(doc: &Document, stream: ObjRef, params: &Dict, view: [f64; 6], m: [f64; 6], unit: f64) -> Result<Dict, EditError> {
+fn placed_added_item(
+    doc: &Document,
+    params: &Dict,
+    stream_basis: Option<[f64; 6]>,
+    view: [f64; 6],
+    m: [f64; 6],
+    unit: f64,
+) -> Result<Dict, EditError> {
     let mut params = params.clone();
-    let scale = unit / crate::added::recorded_unit(doc, &params);
-    // The record is in the display space of its own view. A record written while the page had
-    // another `/UserUnit` is still in that older unit, as before, so only a record already in
-    // this unit can be moved in its recorded view; the rest fall back to the current view.
-    let basis = if scale == 1.0 {
-        crate::added::basis(doc, stream, &params).filter(|b| inverted(*b).is_some()).unwrap_or(view)
-    } else {
-        view
-    };
+    // The record is in the display space of its own view, which is kept even when the page's
+    // `/UserUnit`, `/Rotate` or crop has changed since: the matrix maps the stored coordinates to
+    // user space directly, so no separate unit scaling is applied to the box.
+    let basis = crate::added::record_basis(doc, &params, stream_basis, view, unit);
+    let basis = if inverted(basis).is_some() { basis } else { view };
     let Some(inverse) = inverted(basis) else {
         return Err(EditError::Invalid("an added item's recorded view cannot be inverted, so its box cannot be moved with the page".into()));
     };
     let box_matrix = followed(followed(basis, m), inverse);
     let rect = params.get(b"Rect").ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
-    let rect = mapped_box(doc, rect, box_matrix, scale)
+    let rect = mapped_box(doc, rect, box_matrix)
         .ok_or_else(|| EditError::Invalid("an added item's recorded box could not be read or placed with the page".into()))?;
     params.set(b"Rect".to_vec(), rect);
     // Record the view this record is now in, so a later list reads the same frame the box was
