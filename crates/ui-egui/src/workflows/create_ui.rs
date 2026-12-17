@@ -115,6 +115,7 @@ impl PdfCraftApp {
         self.session.set_reading_colors(id, self.reading_colors);
         let info = &self.session.get(id).ok_or_else(|| tl!("the new document could not be opened").to_string())?.info;
         let mut view = crate::DocView::new(id, info, self.view_defaults, self.highlight_fields);
+        view.session.selection_footer_percent = self.selection_footer_percent;
         // PLAN: assumed `full_screen() -> bool` (pdf-shell-w8)
         if self.full_screen() {
             view.enter_full_screen(self.full_screen_fill);
@@ -126,7 +127,7 @@ impl PdfCraftApp {
 
     /// The system clipboard's text when it has any, else its image: Create ▸ Clipboard takes what the user copied last,
     /// and a cached image never hides newer text.
-    fn read_clipboard(&mut self) -> Option<Clip> {
+    pub(crate) fn read_clipboard(&mut self) -> Option<Clip> {
         if let Ok(Some(flavor)) = self.clipboard.read(&[TEXT])
             && let Ok(text) = String::from_utf8(flavor.data)
             && !text.trim().is_empty()
@@ -137,10 +138,26 @@ impl PdfCraftApp {
         Some(Clip::Image { width: image.width as usize, height: image.height as usize, rgba: image.rgba })
     }
 
-    /// Create ▸ Clipboard: a new document from the image (one page, its size) or the text on
-    /// the clipboard, as Acrobat does.
+    /// Create ▸ Clipboard: a new document from copied pages, or from the image (one page, its
+    /// size) or the text on the clipboard, as Acrobat does.
     pub(crate) fn create_from_clipboard(&mut self) {
-        match self.read_clipboard() {
+        let sys_clip = self.read_clipboard();
+        if let Some(clip) = self.page_clipboard.clone()
+            && clip.superseded_by_clip.is_none()
+            && clip.matches_system_clip(&sys_clip)
+        {
+            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, clip.password.as_deref(), &clip.pages).map_err(|e| e.to_string());
+            if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
+                self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
+            }
+            return;
+        }
+        let clip = if self.page_clipboard.as_ref().is_some_and(|c| c.matches_system_clip(&sys_clip)) {
+            self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()).or(sys_clip)
+        } else {
+            sys_clip.or_else(|| self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()))
+        };
+        match clip {
             Some(c) => {
                 if let Err(e) = self.create_from_clip(c) {
                     self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
@@ -301,10 +318,7 @@ impl PdfCraftApp {
         };
         let after = bytes.len();
         if kind == crate::optimize_ui::OptimizeKind::Reduce && after >= before {
-            self.notify_fmt(
-                "This file is already as small as it can be made ({size}). No copy was saved.",
-                &[("size", &crate::panels::human_size(before))],
-            );
+            self.notify_not_smaller(before);
             return;
         }
         let saved = move |app: &mut PdfCraftApp, place: String| {
@@ -327,6 +341,14 @@ impl PdfCraftApp {
             Some(path) => self.write_optimized(path, name, folder, bytes, saved),
             None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
         }
+    }
+
+    /// Say that Reduce File Size saved no copy of a file of `before` bytes: it can't be made smaller.
+    pub(crate) fn notify_not_smaller(&mut self, before: usize) {
+        self.notify_fmt(
+            "This file is already as small as it can be made ({size}). No copy was saved.",
+            &[("size", &crate::panels::human_size(before))],
+        );
     }
 
     /// Write an optimized copy to `path`. The copy can have taken minutes: a place that has gone bad since doesn't

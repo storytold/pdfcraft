@@ -38,6 +38,8 @@ fn harness_on_file(path: String, files: Arc<ScriptedFiles>) -> Harness<'static, 
             app
         }
     });
+    // Opening the file runs on a worker. There is nothing to render until the document attaches.
+    crate::support::wait_until(&mut h, "the file to open before redaction", |app| app.active.is_some());
     crate::support::settle(&mut h);
     h
 }
@@ -294,6 +296,19 @@ fn undoing_delivered_redactions_asks_where() {
     h.run_steps(4);
     assert!(h.state().views[0].saved_redactions_cut_off);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An Apply redactions run through `apply_edit` counts the step, as the Apply dialog's does.
+#[test]
+fn apply_edit_counts_an_apply_redactions_step() {
+    let mut h = harness();
+    h.execute("redact.pages");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::ApplyRedactions { pages: None }));
+    assert_eq!(h.state().views[0].redactions_applied, 1);
 }
 
 /// Once every Apply redactions step is delivered, Save writes in place again even though the web
