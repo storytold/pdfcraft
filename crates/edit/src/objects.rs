@@ -14,7 +14,7 @@ pub use clip::{CopiedObjects, copy_objects, paste_objects};
 
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
 const MAX_PAGE_OBJECTS: usize = 10_000;
-const MAX_COORDINATE: f64 = 1e9;
+pub(crate) const MAX_COORDINATE: f64 = 1e9;
 const MAX_CONTENT_BYTES: usize = 128 * 1024 * 1024;
 
 /// The source inventory of an editable item. Indexes are zero-based within that inventory.
@@ -307,17 +307,20 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
                 None => None,
             }
             .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-            if let Some(inverse_basis) = Matrix(g.basis).invert() {
-                let forward = crate::transform::followed(crate::transform::followed(g.basis, placement), inverse_basis.0);
-                if let Some(inverse) = crate::transform::inverted(forward) {
-                    let [a, b, c, d, _, _] = inverse;
-                    let shift = [a * delta[0] + c * delta[1], b * delta[0] + d * delta[1]];
-                    let source = [source[0] + shift[0], source[1] + shift[1], source[2] + shift[0], source[3] + shift[1]];
-                    if source.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
-                        params.set(b"SourceRect".to_vec(), Object::Array(source.map(Object::Real).to_vec()));
-                    }
-                }
+            // Leaving the old source box behind is not an option: a later page transform would
+            // move the selection box from the stale source while the drawing stayed at the moved
+            // record. Refuse the whole move unless the inverse placement exists and the shifted
+            // source stays inside the same coordinate bound a recorded source is read with.
+            let inverse_basis = Matrix(g.basis).invert().ok_or_else(|| EditError::Invalid("the added item has no area".into()))?;
+            let forward = crate::transform::followed(crate::transform::followed(g.basis, placement), inverse_basis.0);
+            let inverse = crate::transform::inverted(forward).ok_or_else(|| EditError::Invalid("the added item has no area".into()))?;
+            let [a, b, c, d, _, _] = inverse;
+            let shift = [a * delta[0] + c * delta[1], b * delta[0] + d * delta[1]];
+            let source = [source[0] + shift[0], source[1] + shift[1], source[2] + shift[0], source[3] + shift[1]];
+            if !source.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+                return Err(EditError::Invalid("the added item move is too large".into()));
             }
+            params.set(b"SourceRect".to_vec(), Object::Array(source.map(Object::Real).to_vec()));
         }
         parameters.push((g.stream, params));
         replacements.insert(g.op, Op::new("cm", current.0.map(Object::Real).to_vec()));

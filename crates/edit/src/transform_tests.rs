@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_incremental};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full, write_incremental};
 
 use crate::EditError;
 use crate::transform_page_content;
@@ -1341,4 +1341,31 @@ fn moving_a_placed_item_moves_its_source_box() {
     let doc = reopen(&doc);
     close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[23.0, 24.0, 63.0, 44.0], "the box after the undo");
     close_to(&added_object_box(&doc, 0), &[23.0, 24.0, 63.0, 44.0], "the reported box after the undo");
+}
+
+/// A move whose shifted source box would exceed the coordinate bound is refused before anything
+/// is written, instead of committing a moved `/Rect` with the old `/SourceRect` left behind. A
+/// smaller move still updates both boxes.
+#[test]
+fn a_move_that_cannot_update_the_source_box_is_refused() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [0.01, 0.0, 0.0, 0.01, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    assert!(!doc.is_modified());
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let target = added_target(&doc, 0);
+    let refused = crate::move_objects(&mut doc, 0, &[target], [10_000_000.0, 0.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+    assert!(!doc.is_modified(), "a refused move writes nothing");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before, "the bytes are unchanged");
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[0.2, 0.2, 0.6, 0.4], "the unchanged displayed box");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the unchanged source box");
+
+    crate::move_objects(&mut doc, 0, &[target], [2.0, 0.0]).unwrap();
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[2.2, 0.2, 2.6, 0.4], "the moved displayed box");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[220.0, 20.0, 260.0, 40.0], "the moved source box");
 }
