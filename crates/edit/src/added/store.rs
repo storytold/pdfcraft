@@ -337,6 +337,23 @@ fn written_user_unit(params: &Dict) -> f64 {
     params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
 }
 
+/// The item's own source box in its recorded view's coordinates, before `/PCPlacement` is applied.
+/// Written by a page transform before its first placement (and kept by `write` when the content
+/// stays in place). Without it, regenerating an image under a placement that is not axis-aligned
+/// can only take the inverse affine bounding box, which enlarges a 40×20 image to a square; older
+/// items have none and keep the previous behaviour.
+pub(crate) fn source_rect(doc: &Document, params: &Dict) -> Option<[f64; 4]> {
+    let array = doc.resolve(params.get(b"SourceRect")?);
+    let values: Vec<f64> = array.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<_>>()?;
+    let r: [f64; 4] = values.try_into().ok()?;
+    r.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(r)
+}
+
+/// Whether two boxes are the same up to rounding through a transform.
+fn same_rect(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + x.abs().max(y.abs())))
+}
+
 /// The page transform a stream's content has already been placed by, if any: the matrices of the
 /// page wrappers around it, composed in the order they are applied.
 fn placement(doc: &Document, obj: ObjRef) -> Option<[f64; 6]> {
@@ -359,7 +376,12 @@ fn translation_only(m: [f64; 6]) -> bool {
 /// the extents have no positive solution (a record reshaped to an aspect the shear cannot make),
 /// the inverse affine's bounding box is the closest axis-aligned preimage and keeps the affine
 /// appearance; only the box can then be larger than the record.
-fn preimage_rect(forward: [f64; 6], inverse: [f64; 6], rect: [f64; 4]) -> [f64; 4] {
+///
+/// A 45° uniform rotation-scale makes the absolute-extent system singular but consistent for a
+/// square box: every axis-aligned source with `width + height = side` maps to that box. For a
+/// caller resize `source` keeps the picture's old aspect ratio among those solutions instead of
+/// taking the inverse bounding box, which would enlarge the requested box by √2.
+fn preimage_rect(forward: [f64; 6], inverse: [f64; 6], rect: [f64; 4], source: Option<[f64; 4]>) -> [f64; 4] {
     let [x0, y0, x1, y1] = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
     let (want_w, want_h) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
@@ -372,6 +394,24 @@ fn preimage_rect(forward: [f64; 6], inverse: [f64; 6], rect: [f64; 4]) -> [f64; 
             let [ia, ib, ic, id, ie, if_] = inverse;
             let (px, py) = (ia * cx + ic * cy + ie, ib * cx + id * cy + if_);
             return [px - w, py - h, px + w, py + h];
+        }
+    }
+    if let Some([sx0, sy0, sx1, sy1]) = source {
+        let (sw, sh) = ((sx1 - sx0).abs(), (sy1 - sy0).abs());
+        if det.abs() <= 1e-12 && sw > 0.0 && sh > 0.0 {
+            // Preserve the source aspect only when the target is in the image of the absolute
+            // extent system; an inconsistent target still needs the inverse bounding box.
+            let r = sw / sh;
+            let denom = a * r + c;
+            if denom > 0.0 {
+                let h = want_w / denom;
+                let w = r * h;
+                if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && (b * w + d * h - want_h).abs() <= 1e-9 * (1.0 + want_h) {
+                    let [ia, ib, ic, id, ie, if_] = inverse;
+                    let (px, py) = (ia * cx + ic * cy + ie, ib * cx + id * cy + if_);
+                    return [px - w, py - h, px + w, py + h];
+                }
+            }
         }
     }
     Matrix(inverse).bbox([x0, y0, x1, y1])
@@ -459,10 +499,19 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     // The content the fresh stream draws: for an affine placement, the edit's box taken back
     // through the placement's basis so applying the basis again lands it in the recorded box.
     // Text size and orientation are the edit's, so the retained basis scales or turns them too.
+    let source_old = old_params.as_ref().and_then(|p| crate::added::source_rect(doc, p));
     let preimage;
     let drawn_content = match affine {
         Some((forward, inverse)) => {
-            preimage = c.with_rect(preimage_rect(forward, inverse, c.rect()));
+            // A replacement that leaves the recorded box alone must draw from the item's own
+            // source box. Solving for a new box can have no solution under a 45° placement: the
+            // inverse bounding box would turn a 40×20 image into a 60×60 source. Only an edit
+            // that really changed the box asks for new source dimensions.
+            let rect = match source_old {
+                Some(source) if same_rect(Matrix(forward).bbox(source), c.rect()) => source,
+                _ => preimage_rect(forward, inverse, c.rect(), source_old),
+            };
+            preimage = c.with_rect(rect);
             validate(&preimage)?;
             &preimage
         }
@@ -491,17 +540,19 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     sd.set(b"PCMark".to_vec(), Object::name(TAG));
     let mut added = params(c);
     let arr = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
+    let actual_rect = drawn.custom_rect.or_else(|| {
+        let drawn_params = params(drawn_content);
+        let values: Vec<f64> = drawn_params.get(b"Rect")?.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
+        values.try_into().ok()
+    });
     if let Some((forward, _)) = affine {
         // The box the drawing actually used is in the preimage's coordinates for an affine
         // placement. Record it mapped forward through the basis, so the record still holds the
         // whole drawing (and not the unscaled line height of a text box the page has scaled).
-        if let Some(pre_rect) = drawn.custom_rect.or_else(|| {
-            let drawn_params = params(drawn_content);
-            let values: Vec<f64> = drawn_params.get(b"Rect")?.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
-            values.try_into().ok()
-        }) {
+        if let Some(pre_rect) = actual_rect {
             let rect = Matrix(forward).bbox(pre_rect);
             added.set(b"Rect".to_vec(), arr(&rect));
+            added.set(b"SourceRect".to_vec(), arr(&pre_rect));
         }
     } else if let Some(rect) = drawn.custom_rect {
         added.set(b"Rect".to_vec(), arr(&rect));

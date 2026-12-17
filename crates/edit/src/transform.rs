@@ -154,6 +154,12 @@ fn stored_matrix(doc: &Document, d: &Dict, key: &[u8]) -> Option<[f64; 6]> {
     m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
+/// The box stored under `key` in `d`, or `None` when it is not four finite numbers.
+fn stored_rect(doc: &Document, d: &Dict, key: &[u8]) -> Option<[f64; 4]> {
+    let r = <[f64; 4]>::try_from(numbers_of(doc, d.get(key)?)?).ok()?;
+    r.iter().all(|v| v.is_finite()).then_some(r)
+}
+
 /// `o`'s four corners through `m`, as the axis-aligned box around them. Both the box and `m` are
 /// in the item's recorded display frame.
 fn mapped_box(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
@@ -272,10 +278,16 @@ fn placed_added_item(
         return Err(EditError::Invalid("an added item's recorded view cannot be inverted, so its box cannot be moved with the page".into()));
     };
     let box_matrix = followed(followed(basis, m), inverse);
+    // The box before the page matrix is composed: kept across later transforms so the drawing's
+    // own geometry (and not the growing axis-aligned bounds of an earlier one) drives the record.
+    let source = crate::added::source_rect(doc, &params)
+        .or_else(|| stored_rect(doc, &params, b"Rect"))
+        .ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
     let rect = params.get(b"Rect").ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
     let rect = mapped_box(doc, rect, box_matrix)
         .ok_or_else(|| EditError::Invalid("an added item's recorded box could not be read or placed with the page".into()))?;
     params.set(b"Rect".to_vec(), rect);
+    params.set(b"SourceRect".to_vec(), Object::Array(source.iter().map(|v| Object::Real(*v)).collect()));
     // Record the view this record is now in, so a later list reads the same frame the box was
     // just moved in. An item that recorded one already keeps it.
     params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
