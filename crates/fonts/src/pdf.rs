@@ -1008,6 +1008,22 @@ fn number(t: &Tok) -> Option<u32> {
     }
 }
 
+/// Does this font write vertically? Only a Type0 (composite) font can: its `/Encoding` is a
+/// predefined CMap name ending in `-V` (Identity-V and the like), or an embedded CMap stream
+/// whose `/WMode` is 1 (ISO 32000-2 §9.7.5).
+pub fn writes_vertically(doc: &Document, font: &Dict) -> bool {
+    // `/Subtype` may be written by reference (#6750).
+    let subtype = font.get(b"Subtype").map(|s| doc.resolve(s));
+    if subtype.as_deref().and_then(Object::as_name) != Some(b"Type0".as_slice()) {
+        return false;
+    }
+    match font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref() {
+        Some(Object::Name(n)) => n.ends_with(b"-V"),
+        Some(Object::Stream(s)) => s.dict.int(b"WMode") == Some(1),
+        _ => false,
+    }
+}
+
 /// Does `name` name a CMap that writes vertically? Every predefined CMap that does (ISO 32000-2
 /// §9.7.5.2, Table 116) is named `V`, the vertical form of `H`, or ends in `-V` (`Identity-V`,
 /// `UniJIS-UCS2-V` and the like), and the renderer lays out its text as a column. A name that

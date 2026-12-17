@@ -537,6 +537,13 @@ impl Document {
         a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
     }
 
+    /// Tags panel ▸ Highlight content: where a tag's content and its descendants' content is drawn,
+    /// one box per marked-content sequence or referenced object, in user space.
+    pub fn tag_boxes(&self, object: pdfcraft_cos::ObjRef) -> Result<Vec<a11y::TagBox>, a11y::TagError> {
+        // Without the structure read there are no tags to outline, so `object` is not one.
+        self.editor.as_ref().map_or(Err(a11y::TagError::NotATag(object)), |e| a11y::tag_boxes(&e.cos, object))
+    }
+
     /// The edit that fixes `rule`, for the rules with an automatic fix: the document language
     /// (`value` is the language), the title (`value` replaces it; else the current title or the
     /// file name) and the tab order.

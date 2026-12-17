@@ -6,6 +6,7 @@ use std::sync::Arc;
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CollectionEvent, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
@@ -14,7 +15,7 @@ use craft::ui::notices::Notice;
 use craft::ui::text::TextField;
 use egui::Ui;
 use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::a11y::{TagContentItem, TagInfo, TagPlacement, TagProperty};
+use pdfcraft_engine::a11y::{TagBox, TagContentItem, TagInfo, TagPlacement, TagProperty};
 use pdfcraft_engine::{DocId, Edit};
 
 #[derive(Clone, Debug, Default)]
@@ -30,6 +31,10 @@ pub(crate) struct State {
     /// The selected tag's marked content per (document, edit generation, tag): reading it parses
     /// page content, so it isn't repeated every frame either.
     content_cache: Option<(DocId, u64, ObjRef, Arc<Vec<TagContentItem>>)>,
+    /// Highlight content is off: the pages don't outline the selected tag.
+    hide_highlight: bool,
+    /// The selected tag's outlines, one per page, per (document, edit generation, tag).
+    boxes_cache: Option<(DocId, u64, ObjRef, Arc<Vec<TagBox>>)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -89,6 +94,23 @@ impl State {
         self.content_cache = Some((doc.id, generation, object, content.clone()));
         content
     }
+    /// What the pages outline for the selected tag: one box per page its content and its
+    /// descendants' content is on, or none while Highlight content is off.
+    pub(crate) fn highlighted(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagBox>> {
+        let Some(object) = self.selected.filter(|_| !self.hide_highlight && self.doc == Some(doc.id)) else { return Arc::default() };
+        let generation = doc.edit_generation();
+        if let Some((id, g, o, boxes)) = &self.boxes_cache
+            && *id == doc.id
+            && *g == generation
+            && *o == object
+        {
+            return boxes.clone();
+        }
+        let boxes = Arc::new(pdfcraft_engine::a11y::tag_page_bounds(&doc.tag_boxes(object).unwrap_or_default()));
+        self.boxes_cache = Some((doc.id, generation, object, boxes.clone()));
+        boxes
+    }
+
     /// The document's tags, walked again only after an edit.
     pub(crate) fn tags(&mut self, doc: &pdfcraft_engine::Document) -> Arc<Vec<TagInfo>> {
         let generation = doc.edit_generation();
@@ -269,6 +291,9 @@ pub(crate) fn panel(
     {
         page = Some(p);
     }
+    let mut highlight = !state.hide_highlight;
+    Checkbox::new(Bind::bound(&mut highlight)).label(tl!("Highlight content")).show(ui);
+    state.hide_highlight = !highlight;
     let draft = &mut state.draft;
     FieldGroup::new(tl!("Tag properties")).show(ui, |ui, _| {
         Field::new(tl!("Tag type")).show(ui, |ui, _| {
@@ -355,4 +380,59 @@ fn visible_tags<'a>(tags: &'a [TagInfo], query: &str, collapsed: &BTreeSet<ObjRe
         }
     }
     tags.iter().filter(|tag| show.contains(&tag.object)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::PdfCraftApp;
+    use egui_kittest::kittest::Queryable;
+    use pdfcraft_engine::a11y::TagBox;
+
+    /// A figure and a filled bar, each its own tag.
+    const FIGURES: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Im 10 0 R >> >> >> endobj
+4 0 obj << /Length 109 >> stream
+/Figure << /MCID 0 >> BDC q 40 0 0 20 10 150 cm /Im Do Q EMC /Figure << /MCID 1 >> BDC 100 100 50 30 re f EMC
+endstream endobj
+5 0 obj << /Type /StructTreeRoot /K 6 0 R >> endobj
+6 0 obj << /S /Document /P 5 0 R /K [7 0 R 8 0 R] >> endobj
+7 0 obj << /S /Figure /P 6 0 R /Pg 3 0 R /K 0 >> endobj
+8 0 obj << /S /Figure /P 6 0 R /Pg 3 0 R /K 1 >> endobj
+10 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> stream
+\x00
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+    fn highlighted(h: &mut egui_kittest::Harness<'static, PdfCraftApp>) -> Vec<TagBox> {
+        let app = h.state_mut();
+        let Some(doc) = app.session.get(app.views[0].id) else { return Vec::new() };
+        app.tags_state.highlighted(doc).to_vec()
+    }
+
+    /// The selected tag is outlined on its page (#7070), the document's tag for the whole tree, and
+    /// Highlight content turns it off.
+    #[test]
+    fn the_selected_tag_is_outlined_until_highlight_content_is_off() {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+            PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "figures.pdf", None, FIGURES.to_vec()).unwrap();
+            app
+        });
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "a11y.tags"));
+        h.run_steps(2);
+        assert_eq!(highlighted(&mut h), [TagBox { page: 0, rect: [10.0, 100.0, 150.0, 170.0] }], "the Document tag covers both figures");
+        h.get_by_label("Figure · 8").click();
+        h.run_steps(2);
+        assert_eq!(highlighted(&mut h), [TagBox { page: 0, rect: [100.0, 100.0, 150.0, 130.0] }]);
+        h.get_by_label("Highlight content").click();
+        h.run_steps(2);
+        assert!(highlighted(&mut h).is_empty());
+    }
 }

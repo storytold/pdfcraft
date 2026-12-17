@@ -2025,6 +2025,16 @@ fn an_encrypted_document_without_an_editor_allows_neither_copying_nor_printing()
     assert!(s.get(plain).unwrap().allows_copying(), "an unencrypted document is not restricted");
 }
 
+/// Tags panel ▸ Highlight content (#7070): with no structure read there is no tag to outline,
+/// so the headless tool refuses the object rather than reporting no boxes.
+#[test]
+fn tag_boxes_without_an_editor_refuse_the_object() {
+    let (mut s, id) = session_with(1);
+    s.doc_mut(id).unwrap().editor = None;
+    let object = pdfcraft_cos::ObjRef::new(1, 0);
+    assert_eq!(s.get(id).unwrap().tag_boxes(object), Err(crate::a11y::TagError::NotATag(object)));
+}
+
 /// A document whose objects could not be read (opened read-only) was not checked against PDF/A,
 /// so Verify says so instead of finding no problems (ISO 19005-2 rules are about the objects).
 #[test]

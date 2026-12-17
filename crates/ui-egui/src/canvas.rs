@@ -997,6 +997,8 @@ struct PageBodyCx<'a> {
     /// Select All of the document applies ([`DocView::all_text_active`]): every placed page's text is painted selected.
     all_text: bool,
     table_preview: Option<&'a crate::field_table_ui::Preview>,
+    /// The selected tag's user-space outline, one per page while the Tags panel is open.
+    tag_highlight: &'a [pdfcraft_engine::a11y::TagBox],
 }
 
 /// Select All of the document's marks: the lines of every placed page's text read so far, in page points.
@@ -1555,6 +1557,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         if let Some((_, area)) = kept.filter(|(p, _)| p == page) {
             overlays = overlays.kept_area(area);
         }
+        if let Some(tag) = cx.tag_highlight.iter().find(|tag| tag.page == *page) {
+            overlays = overlays.tag_highlight(tag.rect);
+        }
         overlays.show_at(ui, body.rect);
     }
     if cx.preparing {
@@ -1855,6 +1860,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         Color32::from_rgb(r, g, b)
     });
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
+    let tag_highlight = (crate::side_panels::right_of(&app.dock) == Some(crate::RightPanel::Tags)).then(|| app.tags_state.highlighted(doc));
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
     let view = &mut app.views[index];
@@ -1992,6 +1998,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         find_marks: &find_marks,
         all_text,
         table_preview: table_preview.as_ref(),
+        tag_highlight: tag_highlight.as_deref().map_or(&[], Vec::as_slice),
     };
     let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
     // A modal over the pages blocks the canvas's keys and presses in the framework, so the view needs no gate here.
