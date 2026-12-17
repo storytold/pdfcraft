@@ -246,6 +246,16 @@ impl Budget {
     }
 }
 
+/// Keep established findings if an image comparison, including the text collection
+/// that follows its up-front charge, runs out of the page's comparison allowance.
+fn image_comparison_error(error: AuditError, findings: &mut Vec<AuditFinding>) -> AuditError {
+    if matches!(error, AuditError::TooManyComparisons) && !findings.is_empty() {
+        AuditError::PartialImages { reason: error.to_string(), findings: std::mem::take(findings) }
+    } else {
+        error
+    }
+}
+
 fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
     let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
@@ -266,10 +276,9 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         image_error = image_error.or(page_error);
         for r in painted_covers {
             if let Some(image) = &r.image {
-                if let Err(error) = budget.spend(budget.page_cost.saturating_mul(image.cost()).saturating_mul(4)) {
-                    // Stop at the same bound, but do not discard findings already established.
-                    return if out.is_empty() { Err(error) } else { Err(AuditError::PartialImages { reason: error.to_string(), findings: out }) };
-                }
+                budget
+                    .spend(budget.page_cost.saturating_mul(image.cost()).saturating_mul(4))
+                    .map_err(|error| image_comparison_error(error, &mut out))?;
                 if lines.iter().any(|l| l.rect.iter().chain(l.ink.iter().flatten()).any(|v| !v.is_finite() || v.abs() > image::MAX_COORD)) {
                     image_error.get_or_insert_with(|| "text geometry exceeds the image audit range".into());
                     continue;
@@ -283,7 +292,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 }
             }
             let areas = std::slice::from_ref(&r.rect);
-            if let Some(covered) = budget.hidden_text(
+            let covered = budget.hidden_text(
                 &lines,
                 copying,
                 areas,
@@ -295,7 +304,9 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                         covered_words(areas, line, out);
                     }
                 },
-            )? {
+            );
+            let covered = if r.image.is_some() { covered.map_err(|error| image_comparison_error(error, &mut out))? } else { covered? };
+            if let Some(covered) = covered {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }

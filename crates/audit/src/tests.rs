@@ -2125,17 +2125,28 @@ fn image_comparisons_and_coverage_are_bounded() {
 }
 #[test]
 fn image_comparison_limit_keeps_earlier_findings() {
-    // Use ordinary page content and a deliberately small internal work allowance.
+    // Use ordinary page content and small internal allowances to exercise both comparison charges.
     let content = joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f\n", IMAGE_DRAW]);
     let doc = open(gray_image(&content, 0));
-    let limits = crate::Limits { comparisons: 8, covered_text: usize::MAX };
-    let result = crate::audit(&doc, limits);
-    assert!(
-        matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
-            if reason.contains("covers and text lines") && findings.len() == 1
-                && findings[0].kind == FindingKind::CoveredText),
-        "{result:#?}"
-    );
+    let pages = pdfcraft_model::pages(&doc);
+    let lines = pdfcraft_edit::glyph_text_lines(&doc, &pages[0]).expect("read text");
+    assert_eq!(lines.len(), 1);
+    let words = lines[0].ink.len().max(lines[0].runs().count()).max(1);
+    let text_cost = lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
+    let (covers, _) = crate::cover::filled_rects(&doc, &pages[0].dict, &Default::default(), pages[0].crop(&doc)).expect("walk page");
+    assert!(covers[0].image.is_none());
+    let image_cost = covers[1].image.as_ref().expect("image cover").cost() * words * 4;
+    let path_cost = words + text_cost;
+    for comparisons in [path_cost, path_cost + image_cost, path_cost + image_cost + words] {
+        let limits = crate::Limits { comparisons, covered_text: usize::MAX };
+        let result = crate::audit(&doc, limits);
+        assert!(
+            matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+                if reason.contains("covers and text lines") && findings.len() == 1
+                    && findings[0].kind == FindingKind::CoveredText),
+            "{comparisons}: {result:#?}"
+        );
+    }
 }
 
 #[test]
