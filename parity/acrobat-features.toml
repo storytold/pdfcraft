@@ -2793,7 +2793,7 @@ milestone = "M4"
 status = "shipped"
 commands = ["page.insert_blank", "page.blank_window"]
 tools = ["page_insert_blank"]
-evidence = ["crates/organize/src/tests.rs::inserts_blank_page", "crates/ui-egui/tests/it/editing.rs::insert_blank_page_after_selection", "crates/engine/src/tests.rs::insert_blank_between_pages_keeps_both_neighbours", "crates/ui-egui/tests/it/commands.rs::the_blank_page_window_inserts_a_drawn_blank_page_into_the_document"]
+evidence = ["crates/organize/src/tests.rs::inserts_blank_page", "crates/ui-egui/tests/it/editing.rs::insert_blank_page_after_selection", "crates/engine/src/tests.rs::insert_blank_between_pages_keeps_both_neighbours", "crates/ui-egui/tests/it/commands.rs::a_new_blank_page_inserts_a_page_in_the_document_and_goes_to_it"]
 notes = "Inserts a page with an empty /Resources at the chosen position; the tool takes the neighbouring page's size by default (Letter for an empty file) and accepts 1 to 14,400 points on a side. The cited tests check page order and the neighbours. The blank-page window (page.blank_window) floats a blank sheet over the document to draw on freehand; inserting it puts the blank page after the current one carrying the drawing as ink, in one undo step."
 
 [[feature]]

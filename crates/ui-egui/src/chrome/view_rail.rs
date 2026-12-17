@@ -62,11 +62,21 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, rail: Rail) {
         IconButton::command(IconId::new(icon), "view.rail.in_rail").show(ui);
     }
 
-    let (field_size, caption_size) = {
+    // The page and zoom boxes size to their text, plus the field padding: a one-digit page or a
+    // two-figure zoom no longer stretches to the rail's whole width, and a long number (a
+    // four-digit page, a three-figure percent) is never clipped by a box sized for a short one.
+    // Both stay at control height; the breathing room is in the width, not a taller box.
+    let (field_size, caption_size, text_size, field_pad) = {
         let env = Env::of(ui);
-        // The page box takes the rail's whole width, as the zoom field does, so a four-digit page number fits.
-        let width = if top { env.tokens.size.rail.button } else { ui.available_width() };
-        (egui::vec2(width, env.tokens.size.control.md), env.tokens.typography.caption.size)
+        let text_size = env.tokens.typography.label.size.max(env.tokens.typography.body.size);
+        let pad = 2.0 * env.tokens.space.pad.regular;
+        let min_width = env.tokens.size.control.md;
+        let count_text = page_count.to_string();
+        let label_text = labels.get(current).map_or("", String::as_str);
+        let widest = [label_text, count_text.as_str()].iter().map(|text| text_width(ui, text, text_size)).fold(0.0_f32, f32::max);
+        let room = if top { f32::INFINITY } else { ui.available_width().max(min_width) };
+        let width = (widest + pad).clamp(min_width, room);
+        (egui::vec2(width, env.tokens.size.control.md), env.tokens.typography.caption.size, text_size, pad)
     };
     // Taken once, in the pass that shows the field, also while the field is not focused.
     let reselect = std::mem::take(&mut view.page_input_reselect);
@@ -115,11 +125,16 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, rail: Rail) {
     IconButton::command(IconId::new("chevron_up"), "view.previous_page").show(ui);
     IconButton::command(IconId::new("chevron_down"), "view.next_page").show(ui);
 
-    // The percent suffix and three digits need the rail's full width, not an icon button's width.
-    // In a row the field takes a fixed width, not what is left. The box is taller than a control:
-    // at control height its text ("115.0%") filled it edge to edge with no breathing room.
-    let zoom_width = if top { field_size.x * 1.75 } else { ui.available_width() };
-    let zoom_size = egui::vec2(zoom_width, field_size.y * 1.6);
+    // The zoom box sizes to its percent text (with "100.0%" as the floor, so stepping across
+    // 100% does not resize it), at control height: wide enough for "115.0%" with the field
+    // padding around it, no wider than the number needs.
+    let zoom_room = if top { f32::INFINITY } else { ui.available_width().max(field_size.x) };
+    let zoom_widest = [format!("{:.1}%", view.view.zoom * 100.0), format!("{:.2}%", view.view.zoom * 100.0), "100.0%".to_string()]
+        .iter()
+        .map(|text| text_width(ui, text, text_size))
+        .fold(0.0_f32, f32::max);
+    let zoom_width = (zoom_widest + field_pad).clamp(field_size.x, zoom_room);
+    let zoom_size = egui::vec2(zoom_width, field_size.y);
     let (zoom_rect, _) = ui.allocate_exact_size(zoom_size, egui::Sense::hover());
     let field = ZoomField::new("Zoom", view.canvas_view(), page_size).scale(ZoomScale::Points).show_at(ui, zoom_rect);
     if let Some(edited) = field.view.committed() {
@@ -164,4 +179,9 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, rail: Rail) {
         IconButton::command(IconId::new(icon), side_command).show_at(ui, left);
         IconButton::command(IconId::new("rows-3"), "view.rail.top").show_at(ui, right);
     }
+}
+
+/// The width `text` takes at `size`, for sizing a field box to its number.
+fn text_width(ui: &mut Ui, text: &str, size: f32) -> f32 {
+    ui.fonts_mut(|fonts| fonts.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), egui::Color32::PLACEHOLDER).size().x)
 }

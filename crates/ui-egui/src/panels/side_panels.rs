@@ -196,25 +196,61 @@ pub fn default_workspace(rail_side: DockSide) -> Workspace<PanelId> {
     Workspace::new(Layout::new(Some(root), vec![floating]))
 }
 
-/// The floating quick toolbar sits in the left margin of the page area, as production's does. The page area starts where
-/// the Tools pane ends, so the toolbar moves by the pane's width when the pane closes and opens, and stays clear of the
-/// page text. A toolbar the user has dragged elsewhere (not in the strip the pane's edge defines) stays where it is.
-fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
-    let open = app.dock.layout().contains(&PanelId::Tools);
-    if open == app.toolbar_tools_open {
-        return;
+/// Keeps the floating toolbar clear of the start columns as the page area's left edge moves: the
+/// edge is where the start-docked columns end this pass, against where it ended last pass (kept in
+/// `toolbar_edge`). The toolbar sits in the page area's left margin, so when that edge moves — the
+/// Tools pane opening or closing at the start edge, the pane resizing, the rail moving to the start
+/// side — a toolbar in the margin strip (within its own width past the old edge) moves by the same
+/// amount, keeping its offset. An edge that moves past a toolbar dragged into the page puts it just
+/// past the new edge (#10166), instead of leaving it covered by the pane for the session. An edge
+/// that did not move never shifts the toolbar: closing the Tools pane docked at the end edge does
+/// not move the page's left edge, so the toolbar stays where it belongs (#10165). A toolbar the user
+/// dragged deep into the page, past the strip, stays where it is unless a column now covers it.
+/// Returns whether the toolbar moved. A mirrored (right-to-left) dock is left alone, as in
+/// `place_toolbar_by_the_page`.
+fn keep_toolbar_clear_of_start_columns(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>, rtl: bool) -> bool {
+    let Some(area) = area.filter(|_| !rtl) else { return false };
+    let edge = columns
+        .iter()
+        .filter(|(panel, _)| edge_of(&app.dock, *panel) == Some(DockEdge::Start))
+        .map(|(_, column)| column.right())
+        .fold(area.left(), f32::max);
+    let previous = app.toolbar_edge;
+    app.toolbar_edge = edge;
+    let Some(rect) = toolbar_rect(&app.dock) else { return false };
+    let covered = rect.min.x < edge && rect.max.x > area.left();
+    if !previous.is_finite() {
+        // The first placed pass: a toolbar left beside a Tools pane that is closed at the start
+        // edge still stands a pane-width into the page. Carry it back by that width, once — the
+        // closed-at-start case the old toggle tracker caught on its first pass.
+        let closed_at_start = !app.dock.layout().contains(&PanelId::Tools) && !tools_on_right(app);
+        let target = if covered {
+            edge + TOOLBAR_INSET
+        } else if closed_at_start && rect.min.x >= edge + app.default_tools_width {
+            rect.min.x - app.default_tools_width
+        } else {
+            return false;
+        };
+        if !target.is_finite() {
+            return false;
+        }
+        move_toolbar(app, rect.translate(egui::vec2(target - rect.min.x, 0.0)));
+        return true;
     }
-    app.toolbar_tools_open = open;
-    let Some(rect) = toolbar_rect(&app.dock) else { return };
-    let x = rect.min.x;
-    let target = if open {
-        (x < app.default_tools_width).then_some(x + app.default_tools_width)
+    let delta = edge - previous;
+    let in_margin = (0.0..=rect.width() + 1.0).contains(&(rect.min.x - previous));
+    let target = if covered && edge > rect.min.x && !in_margin {
+        edge + TOOLBAR_INSET
+    } else if in_margin && delta.abs() >= 0.5 {
+        rect.min.x + delta
     } else {
-        (x >= app.default_tools_width).then_some((x - app.default_tools_width).max(0.0))
+        return false;
     };
-    if let Some(x) = target.filter(|x| x.is_finite()) {
-        move_toolbar(app, rect.translate(egui::vec2(x - rect.min.x, 0.0)));
+    if !target.is_finite() {
+        return false;
     }
+    move_toolbar(app, rect.translate(egui::vec2(target - rect.min.x, 0.0)));
+    true
 }
 
 /// Puts the floating toolbar `TOOLBAR_INSET` past the page area's left edge as the dock placed it this pass, once the
@@ -222,7 +258,7 @@ fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
 /// pane, and the page area's edge, one rail width further (#9386). `columns` are where the pass placed the dock's
 /// columns, and `area` the dock's rect, `None` on a pass the dock reported nothing. A right-to-left language mirrors the
 /// dock (`rtl`), which puts the start edge on the right: the toolbar then stays where `default_workspace` put it, as
-/// `keep_toolbar_in_the_margin` and `fit_tools_to_window` also assume left to right. Returns whether the toolbar moved.
+/// `keep_toolbar_clear_of_start_columns` and `fit_tools_to_window` also assume left to right. Returns whether the toolbar moved.
 fn place_toolbar_by_the_page(app: &mut PdfCraftApp, columns: &[(PanelId, egui::Rect)], area: Option<egui::Rect>, rtl: bool) -> bool {
     let Some(area) = area else { return false };
     app.place_toolbar = false;
@@ -291,14 +327,9 @@ fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
     if column_width.is_some_and(|current| (current - previous).abs() >= 1.0) {
         return;
     }
+    // The edge tracker after the dock show moves the toolbar with the resized pane's edge.
     if Arc::make_mut(&mut app.dock).apply(Action::resize_column(PanelId::Tools, width), false, permissions).is_ok() {
         app.default_tools_width = width;
-        if app.toolbar_tools_open
-            && let Some(rect) = toolbar_rect(&app.dock)
-            && (rect.left() - previous - TOOLBAR_INSET).abs() <= 1.0
-        {
-            move_toolbar(app, rect.translate(egui::vec2(width - previous, 0.0)));
-        }
     }
 }
 
@@ -682,7 +713,6 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     let organizing = app.active_ids().and_then(|(index, _)| app.views.get(index)).is_some_and(|view| view.organize);
     let toolbar = active && !app.hotbar_hidden() && !organizing && !expanded;
     let anchor = rail_anchor(app);
-    keep_toolbar_in_the_margin(app);
     fit_tools_to_window(app, ui);
     if toolbar {
         restore_toolbar_steps(app, ui);
@@ -755,6 +785,9 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         }
     }
     keep_a_placed_toolbar(app, toolbar_before);
+    if keep_toolbar_clear_of_start_columns(app, &output.columns, output.float_space.as_ref().map(|space| space.area), rtl) {
+        ui.ctx().request_repaint();
+    }
     let after = right_of(&app.dock);
     if after != before {
         app.right_panel_chosen(before, after);
@@ -1383,6 +1416,40 @@ mod tests {
         assert!(toolbar_x(&closed) > closed.state().default_tools_width, "left open again: the toolbar at {}", toolbar_x(&closed));
         let open = harness(|_| {});
         assert!(toolbar_x(&open) > open.state().default_tools_width, "the default arrangement keeps the toolbar beside the Tools pane");
+    }
+
+    /// #10165: closing the Tools pane docked at the end edge does not move the page area's left
+    /// edge, so the tracker leaves the floating toolbar where it is instead of shifting it by the
+    /// pane's width over the opposite panel.
+    #[test]
+    fn an_edge_that_does_not_move_leaves_the_toolbar_alone() {
+        let mut h = harness(|_| {});
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(1400.0, 900.0));
+        let start = toolbar_x(&h);
+        h.state_mut().toolbar_edge = 60.0;
+        let columns = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(60.0, 900.0)))];
+        let moved = keep_toolbar_clear_of_start_columns(h.state_mut(), &columns, Some(area), false);
+        assert!(!moved, "an unmoved edge moved the toolbar");
+        assert_eq!(toolbar_x(&h), start);
+    }
+
+    /// #10166: when the rail moves to the start side, the start edge moves past a toolbar dragged
+    /// slightly into the page. The tracker carries it by the edge's move, keeping it just past the
+    /// new edge instead of leaving it covered by the Tools pane until a restart.
+    #[test]
+    fn an_edge_moving_past_the_toolbar_carries_it_past_the_new_edge() {
+        let mut h = harness(|_| {});
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(1400.0, 900.0));
+        {
+            let app = h.state_mut();
+            let rect = toolbar_rect(&app.dock).expect("the toolbar floats by default");
+            move_toolbar(app, rect.translate(egui::vec2(340.0 - rect.min.x, 0.0)));
+            app.toolbar_edge = 322.0;
+        }
+        let columns = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(322.0, 80.0), egui::pos2(594.0, 900.0)))];
+        let moved = keep_toolbar_clear_of_start_columns(h.state_mut(), &columns, Some(area), false);
+        assert!(moved, "the moved edge left the toolbar under the pane");
+        assert!((toolbar_x(&h) - 612.0).abs() < 1.0, "the toolbar followed the edge by its move: {}", toolbar_x(&h));
     }
 
     fn tools_x(h: &Harness<'static, PdfCraftApp>) -> f32 {

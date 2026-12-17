@@ -455,9 +455,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("page.rotate_ccw", "Rotate pages counterclockwise", PAGES, None, Assembly, "rotate_ccw"),
     c("page.delete", "Delete pages", PAGES, None, Assembly, "trash-2"),
     c("page.insert_blank", "Insert blank page", PAGES, None, Assembly, "new_file"),
-    // The floating blank-page window: draw on a blank sheet over the document, then insert it.
-    // Needs no document — the window opens and draws regardless; inserting waits for one.
-    c("page.blank_window", "Blank page window", PAGES, None, Nothing, "new_file"),
+    // A blank page inserted into the document after the current page, landed on so the app's own
+    // tools draw on it. The id is kept from the earlier floating sheet so saved toolbars keep working.
+    c("page.blank_window", "New blank page", PAGES, None, Assembly, "new_file"),
     c("page.rotate_dialog", "Rotate pages…", PAGES, None, Assembly, "rotate_cw"),
     c("page.duplicate_before", "Duplicate & insert before", PAGES, None, Assembly, "copy-plus"),
     c("page.duplicate", "Duplicate & insert after", PAGES, None, Assembly, "copy-plus"),

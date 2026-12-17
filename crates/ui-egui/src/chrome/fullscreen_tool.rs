@@ -2,9 +2,9 @@
 //! (no title bar, mode bar, rails or panels); this movable, resizable window holds the tools and
 //! view controls those bars carried — the quick tools on its first row, the view rail's row on
 //! its second — so nothing is reachable only by leaving full screen. Drag its title to move it,
-//! its corner to resize it, or put it away with its hide toggle (or its ×) and keep reading: a
-//! small show-tools button stays at the top corner and brings it back. F11 or Esc leaves full
-//! screen either way.
+//! its corner to resize it, or put it away with its hide-tools button and keep reading: the button
+//! toggles, it does not close — there is no ×, and a small show-tools button stays at the top corner
+//! and brings it back. F11 or Esc leaves full screen either way.
 
 use craft::behavior::IconId;
 use craft::ui::buttons::IconButton;
@@ -37,11 +37,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         show_toggle(app, ui);
         return;
     }
-    let mut open = true;
     let mut hide = false;
+    // No close button: the tool is toggled with its buttons (hide here, show at the corner), never
+    // dismissed into nowhere by an ×.
     egui::Window::new(tl!("Tools").to_string())
         .id(ui.scope_id().with("pdfcraft-f11-floating-tool"))
-        .open(&mut open)
         .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -12.0))
         .default_size(egui::vec2(560.0, 96.0))
         .min_width(280.0)
@@ -61,9 +61,9 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             ui.separator();
             ui.horizontal(|ui| view_rail::show_floating(app, ui));
         });
-    if !open || hide {
-        // The tool's × or its hide toggle puts it away; the clean page stays, the show toggle
-        // stands at the corner, and F11 or Esc still leaves full screen.
+    if hide {
+        // The hide toggle puts it away; the clean page stays, the show toggle stands at the
+        // corner, and F11 or Esc still leaves full screen.
         app.floating_tools = false;
     }
 }
@@ -73,13 +73,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 fn show_toggle(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let width = ui.ctx().input(|input| input.viewport().inner_rect.map_or(0.0, |rect| rect.width()));
     let mut show_it = false;
-    egui::Area::new(ui.scope_id().with("pdfcraft-f11-show-tools"))
-        .fixed_pos(egui::pos2((width - 52.0).max(8.0), 10.0))
-        .show(ui.ctx(), |ui| {
-            if IconButton::new(IconId::new("wrench")).label(tl!("Show tools").to_string()).show(ui).clicked() {
-                show_it = true;
-            }
-        });
+    egui::Area::new(ui.scope_id().with("pdfcraft-f11-show-tools")).fixed_pos(egui::pos2((width - 52.0).max(8.0), 10.0)).show(ui.ctx(), |ui| {
+        if IconButton::new(IconId::new("wrench")).label(tl!("Show tools").to_string()).show(ui).clicked() {
+            show_it = true;
+        }
+    });
     if show_it {
         app.floating_tools = true;
     }

@@ -317,7 +317,7 @@ impl PdfCraftApp {
             left: LeftPanel::AllTools,
             last_right: RightPanel::Comments,
             notice_inset: 0.0,
-            toolbar_tools_open: true,
+            toolbar_edge: f32::NAN,
             place_toolbar: false,
             default_tools_width: crate::panels::side_panels::TOOLS_WIDTH,
             right_before_read: None,
@@ -435,7 +435,6 @@ impl PdfCraftApp {
             screen_mode: Default::default(),
             floating_tools: false,
             f11_active: false,
-            blank_page: Default::default(),
             window_focused: true,
             refocus_canvas: false,
             screen_mode_before_full_screen: Default::default(),
@@ -979,12 +978,11 @@ impl PdfCraftApp {
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
         chrome::shell(self, ui);
-        // F11's floating tool and the blank-page window ride over the page area, in and out of
-        // full screen alike; neither draws while a dialog covers the pages. Torn-off tabs'
-        // windows draw always: an open dialog in this window must not freeze theirs.
+        // F11's floating tool rides over the page area, in and out of full screen alike; it does not
+        // draw while a dialog covers the pages. Torn-off tabs' windows draw always: an open dialog in
+        // this window must not freeze theirs.
         if !self.modal_open() && !self.palette_open {
             crate::chrome::fullscreen_tool::show(self, ui);
-            crate::chrome::blank_page::show(self, ui);
         }
         panes::show_detached_windows(self, &ctx);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken

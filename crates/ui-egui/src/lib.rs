@@ -315,9 +315,9 @@ pub struct PdfCraftApp {
     /// The height of the notice bars over the document, as the last pass drew them: the dock keeps the floating
     /// toolbar below them.
     pub(crate) notice_inset: f32,
-    /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
-    /// left edge as the pane closes and opens.
-    pub(crate) toolbar_tools_open: bool,
+    /// Where the page area's left edge (the end of the start-docked columns) stood last pass, for keeping the floating
+    /// toolbar clear of those columns as the edge moves; `NaN` until a pass has placed the columns.
+    pub(crate) toolbar_edge: f32,
     /// The dock was reset and the floating toolbar still waits for its place beside the page area, which the dock knows
     /// only once it has placed its columns with the toolbar shown.
     pub(crate) place_toolbar: bool,
@@ -583,8 +583,6 @@ pub struct PdfCraftApp {
     /// own hide toggle puts `floating_tools` down; this stays so the show toggle has a place to
     /// stand, and F11 leaving decides both). Cleared with `floating_tools` on leaving.
     pub(crate) f11_active: bool,
-    /// The blank-page window (`page.blank_window`): its open state and drawn strokes.
-    pub(crate) blank_page: crate::chrome::blank_page::BlankPage,
     /// Whether the OS window held focus last logic pass: coming back from another app is a
     /// false-to-true edge here, and the pages take the keyboard back then (see `refocus_canvas`).
     pub(crate) window_focused: bool,

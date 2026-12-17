@@ -2237,6 +2237,35 @@ fn returning_from_another_app_gives_the_pages_their_focus_back() {
     assert!(h.state().views[0].current() > before, "PageDown pages without clicking the page first");
 }
 
+/// Returning from another app takes the keyboard back from app chrome that still holds egui's
+/// focus (a toolbar button clicked before switching away): the pages retake it on the focus
+/// edge, so the arrow keys page again instead of navigating that control.
+#[test]
+fn returning_from_another_app_takes_the_keyboard_from_chrome_that_holds_it() {
+    let mut h = harness(&[("layout", "continuous"), ("zoom", "50")]);
+    h.run_steps(4);
+    let r = rect(&h, 0).expect("page 1 on screen");
+    click_with(&mut h, r.center(), Modifiers::NONE);
+    h.run_steps(2);
+    let canvas_id = h.ctx.memory(|m| m.focused()).expect("the click gave the canvas the focus");
+    h.get_by_label("Current page").click();
+    h.run_steps(2);
+    let button_id = h.ctx.memory(|m| m.focused()).expect("the page box took the focus");
+    assert_ne!(Some(button_id), Some(canvas_id), "the page box took the focus out of the canvas");
+    // Alt-Tab away and back, with no surrender: egui keeps the button's focus across the switch.
+    h.input_mut().focused = false;
+    h.event(egui::Event::WindowFocused(false));
+    h.run_steps(2);
+    h.input_mut().focused = true;
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(3);
+    assert_ne!(h.ctx.memory(|m| m.focused()), Some(button_id), "the pages retake the focus on return");
+    let before = h.state().views[0].current();
+    h.key_press(Key::PageDown);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() > before, "PageDown pages without clicking the page first");
+}
+
 /// Full screen is Acrobat's Full Screen Mode (#379, #1459): one page at a time, fitted to the
 /// screen, with no tools; a click, Space, Enter or → go forward a page and a ⇧-click, Backspace
 /// or ← back; Esc brings the display from before it back, at the page reached.

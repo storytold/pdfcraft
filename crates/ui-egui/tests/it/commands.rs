@@ -514,35 +514,23 @@ fn f11_toggles_clean_full_screen_with_floating_tools() {
     assert_eq!(h.state().screen_mode, ScreenMode::Standard, "F11 leaves full screen mode");
 }
 
-/// The blank-page window floats over the document: drawing on it and choosing "Insert into
-/// document" puts a real blank page after the current one, carrying the drawing as ink, in one
-/// undo step — the page then lives in the document's tab.
+/// A new blank page is a real page in the document, after the current one, landed on — so the
+/// app's own tools draw on it like any other page. One undo step removes it.
 #[test]
-fn the_blank_page_window_inserts_a_drawn_blank_page_into_the_document() {
+fn a_new_blank_page_inserts_a_page_in_the_document_and_goes_to_it() {
     let mut h = harness();
-    h.run_steps(2);
-    assert!(h.execute("page.blank_window"), "the blank-page window command runs");
-    h.run_steps(3);
-    assert!(h.get_by_label("Insert into document").rect().is_positive(), "the floating blank page stands");
-    // Draw a stroke on the sheet, below its buttons.
-    let from = egui::pos2(180.0, 340.0);
-    let to = egui::pos2(260.0, 420.0);
-    h.event(egui::Event::PointerMoved(from));
-    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
-    h.run_steps(1);
-    h.event(egui::Event::PointerMoved(to));
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
     let id = h.state().views[h.state().active.unwrap()].id;
     let pages_before = h.state().session.get(id).unwrap().info.pages.len();
-    h.get_by_label("Insert into document").click();
+    let current_before = h.state().views[h.state().active.unwrap()].current();
+    assert!(h.execute("page.blank_window"), "the new blank page command runs");
     h.run_steps(3);
-    let doc = h.state().session.get(id).unwrap();
-    assert_eq!(doc.info.pages.len(), pages_before + 1, "one blank page inserted");
-    let ink = doc.info.annotations.iter().find(|a| a.subtype == "Ink").expect("the drawing rides along as ink");
-    assert_eq!(ink.page, 1, "the ink is on the inserted page (after the current one), not the drawing window's");
-    // One undo step takes both the page and its ink back.
+    assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages_before + 1, "one blank page inserted");
+    assert_eq!(
+        h.state().views[h.state().active.unwrap()].current(),
+        current_before + 1,
+        "the view lands on the inserted page, ready for the app's tools"
+    );
     assert!(h.execute("edit.undo"));
     h.run_steps(3);
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages_before, "one undo removes the inserted page");

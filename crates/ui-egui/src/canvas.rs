@@ -1857,7 +1857,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // either.
     let fill_screen = view.fills_screen();
     let border = if view.view.page_gaps && app.show_page_edge_shadows && !fill_screen { PageBorder::DropShadow } else { PageBorder::None };
-    let keep = view.session.presenter.keep_pages();
+    // The presenter's page, and the two pages either side of the current one: turning back and
+    // forth between neighbouring pages then finds their pictures resident instead of re-rendering
+    // each turn, which read as a hitch on every page move.
+    let keep: Vec<usize> = {
+        let current = view.current();
+        let mut keep = view.session.presenter.keep_pages();
+        keep.extend((current.saturating_sub(2)..=current.saturating_add(2)).filter(|page| *page < view.page_count));
+        keep
+    };
     if view.momentary_options != navigation {
         view.momentary = Momentary::new(navigation);
         view.momentary_options = navigation;
@@ -2002,11 +2010,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view.end_find_following();
     }
     // Full screen shows the page alone, so its keys are the page's: with nothing else holding the keyboard, the page
-    // view takes it, and the presenter's keys reach the running tool. The same after the window
-    // regains OS focus (`refocus_canvas`, taken at the top of this pass): coming back from
-    // another app gives the pages the keyboard again when nothing else holds it, so no click on
-    // the page is needed first; focus moves to app chrome only by interacting with it.
-    if (presenting || refocus) && ui.ctx().memory(|m| m.focused()).is_none() {
+    // view takes it, and the presenter's keys reach the running tool. After the window regains OS
+    // focus (`refocus_canvas`, taken at the top of this pass) the pages take the keyboard back even
+    // when a chrome control still holds egui's focus from before the switch away — otherwise the
+    // arrow keys keep navigating that control (a menu bar item, a toolbar button) instead of the
+    // pages, until the reader clicks a page. Focus moves to app chrome only by interacting with it.
+    if refocus || (presenting && ui.ctx().memory(|m| m.focused()).is_none()) {
         focus::request(ui.ctx(), FocusTarget::Id(out.canvas.response.id));
     }
     if let Some(action) = body_out.action.take() {

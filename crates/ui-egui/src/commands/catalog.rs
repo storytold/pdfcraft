@@ -264,7 +264,6 @@ fn checked(app: &PdfCraftApp, command: &CommandRef) -> Option<bool> {
         "view.layout.cover" => view.is_some_and(|v| v.cover),
         "view.full_screen" => app.full_screen(),
         "view.full_screen_with_menu_bar" => app.f11_active,
-        "page.blank_window" => app.blank_page.open,
         "view.read_mode" => app.mode == Mode::Read,
         "view.rulers" => app.show_rulers,
         "view.side_panel" => app.right().is_some(),

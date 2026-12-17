@@ -735,8 +735,18 @@ impl PdfCraftApp {
                     self.apply_edit(ctx, Edit::InsertBlankPage { at: last + 1, width: w, height: h });
                 }
             }
+            // A blank page in the document itself, after the current page at its size, landed on:
+            // the app's own tools (ink, text, shapes) draw on it like any other page, in one undo step.
             "page.blank_window" => {
-                self.blank_page.open = !self.blank_page.open;
+                if let Some(i) = active {
+                    let (current, id) = (self.views[i].current(), self.views[i].id);
+                    if let Some(p) = self.session.get(id).and_then(|d| d.info.pages.get(current)) {
+                        let (w, h) = ((p.crop[2] - p.crop[0]).abs().max(1.0) as f64, (p.crop[3] - p.crop[1]).abs().max(1.0) as f64);
+                        let at = current + 1;
+                        self.apply_edit(ctx, Edit::InsertBlankPage { at, width: w, height: h });
+                        self.views[i].go_to_page(at);
+                    }
+                }
             }
             "page.insert" => self.insert_from_file_dialog(),
             "page.replace" => self.replace_pages_dialog(),
