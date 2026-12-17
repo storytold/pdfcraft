@@ -255,7 +255,8 @@ fn set_page_boxes_preview_follows_the_dialog_down_to_its_least_size() {
 /// above the footer.
 #[test]
 fn set_page_boxes_scrolls_its_body_in_a_short_window() {
-    let window = egui::vec2(1920.0, 560.0);
+    // Short enough that the body's end cuts the preview: 560 before the Subset row (36 more) came in (#10104).
+    let window = egui::vec2(1920.0, 596.0);
     let mut h = open_page_boxes(window, None);
     let (dialog, preview, ok) = preview_rects(&h);
     assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, window).contains_rect(dialog), "the dialog fits the window: {dialog:?}");
@@ -297,6 +298,46 @@ fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert_eq!(size(&h, 0), (300.0, 400.0));
+}
+
+/// Picks `option` from the dialog's Subset list.
+fn choose_subset(h: &mut Harness<'static, PdfCraftApp>, option: &str) {
+    h.get_by_role_and_label(Role::ComboBox, "Subset").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ComboBox, "Subset").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, option).click();
+    h.run_steps(2);
+}
+
+#[test]
+fn set_page_boxes_sets_a_box_on_even_or_odd_pages_only() {
+    let mut h = harness();
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    for side in ["Top", "Bottom", "Left", "Right"] {
+        type_margin(&mut h, side, "1");
+    }
+    choose_subset(&mut h, "Even pages only");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let (odd, even) = (size(&h, 0), size(&h, 1));
+    assert!(even.0 < odd.0 && even.1 < odd.1, "page 2 is cropped, page 1 is not: {even:?} {odd:?}");
+    assert_eq!(odd, (300.0, 400.0), "an odd page keeps its box");
+
+    // The current page is page 1, which Even pages only leaves out: nothing to change, so no undo step either.
+    let generation = {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().edit_generation()
+    };
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::RadioButton, "Current page (1)").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().edit_generation(), generation, "a range with no pages changes nothing");
 }
 
 #[test]
