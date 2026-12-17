@@ -50,6 +50,8 @@ pub struct Metrics {
     pub ascent: f64,
     pub descent: f64,
     pub composite: bool,
+    /// Type 3 glyphs use their own drawing procedures and cannot form a text clip.
+    pub type3: bool,
     /// Code → Unicode text.
     unicode: Unicode,
     /// `/BaseFont` (or Type 3 descriptor's `/FontName`), and whether it is a subset (`ABCDEF+Name`: other glyphs are missing).
@@ -59,6 +61,9 @@ pub struct Metrics {
     /// font name and, when present, `/FontDescriptor` flags/weight/angle.
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font name or a non-zero `/ItalicAngle` only: the descriptor's Italic flag
+    /// alone doesn't count, since exporters set it on upright faces.
+    pub slanted: bool,
     /// Whether this font draws Indic text in visual order (pre-base vowel signs before their
     /// consonant): a known legacy Indic font whose Unicode mapping is Indic. See [`legacy_indic_font`].
     pub visual_order: bool,
@@ -69,6 +74,9 @@ pub struct Metrics {
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
+    /// Subset simple font with an sfnt program only: one bit per code (0–255) whose glyph the
+    /// program has. See [`codes_with_glyphs`].
+    glyph_codes: Option<[u64; 4]>,
     /// Whether this font is an OCR placeholder font with no real letterforms (e.g. `/Glyphless`).
     glyphless: bool,
     /// A stream these metrics come from (a CMap, the program, `/CIDToGIDMap`, a Type 3 glyph
@@ -380,11 +388,9 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         }
         let advances = face.glyph_metrics(Size::unscaled(), LocationRef::default());
         let (charmap, cmap) = (face.charmap(), face.cmap().ok());
-        let found = |g: Option<GlyphId>| g.filter(|g| *g != GlyphId::NOTDEF);
         m.widths = (0..=255u32)
             .map(|code| {
-                let glyph = found(m.unicode.encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c)))
-                    .or_else(|| [0, 0xF000, 0xF100, 0xF200].into_iter().find_map(|o| found(cmap.as_ref()?.map_codepoint(code + o))));
+                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code);
                 // A subset holds only the glyphs it draws: 0 keeps `has_glyph` false for the rest.
                 match glyph {
                     None if m.subset => 0.0,
@@ -395,6 +401,60 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         m.first = 0;
         return;
     }
+}
+
+/// The glyph a simple font's embedded sfnt program draws for `code`, looked up the way the
+/// renderer does: the encoding's character in the Unicode cmap, else the code itself (as in a
+/// symbolic cmap). `None` for `.notdef`.
+fn simple_glyph(
+    charmap: &skrifa::charmap::Charmap,
+    cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
+    encoding: &HashMap<u32, String>,
+    code: u32,
+) -> Option<skrifa::GlyphId> {
+    let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
+    found(encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c)))
+        .or_else(|| [0, 0xF000, 0xF100, 0xF200].into_iter().find_map(|o| found(cmap?.map_codepoint(code + o))))
+}
+
+/// The codes (0–255) of a subset simple font whose glyph its embedded sfnt program has: found
+/// by [`simple_glyph`] and, in a TrueType program, with an outline, unless the code shows white
+/// space. A subsetter drops the other glyphs, or leaves them empty, while the font's `/Widths`
+/// may still give every code a width. `None` without a readable sfnt program.
+fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String>, reads: &mut Reads<'_>) -> Option<[u64; 4]> {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
+    for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
+        let Some(object) = descriptor.get(key) else { continue };
+        let object = doc.resolve(object);
+        let Object::Stream(stream) = object.as_ref() else { continue };
+        let Some(bytes) = reads.decode(stream, MAX_SFNT) else { continue };
+        let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { continue };
+        let (charmap, cmap, loca) = (face.charmap(), face.cmap().ok(), face.loca(None).ok());
+        let outlined = |gid: skrifa::GlyphId| {
+            let gid = gid.to_u32() as usize;
+            loca.as_ref().is_none_or(|loca| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start))
+        };
+        let mut bits = [0u64; 4];
+        let mut resolved = false;
+        for code in 0..=255u32 {
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code) else { continue };
+            resolved = true;
+            let blank = encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
+            if (blank || outlined(gid))
+                && let Some(word) = bits.get_mut(code as usize / 64)
+            {
+                *word |= 1u64 << (code % 64);
+            }
+        }
+        // No usable cmap, or no code resolves in it: the renderer may still find the glyphs
+        // another way (`post` names, code as glyph id), so the program says nothing about them.
+        if !resolved {
+            continue;
+        }
+        return Some(bits);
+    }
+    None
 }
 
 /// Add or replace an editor-only cmap with a bounded Unicode format-12 table.
@@ -948,6 +1008,15 @@ fn number(t: &Tok) -> Option<u32> {
     }
 }
 
+/// Does `name` name a CMap that writes vertically? Every predefined CMap that does (ISO 32000-2
+/// §9.7.5.2, Table 116) is named `V`, the vertical form of `H`, or ends in `-V` (`Identity-V`,
+/// `UniJIS-UCS2-V` and the like), and the renderer lays out its text as a column. A name that
+/// isn't predefined but ends in `-V` is taken as vertical too, though the renderer can't load it
+/// and lays out its text as a row or draws none.
+pub fn vertical_cmap_name(name: &[u8]) -> bool {
+    name == b"V" || name.ends_with(b"-V")
+}
+
 /// The font's `/BaseFont` (a Type 3 font's descriptor `/FontName` when it has none), read without
 /// building its metrics, so it decodes no CMap.
 pub fn base_font_name(doc: &Document, font: &Dict) -> String {
@@ -1027,15 +1096,18 @@ impl Metrics {
             ascent: 0.9,
             descent: -0.25,
             composite: false,
+            type3: false,
             unicode: Unicode { encoding: (32..127u8).map(|c| (u32::from(c), char::from(c).to_string())).collect(), ..Unicode::default() },
             base_font: "Helvetica".into(),
             subset: false,
             bold: false,
             italic: false,
+            slanted: false,
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             outlined_cids: Vec::new(),
+            glyph_codes: None,
             glyphless: false,
             past_allowance: false,
             codespaces_dropped: false,
@@ -1066,6 +1138,7 @@ impl Metrics {
         let (bold, italic) = style_from_name(&base);
         m.bold |= bold;
         m.italic |= italic;
+        m.slanted |= italic;
         m.base_font = base;
         m.glyphless = has_glyphless_font_name(doc, font);
         if m.composite && !m.glyphless {
@@ -1081,6 +1154,9 @@ impl Metrics {
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
         if m.std14.is_some() && !m.glyphless {
             embedded_widths(doc, font, &mut m, &mut reads);
+        }
+        if !m.composite && m.subset && !m.glyphless {
+            m.glyph_codes = codes_with_glyphs(doc, font, &m.unicode.encoding, &mut reads);
         }
         m.past_allowance = reads.refused;
         let mut reverse = HashMap::new();
@@ -1107,7 +1183,9 @@ impl Metrics {
     fn read_metrics(doc: &Document, font: &Dict, reads: &mut Reads<'_>) -> Self {
         let mut m = Metrics::fallback();
         m.std14 = None;
-        let subtype = font.name(b"Subtype").unwrap_or(b"Type1").to_vec();
+        let subtype = font.get(b"Subtype").map(|kind| doc.resolve(kind));
+        let subtype = subtype.as_deref().and_then(Object::as_name).unwrap_or(b"Type1");
+        m.type3 = subtype == b"Type3";
         let descriptor;
         // A Type 3 font measured from its glyph descriptions' `d1` boxes or its `/FontBBox` (see below).
         let mut type3_measured = false;
@@ -1210,6 +1288,7 @@ impl Metrics {
             let angle = d.get(b"ItalicAngle").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             let weight = d.get(b"FontWeight").and_then(|v| doc.resolve(v).as_f64()).unwrap_or(0.0);
             m.italic |= flags & 64 != 0 || angle.abs() > 0.1;
+            m.slanted |= angle.abs() > 0.1;
             m.bold |= flags & 262_144 != 0 || weight >= 600.0;
             // Type 3 descriptors may omit these metrics; the glyph-space FontBBox still applies.
             let ascent = d.get(b"Ascent").and_then(|v| doc.resolve(v).as_f64());
@@ -1356,12 +1435,17 @@ impl Metrics {
                 // still says /W may leave out glyphs of that width (#1443).
                 || (self.outlined_cids.is_empty() && self.explicit_default);
         }
+        // A subset's `/Widths` can give every code a width, the dropped glyphs' too: only its
+        // program says which glyphs it kept (#4038).
+        let kept = |code: u32| self.glyph_codes.is_none_or(|bits| bits.get(code as usize / 64).is_some_and(|w| (w >> (code % 64)) & 1 == 1));
         match code.checked_sub(self.first).and_then(|i| self.widths.get(i as usize)) {
             // A full font keeps its space whatever `/Widths` says; a subset that gives its space no width has no
             // space glyph (pdfTeX writes 0 for the codes it never uses), and a typed space drawn as code 32 would
             // glue the words together (#6131): the edit sets it as a positioning gap instead. Only when code 32
             // is a space: another glyph a subset puts there keeps its code.
-            Some(w) => *w > 0.0 || (code == 32 && !(self.subset && self.text_of(code).is_some_and(|t| t.chars().all(char::is_whitespace)))),
+            Some(w) => {
+                (*w > 0.0 && kept(code)) || (code == 32 && !(self.subset && self.text_of(code).is_some_and(|t| t.chars().all(char::is_whitespace))))
+            }
             None => self.widths.is_empty() && !self.subset,
         }
     }
@@ -2115,6 +2199,31 @@ mod encoding_tests {
 
     /// The glyph list specification's hex forms: `uni` and groups of exactly four uppercase
     /// digits, `u` and four to six.
+    /// An indirect Type 0 subtype still selects the descendant's CID widths and two-byte codes.
+    #[test]
+    fn indirect_type0_subtype_keeps_cid_metrics() {
+        let (mut doc, mut font) = simple("Composite", None, Some(Object::name("Identity-H")));
+        let subtype = doc.add(Object::name("Type0"));
+        let mut descendant = Dict::new();
+        descendant.set(b"DW".to_vec(), Object::Int(625));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        font.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Dict(descendant)]));
+        let metrics = Metrics::from_dict(&doc, &font);
+        assert!(metrics.composite);
+        assert_eq!(metrics.codes(&[0x01, 0x02]), [(0x0102, 2)]);
+        assert_eq!(metrics.width(0x0102), 0.625);
+    }
+
+    /// An indirect Type 3 subtype is still read as Type 3, and other subtypes are not.
+    #[test]
+    fn indirect_type3_subtype_sets_the_type3_flag() {
+        let (mut doc, mut font) = simple("Glyphs", None, None);
+        assert!(!Metrics::from_dict(&doc, &font).type3);
+        let subtype = doc.add(Object::name("Type3"));
+        font.set(b"Subtype".to_vec(), Object::Ref(subtype));
+        assert!(Metrics::from_dict(&doc, &font).type3);
+    }
+
     #[test]
     fn glyph_names_take_uppercase_hex_in_whole_groups() {
         assert_eq!(glyph_text("uni20ac"), None, "the specification's hex digits are uppercase");

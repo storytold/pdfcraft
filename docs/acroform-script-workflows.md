@@ -125,7 +125,9 @@ the console and timers. This is how LaTeX `animate` animations start and stop.
 
 `app.setInterval`, `app.setTimeOut`, `app.clearInterval` and `app.clearTimeOut` keep up to 64
 timers per realm, each at least 10 ms apart. The viewer fires those that are due each frame (at
-most 16 per call; an interval that fell behind runs once and then counts from now). A timer
+most 16 per call, and no more once 8 ms of the frame have passed, though the first due timer
+always runs; those left run on later frames, earliest first; an interval that fell behind runs
+once and then counts from now). A timer
 runs unasked, so its alerts and requests go to the console. A fresh realm (after an edit
 resets it, Revert, or a full save) has no timers.
 
