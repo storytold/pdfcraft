@@ -3158,6 +3158,9 @@ fn painted_texts_deep(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, e
         match shape {
             egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), t.galley.elided, t.visual_bounding_rect())),
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            // A paint chunk is a recorded group of clipped shapes (the painter's own clip per shape), so its text is
+            // painted too; the clip is not checked here, as for the other shapes.
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|inner| walk(&inner.shape, out)),
             _ => {}
         }
     }
