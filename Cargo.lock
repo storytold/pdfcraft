@@ -1896,6 +1896,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-mesh"
+version = "0.1.0"
+source = "git+https://github.com/codeiou/craft-libs?rev=1b2f0f95308d7371e47838645f25634a02138379#1b2f0f95308d7371e47838645f25634a02138379"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "craft-metadata"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=9888a585552d872ec94734daf064f96a0a25c41e#9888a585552d872ec94734daf064f96a0a25c41e"
@@ -6571,6 +6579,7 @@ dependencies = [
 name = "pdfcraft-prc-render"
 version = "0.23.1"
 dependencies = [
+ "craft-mesh",
  "craft-prc",
  "flate2",
  "thiserror 2.0.21",

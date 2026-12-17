@@ -1,4 +1,4 @@
-//! `model_render` draws a page's 3D model headlessly: a synthetic PDF holding a synthetic PRC.
+//! `model_render` draws a page's 3D model headlessly: a synthetic PDF holding a synthetic PRC or U3D.
 
 use std::path::PathBuf;
 
@@ -13,6 +13,11 @@ const TRIANGLE_PRC_HEX: &str = "505243c91f0000c91f000001000000020000000300000004
 /// drawn only once its triangles are rebuilt. `prc-render`'s tests build it
 /// (`the_automation_fixture_is_the_compressed_triangle` keeps this copy their output).
 const COMPRESSED_TRIANGLE_PRC_HEX: &str = "505243c91f0000c91f00000100000002000000030000000400000000000000000000000000000000000000010000000500000006000000070000000800000000000000060000006b0000009a000000a3000000ab000000d2000000da000000e2000000ea00000000000000505243c91f0000c91f0000050000000600000007000000080000000000000000000000000000000000000000000000789c63000000010001789c030000000001789c9b71c08775aded1d0624d0d2c808055a8d0c8c8ccc0c0c0c0a0a223ce2e50c2c00bed0061f789c030000000001789c030000000001789c030000000001";
+
+/// The same triangle at z = 0 facing +z, as a U3D file (ECMA-363) of one declared CLOD mesh at
+/// full base resolution, one model node showing it, and no compression. Built by `prc-render`'s
+/// test (`the_automation_u3d_fixture_is_the_triangle` keeps this copy its output).
+const U3D_TRIANGLE_HEX: &str = "55334400180000000000000000000000040000000401000068010000000000006a00000031ffffff6f00000000000000050073686170650000000001000000010000000300000000000000000000000000000000000000010000000000000000000000000000000300000003000000e8030000e8030000e80300000000803f0000803f0000803f0000803f0000803f6666663f6666663f6666663f000000000022ffffff57000000000000000400706172740100000000000000803f000000000000000000000000000000000000803f000000000000000000000000000000000000803f000000000000000000000000000000000000803f0500736861706503000000003bffffff57000000000000000500736861706500000000010000000300000000000000000000000000000000000000000000000000000000000000000000400000000000000000000000000000803f000000000000000000000000010000000200000000";
 
 /// A one-page PDF whose page holds a 3D annotation over a stream of `/Subtype /{subtype}`.
 fn pdf(subtype: &str, hex: &str) -> Vec<u8> {
@@ -46,7 +51,8 @@ fn setup(test: &str) -> (PathBuf, Automation) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("in")).unwrap();
     std::fs::write(dir.join("in/prc.pdf"), pdf("PRC", TRIANGLE_PRC_HEX)).unwrap();
-    std::fs::write(dir.join("in/u3d.pdf"), pdf("U3D", "553344")).unwrap();
+    std::fs::write(dir.join("in/u3d.pdf"), pdf("U3D", U3D_TRIANGLE_HEX)).unwrap();
+    std::fs::write(dir.join("in/bad-u3d.pdf"), pdf("U3D", "553344")).unwrap();
     std::fs::write(dir.join("outside.pdf"), pdf("PRC", TRIANGLE_PRC_HEX)).unwrap();
     let a = Automation::new().with_root(dir.join("in")).unwrap();
     (dir, a)
@@ -105,9 +111,29 @@ fn a_compressed_prc_model_is_rebuilt_and_drawn() {
 }
 
 #[test]
-fn a_u3d_model_or_a_missing_one_is_a_clear_error() {
-    let (_dir, mut a) = setup("u3d");
+fn a_u3d_model_is_drawn_over_the_background() {
+    let (_dir, mut a) = setup("u3d-draw");
     let doc = open(&mut a, "u3d.pdf");
+    let args = json!({ "doc": doc, "page": 1, "width": 64, "height": 48, "direction": [0, 0, -1], "perspective": false });
+    let out = a.call("model_render", &args).unwrap();
+    let Content::Png { data, width, height } = &out[0] else { panic!("expected a PNG") };
+    assert_eq!((*width, *height), (64, 48));
+    assert_eq!(rgb(data, 0, 0), [255, 255, 255], "the corner is background");
+    assert_eq!(rgb(data, 32, 24), [190, 192, 200], "the centre is the triangle, lit head on");
+    let out = a
+        .call("model_render", &json!({ "doc": doc, "page": 1, "width": 64, "height": 48, "perspective": false, "orbit": { "view": "top" } }))
+        .unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
+    assert_eq!(rgb(data, 32, 24), [190, 192, 200], "the top view sees the face head on");
+    let out = a.call("model_render", &json!({ "doc": doc, "page": 1, "width": 64, "height": 48, "orbit": { "view": "front" } })).unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
+    assert!((0..48).all(|y| rgb(data, 32, y) == [255, 255, 255]), "the front view sees only its edge");
+}
+
+#[test]
+fn a_damaged_u3d_model_or_a_missing_one_is_a_clear_error() {
+    let (_dir, mut a) = setup("u3d");
+    let doc = open(&mut a, "bad-u3d.pdf");
     let err = a.call("model_render", &json!({ "doc": doc, "page": 1 })).unwrap_err().to_string();
     assert!(err.contains("U3D"), "{err}");
     let doc = open(&mut a, "prc.pdf");

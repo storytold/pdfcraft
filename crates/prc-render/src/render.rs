@@ -249,6 +249,9 @@ pub enum RenderError {
     /// The model could not be read.
     #[error("unreadable model: {0}")]
     Model(#[from] craft_prc::PrcError),
+    /// The U3D or other mesh-format model could not be read or assembled.
+    #[error("unreadable model: {0}")]
+    Mesh(String),
     /// The placed model has more than [`crate::MAX_ASSEMBLED_TRIANGLES`] triangles.
     #[error("the placed model has more triangles than the assembly ceiling")]
     TooManyTriangles,

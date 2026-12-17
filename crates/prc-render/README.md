@@ -1,9 +1,9 @@
 # pdfcraft-prc-render
 
-A headless CPU renderer for PRC 3D models read by `craft-prc`: placed meshes in world space, a fitted camera, a
-depth-buffered triangle fill and headlight shading, into a straight-RGBA image.
+A headless CPU renderer for PRC 3D models read by `craft-prc` and U3D models read by `craft-mesh`: placed meshes in
+world space, a fitted camera, a depth-buffered triangle fill and headlight shading, into a straight-RGBA image.
 
-- **Layer:** L3. Depends on `craft-prc` only.
+- **Layer:** L3. Depends on `craft-prc` and `craft-mesh` (feature `u3d`).
 - **Licence:** MIT OR Apache-2.0.
 - `#![forbid(unsafe_code)]`. Never panics on input: image size, triangle count and every index are checked, and
   damage returns `RenderError`.
@@ -12,6 +12,8 @@ depth-buffered triangle fill and headlight shading, into a straight-RGBA image.
 
 ```rust
 assemble(&PrcFile) -> Result<Vec<WorldMesh>, RenderError>   // every placement's mesh moved into the world and coloured
+assemble_u3d(&[u8]) -> Result<Vec<WorldMesh>, RenderError>  // a U3D stream read into world meshes and coloured
+assemble_scene(&craft_mesh::Scene) -> Result<Vec<WorldMesh>, RenderError>  // the scene behind assemble_u3d
 place(&TriangleMesh, &Matrix, colour, triangle_colours) -> WorldMesh
 Camera::fit(&Bounds, direction, up, perspective, aspect) / Camera::fit_meshes(&[WorldMesh], ...)
 render(&[WorldMesh], &Camera, &RenderOptions) -> Result<Image, RenderError>
@@ -34,4 +36,6 @@ orbit.camera(&Bounds, nav::reach(&[WorldMesh], &Bounds), aspect) -> Result<Camer
   `MAX_ASSEMBLED_TRIANGLES` and `MAX_ASSEMBLED_VERTICES` (2^24 each) bound one `assemble` call. `MAX_RENDER_WORK` (2^31) bounds
   the pixel centres one `render` tests, summed over each triangle's clipped bounding box; past it the render returns
   `RenderError::TooMuchWork`. That is still seconds of CPU at the top, so callers on a UI thread should render small or off-thread.
+- U3D parts are coloured by their material's linear base colour converted to display bytes, with opaque, masked and
+  blended alpha. Per-vertex colours, textures, U3D lights and per-material unlit flags are not drawn yet.
 - Not yet: shadows, ambient occlusion, specular light, scene lights, textures, wires and markups.

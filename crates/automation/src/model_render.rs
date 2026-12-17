@@ -3,7 +3,7 @@
 use craft_prc::PrcFile;
 use pdfcraft_engine::model3d::Model3dKind;
 use pdfcraft_prc_render::nav::{Axis, NamedView, Orbit, Upright, reach};
-use pdfcraft_prc_render::{Bounds, Camera, RenderOptions, WorldMesh, assemble, render};
+use pdfcraft_prc_render::{Bounds, Camera, RenderOptions, WorldMesh, assemble, assemble_u3d, render};
 use serde_json::Value;
 
 use super::Automation;
@@ -37,11 +37,13 @@ impl Automation {
             }
         };
         let model = doc.model_3d(page, index).map_err(failed)?;
-        if model.kind == Model3dKind::U3d {
-            return Err(failed("this 3D model is in U3D, which can't be drawn yet; only PRC models can"));
-        }
-        let prc = PrcFile::parse(&model.data).map_err(|e| failed(format!("the 3D model could not be read: {e}")))?;
-        let meshes = assemble(&prc).map_err(failed)?;
+        let meshes = match model.kind {
+            Model3dKind::Prc => {
+                let prc = PrcFile::parse(&model.data).map_err(|e| failed(format!("the 3D model could not be read: {e}")))?;
+                assemble(&prc).map_err(failed)?
+            }
+            Model3dKind::U3d => assemble_u3d(&model.data).map_err(failed)?,
+        };
         let aspect = f64::from(width) / f64::from(height);
         let camera = match a.get("orbit") {
             Some(_) if a.get("direction").is_some() => return Err(Args::wrong("orbit", "left out when direction is given")),

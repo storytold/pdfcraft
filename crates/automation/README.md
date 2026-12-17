@@ -303,7 +303,7 @@ Example: `form_set_props doc=1 field=agree export_value=Accepted widget=1`.
 
 ## Rendering a 3D model
 
-`model_render` draws a page's 3D model (a 3D annotation's PRC stream, directly or through a 3D
+`model_render` draws a page's 3D model (a 3D annotation's PRC or U3D stream, directly or through a 3D
 reference) to a PNG, without the viewer. `model` picks the page's Nth 3D model (default 1);
 `width` and `height` are 1 to 4096 (default 512); `direction` is the view direction from the eye
 (default `[-1, 1, -1]`, with Z up unless the view looks along Z); `perspective` defaults to true.
@@ -314,8 +314,9 @@ about the `up` axis (default `+z`) and the `front` axis (perpendicular to `up`);
 `[yaw, pitch]` in degrees, pitch down; `zoom` is a positive factor, the result held within 0.05 to 50, at `zoom_at` `[right, up]`
 in picture heights from the centre, where the point under it stays still; `pan` `[right, up]`
 moves the target, in model radii, so the model moves the other way. Every view frames the model
-at the same size, whatever its direction. U3D models are refused
-with an error, and the annotation's own views, lighting and render modes are not applied yet.
+at the same size, whatever its direction. U3D materials contribute their base colour and alpha
+(opaque, masked or blended); per-vertex colours, textures and material lighting flags are not
+drawn yet. The annotation's own views, lighting and render modes are not applied yet.
 
 ## Viewer navigation history
 

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use craft_prc::PrcFile;
-use pdfcraft_prc_render::{Camera, Image, RenderOptions, assemble, render};
+use pdfcraft_prc_render::{Camera, Image, RenderOptions, assemble, assemble_u3d, render};
 use std::io::Write as _;
 
 /// An MSB-first bit sink: the inverse of the PRC bit reader, for the few values these tests write.
@@ -190,4 +190,126 @@ fn damaged_streams_are_errors_not_panics() {
             let _ = assemble(&prc);
         }
     }
+}
+
+/// U3D (ECMA-363) test fixture builders: the uncompressed profile's blocks are raw bytes.
+fn u3d_u32(out: &mut Vec<u8>, values: &[u32]) {
+    for v in values {
+        out.extend(v.to_le_bytes());
+    }
+}
+
+fn u3d_floats(out: &mut Vec<u8>, values: &[f32]) {
+    for v in values {
+        out.extend(v.to_le_bytes());
+    }
+}
+
+fn u3d_string(out: &mut Vec<u8>, text: &str) {
+    out.extend((text.len() as u16).to_le_bytes());
+    out.extend(text.as_bytes());
+}
+
+fn u3d_block(kind: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    u3d_u32(&mut out, &[kind, data.len() as u32, 0]);
+    out.extend(data);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+/// A U3D file of declarations then continuations, profile 4 (no compression).
+fn u3d_file(declarations: &[Vec<u8>], continuations: &[Vec<u8>]) -> Vec<u8> {
+    let declared = 36 + declarations.iter().map(Vec::len).sum::<usize>();
+    let size = declared + continuations.iter().map(Vec::len).sum::<usize>();
+    let mut h = Vec::new();
+    u3d_u32(&mut h, &[0, 4, declared as u32]);
+    h.extend((size as u64).to_le_bytes());
+    u3d_u32(&mut h, &[106]);
+    let mut out = u3d_block(0x0044_3355, &h);
+    for b in declarations.iter().chain(continuations) {
+        out.extend(b);
+    }
+    out
+}
+
+/// One CLOD mesh generator declaration with `faces` triangles over `positions` positions at the
+/// base resolution `minimum`, excluding normals.
+fn u3d_declaration(name: &str, faces: u32, positions: u32, minimum: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    u3d_string(&mut b, name);
+    u3d_u32(&mut b, &[0, 1, faces, positions, 0, 0, 0, 0]);
+    u3d_u32(&mut b, &[1, 0, 0, 0]); // one shading, no colours, no layers, original shading 0
+    u3d_u32(&mut b, &[minimum, positions, 1000, 1000, 1000]);
+    u3d_floats(&mut b, &[1.0; 5]);
+    u3d_floats(&mut b, &[0.9, 0.9, 0.9]);
+    u3d_u32(&mut b, &[0]); // no skeleton
+    u3d_block(0xffff_ff31, &b)
+}
+
+/// The base continuation: one triangle (0, 0, 0), (2, 0, 0), (0, 1, 0) facing +z.
+fn u3d_base(name: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    u3d_string(&mut b, name);
+    u3d_u32(&mut b, &[0, 1, 3, 0, 0, 0, 0]);
+    u3d_floats(&mut b, &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    u3d_u32(&mut b, &[0, 0, 1, 2]); // shading 0, then the three corner positions
+    u3d_block(0xffff_ff3b, &b)
+}
+
+/// A model node at the origin showing `mesh`.
+fn u3d_node(name: &str, mesh: &str) -> Vec<u8> {
+    let mut b = Vec::new();
+    u3d_string(&mut b, name);
+    u3d_u32(&mut b, &[1]); // one parent
+    u3d_string(&mut b, "");
+    let mut identity = [0.0f32; 16];
+    identity[0] = 1.0;
+    identity[5] = 1.0;
+    identity[10] = 1.0;
+    identity[15] = 1.0;
+    u3d_floats(&mut b, &identity);
+    u3d_string(&mut b, mesh);
+    u3d_u32(&mut b, &[3]); // visibility
+    u3d_block(0xffff_ff22, &b)
+}
+
+fn u3d_triangle() -> Vec<u8> {
+    u3d_file(&[u3d_declaration("shape", 1, 3, 3), u3d_node("part", "shape")], &[u3d_base("shape")])
+}
+
+#[test]
+fn a_synthetic_u3d_renders_its_triangle() {
+    let bytes = u3d_triangle();
+    let meshes = assemble_u3d(&bytes).unwrap();
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes[0].mesh.triangles.len(), 1);
+    assert_eq!(meshes[0].mesh.positions[0], [0.0, 0.0, 0.0]);
+    assert_eq!(meshes[0].mesh.positions[1], [2.0, 0.0, 0.0]);
+    assert_eq!(meshes[0].mesh.positions[2], [0.0, 1.0, 0.0]);
+    let camera = Camera::fit_meshes(&meshes, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], false, 1.0).unwrap();
+    let image = render(&meshes, &camera, &RenderOptions { width: 40, height: 40, ..RenderOptions::default() }).unwrap();
+    assert_eq!(pixel(&image, 1, 1), [255, 255, 255, 255], "background corner");
+    assert_eq!(pixel(&image, 20, 20), [190, 192, 200, 255], "the triangle, lit head on");
+}
+
+/// `model_render`'s end-to-end test embeds this builder's U3D triangle as hexadecimal.
+#[test]
+fn the_automation_u3d_fixture_is_the_triangle() {
+    let hex: String = u3d_triangle().iter().map(|b| format!("{b:02x}")).collect();
+    let fixture = include_str!("../../automation/tests/it/model_render.rs");
+    assert!(fixture.contains(&format!("const U3D_TRIANGLE_HEX: &str = \"{hex}\";")), "{hex}");
+}
+
+#[test]
+fn damaged_u3d_streams_are_errors_not_panics() {
+    let bytes = u3d_triangle();
+    for end in 0..bytes.len() {
+        assert!(assemble_u3d(&bytes[..end]).is_err(), "cut at {end}");
+    }
+    let mut flipped = bytes.clone();
+    flipped[40] ^= 0xff;
+    let _ = assemble_u3d(&flipped);
 }

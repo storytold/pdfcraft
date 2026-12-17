@@ -166,7 +166,7 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    fn spend(&mut self, mesh: &TriangleMesh) -> Result<(), RenderError> {
+    pub(crate) fn spend(&mut self, mesh: &TriangleMesh) -> Result<(), RenderError> {
         let triangles =
             self.triangles.checked_add(mesh.triangles.len()).filter(|&n| n <= MAX_ASSEMBLED_TRIANGLES).ok_or(RenderError::TooManyTriangles)?;
         let vertices = [mesh.positions.len(), mesh.normals.len(), mesh.uvs.len()]

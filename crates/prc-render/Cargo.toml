@@ -1,6 +1,6 @@
 [package]
 name = "pdfcraft-prc-render"
-description = "Headless CPU renderer for PRC 3D models: camera, depth-buffered triangle fill, headlight shading"
+description = "Headless CPU renderer for PRC and U3D 3D models: camera, depth-buffered triangle fill, headlight shading"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-mesh.workspace = true
 craft-prc.workspace = true
 thiserror.workspace = true
 

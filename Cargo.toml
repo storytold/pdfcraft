@@ -100,6 +100,9 @@ pdfcraft-ui-egui = { path = "crates/ui-egui", version = "0.23.1" }
 pdfcraft-automation = { path = "crates/automation", version = "0.23.1", default-features = false }
 pdfcraft-prc = { package = "craft-prc", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
 craft-prc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "9888a585552d872ec94734daf064f96a0a25c41e" }
+# U3D reader for model_render (craft-libs#4371); temporary rev of the open branch, to move to
+# storytold/craft-libs' merged rev once #4371 lands.
+craft-mesh = { git = "https://github.com/codeiou/craft-libs", rev = "1b2f0f95308d7371e47838645f25634a02138379", default-features = false, features = ["u3d"] }
 pdfcraft-prc-render = { path = "crates/prc-render", version = "0.23.1" }
 
 # pdf
