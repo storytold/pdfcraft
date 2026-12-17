@@ -1,7 +1,8 @@
 //! Select tool: click a picture on the page to select it, then ⌘C / Ctrl+C (or the right-click
 //! menu) copies it in its original format: a JPEG image as the JPEG file stored in the PDF, any
 //! other image as a lossless PNG (with its transparency). The clipboard gets the file, as when a
-//! file is copied in Finder or Explorer; Copy Image copies the pixels instead.
+//! file is copied in Finder or Explorer; Copy Image copies the pixels instead. A page-sized
+//! picture takes a deliberate ⌘-click (Ctrl-click on other platforms).
 
 use std::sync::Arc;
 
@@ -28,6 +29,15 @@ pub struct PickedImage {
     pub generation: u64,
 }
 
+/// Keep the press location and intent even when finding the pictures takes several frames.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PendingPick {
+    pub page: usize,
+    pub at: [f64; 2],
+    pub generation: u64,
+    pub explicit_picture: bool,
+}
+
 /// The picture a click asked for ([`PageSession::pending_pick`]), once the page's pictures are known: the window stays live
 /// until then. A click made before an edit asks for nothing.
 pub(crate) fn resolve_pending(
@@ -38,7 +48,7 @@ pub(crate) fn resolve_pending(
     jobs: &Arc<dyn Jobs>,
     wake: &Wake,
 ) {
-    let Some((page, at, clicked_in)) = session.pending_pick else { return };
+    let Some(PendingPick { page, at, generation: clicked_in, explicit_picture }) = session.pending_pick else { return };
     let generation = doc.edit_generation();
     if clicked_in != generation {
         session.pending_pick = None;
@@ -51,6 +61,13 @@ pub(crate) fn resolve_pending(
         let point = xf.user_rect_f64(info, page, [at[0], at[1], at[0], at[1]]).center();
         pdfcraft_engine::picture_at(pictures, at).and_then(|(index, i)| {
             let screen_rect = crate::canvas::image_screen_rect(i, &xf, info, page);
+            // A scan is the reading surface, including its gaps, margins and OCR-free areas.
+            // Ignore printer margins of up to 10% at each edge in page coordinates, not viewport
+            // pixels. Cmd/Ctrl-click can still pick the scan; Copy Image on the menu is independent.
+            let reading_area = xf.rect.shrink2(xf.rect.size() * 0.1);
+            if !explicit_picture && screen_rect.contains_rect(reading_area) {
+                return None;
+            }
             (screen_rect.is_positive() && screen_rect.contains(point)).then(|| PickedImage {
                 page,
                 index: *index,
