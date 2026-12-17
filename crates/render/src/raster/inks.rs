@@ -3,8 +3,9 @@
 //! [`RenderConfig::overprint_preview`] sends whole-page and tile rasters of the viewer through
 //! craft-prepress: [`craft_prepress::plates`] separates the page into one plate per process and
 //! spot ink with `OP`, `op` and `OPM` honoured (ISO 32000-2 §8.6.7, §11.7.4), and
-//! [`craft_prepress::Output::composite_to`] combines the plates into sRGB through the page's
-//! printing condition (its output intent's CMYK profile, else craft-cms's FOGRA39). The plates
+//! [`craft_prepress::Plates::composite`] combines the plates into sRGB through the same bundled
+//! CMYK conversion the usual raster uses, so an ink that overlaps nothing looks as it does
+//! without the preview; only where inks overprint does the page change. The plates
 //! render at most [`craft_prepress::MAX_PLATE_PIXELS`] across the page, so a deeper zoom is
 //! resampled from them.
 //!
@@ -15,13 +16,17 @@
 //! the route can't draw falls back to the usual raster with
 //! [`RenderWarning::OverprintPreviewOff`] saying why. The web has no threads: there a page is
 //! separated where it is asked for, bounded by the plates' own caps but not by the deadline.
+//!
+//! The plates carry no diagnostics, so a drawn preview reports none of the interpreter's own
+//! warnings (a Type 3 font without widths, content cut at a limit); those come with the usual raster.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use craft_pdf::interpret::InterpreterSettings;
+use craft_pdf::interpret::color::CmykConversion;
 use craft_pdf::raster::RenderCache;
 use craft_pdf::syntax::Pdf;
 
@@ -53,8 +58,10 @@ const POLL: Duration = Duration::from_millis(20);
 #[non_exhaustive]
 pub enum InkFallback {
     /// A view setting the ink route doesn't follow is on: hidden layers or comments, reading
-    /// colours, fields shown by the document's scripts, or a password.
+    /// colours, fields shown by the document's scripts, an explicit JBIG2 allowance, or a password.
     ViewSettings,
+    /// The page paints more spot inks than are separated ([`craft_prepress::MAX_SPOT_INKS`]).
+    TooManyInks,
     /// The page took longer than the time allowed for it ink by ink.
     TooSlow,
     /// Other pages took the time allowed for this one ink by ink.
@@ -91,12 +98,14 @@ struct Composite {
 struct MemoState {
     /// Pages that missed the deadline: drawn the usual way from then on.
     slow: HashSet<usize>,
-    /// Separations that failed.
-    failed: HashSet<Key>,
+    /// Separations that failed, and why.
+    failed: HashMap<Key, InkFallback>,
     /// Separations running, abandoned ones included.
     running: HashSet<Key>,
     /// The latest composites, most recently used first, so a page's tiles at one zoom separate it once.
     kept: Vec<Arc<Composite>>,
+    /// The pool was dropped: nothing more is separated or kept, and waiting requests stop.
+    closed: bool,
 }
 
 /// What a pool's workers share about the ink route, and the slot count it takes from.
@@ -123,6 +132,14 @@ pub struct InkMemo {
 }
 
 impl Memo {
+    /// Ends the memo with its pool: the composites go, a separation still running keeps nothing
+    /// when it ends, and every request on the route is drawn the usual way.
+    pub(super) fn close(&self) {
+        let mut state = lock(&self.0);
+        state.closed = true;
+        state.kept.clear();
+    }
+
     /// Composites kept now.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
@@ -136,12 +153,12 @@ impl Memo {
 struct Running {
     memo: Memo,
     key: Key,
-    made: Option<Composite>,
+    made: Result<Composite, InkFallback>,
 }
 
 impl Running {
     /// What the separation made; dropping `self` then files it.
-    fn finish(&mut self, made: Option<Composite>) {
+    fn finish(&mut self, made: Result<Composite, InkFallback>) {
         self.made = made;
     }
 }
@@ -151,13 +168,14 @@ impl Drop for Running {
         self.memo.1.fetch_sub(1, Ordering::AcqRel);
         let mut state = lock(&self.memo.0);
         state.running.remove(&self.key);
-        match self.made.take() {
-            Some(made) => {
+        match std::mem::replace(&mut self.made, Err(InkFallback::Failed)) {
+            Ok(_) if state.closed => {}
+            Ok(made) => {
                 state.kept.insert(0, Arc::new(made));
                 state.kept.truncate(KEPT);
             }
-            None => {
-                state.failed.insert(self.key);
+            Err(why) => {
+                state.failed.insert(self.key, why);
             }
         }
     }
@@ -278,6 +296,9 @@ enum Look {
 /// find or join a composite, but no longer starts one.
 fn look(memo: &Memo, key: Key, waited: u128) -> Look {
     let mut state = lock(&memo.0);
+    if state.closed {
+        return Look::Refused(InkFallback::Busy);
+    }
     // A page that timed out stays on the usual raster until the pool is rebuilt, even when its
     // separation finished late: every resolution of it must look the same.
     if state.slow.contains(&key.page) {
@@ -289,8 +310,8 @@ fn look(memo: &Memo, key: Key, waited: u128) -> Look {
         state.kept.insert(0, c.clone());
         return Look::Done(c);
     }
-    if state.failed.contains(&key) {
-        return Look::Refused(InkFallback::Failed);
+    if let Some(why) = state.failed.get(&key) {
+        return Look::Refused(*why);
     }
     if state.running.contains(&key) || waited >= SLOT_WAIT.as_millis() || !claim(memo.1) {
         return Look::Wait;
@@ -313,7 +334,7 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
             Look::Done(c) => return Ok(Ok(c)),
             Look::Refused(why) => return Ok(Err(why)),
             Look::Start => {
-                if !start_separation(bytes, Running { memo: memo.clone(), key, made: None }) {
+                if !start_separation(bytes, Running { memo: memo.clone(), key, made: Err(InkFallback::Failed) }) {
                     return Ok(Err(InkFallback::Failed));
                 }
                 continue;
@@ -361,7 +382,7 @@ fn start_separation(bytes: &Arc<Vec<u8>>, mut job: Running) -> bool {
         .name("pdfcraft-inks".into())
         .spawn(move || {
             let key = job.key;
-            job.finish(std::panic::catch_unwind(|| composite(&source, key)).ok().flatten());
+            job.finish(std::panic::catch_unwind(|| composite(&source, key)).unwrap_or(Err(InkFallback::Failed)));
         })
         .is_ok()
 }
@@ -370,25 +391,40 @@ fn start_separation(bytes: &Arc<Vec<u8>>, mut job: Running) -> bool {
 #[cfg(target_arch = "wasm32")]
 fn start_separation(bytes: &Arc<Vec<u8>>, mut job: Running) -> bool {
     let key = job.key;
-    job.finish(std::panic::catch_unwind(|| composite(bytes, key)).ok().flatten());
+    job.finish(std::panic::catch_unwind(|| composite(bytes, key)).unwrap_or(Err(InkFallback::Failed)));
     true
 }
 
-/// The page's plates at `asked` dpi (reduced to the plate cap), composited to sRGB through the
-/// printing condition they were separated for.
-fn composite(bytes: &[u8], key: Key) -> Option<Composite> {
+/// Converts no colour itself, so [`craft_prepress::Plates::composite`] uses the bundled CMYK
+/// conversion: the usual raster's, so an ink alone keeps its usual colour.
+struct Bundled;
+
+impl CmykConversion for Bundled {
+    fn from_srgb(&self, _: &[f32], _: &mut [f32]) -> Option<()> {
+        None
+    }
+
+    fn from_pcs_xyz(&self, _: &[f32], _: &mut [f32]) -> Option<()> {
+        None
+    }
+}
+
+/// The page's plates at `asked` dpi (reduced to the plate cap), composited to sRGB the way the
+/// usual raster converts CMYK.
+fn composite(bytes: &[u8], key: Key) -> Result<Composite, InkFallback> {
     let (page, asked) = (key.page, f32::from_bits(key.asked));
     let opts = craft_prepress::Options::default();
-    let plates = craft_prepress::plates(bytes, page, asked, &opts).ok()?;
+    let plates = craft_prepress::plates(bytes, page, asked, &opts).map_err(|_| InkFallback::Failed)?;
     // A spot ink past the separation limit has no plate: the composite would lose it.
     if !plates.unseparated.is_empty() {
-        return None;
+        return Err(InkFallback::TooManyInks);
     }
-    let press = craft_prepress::press_profile(bytes, page, &opts).ok()??;
-    let output = craft_prepress::Output::new(&press, craft_cms::builtin::srgb(), craft_cms::Intent::RelativeColorimetric, true).ok()?;
-    let rgb = plates.composite_to(&[], &output);
-    let expected = usize::try_from(plates.width).ok()?.checked_mul(usize::try_from(plates.height).ok()?)?.checked_mul(3)?;
-    (rgb.len() == expected && expected > 0).then_some(Composite { key, width: plates.width, height: plates.height, rgb })
+    let rgb = plates.composite(&[], &Bundled);
+    let expected = usize::try_from(plates.width).ok().zip(usize::try_from(plates.height).ok()).and_then(|(w, h)| w.checked_mul(h)?.checked_mul(3));
+    match expected {
+        Some(n) if n > 0 && rgb.len() == n => Ok(Composite { key, width: plates.width, height: plates.height, rgb }),
+        _ => Err(InkFallback::Failed),
+    }
 }
 
 /// Whether the device pixel starting at `at` covers any of a page `extent` pixels long.
@@ -484,5 +520,20 @@ mod tests {
         let other = Key { page: 4, asked: 72 };
         lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3] }));
         assert!(matches!(look(&memo, other, 0), Look::Done(_)), "pages that did not time out reuse their composite");
+    }
+
+    #[test]
+    fn a_separation_ending_after_its_pool_closed_keeps_nothing() {
+        static ONE: AtomicUsize = AtomicUsize::new(1);
+        let memo = Memo(Arc::default(), &ONE);
+        let key = Key { page: 0, asked: 72 };
+        lock(&memo.0).running.insert(key);
+        let mut job = Running { memo: memo.clone(), key, made: Err(InkFallback::Failed) };
+        memo.close();
+        job.finish(Ok(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+        drop(job);
+        assert_eq!(memo.kept(), 0, "a closed memo holds no composite");
+        assert_eq!(ONE.load(Ordering::Acquire), 0, "the slot is given back");
+        assert!(matches!(look(&memo, key, 0), Look::Refused(InkFallback::Busy)), "and nothing new is separated");
     }
 }

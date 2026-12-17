@@ -88,8 +88,8 @@ pub struct RenderConfig {
     /// View ▸ Reading colours: solid text and line-art paints are remapped for readability and
     /// the page clears to the setting's background. Display only; the document never changes.
     pub reading_colors: ReadingColors,
-    /// Overprint preview: viewer rasters are drawn ink by ink and composited through the
-    /// printing condition, so overprinting shows as it prints (`raster/inks.rs`). Print previews
+    /// Overprint preview: viewer rasters are drawn ink by ink and composited back to sRGB, so
+    /// overprinting inks mix as they print (`raster/inks.rs`). Print previews
     /// and transparent rasters are drawn the usual way. Display only; the document never changes.
     pub overprint_preview: bool,
     /// The page clears to transparent instead of white (or the reading background): for a page
