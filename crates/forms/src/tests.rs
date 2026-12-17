@@ -8489,3 +8489,72 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
+
+#[test]
+fn apply_script_changes_each_compares_each_change_against_current_value() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (A) /Rect [50 700 200 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (X) /Rect [50 660 200 680] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (Y) /Rect [50 620 200 640] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let results = apply_script_changes_each(
+        &mut doc,
+        &[
+            FieldChange { name: "f".into(), value: Some(vec!["B".into()]), ..Default::default() },
+            FieldChange { name: "f".into(), value: Some(vec!["A".into()]), ..Default::default() },
+        ],
+        &mut NoScripts,
+    )
+    .unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(field(&fields(&doc), "f").value, ["A"]);
+
+    let dup1 = pdfcraft_cos::ObjRef::new(6, 0);
+    let dup2 = pdfcraft_cos::ObjRef::new(7, 0);
+    let results = apply_script_changes_each(
+        &mut doc,
+        &[
+            FieldChange { name: "dup".into(), object: Some(dup1), value: Some(vec!["Z".into()]), ..Default::default() },
+            FieldChange { name: "dup".into(), object: Some(dup1), value: Some(vec!["X".into()]), ..Default::default() },
+        ],
+        &mut NoScripts,
+    )
+    .unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    let all = fields(&doc);
+    assert_eq!(all.iter().find(|f| f.obj == dup1).unwrap().value, ["X"]);
+    assert_eq!(all.iter().find(|f| f.obj == dup2).unwrap().value, ["Y"]);
+}
+
+#[test]
+fn a_choice_option_with_an_empty_export_reads_as_selected_distinct_from_cleared() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (combo) /Opt [[() (None)] [(A) (Alpha)]] /V (A) /I [1] /Rect [50 700 200 720] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 0 /T (list) /Opt [[() (None)] [(A) (Alpha)]] /V (A) /I [1] /Rect [50 620 200 680] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    for name in ["combo", "list"] {
+        set_value(&mut doc, name, &FieldValue::Choice(vec![String::new()])).unwrap();
+        let reopened = reopen(&doc);
+        let all = fields(&reopened);
+        let f = field(&all, name);
+        assert_eq!(f.value, [String::new()], "{name}: selected empty export");
+        assert_eq!(f.selected, [0], "{name}: option 0 selected");
+
+        set_value(&mut doc, name, &FieldValue::Choice(Vec::new())).unwrap();
+        let reopened = reopen(&doc);
+        let all = fields(&reopened);
+        let f = field(&all, name);
+        assert!(f.value.is_empty(), "{name}: cleared value");
+        assert!(f.selected.is_empty(), "{name}: cleared selection");
+    }
+}

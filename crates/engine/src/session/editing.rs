@@ -333,27 +333,40 @@ impl Session {
         // off: the binding is the form's, not a script's, so a form without scripts (whose
         // template `xfa::template` leaves out) parses its template once, kept only if a field
         // shares a node, so the edits after skip the parse.
-        let mut xfa_skipped = std::collections::HashSet::new();
-        if is_xfa && !written.is_empty() {
-            let tpl = cx.xfa.clone().or_else(|| doc.xfa_template.clone()).or_else(|| {
+        let shared_tpl = if is_xfa && (!written.is_empty() || matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content)) {
+            cx.xfa.clone().or_else(|| doc.xfa_template.clone()).or_else(|| {
                 doc.xfa_shared_template
                     .get_or_insert_with(|| pdfcraft_xfa::template_of(&next).ok().filter(pdfcraft_xfa::has_shared_bindings).map(std::sync::Arc::new))
                     .clone()
-            });
-            if let Some(tpl) = tpl {
-                let datasets = &mut cx.xfa_datasets;
-                let shared = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, &tpl, &written, datasets))
-                    .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
-                    .map_err(EditError::Write)
-                    .inspect_err(|_| discard_edit_callbacks(&cx))?;
-                cx.xfa_out.errors.extend(shared.warnings);
-                xfa_skipped = shared.skipped;
-            }
+            })
+        } else {
+            None
+        };
+        let mut xfa_skipped = std::collections::HashSet::new();
+        if is_xfa
+            && !written.is_empty()
+            && let Some(tpl) = shared_tpl.as_deref()
+        {
+            let datasets = &mut cx.xfa_datasets;
+            let shared = guard(|| crate::xfa_form::xfa_share_bound_values(&mut next, tpl, &written, datasets))
+                .unwrap_or_else(|m| Err(format!("sharing a value among the copies of an XFA field failed unexpectedly ({m})")))
+                .map_err(EditError::Write)
+                .inspect_err(|_| discard_edit_callbacks(&cx))?;
+            cx.xfa_out.errors.extend(shared.warnings);
+            xfa_skipped = shared.skipped;
         }
+        let sync_skip = |cos: &pdfcraft_cos::Document, skipped: &std::collections::HashSet<pdfcraft_cos::ObjRef>| {
+            let mut all = skipped.clone();
+            if let Some(tpl) = shared_tpl.as_deref() {
+                all.extend(crate::xfa_form::unchanged_shared_copies(cos, tpl, &doc.form, &written));
+            }
+            all
+        };
         if let Some(tpl) = cx.xfa.clone() {
             if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
+                let skip = sync_skip(&next, &xfa_skipped);
                 let datasets = &mut cx.xfa_datasets;
-                let notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, Some(&tpl), datasets, &xfa_skipped))
+                let notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, Some(&tpl), datasets, &skip))
                     .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                     .map_err(EditError::Write)?;
                 cx.xfa_out.errors.extend(notes);
@@ -379,6 +392,12 @@ impl Session {
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
+                // A relayout here replaced field objects after sharing ran, so earlier object refs
+                // in `xfa_skipped` no longer apply; an earlier relayout in the batch (such as an
+                // import before sharing) must not clear exclusions recorded after it.
+                if run.relaid {
+                    xfa_skipped.clear();
+                }
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
                 cx.pages = run.page_count;
@@ -395,13 +414,13 @@ impl Session {
         // view and undo/redo rebuild them instead of refreshing only field values.
         if cx.xfa_relaid {
             scope = Scope::Full;
-            xfa_skipped.clear();
         }
         // XFA forms keep their values in the datasets packet too, for Adobe's viewers.
         let mut xfa_notes = Vec::new();
         if is_xfa && matches!(scope_of(&edit), Scope::Form | Scope::Full | Scope::Content) {
-            let (tpl, datasets) = (cx.xfa.as_deref(), &mut cx.xfa_datasets);
-            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &xfa_skipped))
+            let skip = sync_skip(&next, &xfa_skipped);
+            let (tpl, datasets) = (shared_tpl.as_deref().or(cx.xfa.as_deref()), &mut cx.xfa_datasets);
+            xfa_notes = guard(|| crate::xfa_form::xfa_sync_datasets_except(&mut next, tpl, datasets, &skip))
                 .unwrap_or_else(|m| Err(format!("writing the XFA data failed unexpectedly ({m})")))
                 .map_err(EditError::Write)
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;

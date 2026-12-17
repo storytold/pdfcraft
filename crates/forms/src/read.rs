@@ -790,6 +790,19 @@ fn walk(
         })
         .collect::<Vec<(String, String)>>();
     let mut value = values_of(doc, inh.v.as_ref(), &mut seen.values);
+    let listed = match kind {
+        FieldKind::Combo | FieldKind::List => listed_indices(doc, d, options.len()),
+        _ => None,
+    };
+    if matches!(kind, FieldKind::Combo | FieldKind::List)
+        && value.is_empty()
+        && inh.v.as_ref().is_some_and(|v| matches!(&*doc.resolve(v), Object::String(s) if s.to_text().is_empty()))
+        && let Some(idxs) = listed.as_deref()
+        && !idxs.is_empty()
+        && idxs.iter().all(|&i| options.get(i).is_some_and(|(e, _)| e.is_empty()))
+    {
+        value = vec![String::new(); if kind == FieldKind::Combo { 1 } else { idxs.len() }];
+    }
     // A list box without MultiSelect selects one option: "if clear, at most one item shall be
     // selected" (ISO 32000-2 Table 233). Given an array /V or /DV anyway, it holds the first
     // value only, and shows and resets to it; the file keeps its entries until the field is filled.
@@ -801,7 +814,7 @@ fn walk(
         default.truncate(1);
     }
     let mut selected = match kind {
-        FieldKind::Combo | FieldKind::List => selected_options(&options, &value, listed_indices(doc, d, options.len()).as_deref()),
+        FieldKind::Combo | FieldKind::List => selected_options(&options, &value, listed.as_deref()),
         _ => Vec::new(),
     };
     if single {

@@ -446,6 +446,30 @@ fn apply_one_change(
     Ok(())
 }
 
+/// Re-read `all` when `c` targets a field already mutated in this batch so value comparisons
+/// see the current state rather than the initial snapshot.
+fn refresh_if_touched(
+    doc: &Document,
+    all: &mut Vec<Field>,
+    touched_objs: &mut HashSet<ObjRef>,
+    touched_names: &mut HashSet<String>,
+    c: &FieldChange,
+) {
+    if touched_names.contains(&c.name) || c.object.is_some_and(|obj| touched_objs.contains(&obj)) {
+        *all = fields(doc);
+        touched_objs.clear();
+        touched_names.clear();
+    }
+}
+
+/// Record the field `c` targeted so a later change to it triggers a refresh.
+fn mark_touched(all: &[Field], touched_objs: &mut HashSet<ObjRef>, touched_names: &mut HashSet<String>, c: &FieldChange) {
+    if let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) {
+        touched_objs.insert(f.obj);
+        touched_names.insert(f.name.clone());
+    }
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -465,11 +489,15 @@ pub(crate) fn apply_changes(
             js_color(color)?;
         }
     }
-    let all = fields(doc);
+    let mut all = fields(doc);
     let mk_owners = mk_owners_for(doc, &all, changes);
+    let mut touched_objs = HashSet::new();
+    let mut touched_names = HashSet::new();
 
     for c in changes {
+        refresh_if_touched(doc, &mut all, &mut touched_objs, &mut touched_names, c);
         apply_one_change(doc, &all, &mk_owners, c, (except, except_object), scripts)?;
+        mark_touched(&all, &mut touched_objs, &mut touched_names, c);
     }
     Ok(())
 }
@@ -522,17 +550,21 @@ pub fn apply_script_changes_each(
     if changes.is_empty() {
         return Ok(Vec::new());
     }
-    let all = fields(doc);
+    let mut all = fields(doc);
     let mk_owners = mk_owners_for(doc, &all, changes);
+    let mut touched_objs = HashSet::new();
+    let mut touched_names = HashSet::new();
     let mut results = Vec::with_capacity(changes.len());
     let mut value_changed = false;
     for c in changes {
+        refresh_if_touched(doc, &mut all, &mut touched_objs, &mut touched_names, c);
         let res = (|| -> Result<(), FormError> {
             for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
                 js_color(color)?;
             }
             apply_one_change(doc, &all, &mk_owners, c, ("", None), scripts)
         })();
+        mark_touched(&all, &mut touched_objs, &mut touched_names, c);
         value_changed |= c.value.is_some() && res.is_ok();
         results.push(res);
     }
