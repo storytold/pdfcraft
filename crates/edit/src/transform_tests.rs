@@ -362,6 +362,46 @@ fn a_transform_the_annotation_layer_cannot_place_writes_nothing() {
 }
 
 #[test]
+fn a_singular_matrix_is_refused_on_a_page_with_an_added_image() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let entries_before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    let params_before = added_parameters(&doc, 0);
+    let saved_before = pdfcraft_cos::write_incremental(&doc, &SaveOptions::default()).unwrap();
+    assert!(!params_before.contains(b"PCPlacement"));
+    // `[1 0 0 0 0 0]` has a zero determinant: its recorded box would have zero height and the
+    // placement it writes could not be inverted to regenerate the image.
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+    assert_eq!(content_entries(&doc, 0), entries_before, "no wrapper or copy was added");
+    assert_eq!(streams(&doc, 0), streams_before, "the item's stream still draws the same bytes");
+    assert_eq!(added_parameters(&doc, 0), params_before, "nothing was recorded in /PCAdded");
+    assert_eq!(
+        pdfcraft_cos::write_incremental(&doc, &SaveOptions::default()).unwrap(),
+        saved_before,
+        "the refused placement changed no object at all"
+    );
+    // The same page still accepts an invertible placement, and its item keeps its box.
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), [30.0, 40.0, 70.0, 60.0]);
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+}
+
+#[test]
+fn a_singular_matrix_still_flattens_a_page_without_added_items() {
+    // The stated policy: a page with no added items has no recorded placement to keep invertible,
+    // so a singular matrix places its plain content and comments like any other matrix.
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap());
+    let doc = reopen(&doc);
+    assert!(streams(&doc, 0)[0].starts_with("q\n1 0 0 0 0 0 cm\n"), "{:?}", streams(&doc, 0)[0]);
+    assert_eq!(annotation_rect(&doc), [10.0, 0.0, 60.0, 0.0]);
+}
+
+#[test]
 fn deleting_an_added_item_leaves_the_others_placed_by_the_matrix() {
     let mut doc = added_page();
     crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
