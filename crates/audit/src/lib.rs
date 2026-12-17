@@ -246,10 +246,9 @@ impl Budget {
     }
 }
 
-/// Keep established findings if an image comparison, including the text collection
-/// that follows its up-front charge, runs out of the page's comparison allowance.
-fn image_comparison_error(error: AuditError, findings: &mut Vec<AuditFinding>) -> AuditError {
-    if matches!(error, AuditError::TooManyComparisons) && !findings.is_empty() {
+/// Keep established findings when image work participates in exhausting the shared page allowance.
+fn comparison_error(error: AuditError, image_work: bool, findings: &mut Vec<AuditFinding>) -> AuditError {
+    if image_work && matches!(error, AuditError::TooManyComparisons) && !findings.is_empty() {
         AuditError::PartialImages { reason: error.to_string(), findings: std::mem::take(findings) }
     } else {
         error
@@ -268,6 +267,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         let mut blank_clips = std::collections::HashSet::new();
         let lines = pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
         budget.start_page(&lines);
+        let mut image_work = false;
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
         let (painted_covers, page_error) = match cover::filled_rects(doc, &page.dict, &blank_clips, crop) {
             Err(AuditError::Image(reason)) if !out.is_empty() => return Err(AuditError::PartialImages { reason, findings: out }),
@@ -276,9 +276,9 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         image_error = image_error.or(page_error);
         for r in painted_covers {
             if let Some(image) = &r.image {
-                budget
-                    .spend(budget.page_cost.saturating_mul(image.cost()).saturating_mul(4))
-                    .map_err(|error| image_comparison_error(error, &mut out))?;
+                let cost = budget.page_cost.saturating_mul(image.cost()).saturating_mul(4);
+                image_work |= cost != 0;
+                budget.spend(cost).map_err(|error| comparison_error(error, image_work, &mut out))?;
                 if lines.iter().any(|l| l.rect.iter().chain(l.ink.iter().flatten()).any(|v| !v.is_finite() || v.abs() > image::MAX_COORD)) {
                     image_error.get_or_insert_with(|| "text geometry exceeds the image audit range".into());
                     continue;
@@ -292,20 +292,21 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 }
             }
             let areas = std::slice::from_ref(&r.rect);
-            let covered = budget.hidden_text(
-                &lines,
-                copying,
-                areas,
-                |line| hides(&r, line),
-                |line, out| {
-                    if let Some(image) = &r.image {
-                        covered_image_words(line, r.pos, |word| image.hidden_area(word, line.color) > 0.0, out);
-                    } else {
-                        covered_words(areas, line, out);
-                    }
-                },
-            );
-            let covered = if r.image.is_some() { covered.map_err(|error| image_comparison_error(error, &mut out))? } else { covered? };
+            let covered = budget
+                .hidden_text(
+                    &lines,
+                    copying,
+                    areas,
+                    |line| hides(&r, line),
+                    |line, out| {
+                        if let Some(image) = &r.image {
+                            covered_image_words(line, r.pos, |word| image.hidden_area(word, line.color) > 0.0, out);
+                        } else {
+                            covered_words(areas, line, out);
+                        }
+                    },
+                )
+                .map_err(|error| comparison_error(error, image_work, &mut out))?;
             if let Some(covered) = covered {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
@@ -320,13 +321,16 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 Mark::Square(rgb) if luminance(rgb) >= WHITE_LUMINANCE => (FindingKind::HiddenUnderWhite, None),
                 Mark::Highlight(rgb) | Mark::Square(rgb) => (FindingKind::CoveredText, Some(rgb)),
             };
-            if let Some(covered) = budget.hidden_text(
-                &lines,
-                copying,
-                &mark.areas,
-                |line| mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST),
-                |line, out| covered_words(&mark.areas, line, out),
-            )? {
+            if let Some(covered) = budget
+                .hidden_text(
+                    &lines,
+                    copying,
+                    &mark.areas,
+                    |line| mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST),
+                    |line, out| covered_words(&mark.areas, line, out),
+                )
+                .map_err(|error| comparison_error(error, image_work, &mut out))?
+            {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind, rect: mark.rect, covered_text });
             }

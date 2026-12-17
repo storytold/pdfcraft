@@ -2126,7 +2126,7 @@ fn image_comparisons_and_coverage_are_bounded() {
 #[test]
 fn image_comparison_limit_keeps_earlier_findings() {
     // Use ordinary page content and small internal allowances to exercise both comparison charges.
-    let content = joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f\n", IMAGE_DRAW]);
+    let content = joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f\n", IMAGE_DRAW, b"\n1 g 70 690 250 35 re f"]);
     let doc = open(gray_image(&content, 0));
     let pages = pdfcraft_model::pages(&doc);
     let lines = pdfcraft_edit::glyph_text_lines(&doc, &pages[0]).expect("read text");
@@ -2147,6 +2147,17 @@ fn image_comparison_limit_keeps_earlier_findings() {
             "{comparisons}: {result:#?}"
         );
     }
+    // With only enough allowance to finish the image, the later path check fails
+    // closed and still returns both findings from the completed checks.
+    let limits = crate::Limits { comparisons: 2 * path_cost + image_cost, covered_text: usize::MAX };
+    let result = crate::audit(&doc, limits);
+    let complete = audit_redactions(&doc).unwrap();
+    assert_eq!(complete.len(), 3);
+    assert!(
+        matches!(&result, Err(crate::AuditError::PartialImages { findings, .. })
+            if findings.len() == 2 && findings.iter().zip(&complete).all(|(a, b)| a.kind == b.kind && a.rect == b.rect)),
+        "{result:#?}"
+    );
 }
 
 #[test]
