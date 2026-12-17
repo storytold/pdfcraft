@@ -12399,6 +12399,31 @@ fn a_mixed_selection_of_blank_and_drawn_pages_still_commits() {
     assert!(s.get(id).unwrap().dirty);
 }
 
+/// Reviewer finding: a page whose `/Contents` is a literal or indirect null is blank, not invalid.
+/// Selecting it with a drawn page commits the drawn page's transform and leaves both null pages
+/// without content.
+#[test]
+fn a_mixed_selection_with_null_contents_pages_still_commits_the_drawn_one() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents null >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>")
+        .obj("null")
+        .stream("", "0 0 100 100 re f")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("null-contents.pdf", None, Arc::new(pdf), None).unwrap();
+    let before = content_streams(&s, id, 2);
+    s.transform_page_content(id, &[0, 1, 2], [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    assert_ne!(content_streams(&s, id, 2), before, "the drawn page moved");
+    assert!(content_streams(&s, id, 0).is_empty(), "the literal-null page is still blank");
+    assert!(content_streams(&s, id, 1).is_empty(), "the indirect-null page is still blank");
+    assert!(s.get(id).unwrap().dirty);
+}
+
 #[test]
 fn detect_camera_corners_finds_the_sheet_in_user_space() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
