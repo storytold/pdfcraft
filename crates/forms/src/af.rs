@@ -303,17 +303,23 @@ pub fn button_script(js: &str) -> ButtonAction {
         return ButtonAction::Named("Print".into());
     }
     if let Some(args) = call(t, "this.resetForm").or_else(|| call(t, "resetForm")) {
-        // `new Array(n)` with `n` empty slots names no field, but it isn't the empty list that
-        // means "reset every field", so the script is left unrun. `new Array(0)` is that empty
-        // list, and inside a list an empty-slots item is dropped like any item that names no field.
-        if matches!(args.first(), Some(Arg::Holes(n)) if *n > 0) {
-            return ButtonAction::Script(t.to_string());
-        }
-        let fields = match args.first() {
+        // Only the empty list (or no argument) means "reset every field". `new Array(n)` with
+        // `n` empty slots, or a list none of whose items names a field, names no field but isn't
+        // that empty list, so the script is left unrun. `new Array(0)` is the empty list, and in a
+        // list that does name fields, an item that names none is dropped.
+        let fields: Vec<String> = match args.first() {
             Some(Arg::List(l)) => l.iter().filter_map(Arg::string).collect(),
             Some(Arg::Str(s)) => vec![s.clone()],
             _ => Vec::new(),
         };
+        let names_nothing = match args.first() {
+            Some(Arg::Holes(n)) => *n > 0,
+            Some(Arg::List(l)) => !l.is_empty() && fields.is_empty(),
+            _ => false,
+        };
+        if names_nothing {
+            return ButtonAction::Script(t.to_string());
+        }
         return ButtonAction::Reset { fields, exclude: false };
     }
     if let Some(m) = call(t, "app.alert").and_then(|args| args.first().and_then(Arg::string)) {
@@ -352,8 +358,10 @@ mod button_tests {
 
     #[test]
     fn a_reset_reads_new_array_as_empty_slots() {
-        let js = "this.resetForm(new Array(3));";
-        assert!(matches!(button_script(js), ButtonAction::Script(_)), "{:?}", button_script(js));
+        // Empty slots, or a list none of whose items names a field, aren't the empty list.
+        for js in ["this.resetForm(new Array(3));", "this.resetForm([new Array(3)]);", "this.resetForm([true]);"] {
+            assert!(matches!(button_script(js), ButtonAction::Script(_)), "{js}: {:?}", button_script(js));
+        }
         // An empty array is `[]`, and a list keeps the names it does give.
         assert_eq!(button_script("this.resetForm(new Array(0));"), button_script("this.resetForm([]);"));
         assert_eq!(button_script("this.resetForm([\"a\", new Array(3)]);"), ButtonAction::Reset { fields: vec!["a".into()], exclude: false });
