@@ -11,7 +11,7 @@ pub(super) enum Arg {
     Bool(bool),
     List(Vec<Arg>),
     /// `new Array(n)`: a list of `n` holes, which exists but holds nothing to read.
-    Holes,
+    Holes(u32),
 }
 
 impl Arg {
@@ -20,7 +20,7 @@ impl Arg {
             Arg::Num(n) => Some(*n),
             Arg::Bool(b) => Some(f64::from(u8::from(*b))),
             Arg::Str(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
-            Arg::List(_) | Arg::Holes => None,
+            Arg::List(_) | Arg::Holes(_) => None,
         }
     }
 
@@ -41,7 +41,7 @@ impl Arg {
             Arg::Num(n) => js_number_text(*n),
             Arg::Bool(b) => Some(b.to_string()),
             Arg::List(l) => Some(l.iter().map(Arg::js_text).collect::<Option<Vec<_>>>()?.join(",")),
-            Arg::Holes => None,
+            Arg::Holes(_) => None,
         }
     }
 
@@ -51,7 +51,7 @@ impl Arg {
             Arg::Num(n) => *n != 0.0,
             Arg::Str(s) => !s.is_empty(),
             Arg::List(l) => !l.is_empty(),
-            Arg::Holes => true,
+            Arg::Holes(_) => true,
         }
     }
 }
@@ -315,7 +315,7 @@ impl Parser<'_> {
                 // number from 0 to 2^32 - 1 throws a RangeError.
                 let items = self.nested(b')')?;
                 match items.as_slice() {
-                    [Arg::Num(n)] => (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).then_some(Arg::Holes),
+                    [Arg::Num(n)] => (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).then_some(Arg::Holes(*n as u32)),
                     _ => Some(Arg::List(items)),
                 }
             }
