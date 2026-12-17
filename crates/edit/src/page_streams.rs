@@ -16,8 +16,10 @@ pub(crate) struct PageStreams {
 impl PageStreams {
     /// The objects and dictionaries of `page_dict`'s `/Contents`, in drawing order, without
     /// decoding any stream's data. `None` when an entry is not a stream reference: a caller
-    /// that cannot name every stream must not wrap the page. The placing transform only needs
-    /// the dictionaries first, and decodes just the streams it copies through [`Self::decode_stream`].
+    /// that cannot name every stream must not wrap the page. The placing transform reads these
+    /// first to plan its copies, and decodes just the streams it copies through [`Self::decode_stream`];
+    /// its separate operator scan (which has to see every stream's `q`/`Q`) reads the page content
+    /// through `text::content_streams` instead.
     pub(crate) fn dictionaries(doc: &Document, page_dict: &Dict) -> Option<Vec<(ObjRef, Dict)>> {
         let refs: Vec<Object> = match page_dict.get(b"Contents") {
             None => Vec::new(),
@@ -41,9 +43,9 @@ impl PageStreams {
         Some(entries)
     }
 
-    /// Decode one content stream. This is the placing transform's path: it reads every stream's
-    /// dictionary with [`Self::dictionaries`] but only needs the decoded bytes of the marked
-    /// `/PCAdded` streams it copies, so plain streams are never inflated.
+    /// Decode one content stream that the placing transform copies: reading with
+    /// [`Self::dictionaries`] first keeps this path for the marked `/PCAdded` streams alone, so
+    /// plain streams are never decoded again here.
     pub(crate) fn decode_stream(doc: &Document, stream: ObjRef) -> Option<Vec<u8>> {
         let obj = doc.get(stream);
         let Object::Stream(s) = &*obj else { return None };
@@ -111,6 +113,6 @@ impl PageStreams {
 #[cfg(test)]
 thread_local! {
     /// Content streams decoded through [`PageStreams::decode_stream`], so tests of the placing
-    /// path can check that plain streams are not decoded.
+    /// path can check that plain streams do not take this copying path.
     pub(crate) static STREAMS_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
