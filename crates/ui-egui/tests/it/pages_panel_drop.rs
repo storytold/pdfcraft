@@ -146,8 +146,13 @@ fn native_pages_panel_drop_waits_for_the_pointer_before_inserting() {
 fn native_pages_panel_drop_with_a_known_pointer_inserts_instead_of_opening() {
     let (_dir, file) = native_page_drop("pages-drop-known-pointer");
     let mut h = harness(3, |app| app.set_option(&egui::Context::default(), "panel", "pages").unwrap());
-    let thumb = panel_thumb_rect(&h, "Page 2");
-    h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
+    // The gap between Page 1 and Page 2, reached from the lower half of Page 1. The grid auto-scrolls while files are
+    // held in the half of the panel nearest an edge it can still scroll toward (craft-libs `reorder::edge_step`: the
+    // band is a row tall, here half the panel), and each held frame moves the rows. Page 1 sits in the top band with
+    // the grid already at its start, so nothing scrolls under the pointer; the upper half of Page 2 is in the bottom
+    // band, and the three held frames before the drop resolves moved Page 2 past the pointer.
+    let thumb = panel_thumb_rect(&h, "Page 1");
+    h.hover_at(thumb.center() + egui::vec2(0.0, thumb.height() * 0.25));
     h.run_steps(2);
     support::input::drop_files(&mut h, [file]);
     support::wait_until(&mut h, "positioned native PDF inserted", |app| {

@@ -9,8 +9,8 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: fully covered paths are removed; partly covered ones are clipped so nothing shows
-//!   inside the regions; shadings are clipped the same way;
+//! - vectors: paths intersecting a region are removed whole; shadings are clipped so nothing
+//!   paints inside the regions;
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
@@ -86,8 +86,8 @@ type FontEntry = (Rc<Metrics>, bool, bool, Option<Matrix>);
 struct Gs {
     ctm: Matrix,
     font: Rc<Metrics>,
-    /// The current font writes vertically (a Type0 font with an `-V` encoding or a CMap whose
-    /// `/WMode` is 1). Glyph layout here is horizontal, so such text cannot be placed under a
+    /// The current font writes vertically (a Type0 font whose encoding is a CMap that does: see
+    /// [`is_vertical`]). Glyph layout here is horizontal, so such text cannot be placed under a
     /// region; apply fails closed when it meets any (see `show`).
     vertical: bool,
     size: f64,
@@ -353,16 +353,19 @@ fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
 }
 
 /// Does this font write vertically? Only a Type0 (composite) font can: its `/Encoding` is a
-/// predefined CMap name ending in `-V` (Identity-V and the like), or an embedded CMap stream
-/// that is vertical (ISO 32000-2 §9.7.5).
-fn is_vertical(doc: &Document, font: &Dict) -> bool {
+/// predefined CMap that does (`V`, or a name ending in `-V`: Identity-V and the like), or an
+/// embedded CMap stream that is vertical (ISO 32000-2 §9.7.5).
+/// The redaction proof's text reader asks it too, so the two agree on which fonts write
+/// vertically where a font's `/Subtype` is given directly: the proof reads it as written before
+/// it asks.
+pub(crate) fn is_vertical(doc: &Document, font: &Dict) -> bool {
     // `/Subtype` may be written by reference (#6750).
     let subtype = font.get(b"Subtype").map(|s| doc.resolve(s));
     if subtype.as_deref().and_then(Object::as_name) != Some(b"Type0".as_slice()) {
         return false;
     }
     match font.get(b"Encoding").map(|e| doc.resolve(e)).as_deref() {
-        Some(Object::Name(n)) => n.ends_with(b"-V"),
+        Some(Object::Name(n)) => pdfcraft_fonts::pdf::vertical_cmap_name(n),
         Some(Object::Stream(s)) => cmap_vertical(doc, s, 0),
         _ => false,
     }
@@ -588,6 +591,9 @@ struct Walk {
     /// Painting operators written again under a clip that cuts the regions out: unchanged as
     /// operators, but what they paint is no longer all there.
     clipped: HashSet<usize>,
+    /// Clipping glyphs removed and retained across all shows in the current text object.
+    clip_removed: bool,
+    clip_kept: bool,
     out: Output,
 }
 
@@ -608,6 +614,8 @@ impl Walk {
             clip: false,
             pending: Vec::new(),
             clipped: HashSet::new(),
+            clip_removed: false,
+            clip_kept: false,
             out: Output::default(),
         }
     }
@@ -642,6 +650,24 @@ impl Walk {
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
+                Some(op)
+            }
+            b"ET" => {
+                // An empty text show does not intersect the clip; preserve the empty mask
+                // for the remainder of the original graphics-state scope.
+                let needs_empty_clip = scope.mode == Mode::Apply && self.clip_removed && !self.clip_kept;
+                self.clip_removed = false;
+                self.clip_kept = false;
+                if needs_empty_clip {
+                    piece.ops.push(op);
+                    // A move-only subpath has no segments to scan-convert. A closed
+                    // zero-area rectangle can retain the pixel at the transformed origin.
+                    piece.ops.push(Op::new("m", vec![num(0.0); 2]));
+                    piece.ops.push(Op::new("W", vec![]));
+                    piece.ops.push(Op::new("n", vec![]));
+                    piece.changed = true;
+                    return;
+                }
                 Some(op)
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
@@ -843,6 +869,8 @@ impl Walk {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
             b"BT" => {
+                self.clip_removed = false;
+                self.clip_kept = false;
                 self.tm = Matrix::IDENTITY;
                 self.tlm = Matrix::IDENTITY;
             }
@@ -924,6 +952,10 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        if (4..=7).contains(&mode) {
+            self.clip_removed |= removed > 0 && !self.gs.font.type3;
+            self.clip_kept |= !self.gs.font.type3 && new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
+        }
         if removed == 0 {
             return Some(op);
         }
