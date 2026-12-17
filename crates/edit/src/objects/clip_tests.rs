@@ -403,3 +403,88 @@ fn a_copy_takes_every_resource_when_inherited_names_cant_all_be_read() {
     let fonts = copied.resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
     assert!(fonts.get(b"Other").is_some(), "{fonts:?}");
 }
+
+/// A colour space written as an array names a resource in the space it inherits: `[/Indexed /MyCS …]`,
+/// `[/Pattern /MyCS]`, and an inline image's `/CS` array. Copied and pasted onto a page that already
+/// uses that name, the array points at the renamed resource. A device name in the same kind of array
+/// stays, even when the page also has a resource of that name (#8476).
+#[test]
+fn a_colour_space_array_pastes_under_the_renamed_resource() {
+    let source = "[/Indexed /MyCS 1 <0000FF>] cs [/Pattern /MyCS] CS [/Indexed /DeviceRGB 0 <FF>] cs \
+                  /DeviceRGB cs BT /F1 24 Tf 20 100 Td (Copied) Tj ET";
+    let mut doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> /ColorSpace << /MyCS 9 0 R /DeviceRGB 11 0 R >> >> >>"
+            .into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> /ColorSpace << /MyCS 10 0 R /DeviceRGB 12 0 R >> >> >>"
+            .into(),
+        stream(source),
+        stream(""),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        "[/Lab << /WhitePoint [0.9642 1 0.8249] >>]".into(),
+        "[/DeviceGray]".into(),
+        "[/CalGray << /WhitePoint [0.9505 1 1.089] >>]".into(),
+        "[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]".into(),
+    ]);
+    let text = target(&doc, 0, |o| o.text.as_deref() == Some("Copied"));
+    let mut copied = copy_objects(&doc, 0, &[text]).unwrap();
+    let mine = copied.resources.get(b"ColorSpace").and_then(Object::as_dict).cloned().unwrap_or_default();
+    assert_eq!(mine.get(b"MyCS"), Some(&Object::Ref(pdfcraft_cos::ObjRef::new(9, 0))), "the copy brings the space the array names: {mine:?}");
+    // The inline image is part of the copied content, with the same inherited name in its /CS array.
+    copied.content.extend_from_slice(b"\nBI /W 1 /H 1 /CS [/Indexed /MyCS 1 <0000FF>] /BPC 8 ID \x00 EI\n");
+    paste_objects(&mut doc, 1, &copied, [0.0, 0.0]).unwrap();
+
+    let page = pdfcraft_model::pages(&doc).into_iter().nth(1).unwrap();
+    let contents = doc.resolve(page.dict.get(b"Contents").unwrap());
+    let refs = match &*contents {
+        Object::Array(a) => a.clone(),
+        other => vec![other.clone()],
+    };
+    let mut ops = Vec::new();
+    for r in &refs {
+        if let Object::Stream(s) = &*doc.resolve(r) {
+            ops.extend(pdfcraft_content::parse(&s.decoded().unwrap()).ops);
+        }
+    }
+    let spaces = doc.resolve(page.dict.get(b"Resources").unwrap()).as_dict().unwrap().get(b"ColorSpace").cloned().unwrap();
+    let spaces = doc.resolve(&spaces).as_dict().cloned().unwrap();
+    let resolves_to_source = |name: &[u8]| {
+        spaces.get(name).map(|v| doc.resolve(v).as_ref().clone()) == Some(doc.resolve(&Object::Ref(pdfcraft_cos::ObjRef::new(9, 0))).as_ref().clone())
+    };
+    let mut indexed = Vec::new();
+    let mut pattern = Vec::new();
+    let mut inline = Vec::new();
+    for op in &ops {
+        if matches!(op.op.as_slice(), b"cs" | b"CS")
+            && let Some(Object::Array(a)) = op.operands.last()
+        {
+            let family = a.first().and_then(Object::as_name);
+            let base = a.get(1).and_then(Object::as_name).map(<[u8]>::to_vec);
+            match family {
+                Some(b"Indexed") => indexed.push(base),
+                Some(b"Pattern") => pattern.push(base),
+                other => panic!("family name rewritten: {other:?}"),
+            }
+        }
+        if let Some((d, _)) = &op.inline
+            && let Some(Object::Array(a)) = d.get(b"CS").or_else(|| d.get(b"ColorSpace"))
+        {
+            assert_eq!(a.first().and_then(Object::as_name), Some(b"Indexed".as_ref()), "the inline image's family name stays");
+            inline.push(a.get(1).and_then(Object::as_name).map(<[u8]>::to_vec));
+        }
+    }
+    assert_eq!(indexed.len(), 2, "both Indexed arrays were pasted: {indexed:?}");
+    let mycs = indexed.iter().find_map(|b| b.as_deref().filter(|n| *n != b"DeviceRGB")).unwrap();
+    assert_ne!(mycs, b"MyCS", "the inherited name was renamed");
+    assert!(resolves_to_source(mycs), "the array points at the copied colour space, not the page's");
+    assert!(indexed.iter().any(|b| b.as_deref() == Some(b"DeviceRGB")), "a device name in the array is not a resource: {indexed:?}");
+    assert_eq!(pattern, vec![Some(mycs.to_vec())], "the Pattern array's base is the same renamed resource");
+    assert_eq!(inline, vec![Some(mycs.to_vec())], "the inline image's /CS array uses the renamed resource");
+    assert_eq!(
+        spaces.get(b"MyCS").map(|v| doc.resolve(v).as_ref().clone()),
+        Some(doc.resolve(&Object::Ref(pdfcraft_cos::ObjRef::new(10, 0))).as_ref().clone()),
+        "the page's own MyCS is left as it was"
+    );
+}

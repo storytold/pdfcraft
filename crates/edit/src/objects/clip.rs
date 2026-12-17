@@ -23,7 +23,9 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use super::{EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects, valid_rect};
 use crate::EditError;
-use crate::ungroup::{CATEGORIES, DEFAULT_SPACES, MAX_FORM_BYTES, Ungrouped, inherited_names, page_blend_space, resource_operand, ungroup_ops};
+use crate::ungroup::{
+    CATEGORIES, DEFAULT_SPACES, MAX_FORM_BYTES, Ungrouped, colour_space_names, inherited_names, page_blend_space, resource_operand, ungroup_ops,
+};
 
 /// How deep the copied graphics state may nest (`q`), as the page's own may.
 const MAX_NESTING: usize = 1024;
@@ -206,6 +208,26 @@ fn used_resources(doc: &Document, res: &Dict, ops: &[Op]) -> Dict {
             && let Some(Object::Name(name)) = op.operands.get(i)
         {
             used.entry(cat).or_default().insert(name.clone());
+        }
+        // A colour space named inside an array is a resource of this content, as a bare name is.
+        let mut take_space = |name: &[u8]| {
+            used.entry(b"ColorSpace".as_slice()).or_default().insert(name.to_vec());
+            false
+        };
+        if matches!(op.op.as_slice(), b"cs" | b"CS")
+            && let Some(space @ Object::Array(_)) = op.operands.last()
+            && colour_space_names(space, false, &mut take_space)
+        {
+            unread = true;
+        }
+        if let Some((d, _)) = &op.inline {
+            for key in [&b"CS"[..], b"ColorSpace"] {
+                if let Some(space) = d.get(key)
+                    && colour_space_names(space, true, &mut take_space)
+                {
+                    unread = true;
+                }
+            }
         }
         unread |= !unread
             && inherited_names(
