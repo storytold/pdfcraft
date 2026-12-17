@@ -988,8 +988,9 @@ fn a_placed_item_from_a_recorded_basis_moves_in_that_basis() {
     close_to(&added_object_box(&doc, 0), &[30.0, 20.0, 70.0, 40.0], "the moved box reported in user space");
 }
 
-/// `/MoveOrigin` and `/DrawBasis` are both the item's recorded view, and an item with neither
-/// reads in the page's current view.
+/// `/MoveOrigin` and `/DrawBasis` are both the item's recorded view. An item written before those
+/// keys were recorded reads the view from its stream's leading `cm`, which still describes the
+/// frame its box was written in after the page is turned.
 #[test]
 fn a_basis_recorded_by_a_move_or_by_write_is_used_for_the_box() {
     for (key, basis) in [(b"MoveOrigin".as_slice(), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), (b"DrawBasis".as_slice(), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])] {
@@ -1016,8 +1017,8 @@ fn a_basis_recorded_by_a_move_or_by_write_is_used_for_the_box() {
             &format!("the box recorded through {}", String::from_utf8_lossy(key)),
         );
     }
-    // Neither key: the current view is the fallback, so after the turn a page translation maps
-    // through the turned display frame.
+    // Neither key: the stream's leading `cm` (identity, as it was drawn upright) is the basis, so
+    // the user-space translation still moves the record by its own (5, 0) after the page turns.
     let mut doc = added_page();
     let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
     crate::add_content(&mut doc, 0, &image).unwrap();
@@ -1033,8 +1034,38 @@ fn a_basis_recorded_by_a_move_or_by_write_is_used_for_the_box() {
     doc.set(item, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
     transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
     let doc = reopen(&doc);
-    // The current view is the 90-degree turn: its display-space move is (0, -5) on the record.
-    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[20.0, 15.0, 60.0, 35.0], "the box moved in the current view");
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[25.0, 20.0, 65.0, 40.0], "the box moved in its recorded view");
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the reported box in user space");
+}
+
+/// CodeRabbit finding: an added item written before `/DrawBasis` existed has no recorded view in
+/// its metadata. After the page is turned, its stream's leading `cm` still tells the frame its box
+/// was written in, so a page translation and a later move keep its record on the drawing.
+#[test]
+fn a_legacy_item_uses_its_stream_basis_after_the_page_is_turned() {
+    let mut doc = added_page();
+    let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &image).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    let item = crate::list_added(&doc)[0].obj;
+    let Object::Stream(s) = &*doc.get(item) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    params.remove(b"MoveOrigin");
+    params.remove(b"DrawBasis");
+    params.remove(b"SourceRect");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(item, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[25.0, 20.0, 65.0, 40.0], "the stored box");
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the reported box in user space");
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [3.0, 4.0]).unwrap();
+    let doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[28.0, 24.0, 68.0, 44.0], "the moved stored box");
+    close_to(&added_object_box(&doc, 0), &[28.0, 24.0, 68.0, 44.0], "the moved reported box");
 }
 
 /// An item already placed by one transform maps its record in its recorded view again, and the

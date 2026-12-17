@@ -224,7 +224,11 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 // those are placed by the CTM as before.
                 let recorded = crate::added::recorded_unit(doc, &params);
                 let rect = if params.contains(b"PCPlacement") {
-                    let basis = if recorded == unit { crate::added::recorded_basis(doc, &params).unwrap_or(view.0) } else { view.0 };
+                    let basis = if recorded == unit {
+                        object.and_then(|r| crate::added::basis(doc, r, &params)).unwrap_or(view.0)
+                    } else {
+                        view.0
+                    };
                     Matrix(basis).bbox(local_rect.map(|v| v * unit / recorded))
                 } else {
                     origin.then(&outside).bbox(local_rect)
@@ -291,7 +295,15 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         // local delta is what moves its record with the drawing.
         let delta = if g.params.contains(b"PCPlacement") {
             let recorded = crate::added::recorded_unit(doc, &g.params);
-            let basis = if recorded == unit { crate::added::recorded_basis(doc, &g.params).unwrap_or(view) } else { view };
+            let basis = if recorded == unit {
+                streams
+                    .get(g.stream)
+                    .and_then(|s| s.entry.as_ref())
+                    .and_then(|r| crate::added::basis(doc, r, &g.params))
+                    .unwrap_or(view)
+            } else {
+                view
+            };
             let to_record_display = Matrix(basis).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
             let display_delta = linear(to_record_display);
             [display_delta[0] * recorded / unit, display_delta[1] * recorded / unit]
