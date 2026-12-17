@@ -873,6 +873,8 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     if !b.is_positive() {
         return;
     }
+    // The opened paragraph now owns the selection; an old added-item selection must not win.
+    session.content.selected = None;
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();

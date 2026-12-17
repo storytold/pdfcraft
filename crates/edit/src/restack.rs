@@ -759,7 +759,7 @@ impl Sheet {
     fn splits_marked_content(&self, range: &Range<usize>) -> bool {
         (range.start..range.end.min(self.ops.len())).any(|i| {
             let Some(m) = self.scopes.marked_of.get(i).copied().flatten().map(|id| &self.scopes.marked[id]) else { return false };
-            let own = self.ops[i].is("BDC") || self.ops[i].is("EMC");
+            let own = self.ops[i].is("BMC") || self.ops[i].is("BDC") || self.ops[i].is("EMC");
             own && (m.start < range.start || m.end > range.end || !m.closed)
         })
     }
@@ -1237,6 +1237,8 @@ impl Sheet {
                 Unit::Blocked("the added item is drawn in an optional-content layer shared with other content".into())
             } else if self.inherits_structure(&(first..end)) {
                 Unit::Blocked("the added item is drawn in a structure or artifact sequence shared with other content".into())
+            } else if self.splits_marked_content(&(first..end)) {
+                Unit::Blocked("the added item holds only part of a marked-content sequence shared with other content".into())
             } else if !self.balanced(&(first..end)) {
                 Unit::Blocked("the added item's drawing opens or closes a saved state it does not hold".into())
             } else {
@@ -1719,6 +1721,30 @@ fn restack_inner(
             _ => Vec::new(),
         })
         .collect();
+    // A compatibility section (`BX … EX`) protects unrecognized operators from readers that
+    // reject them. Move the whole section with them, or refuse a move that would split it.
+    let mut compat: Vec<Range<usize>> = Vec::new();
+    let mut bx_open: Vec<usize> = Vec::new();
+    for (i, op) in sheet.ops.iter().enumerate() {
+        if op.is("BX") {
+            bx_open.push(i);
+        } else if op.is("EX")
+            && let Some(start) = bx_open.pop()
+        {
+            compat.push(start..i + 1);
+        }
+    }
+    for start in bx_open {
+        compat.push(start..sheet.ops.len());
+    }
+    if compat.iter().any(|section| {
+        moved_ranges.iter().any(|r| r.start < section.end && r.end > section.start)
+            && !moved_ranges.iter().any(|r| r.start <= section.start && r.end >= section.end)
+    }) {
+        return Err(EditError::Invalid(
+            "moving this object would separate an operator from its compatibility section; it can't be restacked alone".into(),
+        ));
+    }
     let (first, last) = (indexes[0], indexes[indexes.len() - 1]);
     // A group only counts as already at an end when its members are contiguous there: with
     // `A, B, C` selected as `A, C`, `B` lies between them and must still be crossed.
@@ -1940,6 +1966,9 @@ fn restack_inner(
                     used[pos] = true;
                     mapping.push((old.target, landed[pos].target));
                 }
+            }
+            if selected.iter().any(|old| old.target.kind == ObjectKind::Text && !mapping.iter().any(|(from, _)| *from == old.target)) {
+                return Err(EditError::Invalid("moving this paragraph would merge it with other text; it can't be restacked alone".into()));
             }
         }
     }
