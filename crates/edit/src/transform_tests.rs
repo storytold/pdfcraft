@@ -362,6 +362,21 @@ fn a_transform_the_annotation_layer_cannot_place_writes_nothing() {
 }
 
 #[test]
+fn a_locked_annotation_refuses_the_page_transform_without_moving_the_content() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] /F 128 >>");
+    let entries_before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    let rect_before = annotation_rect(&doc);
+    assert!(!doc.is_modified());
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(ref m)) if m.contains("locked")), "{refused:?}");
+    assert!(!doc.is_modified(), "a refused transform writes neither layer");
+    assert_eq!(content_entries(&doc, 0), entries_before);
+    assert_eq!(streams(&doc, 0), streams_before);
+    assert_eq!(annotation_rect(&doc), rect_before);
+}
+
+#[test]
 fn a_singular_matrix_is_refused_on_a_page_with_an_added_image() {
     let mut doc = added_page();
     let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
