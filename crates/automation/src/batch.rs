@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pdfcraft_engine::{Session, ocr, optimize};
+use pdfcraft_engine::{CopyOf, Session, ocr, optimize};
 use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, failed};
@@ -104,9 +104,12 @@ impl<'a> Recipe<'a> {
                 "optimize" => {
                     let id = session.open(name, None, bytes.clone(), None).map_err(|e| failed(format!("optimize: {e}")))?;
                     let settings = optimize::Settings { color: self.images, gray: self.images, mono: self.mono, ..Default::default() };
-                    let (candidate, _) = session.optimized_bytes(id, &settings, &[]).map_err(|e| failed(format!("optimize: {e}")))?;
+                    let (candidate, _, check) = session.optimized_candidate(id, &settings, &[]).map_err(|e| failed(format!("optimize: {e}")))?;
                     session.close(id);
+                    // A copy that isn't smaller is dropped and the file goes on as it was; one that
+                    // is smaller replaces it only if it reopens.
                     if candidate.len() < bytes.len() {
+                        check.check(&candidate, CopyOf::Optimize).map_err(|e| failed(format!("optimize: {e}")))?;
                         bytes = candidate;
                     }
                 }

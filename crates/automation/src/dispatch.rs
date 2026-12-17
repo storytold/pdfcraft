@@ -573,19 +573,22 @@ impl Automation {
                     paths
                         .iter()
                         .map(|p| self.resolve(p.as_str().ok_or_else(|| ToolError::InvalidArgs("directory must be a path".into()))?, false))
-                        .collect::<Result<Vec<_>>>()?
+                        .collect::<Result<Vec<_>>>()
+                        .map(Some)?
                 } else if let Some(roots) = &self.roots {
                     // The installed fonts are outside the roots: look in the read root instead.
                     let read = roots
                         .read_root()
                         .ok_or_else(|| failed("automation filesystem access is not granted: read authority is absent: installed fonts"))?;
-                    vec![self.resolve(&read.to_string_lossy(), false)?]
-                } else if let Some(root) = &self.root {
-                    vec![root.clone()]
+                    Some(vec![self.resolve(&read.to_string_lossy(), false)?])
                 } else {
-                    pdfcraft_engine::text_fonts::installed_directories()
+                    self.root.as_ref().map(|root| vec![root.clone()])
                 };
-                json!({"fonts": pdfcraft_engine::text_fonts::discover(&roots).into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()})
+                let fonts = match roots {
+                    Some(roots) => pdfcraft_engine::text_fonts::discover(&roots),
+                    None => pdfcraft_engine::text_fonts::discover_installed(),
+                };
+                json!({"fonts": fonts.into_iter().map(|f| json!({"path":f.path,"family":f.family,"font":f.face})).collect::<Vec<_>>()})
             }
             "text_font_import" => {
                 let page = self.page(&a)?;
