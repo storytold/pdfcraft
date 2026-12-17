@@ -32,7 +32,7 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
-    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload), not
+    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
     /// by a save or a change of how the pages are shown.
     pub(crate) content_generation: u64,
     /// Changes when reload replaces this document while retaining its id.
@@ -449,7 +449,7 @@ impl Document {
     }
 
     /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
-    /// revert or reload. Unlike [`Self::edit_generation`], saving and display settings (hidden
+    /// revert, reload or signing. Unlike [`Self::edit_generation`], saving and display settings (hidden
     /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
     pub fn content_generation(&self) -> u64 {
         self.content_generation
