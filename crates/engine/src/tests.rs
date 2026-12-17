@@ -18291,3 +18291,71 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+/// CodeRabbit finding: ReplaceImage regenerates an added image's stream. After a quarter-turn
+/// page transform, the fresh picture must still be turned, not drawn upright in the mapped box.
+/// This goes through the engine edit entry point and checks the file saved and reopened.
+#[test]
+fn replacing_an_image_after_a_quarter_turn_keeps_the_turn() {
+    let make_png = |left: [u8; 3], right: [u8; 3]| -> Arc<Vec<u8>> {
+        let mut data = Vec::new();
+        for _y in 0..4 {
+            for x in 0..8 {
+                data.extend_from_slice(if x < 4 { &left } else { &right });
+            }
+        }
+        let img = craft_image_codecs::Image::from_u8(8, 4, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+        Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap())
+    };
+    let first = make_png([255, 0, 0], [0, 0, 255]);
+    let second = make_png([0, 255, 0], [255, 255, 0]);
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 40.0]), name: "first.png".into(), bytes: first }).unwrap();
+    let first_image = match &s.get(id).unwrap().added()[0].content {
+        AddedContent::Image(ai) => ai.image,
+        _ => panic!("an added image"),
+    };
+    let turn = [0.0, 1.0, -1.0, 0.0, 200.0, 0.0];
+    s.apply(id, Edit::TransformPageContent { page: 0, transform: turn }).unwrap();
+    s.apply(id, Edit::ReplaceImage { page: 0, index: 0, name: "second.png".into(), bytes: second }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let mut reopened = Session::new();
+    let id = reopened.open("turned.pdf", None, saved.clone(), None).unwrap();
+    let added = reopened.get(id).unwrap().added();
+    assert_eq!(added.len(), 1, "the replaced picture is still an editable added item");
+    let AddedContent::Image(ai) = &added[0].content else { panic!("an added image") };
+    assert_ne!(ai.image, first_image, "the new picture was embedded in place of the old one");
+    assert_eq!(ai.rotation, 0, "the item record itself was not turned");
+    let close = |got: &[f64], want: &[f64]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+    assert!(close(&ai.rect, &[160.0, 20.0, 180.0, 60.0]), "the mapped box: {:?}", ai.rect);
+    // Read the saved file again: the item's own box matrix and the recorded page wrapper compose
+    // to the quarter turn composed with the picture's original box matrix.
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let listed = pdfcraft_edit::list_added(&cos);
+    assert_eq!(listed.len(), 1);
+    let pdfcraft_cos::Object::Stream(stream) = &*cos.get(listed[0].obj) else { panic!("an added item stream") };
+    let data = String::from_utf8_lossy(&stream.decoded_within(1 << 20).unwrap()).into_owned();
+    let params = stream.dict.get(b"PCAdded").and_then(pdfcraft_cos::Object::as_dict).expect("parameters");
+    let numbers = |key: &[u8]| -> Vec<f64> {
+        params.get(key).and_then(pdfcraft_cos::Object::as_array).expect("an array").iter().map(|v| v.as_f64().expect("a number")).collect()
+    };
+    let rect = numbers(b"Rect");
+    assert!(close(&rect, &[160.0, 20.0, 180.0, 60.0]), "the stored /Rect: {rect:?}");
+    let placement: [f64; 6] = numbers(b"PCPlacement").try_into().expect("six numbers");
+    assert_eq!(placement, turn, "the page wrapper stays recorded");
+    let ops = pdfcraft_content::parse(data.as_bytes()).ops;
+    let cms: Vec<[f64; 6]> = ops.iter().filter(|op| op.is("cm")).map(|op| op.nums::<6>().expect("six operands")).collect();
+    assert_eq!(cms[0], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the regenerated stream keeps the item's display basis");
+    let original = [40.0, 0.0, 0.0, 20.0, 20.0, 20.0];
+    let compose = |first: [f64; 6], then: [f64; 6]| -> [f64; 6] {
+        let [a, b, c, d, e, f] = first;
+        let [a2, b2, c2, d2, e2, f2] = then;
+        [a * a2 + b * c2, a * b2 + b * d2, c * a2 + d * c2, c * b2 + d * d2, e * a2 + f * c2 + e2, e * b2 + f * d2 + f2]
+    };
+    let effective = compose(*cms.last().expect("the picture's box matrix"), placement);
+    let want = compose(original, turn);
+    assert!(close(&effective, &want), "the effective drawing matrix {effective:?} is not the turn composed with the original {want:?}");
+    assert_eq!([effective[0], effective[1], effective[2], effective[3]], [0.0, 40.0, -20.0, 0.0], "the linear part keeps the picture turned");
+    let corners = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
+    assert!(close(&corners, &[160.0, 20.0, 180.0, 60.0]), "the picture's drawn box {corners:?} is not the record");
+}

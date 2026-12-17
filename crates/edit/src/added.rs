@@ -10,8 +10,9 @@
 //!
 //! A page transform wraps the page's content in `q … cm … Q` and records that matrix in the
 //! item's `/PCPlacement`, because the item's stream is wrapped with the rest. Regenerating the
-//! stream cancels the recorded placement, so the fresh drawing lands at the box the item records
-//! instead of being placed a second time.
+//! stream cancels a recorded translation, so the fresh drawing lands at the box the item records
+//! instead of being placed a second time; a rotation, shear or scale stays in force and the fresh
+//! drawing is converted through it, so the transformed appearance survives the edit.
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 use pdfcraft_fonts::{GlyphError, GlyphOutline, ShapedScript, Std14, literal, shape_arabic, shape_hebrew, shape_thai, shaped_glyph, win_ansi};
