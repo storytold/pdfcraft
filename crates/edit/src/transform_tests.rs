@@ -1238,3 +1238,92 @@ fn resizing_an_image_under_a_45_degree_placement_changes_the_box() {
     let drawn = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
     close_to(&drawn, &[65.0, 25.0, 155.0, 115.0], "the drawn resized box");
 }
+
+/// CodeRabbit finding: a shear and its undo must restore the item's own box instead of keeping
+/// the axis-aligned bounds the first edit grew it to. The composed placement is the identity and
+/// the picture is back at its original place, so the stored box is too.
+#[test]
+fn a_shear_and_its_undo_restore_the_items_source_box() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[40.0, 20.0, 100.0, 40.0], "the sheared box");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the source box after the shear");
+    transform_page_content(&mut doc, 0, [1.0, 0.0, -1.0, 1.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[20.0, 20.0, 60.0, 40.0], "the restored box");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the source box after the undo");
+    close_to(&numbers_in(&doc, &params, b"PCPlacement"), &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the composed placement is the identity");
+    close_to(&added_object_box(&doc, 0), &[20.0, 20.0, 60.0, 40.0], "the reported box after the undo");
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Image(old)).unwrap();
+    let doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[20.0, 20.0, 60.0, 40.0], "the box after a redraw at the identity");
+}
+
+/// A placed item from a file written before `/SourceRect` existed still transforms: its source box
+/// is recovered from its recorded box and previous placement, and a new step composes normally.
+#[test]
+fn an_older_placed_file_without_a_source_box_keeps_working() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 200.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let obj = crate::list_added(&doc)[0].obj;
+    let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    assert!(params.remove(b"SourceRect").is_some(), "the new record has a source box to drop");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(obj, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[165.0, 20.0, 185.0, 60.0], "the moved box after the legacy record");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the recovered source box");
+}
+
+/// An older item with no source box at all (unplaced) still takes its current box as the source
+/// on its first transform and gets the exact undo from there.
+#[test]
+fn an_older_unplaced_item_without_a_source_box_keeps_working() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let obj = crate::list_added(&doc)[0].obj;
+    let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    assert!(params.remove(b"SourceRect").is_some(), "the new record has a source box to drop");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(obj, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, -1.0, 1.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[20.0, 20.0, 60.0, 40.0], "the restored older box");
+}
+
+/// Moving a placed item also moves its source box, so a later page transform (here the undo of
+/// the placement) still lands the stored box on the drawing that was moved.
+#[test]
+fn moving_a_placed_item_moves_its_source_box() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let target = added_target(&doc, 0);
+    crate::move_objects(&mut doc, 0, &[target], [3.0, 4.0]).unwrap();
+    let doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"SourceRect"), &[23.0, 24.0, 63.0, 44.0], "the moved source box");
+    let mut doc = doc;
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, -5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[23.0, 24.0, 63.0, 44.0], "the box after the undo");
+    close_to(&added_object_box(&doc, 0), &[23.0, 24.0, 63.0, 44.0], "the reported box after the undo");
+}
