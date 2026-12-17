@@ -227,6 +227,7 @@ fn import_pages_mapped(
         .iter()
         .map(|&i| {
             let (page, inherited) = &source[i];
+            let page = &crate::separation::canonical_page(src, *page);
             let new = match copier.pages.get(page) {
                 Some(n) => *n, // the same page requested twice gets a second copy below
                 None => dst.add(Object::Null),
@@ -235,6 +236,12 @@ fn import_pages_mapped(
             (*page, new, inherited.clone())
         })
         .collect();
+    // Destinations and outlines may name the page by any accepted generation.
+    for (page, new, _) in &targets {
+        for alias in crate::separation::aliases(src, *page) {
+            copier.pages.entry(alias).or_insert(*new);
+        }
+    }
     if src_pages.iter().collect::<HashSet<_>>().len() < source.len() {
         copier.kept = Some(Rc::new(fields_on(src, copier.pages.keys().copied())));
     }
@@ -323,6 +330,15 @@ fn import_pages_mapped(
                     out.push(Object::Ref(r));
                 }
                 d.set(b"Annots".to_vec(), Object::Array(out));
+                continue;
+            }
+            // Its list of plates names pages: the copies made here, not copies of the pages.
+            if k.as_slice() == b"SeparationInfo" {
+                let pages = copier.pages.clone();
+                let mut copy = |v: &Object| copier.copy_value(dst, v, None);
+                if let Some(info) = crate::separation::copy_info(src, v, &pages, new, repeat, &mut copy)? {
+                    d.set(k.clone(), info);
+                }
                 continue;
             }
             d.set(k.clone(), copier.copy_value(dst, v, None)?);

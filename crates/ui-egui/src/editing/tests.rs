@@ -48,7 +48,7 @@ fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFile
 /// Answers the open Save picker with `path`, and lets the app take the answer on later passes and run the
 /// jobs it starts for the write.
 fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFiles, jobs: &ManualJobs, path: &Path) {
-    assert!(files.answer(Picked::Paths(vec![path.to_path_buf()])).is_some(), "a Save picker was open");
+    assert!(files.answer(Picked::Saved { path: path.to_path_buf(), file_type: None }).is_some(), "a Save picker was open");
     for _ in 0..6 {
         jobs.run_all();
         h.run_steps(1);
@@ -72,6 +72,41 @@ fn one_page_pdf() -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// #9005: a pathless host document sends the changed PDF to the page and keeps no invented path.
+#[test]
+fn host_save_delivers_pathless_document_and_preserves_failures() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "sample.pdf", None, one_page_pdf()).unwrap();
+    let id = app.views[0].id;
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert!(app.session.get(id).unwrap().dirty);
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), None, "unhosted saves still use the browser picker");
+    app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
+    assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
+    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let sink = received.clone();
+    app.host_save = Some(Box::new(move |name, bytes, as_copy| {
+        sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
+        Ok(())
+    }));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
+    assert!(!app.session.get(id).unwrap().dirty);
+    assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::As), Some(true));
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::Copy), Some(true));
+    assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
+    let saved = received.lock().unwrap();
+    assert_eq!(saved.len(), 3);
+    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
+    let mut reopened = pdfcraft_engine::Session::new();
+    let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
+    assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
 }
 
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
@@ -183,6 +218,49 @@ fn moving_pages_cancels_an_in_progress_drawing() {
     assert_eq!(app.views[0].session.comments.tool.drawing().len(), 2, "rotating the page keeps the drawing on it");
     assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::MovePages { pages: vec![1], to: 0 }));
     assert!(app.views[0].session.comments.tool.drawing().is_empty(), "the drawing's page index would now be a different page");
+}
+
+/// Saving two documents from the same input folder reuses the chosen output folder,
+/// with each document's own name. A removed output folder falls back to the source.
+#[test]
+fn save_as_remembers_the_destination_across_documents() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-as-folders");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let first = output.join("renamed.pdf");
+    let fallback = || Answer::Unavailable("show the in-app chooser".into());
+    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: first.clone(), filter: None }, fallback(), fallback()]);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    for name in ["first.pdf", "second.pdf"] {
+        let path = source.join(name);
+        let bytes = one_page_pdf();
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(path.to_string_lossy().into_owned()), bytes).unwrap();
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+    }
+    assert!(first.is_file());
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), output.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    std::fs::remove_dir_all(&output).unwrap();
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+    std::fs::remove_dir_all(source).unwrap();
 }
 
 #[test]
