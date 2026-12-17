@@ -7656,3 +7656,24 @@ the only red is the known host-env upstream `crates/render/src/text/layout.rs` c
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `e23c97696` merged (2026-12-17)
+
+`origin/main` `e23c97696` (+11 commits after `52ee875f6`: merges #7798/#7776/#7873/#7770
+plus 7 commits; 9 files +319/−12) changed Apply Redactions (check the drawn page as shown,
+map marks at the drawing's own scale, narrow and faint marks, ink left under a mark),
+unreadable XObject malformed geometry, XML 1.0-forbidden characters in text box rich text,
+`/UserUnit` images in print readiness, and parity. Merged `--no-ff` as `08b8944ce`
+(`feat/collab-adapter-projection`) and `08ffc8833` (`collab/integration`); both heads are
+0 behind `origin/main` and their trees match. `.github` (fork base), `Cargo.toml`/`Cargo.lock`
+and the `craft-live` pin `copoka/craft-libs@83724dbd` are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022): `cargo xtask ci` 10/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm 33 crates, license-check, deny and parity green;
+nextest 10784 tests run, 10784 passed (12 slow), 33 skipped, including the bounded-time
+sign/redact tests; the single red is the known host-env upstream `crates/render`
+`src/text/layout.rs` clippy under stable 1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
