@@ -5281,8 +5281,9 @@ fn jbig2_new_symbols_count_towards_a_pages_bound() {
 }
 
 /// New symbols are held to what the page has left, headers included, not to the whole bound. These
-/// two regions leave it 512 words, and the dictionary after them exports nothing, so only that
-/// check can refuse it.
+/// two regions leave it 512 words of the two square bitmaps, plus the row padding the bound allows
+/// for (craft-libs' hayro-jbig2 counts up to 31 bits a row for each bitmap's 65,535 rows, 126,976
+/// words in all), and the dictionary after them exports nothing, so only that check can refuse it.
 #[test]
 fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
     let stream = |dictionary: &[u8]| {
@@ -5293,9 +5294,10 @@ fn jbig2_new_symbols_are_held_to_what_a_page_has_left() {
         stream
     };
     assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 100))), "100 rows fit");
-    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows don't");
+    assert!(jbig2_image_draws(&stream(&narrow_jbig2_dictionary(1, 1000))), "1,000 rows fit in the row padding's room");
+    assert!(!jbig2_image_draws(&stream(&narrow_jbig2_dictionary(3, 50_000))), "150,000 rows don't, far within the whole bound");
     assert!(jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(10, false))), "10 headers fit");
-    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(100, false))), "100 headers don't");
+    assert!(!jbig2_image_draws(&stream(&zero_width_jbig2_dictionary(65_535, false))), "65,535 headers don't");
 }
 
 /// Pattern dictionaries count towards the bound, with no shifted copies to do it for them: at 44
