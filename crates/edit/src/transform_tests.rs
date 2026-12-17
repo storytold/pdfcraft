@@ -339,6 +339,29 @@ fn a_matrix_the_annotations_would_refuse_is_refused_before_anything_is_written()
 }
 
 #[test]
+fn a_transform_the_annotation_layer_cannot_place_writes_nothing() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page 1) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] >>");
+    let entries_before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    let rect_before = annotation_rect(&doc);
+    assert!(!doc.is_modified());
+    // Every component is under 1e7, but the mapped rectangle reaches 10_000_010: the annotation
+    // layer refuses it, and the page content must not be wrapped without it.
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 9_999_990.0, 0.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+    assert!(!doc.is_modified(), "a refused transform writes neither layer");
+    assert_eq!(content_entries(&doc, 0), entries_before);
+    assert_eq!(streams(&doc, 0), streams_before);
+    assert_eq!(annotation_rect(&doc), rect_before);
+    // An ordinary translation of the same page commits both layers.
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(streams(&doc, 0).len(), streams_before.len() + 2, "the content is wrapped");
+    assert!(streams(&doc, 0)[0].starts_with("q\n1 0 0 1 10 20 cm\n"), "{:?}", streams(&doc, 0)[0]);
+    assert_eq!(annotation_rect(&doc), [30.0, 40.0, 70.0, 80.0], "the annotation moved with the content");
+}
+
+#[test]
 fn deleting_an_added_item_leaves_the_others_placed_by_the_matrix() {
     let mut doc = added_page();
     crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();
