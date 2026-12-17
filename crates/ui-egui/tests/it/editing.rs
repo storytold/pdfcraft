@@ -5264,6 +5264,90 @@ fn page_context_menu_items_disabled_on_protected_pdf() {
     assert!(!is_disabled(&mut h, "Find text or tools"));
 }
 
+/// On a document whose security allows nothing, every permission-disabled page menu row says why;
+/// with every right allowed, the same rows are enabled and show no security reason.
+#[test]
+fn page_context_menu_disabled_rows_explain_security_restrictions() {
+    const CHANGE: &str = "The document's security settings don't allow this change";
+    const COPY: &str = "The document's security settings don't allow copying text and images";
+
+    fn open(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            {
+                let mut app = crate::control::new_app();
+                app.set_option(&egui::Context::default(), "language", "en").unwrap();
+                app.open_bytes(&egui::Context::default(), "protected.pdf", None, bytes.clone()).expect("opens");
+                app
+            }
+        });
+        h.run_steps(4);
+        h
+    }
+
+    fn open_page_menu(h: &mut Harness<'static, PdfCraftApp>) {
+        let at = {
+            let view = &h.state().views[0];
+            let visible = view.page_screen_rect(0).expect("on screen").intersect(view.viewport_rect());
+            assert!(visible.is_positive());
+            visible.center()
+        };
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        h.get_by_label("Find text or tools");
+    }
+
+    fn tooltip_shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
+        h.query_by(|node| node.role() == Role::Tooltip && node.label().is_some_and(|label| label.contains(text))).is_some()
+    }
+
+    fn assert_reason(h: &mut Harness<'static, PdfCraftApp>, row: &str, reason: &str) {
+        {
+            let node = h.get_by_label(row);
+            assert!(node.accesskit_node().is_disabled(), "{row} is disabled");
+            node.hover();
+        }
+        h.run_steps(30);
+        assert!(tooltip_shows(h, reason), "hovering disabled {row} shows {reason}");
+    }
+
+    let mut h = open(protected("", "owner", 0));
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().allows_copying());
+    open_page_menu(&mut h);
+    for row in ["Paste", "Add comment", "Add bookmark", "Edit this PDF", "Add text", "Add image", "Delete page"] {
+        assert_reason(&mut h, row, CHANGE);
+    }
+    for row in ["Copy", "Take a snapshot", "Export this PDF"] {
+        assert_reason(&mut h, row, COPY);
+    }
+
+    let mut h = open(protected("", "owner", -1));
+    open_page_menu(&mut h);
+    for row in ["Paste", "Add comment", "Add bookmark", "Take a snapshot", "Edit this PDF", "Add text", "Add image", "Delete page", "Export this PDF"]
+    {
+        {
+            let node = h.get_by_label(row);
+            assert!(!node.accesskit_node().is_disabled(), "{row} is enabled when every right is allowed");
+            node.hover();
+        }
+        h.run_steps(30);
+        assert!(!tooltip_shows(&h, "security settings"), "enabled {row} shows no security reason");
+    }
+    // Copy is disabled without a selection on a document that allows copying: its security is not the reason.
+    {
+        let node = h.get_by_label("Copy");
+        assert!(node.accesskit_node().is_disabled(), "Copy needs a selection");
+        node.hover();
+    }
+    h.run_steps(30);
+    assert!(!tooltip_shows(&h, "security settings"), "Copy without a selection does not blame security");
+}
+
 #[test]
 fn image_edge_handle_stretch_and_crop_mode() {
     let mut png = Vec::new();
