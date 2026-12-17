@@ -949,6 +949,37 @@ fn a_turn_that_is_not_a_quarter_maps_a_rect_by_all_four_corners() {
     }
 }
 
+/// Baseline for the current `/Rect` behaviour: an annotation stores no source geometry, so a
+/// turn replaces `/Rect` with the bounds of its four turned corners. A wide square grows on the
+/// first 2° turn, and a further 2° turn bounds the previously bounded box again, growing it more
+/// instead of returning to the original 242×62 rectangle.
+#[test]
+fn repeated_small_turns_grow_a_square_rect_to_the_bounds_of_its_turned_corners() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [100 200 342 262] /C [1 0 0] >>"]);
+    let (sin, cos) = 2f64.to_radians().sin_cos();
+    let m = [cos, sin, -sin, cos, 0.0, 0.0];
+    transform_annotations(&mut doc, 0, m).unwrap();
+    let doc = reopen(&doc);
+    let first = rect(&list(&doc, 0)[0]);
+    let expected_first = [90.795_414_566, 203.368_115_074, 334.811_763_500, 273.776_024_551];
+    for (got, want) in first.iter().zip(expected_first) {
+        assert!((got - want).abs() < 1e-5, "{first:?} is not the bounds of the turned corners {expected_first:?}");
+    }
+    assert!(first[2] - first[0] > 242.0 && first[3] - first[1] > 62.0, "the first 2° turn already grows the 242×62 box: {first:?}");
+
+    let mut doc = doc;
+    transform_annotations(&mut doc, 0, m).unwrap();
+    let doc = reopen(&doc);
+    let second = rect(&list(&doc, 0)[0]);
+    let expected_second = [81.185_458_986, 206.412_942_984, 327.510_360_359, 285.294_009_631];
+    for (got, want) in second.iter().zip(expected_second) {
+        assert!((got - want).abs() < 1e-5, "{second:?} is not the bounds of the previously bounded box {expected_second:?}");
+    }
+    assert!(
+        second[2] - second[0] > first[2] - first[0] && second[3] - second[1] > first[3] - first[1],
+        "the second turn bounds the already-bounded box and grows it further: {first:?} → {second:?}"
+    );
+}
 #[test]
 fn a_rect_held_by_a_reference_is_moved_and_stored_as_a_direct_array() {
     let mut doc = document_of(&[

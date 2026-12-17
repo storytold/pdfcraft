@@ -894,6 +894,13 @@ fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotE
 
 /// The axis-aligned box around the four corners of `values` through `m`; a mapped coordinate
 /// outside the range [`finite`] accepts is an error for the whole transform.
+///
+/// Annotations record no source geometry: `/Rect` itself is replaced by these bounds, so a 2°
+/// turn grows a wide square's box and every further turn bounds the previously bounded box again,
+/// accumulating growth rather than returning to the original source. A later change that wants
+/// source geometry for annotations needs its own baseline; the test
+/// `repeated_small_turns_grow_a_square_rect_to_the_bounds_of_its_turned_corners` records today's
+/// behaviour.
 fn mapped_rect_values(values: [f64; 4], m: [f64; 6]) -> Result<[f64; 4], AnnotError> {
     let [x0, y0, x1, y1] = values;
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| placed(m, x, y));
