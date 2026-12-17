@@ -61,7 +61,9 @@ pub fn office_to_pdf(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CreateError> {
 }
 
 /// Where LibreOffice is installed, if it is: `PDFCRAFT_SOFFICE`, then the `PATH`, then the
-/// usual install folders.
+/// usual install folders. A `PDFCRAFT_SOFFICE` or `PATH` entry that isn't a full path is skipped
+/// here without an error; only [`office_to_pdf`] reports a `PDFCRAFT_SOFFICE` that isn't a full
+/// path as an error.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn libreoffice() -> Option<std::path::PathBuf> {
     native::libreoffice()
