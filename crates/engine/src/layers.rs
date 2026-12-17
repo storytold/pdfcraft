@@ -331,7 +331,7 @@ mod tests {
             pages: vec![0],
             paper: (200.0, 100.0),
             layout: print::Layout::Size(print::SizeMode::Actual),
-            raster: Some(print::Raster { dpi: 72.0, grayscale: false, colour: None }),
+            raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None }),
             ..Default::default()
         };
         let raster_pdf = s.print_pdf(id, &raster_settings).unwrap();
@@ -378,7 +378,7 @@ mod tests {
         assert!(green > 100 && blue > 100, "preview must show Size M ({green}) and Print only ({blue})");
 
         // Vector print (checked with `/OCProperties` stripped) and Print as image both agree.
-        for raster in [None, Some(print::Raster { dpi: 72.0, grayscale: false, colour: None })] {
+        for raster in [None, Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None })] {
             let settings = print::Settings {
                 pages: vec![0],
                 paper: (210.0, 100.0),
