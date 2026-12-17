@@ -402,6 +402,44 @@ fn a_singular_matrix_still_flattens_a_page_without_added_items() {
 }
 
 #[test]
+fn wrapping_a_page_decodes_only_the_streams_of_its_added_items() {
+    let large = "0 0 m 1 1 l S\n".repeat(100_000);
+    let marked = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R 6 0 R 7 0 R] >>".to_vec(),
+    ];
+    for _ in 0..3 {
+        objs.push(format!("<< /Length {} >>\nstream\n{large}\nendstream", large.len()).into_bytes());
+    }
+    objs.push(
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Marked) /Size 12 /Rect [10 10 40 30] >> /Length {} >>\nstream\n{marked}\nendstream",
+            marked.len()
+        )
+        .into_bytes(),
+    );
+    let mut doc = document(objs);
+    crate::page_streams::STREAMS_DECODED.with(|n| n.set(0));
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let decoded = crate::page_streams::STREAMS_DECODED.with(|n| n.get());
+    assert_eq!(decoded, 1, "only the marked added-item stream was decoded; the three large plain streams were not");
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 6, "opener, three plain streams, the item's copy and closer");
+    assert_eq!(entries[1].0, ObjRef::new(4, 0));
+    assert_eq!(entries[2].0, ObjRef::new(5, 0));
+    assert_eq!(entries[3].0, ObjRef::new(6, 0));
+    assert_ne!(entries[4].0, ObjRef::new(7, 0), "the marked stream is copied for this page");
+    assert_eq!(entries[4].1.name(b"PCMark"), Some(&b"Added"[..]));
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    assert_eq!(numbers_in(&doc, &params, b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert_eq!(numbers_in(&doc, &params, b"Rect"), [20.0, 30.0, 50.0, 50.0]);
+    assert_eq!(content_bytes(&doc, ObjRef::new(4, 0)), large.as_bytes(), "a plain stream is still passed through by reference");
+}
+
+#[test]
 fn deleting_an_added_item_leaves_the_others_placed_by_the_matrix() {
     let mut doc = added_page();
     crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 260.0])).unwrap();

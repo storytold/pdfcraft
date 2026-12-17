@@ -14,6 +14,42 @@ pub(crate) struct PageStreams {
 }
 
 impl PageStreams {
+    /// The objects and dictionaries of `page_dict`'s `/Contents`, in drawing order, without
+    /// decoding any stream's data. `None` when an entry is not a stream reference: a caller
+    /// that cannot name every stream must not wrap the page. The placing transform only needs
+    /// the dictionaries first, and decodes just the streams it copies through [`Self::decode_stream`].
+    pub(crate) fn dictionaries(doc: &Document, page_dict: &Dict) -> Option<Vec<(ObjRef, Dict)>> {
+        let refs: Vec<Object> = match page_dict.get(b"Contents") {
+            None => Vec::new(),
+            Some(c) => match &*doc.resolve(c) {
+                Object::Array(a) => a.clone(),
+                _ => vec![c.clone()],
+            },
+        };
+        let mut entries = Vec::with_capacity(refs.len());
+        for e in &refs {
+            let r = e.as_ref()?;
+            let dict = match &*doc.get(r) {
+                Object::Stream(s) => s.dict.clone(),
+                _ => return None,
+            };
+            entries.push((r, dict));
+        }
+        Some(entries)
+    }
+
+    /// Decode one content stream. This is the placing transform's path: it reads every stream's
+    /// dictionary with [`Self::dictionaries`] but only needs the decoded bytes of the marked
+    /// `/PCAdded` streams it copies, so plain streams are never inflated.
+    pub(crate) fn decode_stream(doc: &Document, stream: ObjRef) -> Option<Vec<u8>> {
+        let obj = doc.get(stream);
+        let Object::Stream(s) = &*obj else { return None };
+        let bytes = s.decoded().ok()?;
+        #[cfg(test)]
+        STREAMS_DECODED.with(|n| n.set(n.get() + 1));
+        Some(bytes)
+    }
+
     /// The streams of `page_dict`'s `/Contents`. `None` when one of them is not a stream or
     /// cannot be decoded: rewriting the others would draw the page differently, so the page is
     /// left alone. A page without content has no streams.
@@ -37,16 +73,6 @@ impl PageStreams {
             entries.push((r, dict));
         }
         Some(Self { entries, data })
-    }
-
-    /// The object of each stream, in drawing order.
-    pub(crate) fn refs(&self) -> Vec<ObjRef> {
-        self.entries.iter().map(|(r, _)| *r).collect()
-    }
-
-    /// The dictionary and decoded data of `stream`, when it is one of the page's streams.
-    pub(crate) fn entry(&self, stream: ObjRef) -> Option<(&Dict, &[u8])> {
-        self.entries.iter().zip(&self.data).find(|((r, _), _)| *r == stream).map(|((_, dict), data)| (dict, data.as_slice()))
     }
 
     /// Put `new` in place of the streams that changed (`None` keeps a stream as it is). Each
@@ -76,4 +102,11 @@ impl PageStreams {
         doc.update_dict(page, |d| d.set(b"Contents".to_vec(), contents))?;
         Ok(true)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Content streams decoded through [`PageStreams::decode_stream`], so tests of the placing
+    /// path can check that plain streams are not decoded.
+    pub(crate) static STREAMS_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
