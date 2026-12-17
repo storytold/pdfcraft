@@ -7,8 +7,7 @@
 use craft::host::{PickRequest, Picked};
 use craft::theme::Srgba;
 use craft::ui::contract::Bind;
-use craft::ui::dialog::DialogId;
-use craft::ui::dialog::DialogResult;
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog};
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow, SharedRows,
 };
@@ -153,7 +152,8 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     }
     let whole = percent("opacity").unwrap_or(original.opacity);
     match original.text_opacity {
-        Some(_) if parts_shown(original).1 => {
+        // Which parts show is the dialog's own, as its rows' state is: a border or fill set here counts.
+        Some(_) if parts_shown(&e).1 => {
             e.text_opacity = percent("text_opacity").or(original.text_opacity);
             e.opacity = whole;
         }
@@ -265,12 +265,14 @@ fn comment_props_dialog<'b>(
             Param::number("font_size", tl!("Font size"), 12.0, 0.5, 1).bounds(Some(1.0), Some(400.0)).unit(UnitKind::Points),
         ));
     }
-    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled.
-    let (fill, text) = parts_shown(o);
+    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled. What is drawn is
+    // the dialog's, so a fill chosen here takes its opacity here too, before OK (#9480).
+    let shown = edited(o, fields);
+    let (fill, text) = parts_shown(&shown);
     match (o.text_opacity.is_some(), o.fill_opacity.is_some()) {
         (true, _) => {
             rows.push(PropertyRow::field(opacity_row("text_opacity", tl!("Text opacity"), true)));
-            rows.push(PropertyRow::field(opacity_row("opacity", tl!("Border opacity"), text && has_border(o))));
+            rows.push(PropertyRow::field(opacity_row("opacity", tl!("Border opacity"), text && has_border(&shown))));
         }
         (false, true) => rows.push(PropertyRow::field(opacity_row("opacity", tl!("Line opacity"), true))),
         (false, false) => rows.push(PropertyRow::field(opacity_row("opacity", tl!("Opacity"), true))),
@@ -498,7 +500,7 @@ impl PdfCraftApp {
     /// colour picker, and on OK applies the edits (one undo step) and Make Properties Default.
     pub fn comment_props_pass(&mut self, ctx: &egui::Context) {
         let Some(id) = self.comment_props.as_ref().map(|d| d.id) else { return };
-        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(HostedParamDialog::pick_color);
+        let requested = self.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(|dialog| dialog.take_color_request());
         if let Some(request) = requested {
             let key = request.key.clone();
             self.open_colour_picker(PickerHost::App, request, move |app, _: &egui::Context, color: Srgba| {
