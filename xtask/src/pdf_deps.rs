@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const SHARED_REV: &str = "9888a585552d872ec94734daf064f96a0a25c41e";
+const SHARED_REV: &str = "3d597d241e1480be136940bfa5b5ec39f19d73ee";
 /// The `craft-print-record` and `craft-host-record` aliases (storytold/craft-libs#9349) bring a second
 /// craft-libs tree at this rev, used only by `pdfcraft_print::record`, until craft-print's pin
 /// includes #9349. Its packages are left out of the checks below; the aliases and this exception go
