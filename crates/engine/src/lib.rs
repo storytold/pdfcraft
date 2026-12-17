@@ -47,6 +47,8 @@ mod object_clip;
 pub mod ocr;
 mod open;
 pub mod open_parameters;
+mod overprint;
+pub use overprint::{OverprintDefault, declares_pdfx};
 pub mod optimizer;
 mod page_filter;
 mod pictures;
@@ -208,6 +210,12 @@ use doc_state::{LOW_RESOLUTION_PRINT_DPI, check_reopens, editor_signatures, rend
 /// installed font is saved or printed (licences.md; docs/development.md "Fonts and attribution").
 fn display_config(config: &pdfcraft_render::RenderConfig) -> pdfcraft_render::RenderConfig {
     config.clone().on_screen()
+}
+
+/// The configuration of the pool that draws `doc` in the viewer: [`display_config`] with the
+/// view's own settings that the document configuration never carries (overprint preview).
+fn view_config(doc: &Document) -> pdfcraft_render::RenderConfig {
+    pdfcraft_render::RenderConfig { overprint_preview: doc.overprint_preview, ..display_config(&doc.config) }
 }
 
 /// How long a custom stamp's text line may be, in characters (#1741).

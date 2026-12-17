@@ -1155,6 +1155,15 @@ pub fn tools() -> Vec<ToolDef> {
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
+        t("view_overprint_preview", "Overprint preview", "Show or hide overprint preview for a document: page_render draws its pages ink by ink through the printing condition (the page's output intent, else a standard press profile), so inks set to overprint mix as they print instead of knocking out what is under them. The inks are drawn at about 4 megapixels at most, so a larger render is resampled from them, and text in fonts the file doesn't embed may look different from the usual view. A view setting: the file doesn't change. A page the preview can't draw (a password-protected file, hidden layers or comments, reading colours, too slow) is drawn the usual way and page_render's warnings say so. default sets which documents open with the preview on from now on: pdfx (files with a PDF/X output intent, the default), always or never. Returns whether the preview is on, whether the file declares PDF/X, and the default.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "on": { "type": "boolean", "description": "Turn the preview on or off. Omit to only read it." },
+                    "default": { "type": "string", "enum": ["pdfx", "always", "never"], "description": "Which documents open with the preview on from now on." },
+                }),
+                &["doc"],
+            )),
         t("view_reading_colors", "Set reading colours", "Set the document's reading colours (Acrobat's Replace Document Colors, in the Reading Options): solid text and line-art paints are remapped for readability and the page clears to the background colour in page_render. A view setting: the file doesn't change. mode is one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, or custom (which takes text and background as #RRGGBB). only_black maps only near-black paints (default false) and line_art also maps line-art paints (default true); both override the mode's preset. A flag that differs from the mode's preset default makes the returned mode read custom, because the resulting params no longer match any preset. Returns the resulting setting.")
             .cmd("a11y.reading_options")
             .with(schema(

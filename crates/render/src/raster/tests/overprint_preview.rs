@@ -1,0 +1,103 @@
+//! Overprint preview (`RenderConfig::overprint_preview`): a magenta square overprints a cyan page
+//! under `/OP true /op true /OPM 1` (ISO 32000-2 §8.6.7, §11.7.4.5). Drawn the usual way the
+//! magenta knocks the cyan out; ink by ink the two inks mix where they overlap.
+
+use super::{RenderWarning, rgb_at};
+use crate::{InkFallback, PRINT_TAG, PageRenderer, RenderConfig, RenderPool, RenderRequest, RenderedPage, RequestKind, Tile};
+use std::sync::Arc;
+
+/// The page is 200 × 200 pt; the magenta square covers 50..150 on both axes.
+const SIDE: usize = 200;
+
+const CONTENT: &str = "1 0 0 0 k 0 0 200 200 re f /GS1 gs 0 1 0 0 k 50 50 100 100 re f";
+
+fn pdf() -> Arc<Vec<u8>> {
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /GS1 << /OP true /op true /OPM 1 >> >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{CONTENT}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        CONTENT.len()
+    );
+    Arc::new(pdf.into_bytes())
+}
+
+fn request(tag: u64, tile: Option<Tile>, scale: f32) -> RenderRequest {
+    RenderRequest { page: 0, kind: RequestKind::Pixels, tile, scale, tag, preview: false }
+}
+
+fn render(config: RenderConfig, req: RenderRequest) -> RenderedPage {
+    let page = PageRenderer::new(pdf(), config).render(req);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    page
+}
+
+fn preview() -> RenderConfig {
+    RenderConfig { overprint_preview: true, ..RenderConfig::default() }
+}
+
+/// The colour at (`x`, `y`) in page points from the bottom left, at 72 dpi.
+fn at(page: &RenderedPage, x: usize, y: usize) -> [u8; 3] {
+    rgb_at(&page.rgba, page.width as usize, x, SIDE - 1 - y)
+}
+
+/// Magenta knocked the cyan out: red stays high.
+fn knocked_out(rgb: [u8; 3]) -> bool {
+    rgb[0] > 150 && rgb[1] < 120
+}
+
+/// Cyan and magenta printed together: a blue, red and green both low.
+fn mixed(rgb: [u8; 3]) -> bool {
+    rgb[0] < 120 && rgb[1] < 120 && rgb[2] > 100
+}
+
+#[test]
+fn overprinting_inks_mix_in_the_preview_and_knock_out_without_it() {
+    let usual = render(RenderConfig::default(), request(0, None, 1.0));
+    assert!(knocked_out(at(&usual, 100, 100)), "{:?}", at(&usual, 100, 100));
+    let inks = render(preview(), request(0, None, 1.0));
+    assert_eq!((inks.width, inks.height), (usual.width, usual.height));
+    assert!(mixed(at(&inks, 100, 100)), "the overlap shows both inks: {:?}", at(&inks, 100, 100));
+    assert!(inks.warnings.is_empty(), "{:?}", inks.warnings);
+    // Only cyan outside the square, on both routes.
+    let (a, b) = (at(&usual, 20, 20), at(&inks, 20, 20));
+    assert!(a[0] < 100 && b[0] < 100 && a[1] > 120 && b[1] > 120, "{a:?} {b:?}");
+}
+
+#[test]
+fn a_zoomed_tile_shows_the_same_mix_as_the_whole_page() {
+    // At 4× the page is 800 px; this tile lies inside the square's overlap.
+    let tile = Tile { x: 300, y: 300, w: 200, h: 200 };
+    let page = render(preview(), request(0, Some(tile), 4.0));
+    assert_eq!((page.width, page.height), (200, 200));
+    assert!(mixed(rgb_at(&page.rgba, 200, 100, 100)), "{:?}", rgb_at(&page.rgba, 200, 100, 100));
+    // A tile on the page's corner is cyan only.
+    let corner = render(preview(), request(0, Some(Tile { x: 0, y: 0, w: 64, h: 64 }), 4.0));
+    assert!(!mixed(rgb_at(&corner.rgba, 64, 10, 10)), "{:?}", rgb_at(&corner.rgba, 64, 10, 10));
+}
+
+#[test]
+fn print_previews_are_drawn_the_usual_way() {
+    let page = render(preview(), request(PRINT_TAG, None, 1.0));
+    assert!(knocked_out(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+}
+
+#[test]
+fn view_settings_the_inks_cannot_follow_fall_back_and_say_so() {
+    let config = RenderConfig { hide_comments: true, ..preview() };
+    let page = render(config, request(0, None, 1.0));
+    assert!(knocked_out(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
+    assert_eq!(page.warnings, vec![RenderWarning::OverprintPreviewOff(InkFallback::ViewSettings)]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_pool_draws_the_preview_too() {
+    let pool = RenderPool::new(pdf(), 1, preview());
+    pool.set_queue(vec![request(0, None, 1.0)]);
+    let page = super::receive_before_deadline(&pool);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert!(mixed(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
+}

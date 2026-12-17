@@ -1,7 +1,7 @@
 use super::{
     Arc, AssertUnwindSafe, AtomicRenderStats, InterpreterSettings, JoinHandle, Mutex, Ordering, PageRenderer, Pdf, Pixels, RenderCache, RenderConfig,
     RenderRequest, RenderStats, RenderedPage, RequestFailureKey, RequestKind, ResultReceiver, Stopwatch, SyncSender, WorkQueue, catch_unwind, finish,
-    panic_message, parse, render_page, take_warnings, warning_settings,
+    panic_message, parse, take_warnings, warning_settings,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{AtomicBool, Receiver, sync_channel};
@@ -68,6 +68,8 @@ pub(super) struct Shared {
     /// request cannot trap every worker in turn while other scales, tiles, or generations remain usable.
     pub(super) stuck: Mutex<std::collections::HashSet<RequestFailureKey>>,
     stats: AtomicRenderStats,
+    /// Overprint preview's renders and last composite.
+    pub(super) inks: super::inks::Memo,
     /// Per worker id: set to stop that worker's render at its next content operator once nobody
     /// can receive its answer (the pool was dropped, or the watchdog gave up on the render).
     /// Lock `busy` first when holding both.
@@ -718,12 +720,18 @@ pub(super) fn worker(
                         panic!("injected page panic");
                     }
                     match pdf {
-                        Some(pdf) => render_page(pdf, cache, &settings, &config, req),
-                        None => Err(("the document could not be parsed".into(), false)),
+                        Some(pdf) => {
+                            let cancelled = || request_cancelled.load(Ordering::Acquire);
+                            let route = super::inks::Route { memo: &shared.inks, cancelled: &cancelled };
+                            super::inks::render_page(&bytes, pdf, cache, &settings, &config, req, route)
+                        }
+                        None => (Err(("the document could not be parsed".into(), false)), None),
                     }
                 }))
-                .unwrap_or_else(|panic| Err((format!("renderer crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)));
-                let request_warnings = take_warnings(&warnings);
+                .unwrap_or_else(|panic| (Err((format!("renderer crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)), None));
+                let (r, ink) = r;
+                let mut request_warnings = take_warnings(&warnings);
+                request_warnings.extend(ink);
                 // If the watchdog cleared our slot meanwhile, it already answered for this request
                 // and started a replacement: drop the late result and retire.
                 let abandoned = lock(&shared.busy).get_mut(id).is_none_or(|slot| slot.take().is_none());
