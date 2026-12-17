@@ -152,6 +152,37 @@ fn an_item_without_a_recorded_view_falls_back_to_its_stream() {
     assert!(on_turned_page(shown), "{shown:?}");
 }
 
+/// A saved `/DrawBasis` is used before looking at the stream, so listing marks and items does not
+/// inflate any added-item stream. An item without a saved view still reads its stream's leading
+/// `cm`.
+#[test]
+fn a_saved_basis_is_used_without_decoding_the_stream() {
+    let mut doc = fixture();
+    let text = AddedText { rect: [50.0, 700.0, 250.0, 750.0], text: "POSITION".into(), size: 24.0, ..AddedText::default() };
+    add_content(&mut doc, 2, &Content::Text(text)).unwrap();
+    set_on_page(&mut doc, 2, b"Rotate", Object::Int(90));
+    let mut doc = reopen(&doc);
+    let listed = |doc: &Document| list_added(doc).into_iter().find(|a| a.page == 2).unwrap().content.rect();
+    let count = || crate::added::BASIS_STREAMS_DECODED.with(std::cell::Cell::get);
+    crate::added::BASIS_STREAMS_DECODED.with(|n| n.set(0));
+    let shown = listed(&doc);
+    assert!(on_turned_page(shown), "the saved view places the item on the turned page: {shown:?}");
+    assert_eq!(count(), 0, "a saved /DrawBasis must be used before any stream is decoded");
+
+    let obj = list_added(&doc).into_iter().find(|a| a.page == 2).unwrap().obj;
+    let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    assert!(params.remove(b"DrawBasis").is_some(), "a new item records its view");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(obj, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    let doc = reopen(&doc);
+    crate::added::BASIS_STREAMS_DECODED.with(|n| n.set(0));
+    let shown = listed(&doc);
+    assert!(on_turned_page(shown), "the stream's leading cm places the item on the turned page: {shown:?}");
+    assert_eq!(count(), 1, "without a saved view the stream's leading cm is read");
+}
+
 /// A stored `/UserUnit` that is an indirect reference must be read like a direct number: the
 /// listed box and text size are not scaled twice, and a restyle keeps writing the same unit.
 #[test]
