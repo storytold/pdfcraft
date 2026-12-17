@@ -989,6 +989,42 @@ fn a_popup_listed_and_named_moves_once_and_one_only_named_still_moves() {
 }
 
 #[test]
+fn a_note_without_a_rect_still_moves_its_linked_unlisted_popup() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [126 96 306 196] /Parent 4 0 R >>",
+    ]);
+    assert!(!list(&doc, 0)[0].contains(b"Rect"), "the note has no geometry of its own");
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let popup = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the linked pop-up");
+    assert_eq!(rect(&popup), [136.0, 116.0, 316.0, 216.0], "the unlisted pop-up followed its page");
+    assert!(list(&doc, 0)[0].get(b"Popup").is_some(), "the note still links to its pop-up");
+}
+
+#[test]
+fn an_unreadable_linked_popup_leaves_the_whole_page_unchanged() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [126 96 306] /Parent 4 0 R >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>",
+    ]);
+    let listed_before = list(&doc, 0);
+    let popup_before = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the linked pop-up");
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), listed_before, "the earlier square did not move either");
+    assert_eq!(doc.get(ObjRef::new(5, 0)).as_dict().cloned(), Some(popup_before));
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+}
+
+#[test]
 fn a_locked_comment_refuses_the_page_transform_and_its_popup_stays_too() {
     let mut doc = annotations_page(&[
         "<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /F 128 /Popup 5 0 R >>",
