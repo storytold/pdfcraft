@@ -266,7 +266,10 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         image_error = image_error.or(page_error);
         for r in painted_covers {
             if let Some(image) = &r.image {
-                budget.spend(budget.page_cost.saturating_mul(image.cost()).saturating_mul(4))?;
+                if let Err(error) = budget.spend(budget.page_cost.saturating_mul(image.cost()).saturating_mul(4)) {
+                    // Stop at the same bound, but do not discard findings already established.
+                    return if out.is_empty() { Err(error) } else { Err(AuditError::PartialImages { reason: error.to_string(), findings: out }) };
+                }
                 if lines.iter().any(|l| l.rect.iter().chain(l.ink.iter().flatten()).any(|v| !v.is_finite() || v.abs() > image::MAX_COORD)) {
                     image_error.get_or_insert_with(|| "text geometry exceeds the image audit range".into());
                     continue;

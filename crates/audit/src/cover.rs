@@ -1324,11 +1324,11 @@ fn shows_glyphs(op: &Op) -> bool {
 
 /// Only explicit groups in `/D /OFF` that cannot be enabled by View auto state
 /// suppress covers. Other optional-content cases remain conservative.
-fn off_layers(doc: &Document) -> HashSet<ObjRef> {
-    let Some(root) = doc.trailer().get(b"Root").map(|value| held(doc, value)) else { return HashSet::new() };
+fn off_layers(doc: &Document) -> (HashSet<ObjRef>, Option<String>) {
+    let Some(root) = doc.trailer().get(b"Root").map(|value| held(doc, value)) else { return (HashSet::new(), None) };
     let props = root.as_dict().and_then(|dict| dict.get(b"OCProperties")).map(|value| held(doc, value));
     let configuration = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"D")).map(|value| held(doc, value));
-    let Some(config) = configuration.as_deref().and_then(Object::as_dict) else { return HashSet::new() };
+    let Some(config) = configuration.as_deref().and_then(Object::as_dict) else { return (HashSet::new(), None) };
     let off = config.get(b"OFF").map(|value| held(doc, value));
     let mut off: HashSet<_> = off
         .as_deref()
@@ -1337,26 +1337,22 @@ fn off_layers(doc: &Document) -> HashSet<ObjRef> {
         .flatten()
         .filter_map(|value| if let Object::Ref(id) = value { Some(*id) } else { None })
         .collect();
-    if let Some(applications) = config.get(b"AS").map(|value| held(doc, value)) {
-        retain_view_off_layers(doc, &applications, &mut off);
+    let error = config.get(b"AS").map(|value| held(doc, value)).and_then(|applications| retain_view_off_layers(doc, &applications, &mut off).err());
+    if error.is_some() {
+        // If any View state is unknown, do not silently skip a potentially visible layer.
+        off.clear();
     }
-    off
+    (off, error.map(String::from))
 }
 
-fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashSet<ObjRef>) {
+fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashSet<ObjRef>) -> Result<(), &'static str> {
     const MAX_VIEW_ENTRIES: usize = 4096;
-    let Some(applications) = applications.as_array() else {
-        off.clear();
-        return;
-    };
+    const BOUND: &str = "optional-content View analysis exceeded the work bound";
+    let applications = applications.as_array().ok_or("unreadable optional-content View applications")?;
     let mut remaining = MAX_VIEW_ENTRIES;
     let mut view_state: HashMap<ObjRef, bool> = HashMap::new();
     for application in applications {
-        let Some(left) = remaining.checked_sub(1) else {
-            off.clear();
-            return;
-        };
-        remaining = left;
+        remaining = remaining.checked_sub(1).ok_or(BOUND)?;
         let application = held(doc, application);
         let Some(application) = application.as_dict() else {
             continue;
@@ -1368,11 +1364,7 @@ fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashS
         let Some(categories) = category.as_deref().and_then(Object::as_array) else {
             continue;
         };
-        let Some(left) = remaining.checked_sub(categories.len()) else {
-            off.clear();
-            return;
-        };
-        remaining = left;
+        remaining = remaining.checked_sub(categories.len()).ok_or(BOUND)?;
         if !categories.iter().any(|value| held(doc, value).as_name() == Some(b"View")) {
             continue;
         }
@@ -1380,11 +1372,7 @@ fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashS
         let Some(groups) = groups.as_deref().and_then(Object::as_array) else {
             continue;
         };
-        let Some(left) = remaining.checked_sub(groups.len()) else {
-            off.clear();
-            return;
-        };
-        remaining = left;
+        remaining = remaining.checked_sub(groups.len()).ok_or(BOUND)?;
         for group in groups {
             let Object::Ref(id) = group else { continue };
             if !off.contains(id) || view_state.contains_key(id) {
@@ -1400,6 +1388,7 @@ fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashS
         }
     }
     off.retain(|id| view_state.get(id) != Some(&true));
+    Ok(())
 }
 
 /// Follow content references like `Document::resolve`, while propagating failed object reads.
@@ -1452,6 +1441,7 @@ pub fn filled_rects(
         Some(_) => return Err(AuditError::Image("unreadable page content entry".into())),
     }
     let pieces = Pieces::join(&streams);
+    let (off_layers, error) = off_layers(doc);
     let mut w = Walker {
         doc,
         pieces: &pieces,
@@ -1460,9 +1450,9 @@ pub fn filled_rects(
         path_work: 0,
         whole_work: 0,
         budget,
-        off_layers: off_layers(doc),
+        off_layers,
         blank_clips,
-        images: Some(ImageAudit::default()),
+        images: Some(ImageAudit { error, ..ImageAudit::default() }),
         lookups: HashMap::new(),
         other_paint: false,
     };
@@ -1494,7 +1484,7 @@ pub(crate) struct AppearanceCheck {
 
 impl AppearanceCheck {
     pub(crate) fn new(doc: &Document) -> Self {
-        Self { budget: DecodeBudget::page(), off_layers: off_layers(doc) }
+        Self { budget: DecodeBudget::page(), off_layers: off_layers(doc).0 }
     }
 
     /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a

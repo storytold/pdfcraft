@@ -2123,6 +2123,43 @@ fn image_comparisons_and_coverage_are_bounded() {
     let doc = open(image_page(&content, &vec![0; 100_001], "/Width 1 /Height 100001 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[]));
     assert!(audit_redactions(&doc).is_err());
 }
+#[test]
+fn image_comparison_limit_keeps_earlier_findings() {
+    // Use ordinary page content and a deliberately small internal work allowance.
+    let content = joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f\n", IMAGE_DRAW]);
+    let doc = open(gray_image(&content, 0));
+    let limits = crate::Limits { comparisons: 8, covered_text: usize::MAX };
+    let result = crate::audit(&doc, limits);
+    assert!(
+        matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+            if reason.contains("covers and text lines") && findings.len() == 1
+                && findings[0].kind == FindingKind::CoveredText),
+        "{result:#?}"
+    );
+}
+
+#[test]
+fn view_work_limit_keeps_established_findings() {
+    let extra = "null ".repeat(4097);
+    let applications =
+        [extra.clone(), format!("<< /Event /View /Category [/View {extra}] >>"), format!("<< /Event /View /Category [/View] /OCGs [{extra}] >>")];
+    for entries in applications {
+        let mut b = Builder::new();
+        b.add(&format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /AS [{entries}] >> >> >>"));
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(&joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f"]));
+        b.add(FONT);
+        let result = audit_redactions(&open(b.build()));
+        assert!(
+            matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+                if reason.contains("View analysis") && findings.len() == 1
+                    && findings[0].kind == FindingKind::CoveredText),
+            "{result:#?}"
+        );
+    }
+}
+
 /// Compound clipping paths fail as unsupported, while simple convex polygon clips are
 /// evaluated exactly for both included and excluded image coverage.
 #[test]
