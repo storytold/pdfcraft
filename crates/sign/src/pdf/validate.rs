@@ -491,8 +491,9 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
                     locks = scope.state;
                     judge_changes(doc, Some(old), info.certify, &scope)
                 }
-                // Another field ended the signed revision: this one shows a signature it did not
-                // hold when signed, whatever the bytes check out to.
+                // Another field ended the signed revision, or this one under another name or
+                // value: it shows a signature it did not hold when signed, whatever the bytes
+                // check out to.
                 Held::Elsewhere => Modification::Disallowed(vec![kind::OTHER]),
                 Held::Nowhere => judge_changes(doc, None, info.certify, &LockScope::none()),
             },
@@ -774,18 +775,21 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
     }
 }
 
-/// Whether the signed revision `old` (the file up to `covered`) held the signature read now from
-/// field `now_field`: the same field by [`same_field`], under the same name, whose signature ends
-/// that revision and whose value is the same dictionary (`now` is the one read now): the same
-/// object, or, written in place, the same contents.
+/// Which field of the signed revision held the signature that ends it, as [`held_in`] finds it.
 enum Held {
+    /// This field, with the signature dictionary it held.
     By(Field, Dict),
-    /// Signed, but by another field.
+    /// Signed, but not by this field as it is now: by another field, or by this one under
+    /// another name or with another value.
     Elsewhere,
     /// No field holds a signature ending the revision.
     Nowhere,
 }
 
+/// Whether the signed revision `old` (the file up to `covered`) held the signature read now from
+/// field `now_field`: the same field by [`same_field`], under the same name, whose signature ends
+/// that revision and whose value is the same dictionary (`now` is the one read now): the same
+/// object, or, written in place, the same contents.
 fn held_in(old: &Document, now_field: &Field, now: &Dict, covered: usize) -> Held {
     let ends_it = |v: &Dict| nums(old, v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64);
     let fields = sig_fields(old);

@@ -700,6 +700,13 @@ fn add_sig_widget(doc: &mut Document, v: Option<&[(&[u8], Object)]>, rect: [i64;
     .unwrap();
 }
 
+/// The array object `array` with `item` appended.
+fn push_to_array(doc: &mut Document, array: ObjRef, item: ObjRef) {
+    let Object::Array(mut a) = (*doc.get(array)).clone() else { panic!("object {} is no array", array.num) };
+    a.push(Object::Ref(item));
+    doc.set(array, Object::Array(a));
+}
+
 /// `bytes` approved by `id` in a new signature field at `rect` on page 3 (object 3 in the test
 /// files), visible with an opaque appearance unless `rect` is empty. `sign` refuses a document
 /// certified with no changes allowed (#2298), so the signature is put in by hand, as a signer
@@ -735,27 +742,41 @@ pub(crate) fn approve_by_hand(bytes: &[u8], id: &DigitalId, rect: [i64; 4], name
             w.set(b"AP".to_vec(), Object::Dict(dict_of(vec![("N", Object::Ref(ap))])));
         }
         let wr = doc.add(Object::Dict(w));
-        doc.update_dict(ObjRef { num: 3, generation: 0 }, |pg| {
-            let mut a = pg.get(b"Annots").and_then(Object::as_array).cloned().unwrap_or_default();
-            a.push(Object::Ref(wr));
-            pg.set(b"Annots".to_vec(), Object::Array(a));
-        })
-        .unwrap();
-        let add_field = |form: &mut Dict| {
-            if let Some(Object::Array(fields)) = form.get_mut(b"Fields") {
-                fields.push(Object::Ref(wr));
-            }
-        };
-        let root = doc.root().unwrap();
-        match doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap() {
-            Object::Ref(form) => doc.update_dict(form, add_field).unwrap(),
+        // The widget joins the page's `/Annots` and the form's `/Fields`, each where it is
+        // stored: in an array of its own, or inline.
+        let page = ObjRef { num: 3, generation: 0 };
+        let annots = doc.get(page).as_dict().and_then(|pg| pg.get(b"Annots").cloned());
+        match annots {
+            Some(Object::Ref(a)) => push_to_array(doc, a, wr),
             _ => doc
-                .update_dict(root, |c| {
-                    if let Some(Object::Dict(form)) = c.get_mut(b"AcroForm") {
-                        add_field(form);
-                    }
+                .update_dict(page, |pg| {
+                    let mut a = pg.get(b"Annots").and_then(Object::as_array).cloned().unwrap_or_default();
+                    a.push(Object::Ref(wr));
+                    pg.set(b"Annots".to_vec(), Object::Array(a));
                 })
                 .unwrap(),
+        }
+        let root = doc.root().unwrap();
+        let form = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).expect("a form");
+        let fields = doc.resolve(&form).as_dict().and_then(|f| f.get(b"Fields").cloned()).expect("the form's /Fields");
+        match fields {
+            Object::Ref(fields) => push_to_array(doc, fields, wr),
+            _ => {
+                let add_field = |form: &mut Dict| match form.get_mut(b"Fields") {
+                    Some(Object::Array(fields)) => fields.push(Object::Ref(wr)),
+                    other => panic!("/Fields is no array: {other:?}"),
+                };
+                match form {
+                    Object::Ref(form) => doc.update_dict(form, add_field).unwrap(),
+                    _ => doc
+                        .update_dict(root, |c| {
+                            if let Some(Object::Dict(form)) = c.get_mut(b"AcroForm") {
+                                add_field(form);
+                            }
+                        })
+                        .unwrap(),
+                }
+            }
         }
     });
     // The placeholder value, written last, is the revision's only run of that many zeros.
@@ -3007,13 +3028,8 @@ fn refreshing_a_signed_store_keeps_the_signature_valid() {
         let signed = pdfcraft_sign::sign(&open(&stored), &id, &SignOptions { certify, ..opts() }).unwrap();
         let refreshed = dss::embed(&open(&signed), &more).unwrap();
         let s = signatures(&open(&refreshed), &refreshed, &trust).into_iter().find(|s| s.signed).unwrap();
-        assert!(
-            s.status != Status::Invalid && matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SECURITY_STORE)),
-            "{certify:?}: {:?} {:?} {:?}",
-            s.status,
-            s.modification,
-            s.details
-        );
+        assert_eq!(s.status, Status::Valid, "{certify:?}: {:?} {:?}", s.modification, s.details);
+        assert!(matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SECURITY_STORE)), "{certify:?}: {:?}", s.modification);
     }
 }
 
@@ -3055,13 +3071,8 @@ fn refreshing_a_store_keeps_a_signatures_vri_timestamp() {
     assert_eq!(entry.get(b"TU"), Some(&when), "{entry:?}");
     let rows = signatures(&open(&refreshed), &refreshed, &trust);
     let s = rows.iter().find(|s| s.signed && s.field != "Approval").unwrap();
-    assert!(
-        s.status != Status::Invalid && matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SECURITY_STORE)),
-        "{:?} {:?} {:?}",
-        s.status,
-        s.modification,
-        s.details
-    );
+    assert_eq!(s.status, Status::Valid, "{:?} {:?}", s.modification, s.details);
+    assert!(matches!(&s.modification, Modification::Allowed(k) if k.contains(&kind::SECURITY_STORE)), "{:?}", s.modification);
 }
 
 /// The form's `/Fields`, the same fields in the same order, moved from the form dictionary to an

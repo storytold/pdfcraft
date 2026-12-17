@@ -1,19 +1,22 @@
 //! What may follow a signature, as one table (#7032): the workflows a later revision must be able
 //! to carry out without breaking a signature, and the changes no signature permits.
 //!
-//! The cases here are built on one form. Older tests of the same question live beside the code
-//! they were written for; this index lists them so the whole regression set can be read in one
-//! place.
+//! The cases here are built on one form. Other tests of the same question live beside the code
+//! they were written for; this index lists the main ones by what they guard, so the regression
+//! set can be read from one place. It is a guide, not a complete list: the unit tests in
+//! `src/pdf/revision_classification_tests.rs` and `src/pdf/changes.rs` hold many more.
 //!
-//! Must stay Valid (legitimate workflows):
-//! - `pdf::signing_an_existing_field_and_counter_signing`, `pdf::several_later_signatures_each_sign_their_own_revision`
+//! Must keep the later changes permitted (legitimate workflows). Most assert the signature
+//! Valid; those marked (untrusted) leave the signer untrusted, so they assert `Allowed` changes
+//! with the status Unknown:
+//! - `pdf::signing_an_existing_field_and_counter_signing` (untrusted), `pdf::several_later_signatures_each_sign_their_own_revision`
 //! - `pdf::an_indirect_annots_array_is_judged_by_the_annotations_it_gains` (signing and commenting through an indirect `/Annots`)
 //! - `pdf::later_changes_are_classified_under_the_signature_permissions` (a comment under an approval signature and P=3)
-//! - `pdf::a_document_timestamp_keeps_a_no_changes_certification_valid`, `pdf::sign_then_ltv_then_timestamp_makes_a_b_lta_file`
-//! - `pdf::embedding_ltv_evidence_adds_a_dss_and_keeps_signatures_valid`, `pdf::ltv_writers_may_declare_the_esic_extension_but_not_change_a_signed_one`
+//! - `pdf::a_document_timestamp_keeps_a_no_changes_certification_valid`, `pdf::sign_then_ltv_then_timestamp_makes_a_b_lta_file` (untrusted)
+//! - `pdf::embedding_ltv_evidence_adds_a_dss_and_keeps_signatures_valid` (untrusted), `pdf::ltv_writers_may_declare_the_esic_extension_but_not_change_a_signed_one`
 //! - `pdf::refreshing_a_signed_store_keeps_the_signature_valid`, `pdf::refreshing_a_store_keeps_a_signatures_vri_timestamp`,
 //!   `pdf::the_same_fields_stored_as_an_array_of_their_own_are_no_change`
-//! - `pdf::validation_data_and_xmp_added_after_signing_are_not_tampering`, `pdf::the_catalogs_own_xmp_stream_may_still_be_rewritten_after_signing`
+//! - `pdf::validation_data_and_xmp_added_after_signing_are_not_tampering` (untrusted), `pdf::the_catalogs_own_xmp_stream_may_still_be_rewritten_after_signing`
 //! - `pdf::rewriting_a_certified_forms_xfa_data_is_a_form_fill`
 //! - `pdf::a_cross_reference_stream_without_a_row_for_itself_is_no_unlisted_body` (#6768)
 //! - `pdf::signing_a_field_with_a_null_value_after_another_signature_keeps_the_first_valid`
@@ -23,9 +26,15 @@
 //! - `field_locks::without_a_lock_the_same_change_is_a_form_fill`, and the unlocked fills in `field_locks`
 //! - unit tests in `src/pdf/revision_classification_tests.rs`: `a_string_respelled_in_hex_is_no_change`,
 //!   `nested_strings_respelled_and_reordered_are_no_change`, `a_signature_added_with_respelled_strings_is_signing`,
-//!   `a_widget_rect_saved_back_as_integers_is_a_form_fill` (#6502)
+//!   `a_widget_rect_saved_back_as_integers_is_a_form_fill` (#6502), `need_appearances_written_as_null_by_a_signing_is_dropped`
 //!
 //! Must not be Valid (attacks):
+//! - signing where the level forbids it: `pdf::certify_level_one_forbids_adding_signature_fields_or_counter_signing`,
+//!   `pdf::a_lone_sigflags_change_breaks_a_no_changes_certification`
+//! - a reference the signed revision held but whose object it lacked, filled later:
+//!   `pdf::a_stream_labelled_as_file_plumbing_cannot_fill_a_signed_reference`, `pdf::validation_data_cannot_fill_a_signed_reference`,
+//!   `pdf::new_document_information_cannot_fill_a_signed_reference`, and in `src/pdf/revision_classification_tests.rs`
+//!   `a_document_timestamp_cannot_fill_a_signed_reference`
 //! - page content, resources and the page tree: `pdf::later_changes_are_classified_under_the_signature_permissions`,
 //!   `pdf::rewritten_page_resources_are_page_content_whatever_keys_they_carry`, `pdf::a_signed_page_relabelled_or_stripped_of_type_is_still_page_content`,
 //!   `pdf::freeing_a_signed_object_or_rewriting_the_signed_widget_is_a_page_content_change`, `signed_structure::a_signed_page_tree_node_is_judged_as_the_page_tree`,
@@ -103,8 +112,9 @@ const TOTAL_WIDGETS: [u32; 2] = [8, 9];
 const PAGE: u32 = 3;
 
 /// One page with: text field "Name" (field and widget in one, object 5), the empty signature
-/// field "Approval" (6), and text field "Total" (7) shown by two widgets (8 and 9). Every widget
-/// has an appearance, and the form's resources hold Helvetica (12).
+/// field "Approval" (6), and text field "Total" (7) shown by two widgets (8 and 9). Every text
+/// widget has an appearance (the empty signature field has none), and the form's resources hold
+/// Helvetica (12).
 fn form() -> Vec<u8> {
     form_with(Dr::Inline)
 }
@@ -144,8 +154,8 @@ fn form_with(dr: Dr) -> Vec<u8> {
         "<< /FT /Tx /T (Total) /V (1) /Kids [8 0 R 9 0 R] >>",
         "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [20 170 120 190] /P 3 0 R /F 4 /AP << /N 11 0 R >> >>",
         "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [20 140 120 160] /P 3 0 R /F 4 /AP << /N 11 0 R >> >>",
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /Helv 12 0 R >> >> /Length 33 >>\nstream\n/Tx BMC BT /Helv 12 Tf (Ann) Tj ET\nendstream",
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /Helv 12 0 R >> >> /Length 31 >>\nstream\n/Tx BMC BT /Helv 12 Tf (1) Tj ET\nendstream",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /Helv 12 0 R >> >> /Length 34 >>\nstream\n/Tx BMC BT /Helv 12 Tf (Ann) Tj ET\nendstream",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 100 20] /Resources << /Font << /Helv 12 0 R >> >> /Length 32 >>\nstream\n/Tx BMC BT /Helv 12 Tf (1) Tj ET\nendstream",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
     ];
     objs.extend(own);
@@ -251,29 +261,29 @@ fn new_font(doc: &mut Document, base_font: &str) -> Object {
     Object::Ref(doc.add(Object::Dict(font)))
 }
 
-/// Set `name` in the form's `/DR /Font` to `font`, wherever each dictionary is stored.
+/// Set `name` in the form's `/DR /Font` to `font`, wherever each dictionary is stored: the form's
+/// own `/DR` and its `/Font` each inline or an object of their own. A form with no `/DR /Font`
+/// dictionary is no fixture of this file.
 fn set_form_font(doc: &mut Document, name: &str, font: Object) {
     let set = |fonts: &mut Dict| fonts.set(name.as_bytes().to_vec(), font.clone());
+    let set_inline = |dr: &mut Dict| match dr.get_mut(b"Font") {
+        Some(Object::Dict(fonts)) => set(fonts),
+        other => panic!("no inline /DR /Font: {other:?}"),
+    };
     let form = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
-    match form.as_dict().and_then(|f| f.get(b"DR").cloned()).unwrap() {
-        Object::Ref(dr) => doc
-            .update_dict(dr, |dr| {
-                if let Some(Object::Dict(fonts)) = dr.get_mut(b"Font") {
-                    set(fonts);
-                }
-            })
-            .unwrap(),
-        Object::Dict(dr) => match dr.get(b"Font") {
-            Some(Object::Ref(fonts)) => doc.update_dict(*fonts, set).unwrap(),
-            _ => edit_form(doc, |form| {
-                if let Some(Object::Dict(dr)) = form.get_mut(b"DR")
-                    && let Some(Object::Dict(fonts)) = dr.get_mut(b"Font")
-                {
-                    set(fonts);
-                }
-            }),
-        },
+    let dr = form.as_dict().and_then(|f| f.get(b"DR").cloned()).unwrap();
+    let fonts = match &dr {
+        Object::Ref(r) => doc.get(*r).as_dict().and_then(|d| d.get(b"Font").cloned()),
+        Object::Dict(d) => d.get(b"Font").cloned(),
         other => panic!("no /DR: {other:?}"),
+    };
+    match (dr, fonts) {
+        (_, Some(Object::Ref(fonts))) => doc.update_dict(fonts, set).unwrap(),
+        (Object::Ref(dr), _) => doc.update_dict(dr, set_inline).unwrap(),
+        _ => edit_form(doc, |form| match form.get_mut(b"DR") {
+            Some(Object::Dict(dr)) => set_inline(dr),
+            other => panic!("no inline /DR: {other:?}"),
+        }),
     }
 }
 
@@ -334,8 +344,9 @@ fn add_store_with_artifact(doc: &mut Document) {
 }
 
 /// Field "Total" (7) split under a new node K with the given entries besides `/Kids`, which holds
-/// Total's two widgets, inheriting Total's value; with `/Parent`, K sits under Total, else it is
-/// a field of the form's own. The catalog's `/DSS` points at K, as a prepared file may.
+/// Total's two widgets. With `parent`, K sits under Total and its widgets inherit Total's value;
+/// without, K has no `/Parent` and is a field of the form's own, listed in `/Fields`. The
+/// catalog's `/DSS` points at K, as a prepared file may.
 fn store_is_a_field_node(doc: &mut Document, entries: &[(&[u8], Object)], parent: bool) {
     let mut d = Dict::from_iter(entries.iter().map(|(k, v)| (k.to_vec(), v.clone())));
     if parent {
@@ -517,7 +528,7 @@ const LEGITIMATE: &[Case] = &[
         rows: &[("Signature1", Valid), ("Approval", Valid)],
     },
     Case {
-        name: "a P=2 certification, then the empty field signed with its /AS changed with its appearance",
+        name: "a P=2 certification, then the empty field signed with its /AS changed",
         file: || {
             let certified = sign_edited(&form(), Some(2), None, |doc| set_approval_as(doc, "Off"));
             sign_edited(&certified, None, Some("Approval"), |doc| set_approval_as(doc, "On"))
@@ -858,7 +869,10 @@ const NEWLY_REFUSED: &[Case] = &[
     },
 ];
 
-/// Every case's rows, as each one is and as it must be; the ones that differ, said in full.
+/// Every case's rows, as each one is and as it must be; the ones that differ, said in full. A
+/// row that must not be Valid must be refused for what changed: Invalid, with changes listed
+/// that the signature does not permit, none of them its signed version being unreadable. An
+/// Unknown row, or a fixture whose signed version can't be read, passes for no attack.
 fn judge(cases: &[Case]) -> Vec<String> {
     let trust = trust();
     let mut wrong = Vec::new();
@@ -870,8 +884,14 @@ fn judge(cases: &[Case]) -> Vec<String> {
                 wrong.push(format!("{}: no signed row {field}", case.name));
                 continue;
             };
-            let valid = row.status == Status::Valid;
-            if valid != (*expect == Valid) {
+            let as_expected = match expect {
+                Valid => row.status == Status::Valid,
+                NotValid => {
+                    row.status == Status::Invalid
+                        && matches!(&row.modification, Modification::Disallowed(k) if !k.contains(&pdfcraft_sign::kind::UNREADABLE))
+                }
+            };
+            if !as_expected {
                 wrong.push(format!("{}: {field} is {:?}, {:?}, expected {expect:?}; {:?}", case.name, row.status, row.modification, row.details));
             }
         }

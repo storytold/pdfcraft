@@ -5,10 +5,10 @@
 //!
 //! | Operation | Levels | May touch |
 //! |---|---|---|
-//! | Fill an unlocked field | 2, 3, approval | the field's `/V` (and a list box's `/I` and `/TI`; rich text `/RV` only removed); its widgets' `/AS`, appearance and undrawn-text mark, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
+//! | Fill an unlocked field | 2, 3, approval | the field's `/V`, `/I` and `/TI` (which a list box sets; accepted on any field and widget) and `/RV` (only removed); its widgets' `/AS`, appearance and undrawn-text mark, when the value changed; `/NeedAppearances`; `/DR` entries only added, in the form or in a resource dictionary of its own |
 //! | Sign an empty field, or add a signature field | 2, 3, approval | a field or widget gaining a new signature dictionary whose `/ByteRange` signs the revision that writes it (`/V`, and a widget's `/AS`, appearance and `/DA`, nothing else of one that was there), the form's `/Fields` and `/SigFlags`, a parent field's inline `/Kids` gaining only it |
 //! | Add or change a comment | 3, approval | a non-widget, non-link annotation added to a page's `/Annots` (with its appearance and pop-up), an existing one changed, removed, moved or restacked |
-//! | Document timestamp | all | an invisible field, or a standalone dictionary, holding a `/DocTimeStamp` that signs the revision that writes it |
+//! | Document timestamp | all | an invisible field, or a standalone dictionary with none of an annotation's or a field's keys, holding a `/DocTimeStamp` that signs the revision that writes it |
 //! | Validation data | all | the document security store, its data and `/VRI`, only added to |
 //! | Housekeeping | all | the signed `/Info` and XMP, the catalog's `/Metadata` and developer extensions, cross-reference and object streams |
 //!
@@ -16,9 +16,12 @@
 //! that operation changed, unless it plays a role of its own (an annotation, a field, a
 //! signature, a page): those are claimed only by an operation on them. A new object at a number
 //! the signed revision referred to fills a signed reference: only a fill, a signature or a
-//! comment may claim one, never a document timestamp, validation data or housekeeping. Whatever no operation claims, or claims at a level the signature does not
-//! permit, is a change the signature does not permit. A miss is a visible false warning, never a
-//! silent pass.
+//! comment may claim one, never a document timestamp, validation data or housekeeping.
+//!
+//! Whatever no operation claims, or claims at a level the signature does not permit, is a change
+//! the signature does not permit, with one exception: a new object of no role of its own that
+//! nothing refers to, in this document or in the signed revision, is written but part of
+//! neither, and shows nothing. A miss is a visible false warning, never a silent pass.
 
 use super::changes::{
     Change, Inherited, Observed, acroform, annot_refs, gains_signature, inherited, is_signature_field, lost_entries, note, observe, only_changed,
@@ -249,8 +252,9 @@ impl Recogniser<'_> {
     /// that shows it: a name, an action or any other key changed with it is no signing (review of
     /// #6771). The widget's appearance includes its `/AS`, as the classifier's does, and its
     /// `/DA`, which sets the new appearance's text and which some signers rewrite with it
-    /// (#6771's b04b4fe). A document timestamp in a widget that draws nothing, or standing alone,
-    /// is validation data every level permits (#6364).
+    /// (#6771's b04b4fe). A document timestamp in a widget that draws nothing, or standing alone
+    /// with none of an annotation's or a field's keys, is a document timestamp
+    /// ([`Op::Timestamp`], listed as a signature), which every level permits (#6364).
     fn sign_and_stamp(&mut self) {
         let (doc, old) = (self.doc, self.old);
         for c in &self.seen.changes {
@@ -543,8 +547,9 @@ impl Recogniser<'_> {
                     && (!snapshot.placed_annots.contains(&added.num)
                         || old.try_get(added.num).ok().is_some_and(|o| o.as_dict().is_some_and(is_comment)))
                 {
-                    // A new comment, or one a signed page listed (and a comment then too) moved
-                    // or copied here (review of #7041).
+                    // A new comment; one a signed page listed (and a comment then too) moved or
+                    // copied here; or a comment the signed revision held but no page listed
+                    // (review of #7041). None of these is more than adding a comment.
                     self.claim(added.num, Op::Annotate);
                     ops.push(Op::Annotate);
                 } else {

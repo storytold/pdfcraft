@@ -210,8 +210,10 @@ fn appearance(doc: &mut Document, content: &str) -> Object {
 
 /// Filling a form changes a field's value and the appearance that shows it. Under P=2, a widget
 /// given a new appearance, border or default appearance with its value unchanged, or a new
-/// widget added to the page and the form, is a change to the annotations (P=3 only), whatever
-/// it draws over the signed page. A fill that regenerates the appearance stays a form fill.
+/// widget added to the page and the form, is refused as a change to the annotations, whatever it
+/// draws over the signed page. No level permits it: at P=3, where comments are permitted, the
+/// same edits are refused as other changes. A fill that regenerates the appearance stays a form
+/// fill.
 #[test]
 fn a_widget_restyled_or_added_without_a_value_change_is_not_a_form_fill() {
     let signed = certified(2);

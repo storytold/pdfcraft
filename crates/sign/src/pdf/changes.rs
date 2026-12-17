@@ -197,11 +197,12 @@ impl Snapshot {
 }
 
 /// What the annotations `placed` on the signed pages draw (ISO 32000-2 §12.5.5): their `/AP`
-/// dictionaries, every stream those name under `/N`, `/R` and `/D` (directly, or through an
-/// appearance-state dictionary), and everything those streams reach (their resources, forms and
-/// fonts). The walk stops at the signed pages, the catalog and the annotations themselves, which
-/// keep their own roles, and is bounded: past the bound the rest is left out, so a change to it
-/// is judged as before, by its own shape.
+/// dictionaries and every object those reach through any entry, `/N`, `/R` and `/D` among them
+/// (directly, or through an appearance-state dictionary), with everything the streams reach
+/// (their resources, forms and fonts). The walk stops at the signed pages, the catalog and the
+/// annotations themselves, which keep their own roles, and is bounded: past the bound the rest is
+/// left out, and a change to it is labelled by its own shape, as before this walk. That is no
+/// stricter than before, not proof the change is harmless.
 fn signed_appearances(old: &Document, placed: &HashSet<u32>, pages: &HashSet<u32>) -> HashSet<u32> {
     const MAX_VISITED: usize = 50_000;
     const MAX_DEPTH: u8 = 32;
@@ -232,8 +233,9 @@ fn signed_appearances(old: &Document, placed: &HashSet<u32>, pages: &HashSet<u32
     let mut found = HashSet::new();
     for num in placed {
         let annot = old.get(ObjRef { num: *num, generation: old.generation(*num) });
-        // The /AP dictionary (an object of its own or not), its /N, /R and /D streams or
-        // appearance-state dictionaries, and what they reach: all of it is drawn.
+        // The /AP dictionary (an object of its own or not) and everything any of its entries
+        // reaches: its /N, /R and /D streams or appearance-state dictionaries are drawn, and
+        // other entries are followed as well.
         let Some(ap) = annot.as_dict().and_then(|d| d.get(b"AP")).cloned() else { continue };
         reach(old, &ap, 0, &stop, &mut found);
     }
@@ -357,8 +359,10 @@ fn field_tree(old: &Document, placed: &HashSet<u32>) -> (HashSet<u32>, usize) {
 }
 
 /// One object a later revision changed or added, with what it was when signed (`None` for a new
-/// one) and the word that says what changing it amounts to by the role it had then (`None` when
-/// the change shows nothing different, as a resources dictionary that only gained names).
+/// one) and the word that says what changing it amounts to by the role it had then. The label is
+/// `None` when the change shows nothing different (a resources dictionary that only gained
+/// names), and for a new object or a new or plumbing stream, which has no role yet: an operation
+/// claims it, or it is refused ([`super::operations`]).
 pub(super) struct Change {
     pub(super) num: u32,
     pub(super) before: Option<Arc<Object>>,
@@ -1068,9 +1072,10 @@ pub(super) fn signed_revision(doc: &Document, old: &Document, memo: &Memo, v: &D
     // Signing always writes signature bytes and covers the file after them (its trailer at
     // least): an empty `/Contents` or an empty second range is no signature (review of #6771).
     let contents = v.get(b"Contents").is_some_and(|c| with_resolved(doc, c, |c| c.as_string().is_some_and(|s| !s.bytes.is_empty())));
-    // Each is whole and below 9e15, so exact, and their sum fits. A revision's end counts up to
-    // two end-of-line bytes after its `%%EOF`, which a signature's range may leave out.
-    let end = (second_start + second_len) as usize;
+    // Each is whole and below 9e15, so exact as an integer; they are added as integers, as their
+    // sum in floating point could round. A revision's end counts up to two end-of-line bytes
+    // after its `%%EOF`, which a signature's range may leave out.
+    let end = (second_start as usize).checked_add(second_len as usize)?;
     if !contents || start != 0.0 || first_end > second_start || second_len == 0.0 || end <= old.bytes().len() {
         return None;
     }
@@ -1664,11 +1669,12 @@ fn change_kind(doc: &Document, old: &Document, memo: &Memo, snapshot: &Snapshot,
     if b.name(b"Subtype") != d.name(b"Subtype") {
         return kind::OTHER;
     }
-    // The labels the signed version carried say which role to judge it by, but grant only a
-    // role the signed revision gave it: an annotation is one a signed page lists, a field one
-    // the signed form reaches. A dictionary that merely carries those labels (the catalog's
+    // The labels the signed version carried say which role to judge it by, but a permitted role
+    // only when the signed revision gave it: an annotation is one a signed page lists, a field
+    // one the signed form reaches. A dictionary that merely carries those labels (the catalog's
     // /OCProperties written as a comment, its configuration as a text widget) plays another
-    // role, and changing it is no comment or form fill (#7918).
+    // role, and changing it is no comment or form fill (#7918). A link is labelled a link
+    // wherever it is: no level permits changing one, so the label grants nothing.
     let (placed, field) = (snapshot.placed_annots.contains(&num), snapshot.fields.contains(&num));
     match b.name(b"Subtype") {
         Some(b"Widget") if !placed && !field => return kind::OTHER,
