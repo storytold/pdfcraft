@@ -3368,6 +3368,56 @@ fn a_triple_click_line_of_a_multi_row_table_takes_only_its_row() {
     );
 }
 
+/// A vertical column is not a row: triple-click keeps the column it was made in.
+#[test]
+fn a_triple_click_line_keeps_a_vertical_column() {
+    let mut glyphs = Vec::new();
+    for x in [10.0, 60.0] {
+        for k in 0..5 {
+            let y = 10.0 + k as f32 * 12.0;
+            let mut g = em_box("字", x, y, x + 10.0, y + 12.0);
+            g.direction = [0.0, 1.0];
+            glyphs.push(g);
+        }
+    }
+    let line_of: Vec<u32> = [0u32; 5].into_iter().chain([1u32; 5]).collect();
+    let t = PageText { glyphs, line_of, space_before: vec![false; 10], truncated: false };
+    assert_eq!(t.line_at(2), Some((0, 4)), "the column stays its own line");
+    assert_eq!(t.line_at(7), Some((5, 9)));
+}
+
+/// A glyph box with no finite extent joins nothing and does not panic.
+#[test]
+fn a_triple_click_line_with_a_broken_box_stays_its_line() {
+    let glyph = |text: &str, rect: [f32; 4]| TextGlyph { text: text.into(), rect, quad: [[0.0; 2]; 4], direction: [1.0, 0.0] };
+    let t = PageText {
+        glyphs: vec![glyph("a", [0.0, 0.0, 6.0, f32::NAN]), glyph("b", [10.0, 0.0, 16.0, 10.0])],
+        line_of: vec![0, 1],
+        space_before: vec![false, false],
+        truncated: false,
+    };
+    assert_eq!(t.line_at(0), Some((0, 0)));
+    assert_eq!(t.line_at(1), Some((1, 1)));
+}
+
+/// A horizontal line never joins a vertical neighbour, whichever side it is on: the forward and
+/// backward loops both check the candidate's direction.
+#[test]
+fn a_triple_click_line_does_not_bridge_into_a_vertical_line() {
+    let row = |vertical_first: bool| {
+        let h = em_box("a", 10.0, 10.0, 20.0, 20.0);
+        let mut v = em_box("b", 60.0, 10.0, 70.0, 20.0);
+        v.direction = [0.0, 1.0];
+        let glyphs = if vertical_first { vec![v, h] } else { vec![h, v] };
+        let t = PageText { glyphs, line_of: vec![0, 1], space_before: vec![false, false], truncated: false };
+        (t.line_at(0), t.line_at(1))
+    };
+    // The vertical line after the seed: the forward loop stops.
+    assert_eq!(row(false), (Some((0, 0)), Some((1, 1))));
+    // The vertical line before the seed: the backward loop stops.
+    assert_eq!(row(true), (Some((0, 0)), Some((1, 1))));
+}
+
 /// A line whose boxes are all non-finite has no span to report, rather than an inverted one.
 #[test]
 fn a_line_of_non_finite_boxes_has_no_span() {

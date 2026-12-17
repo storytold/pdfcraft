@@ -365,6 +365,12 @@ impl PageText {
         (b[1]..=b[3]).contains(&ca) && (a[1]..=a[3]).contains(&cb)
     }
 
+    /// Whether a line's text runs across the page (left to right or right to left): only then do
+    /// runs beside each other share a row. A vertical column or a turned line has no row.
+    fn runs_across(&self, (first, last): (usize, usize)) -> bool {
+        self.glyphs.get(first..=last).is_some_and(|line| line.iter().all(|g| g.direction[1].abs() <= WORD_GAP))
+    }
+
     /// Whether a column gutter lies between the row spanning `span` and `next`, with running text
     /// on both sides: the next run is another column, not the next cell of the row. Table cells are
     /// short or ragged beside a wide gap, or sit several to a row (see [`Self::running_text_beside`]).
@@ -387,14 +393,14 @@ impl PageText {
         let seed = self.line_range(i)?;
         let Some((row, mut span)) = self.line_bounds(seed) else { return Some(seed) };
         let h = row[3] - row[1];
-        if h <= 0.0 {
+        if h <= 0.0 || !self.runs_across(seed) {
             return Some(seed);
         }
         let (mut first, mut last) = seed;
         while last + 1 < self.glyphs.len() {
             let Some(next) = self.line_range(last + 1) else { break };
             let Some((next_row, next_span)) = self.line_bounds(next) else { break };
-            if !Self::same_row(row, next_row) || self.parts_columns(row, span, next_span) {
+            if !Self::same_row(row, next_row) || !self.runs_across(next) || self.parts_columns(row, span, next_span) {
                 break;
             }
             span = (span.0.min(next_span.0), span.1.max(next_span.1));
@@ -403,7 +409,7 @@ impl PageText {
         while first > 0 {
             let Some(prev) = self.line_range(first - 1) else { break };
             let Some((prev_row, prev_span)) = self.line_bounds(prev) else { break };
-            if !Self::same_row(row, prev_row) || self.parts_columns(row, span, prev_span) {
+            if !Self::same_row(row, prev_row) || !self.runs_across(prev) || self.parts_columns(row, span, prev_span) {
                 break;
             }
             span = (span.0.min(prev_span.0), span.1.max(prev_span.1));
