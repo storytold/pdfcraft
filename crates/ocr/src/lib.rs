@@ -203,7 +203,10 @@ pub struct RecognizeOptions {
     /// before reading (Tesseract, `--psm 11`) is told to find text wherever it lies instead; the
     /// ocrs engine detects word by word anyway and ignores the flag. Two measured consequences:
     /// a dense block (a drawing's title block) can lose words that the layout pass found, and a
-    /// row of separated words (a table header) can come back as one [`Line`] per word.
+    /// row of separated words (a table header) can come back as one [`Line`] per word. Tesseract
+    /// documents the mode as finding text "in no particular order", and its lines come back in
+    /// that order, not in reading order: a caller that needs the order of a sparse page keeps the
+    /// default layout, or sorts the lines by their boxes.
     pub sparse_text: bool,
 }
 
@@ -224,7 +227,8 @@ pub trait Recognizer: Send + Sync {
     fn available(&self) -> bool;
     /// The languages it reads, as `(code, name)` pairs (`"en"`, `"English"`).
     fn languages(&self) -> Vec<(String, String)>;
-    /// Read the words in `image`, in reading order.
+    /// Read the words in `image`, in reading order; with [`RecognizeOptions::sparse_text`], in
+    /// the order the engine finds them.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError>;
 }
 
