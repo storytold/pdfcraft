@@ -388,7 +388,7 @@ impl PageText {
     /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
     /// consecutive. Runs beside each other on its row, which a column gutter does not part (table
     /// cells, a label and its value), are taken whole, so a triple click selects what reads as one
-    /// visual line.
+    /// visual line, up to [`ROW_LINES_MAX`] lines.
     pub fn line_at(&self, i: usize) -> Option<(usize, usize)> {
         let seed = self.line_range(i)?;
         let Some((row, mut span)) = self.line_bounds(seed) else { return Some(seed) };
@@ -397,7 +397,9 @@ impl PageText {
             return Some(seed);
         }
         let (mut first, mut last) = seed;
-        while last + 1 < self.glyphs.len() {
+        // Shared by both directions, forward first, so the result is deterministic.
+        let mut budget = ROW_LINES_MAX.saturating_sub(1);
+        while last + 1 < self.glyphs.len() && budget > 0 {
             let Some(next) = self.line_range(last + 1) else { break };
             let Some((next_row, next_span)) = self.line_bounds(next) else { break };
             if !Self::same_row(row, next_row) || !self.runs_across(next) || self.parts_columns(row, span, next_span) {
@@ -405,8 +407,9 @@ impl PageText {
             }
             span = (span.0.min(next_span.0), span.1.max(next_span.1));
             last = next.1;
+            budget -= 1;
         }
-        while first > 0 {
+        while first > 0 && budget > 0 {
             let Some(prev) = self.line_range(first - 1) else { break };
             let Some((prev_row, prev_span)) = self.line_bounds(prev) else { break };
             if !Self::same_row(row, prev_row) || !self.runs_across(prev) || self.parts_columns(row, span, prev_span) {
@@ -414,6 +417,7 @@ impl PageText {
             }
             span = (span.0.min(prev_span.0), span.1.max(prev_span.1));
             first = prev.0;
+            budget -= 1;
         }
         Some((first, last))
     }
@@ -861,6 +865,10 @@ impl PageText {
 
 /// Line heights above and below a point (or a one-row drag) looked over for a gutter.
 const GUTTER_ROWS: f32 = 4.0;
+
+/// Most lines one triple-click line joins, the seed line included: a hostile page cannot make
+/// the click scan the page once per run.
+const ROW_LINES_MAX: usize = 64;
 /// The share of a row selection's visual rows that must have cells side by side for the rows to be
 /// a table's: a column of running text beside a sidebar has such cells on only some of its rows.
 const ROW_CELLS: f32 = 0.75;

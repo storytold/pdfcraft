@@ -3418,6 +3418,22 @@ fn a_triple_click_line_does_not_bridge_into_a_vertical_line() {
     assert_eq!(row(true), (Some((0, 0)), Some((1, 1))));
 }
 
+/// A row of many runs joins a bounded number of them: a hostile page cannot make one
+/// triple-click scan the page once per run.
+#[test]
+fn a_triple_click_line_joins_a_bounded_number_of_runs() {
+    let mut v = Vec::new();
+    for k in 0..200 {
+        word(&mut v, "x", 10.0 + k as f32 * 100.0, 10.0, 6.0);
+    }
+    let t = layout(v);
+    assert_ne!(t.line_of[0], t.line_of[1], "every run is a line of its own");
+    assert_eq!(t.line_at(0), Some((0, ROW_LINES_MAX - 1)), "the click stops at the cap");
+    assert_eq!(t.line_at(199), Some((200 - ROW_LINES_MAX, 199)), "from the other end too");
+    // From the middle the budget is shared: forward first, then only what is left.
+    assert_eq!(t.line_at(100), Some((100, 100 + ROW_LINES_MAX - 1)));
+}
+
 /// A line whose boxes are all non-finite has no span to report, rather than an inverted one.
 #[test]
 fn a_line_of_non_finite_boxes_has_no_span() {
