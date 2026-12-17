@@ -1960,15 +1960,22 @@ fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> 
         // before it.
         if ch == ' '
             && editor.get(e).is_some_and(|(_, c)| *c == '\n')
-            && let Some((range, _)) = out.last_mut()
-            && range.end == db
+            && out.last().is_some_and(|(range, _)| range.end == db)
         {
-            range.end = db + 1;
             let draft_run = draft[db..].chars().take_while(|c| *c == ' ').count();
             let literal = editor[e + 1..].iter().take_while(|(_, c)| *c == ' ').count();
-            gap_left = draft_run.saturating_sub(1 + literal);
+            if draft_run > literal {
+                if let Some((range, _)) = out.last_mut() {
+                    range.end = db + 1;
+                }
+                gap_left = draft_run - 1 - literal;
+                e += 1;
+                continue;
+            }
+            // The wrap inserted no separator (the row before ended in whitespace, or the gap was
+            // zero): this space is the next row's own leading space, so skip the newline and let
+            // the match below place it in that row's run.
             e += 1;
-            continue;
         }
         // The wrap's further spaces (a `/PCSoft` gap of two or more) come first: the editor has no
         // character for them, so they join the run before the wrap without moving through the
@@ -2064,24 +2071,31 @@ fn coalesce_contextual_sources(
 ) -> Vec<(std::ops::Range<usize>, usize)> {
     let required = pdfcraft_fonts::source_shaping::required;
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::with_capacity(sources.len());
-    // The joined run that will be shaped is what must need shaping: a uniform row of contextual
-    // text and digits (or Latin) is one run too. Once the accumulated run needs shaping, only the
-    // appended span is scanned, not the whole prefix again.
-    let mut accumulated_shaping = false;
-    for (range, source) in sources {
-        if let Some((last, kept)) = out.last_mut()
-            && last.end == range.start
-            && !draft.get(last.clone()).is_some_and(|text| text.ends_with(row_break))
-            && !draft.get(range.clone()).is_some_and(|text| text.starts_with(row_break))
-            && (accumulated_shaping || draft.get(range.clone()).is_some_and(required))
-            && (*kept == source || lines.get(*kept).zip(lines.get(source)).is_some_and(|(a, b)| same_drawing(a, b)))
-        {
-            last.end = range.end;
-            accumulated_shaping = true;
-            continue;
+    // Collect the complete drawing-equivalent group before deciding whether it needs shaping: a
+    // group whose only contextual span comes last must still salvage the earlier spans.
+    let mut start = 0;
+    while start < sources.len() {
+        let mut end = start + 1;
+        while end < sources.len() {
+            let (prev, next) = (&sources[end - 1].0, &sources[end].0);
+            let next_source = sources[end].1;
+            let joinable = prev.end == next.start
+                && !draft.get(prev.clone()).is_some_and(|text| text.ends_with(row_break))
+                && !draft.get(next.clone()).is_some_and(|text| text.starts_with(row_break))
+                && (sources[start].1 == next_source
+                    || lines.get(sources[start].1).zip(lines.get(next_source)).is_some_and(|(a, b)| same_drawing(a, b)));
+            if !joinable {
+                break;
+            }
+            end += 1;
         }
-        accumulated_shaping = draft.get(range.clone()).is_some_and(required);
-        out.push((range, source));
+        let range = sources[start].0.start..sources[end - 1].0.end;
+        if end - start > 1 && draft.get(range.clone()).is_some_and(required) {
+            out.push((range, sources[start].1));
+        } else {
+            out.extend(sources[start..end].iter().cloned());
+        }
+        start = end;
     }
     out
 }
@@ -2602,6 +2616,13 @@ mod tests {
         assert_eq!(
             reflow_sources(&leading, &leading.reflow_text, &[]).expect("a wide wrap before a leading space reflows"),
             vec![(0..4, 0), (4..7, 1)]
+        );
+        // A row ending in a space needs no wrap separator: the second row's leading space stays
+        // in its own run.
+        let trailing = block("aa \n bb", "aa  bb", vec![(0..3, 0), (4..7, 1)], 2);
+        assert_eq!(
+            reflow_sources(&trailing, &trailing.reflow_text, &[]).expect("a wrap after a trailing space reflows"),
+            vec![(0..3, 0), (3..6, 1)]
         );
     }
 
