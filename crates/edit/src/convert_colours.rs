@@ -66,7 +66,10 @@ pub struct Converted {
     pub images: usize,
     /// Pictures not in the target space that could not be re-encoded and are left as they were.
     pub images_left: usize,
-    /// Forms nested more than 32 deep in other forms, left as they were (#10328).
+    /// Forms reached more than 32 deep in other forms and left as they were, each counted once
+    /// (#10328). Only the forms at the cutoff are counted: what they draw in turn isn't walked,
+    /// so one counted form can stand for a whole unconverted subtree. Not zero means the
+    /// conversion is incomplete.
     pub forms_left: usize,
     /// Pages on which something changed.
     pub pages: usize,
