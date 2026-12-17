@@ -212,17 +212,20 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 {
                     return Err(EditError::Invalid("an added item has invalid geometry".into()));
                 }
-                // The box an item records is where it draws, in display points: /UserUnit, the
-                // page's /Rotate and its crop origin are already in it (scan_markers scales it to
-                // today's unit by the same ratio), and a page transform has already mapped it by
-                // the `q … cm … Q` it wraps the page in (/PCPlacement records that wrapper). The
-                // page's CTM holds the wrapper a second time, so a placed record is read where it
-                // is and only converted to the user space an inventory reports, through the page's
-                // view matrix; an item no wrapper has placed still stores its own coordinates,
-                // and those are placed by the CTM as before.
+                // The box an item records is where it draws, in the display points of the view it
+                // was drawn for: /UserUnit, that view's /Rotate and its crop origin are already in
+                // it (scan_markers scales it to today's unit by the same ratio), and a page
+                // transform has already mapped it by the `q … cm … Q` it wraps the page in
+                // (/PCPlacement records that wrapper). The page's CTM holds the wrapper a second
+                // time, so a placed record is read where it is and only converted to the user
+                // space an inventory reports, through its recorded view (/MoveOrigin or
+                // /DrawBasis, else the page's current view when the page has changed since it was
+                // written); an item no wrapper has placed still stores its own coordinates, and
+                // those are placed by the CTM as before.
                 let recorded = crate::added::recorded_unit(doc, &params);
                 let rect = if params.contains(b"PCPlacement") {
-                    view.bbox(local_rect.map(|v| v * unit / recorded))
+                    let basis = if recorded == unit { crate::added::recorded_basis(doc, &params).unwrap_or(view.0) } else { view.0 };
+                    Matrix(basis).bbox(local_rect.map(|v| v * unit / recorded))
                 } else {
                     origin.then(&outside).bbox(local_rect)
                 };
@@ -265,13 +268,12 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         let [a, b, c, d, _, _] = inverse.0;
         [a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]
     };
-    // A record a page wrapper has placed is display points, while the caller moves in user space,
-    // so that move has to reach the record as a display-space one. The page's view matrix maps
-    // display space to user space; read the move back through its inverse. It always has one (a
-    // rotation and a `/UserUnit` scale), but a page geometry the model refused is still reported
-    // instead of guessed at.
-    let to_display = Matrix(p.view_matrix(doc)).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
-    let display_delta = linear(to_display);
+    // A record a page wrapper has placed is display points of the view it was drawn for, while
+    // the caller moves in user space, so that move has to reach the record as a display-space
+    // one. That view maps its display space to user space; read the move back through its inverse.
+    // It always has one (a rotation and a `/UserUnit` scale), but a page geometry the model
+    // refused is still reported instead of guessed at.
+    let view = p.view_matrix(doc);
     let unit = p.user_unit(doc);
     let mut replacements = BTreeMap::new();
     let mut parameters = Vec::new();
@@ -289,6 +291,9 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         // local delta is what moves its record with the drawing.
         let delta = if g.params.contains(b"PCPlacement") {
             let recorded = crate::added::recorded_unit(doc, &g.params);
+            let basis = if recorded == unit { crate::added::recorded_basis(doc, &g.params).unwrap_or(view) } else { view };
+            let to_record_display = Matrix(basis).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
+            let display_delta = linear(to_record_display);
             [display_delta[0] * recorded / unit, display_delta[1] * recorded / unit]
         } else {
             local_delta

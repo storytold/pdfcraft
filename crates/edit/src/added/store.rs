@@ -176,18 +176,34 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
     scan
 }
 
-/// The view an existing item was drawn for: the one a later move kept (`/MoveOrigin`), else the
-/// one `write` recorded (`/DrawBasis`), else, for an item written before that was recorded, the
-/// matrix its stream starts with (`q … cm`, as `draw` writes it). Reading the stream inflates it,
-/// so only older items pay for that. `None` when none of them reads as six finite numbers, or the
-/// stream can't be decoded.
-fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
+/// The view an existing item's record is in: the one a later move kept (`/MoveOrigin`), else the
+/// one `write` recorded (`/DrawBasis`). `None` when neither is six finite numbers.
+///
+/// A placed item's `/MoveOrigin` is the stream's leading `cm` before the move, not the view the
+/// record is in: a regenerated translation cancels the wrapper in the stream, so that origin is
+/// offset by the wrapper's inverse while the record stays in `/DrawBasis`'s view. For a placed
+/// item `/DrawBasis` is therefore read first; `/MoveOrigin` still serves older records that have
+/// no `/DrawBasis`.
+pub(crate) fn recorded_basis(doc: &Document, params: &Dict) -> Option<[f64; 6]> {
     let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
-    for key in [&b"MoveOrigin"[..], b"DrawBasis"] {
+    let keys: [&[u8]; 2] = if params.contains(b"PCPlacement") { [b"DrawBasis", b"MoveOrigin"] } else { [b"MoveOrigin", b"DrawBasis"] };
+    for key in keys {
         if let Some(o) = params.get(key) {
             return doc.resolve(o).as_array().and_then(|a| Matrix::from_operands(a)).and_then(|m| finite(m.0));
         }
     }
+    None
+}
+
+/// The view an existing item was drawn for: the one it records ([`recorded_basis`]), else, for an
+/// item written before that was recorded, the matrix its stream starts with (`q … cm`, as `draw`
+/// writes it). Reading the stream inflates it, so only older items pay for that. `None` when none
+/// of them reads as six finite numbers, or the stream can't be decoded.
+fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
+    if let Some(m) = recorded_basis(doc, params) {
+        return Some(m);
+    }
+    let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
     let Object::Stream(s) = &*doc.get(obj) else { return None };
     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
     let data = s.decoded_within(limit).ok()?;
