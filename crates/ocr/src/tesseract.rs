@@ -364,12 +364,13 @@ struct Piece {
     /// neighbours) does not stand for the line; its mark of median height when the piece has no
     /// text (a dashed rule read as marks).
     height: f32,
-    /// The vertical centre at the piece's start: of its first word, in reading order, whose height
-    /// is within [`ROW_HEIGHT_RATIO`] of `height` (the words `height` was taken from, less any
-    /// stretched one). A row across a skewed scan slants, so a piece is measured where the next one
-    /// meets it, not at its middle.
+    /// The vertical centre at the piece's start: of its leftmost word whose height is within
+    /// [`ROW_HEIGHT_RATIO`] of `height` (the words `height` was taken from, less any stretched
+    /// one). A row across a skewed scan slants, so a piece is measured where the next one meets
+    /// it, not at its middle. Leftmost by position, not first in the line: Tesseract writes a
+    /// right-to-left line's words right to left, so its first word is the piece's right end.
     start: f32,
-    /// The vertical centre at the piece's end, of its last such word.
+    /// The vertical centre at the piece's end, of its rightmost such word.
     end: f32,
     /// The piece's left edge: its leftmost word's.
     left: f32,
@@ -394,9 +395,9 @@ impl Piece {
         let mut pool: Vec<&Word> = words.iter().filter(|w| !text || !is_mark(w)).collect();
         pool.sort_by(|a, b| height(a).total_cmp(&height(b)));
         let median = pool.get(pool.len().saturating_sub(1) / 2).map_or(0.0, |w| height(w));
-        let mut ends = words.iter().filter(|w| (!text || !is_mark(w)) && height(w) <= ROW_HEIGHT_RATIO * median);
-        let start = ends.next().map_or(0.0, centre);
-        let end = ends.next_back().map_or(start, centre);
+        let ends = || words.iter().filter(|w| (!text || !is_mark(w)) && height(w) <= ROW_HEIGHT_RATIO * median);
+        let start = ends().min_by(|a, b| a.rect[0].total_cmp(&b.rect[0])).map_or(0.0, centre);
+        let end = ends().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2])).map_or(start, centre);
         let left = words.iter().map(|w| w.rect[0]).fold(f32::INFINITY, f32::min);
         let right = words.iter().map(|w| w.rect[2]).fold(f32::NEG_INFINITY, f32::max);
         Piece { words, height: median, start, end, left, right, is_mark: !text }
@@ -447,7 +448,12 @@ impl Row {
 
     /// Add a piece. It is the row's new end only when it reaches further right than the end so
     /// far: a piece can join inside the row's span (a word read apart under a line Tesseract had
-    /// assembled) and must not move the end, or the centre the next piece is measured against.
+    /// assembled) and must not move the end, or the gap the next piece is measured from. It does
+    /// become the text a mark at the end is measured by when it is text reaching further right
+    /// than the text so far (`A` at 0–80, a dash at 90–100 measured by `A`, then `F` at 30–85
+    /// read apart under `A`'s line: the dash now stands in for `F`, the text nearest it), since
+    /// the end's measure stands for the text closest to the end, not for the text that happened
+    /// to join first.
     fn push(&mut self, piece: Piece) {
         let right_of = |i: usize| self.pieces.get(i).map_or(f32::NEG_INFINITY, |p| p.right);
         let extends = piece.right > right_of(self.rightmost);
@@ -481,15 +487,30 @@ impl Row {
         }
     }
 
-    /// The mean vertical centre of the row's pieces, each at the middle of its [`Piece::start`]
-    /// and [`Piece::end`] (0 for an empty row, which never occurs).
-    fn centre(&self) -> f32 {
-        self.pieces.iter().map(|p| (p.start + p.end) / 2.0).sum::<f32>() / self.pieces.len().max(1) as f32
+    /// The pieces the row's baseline is measured by ([`Row::centre`], [`Row::height`]): its text
+    /// pieces, or all of its pieces when it has no text (a row of marks). A mark says nothing
+    /// about the height of the text it sits in, so counting it would shrink the row's measure: a
+    /// 4 px dash joining a 20 px row would cut its height to 12 px and, with it, the tolerance
+    /// that puts the row on one baseline with its neighbour, reordering two rows the dash has
+    /// nothing to do with; a decimal point or a leader fragment sits at the baseline and would
+    /// pull the row's centre down.
+    fn measured(&self) -> impl Iterator<Item = &Piece> {
+        let text = self.rightmost_text.is_some();
+        self.pieces.iter().filter(move |p| !text || !p.is_mark)
     }
 
-    /// The mean [`Piece::height`] of the row's pieces (0 for an empty row, which never occurs).
+    /// The mean vertical centre of the row's measured pieces ([`Row::measured`]), each at the
+    /// middle of its [`Piece::start`] and [`Piece::end`] (0 for an empty row, which never occurs).
+    fn centre(&self) -> f32 {
+        let (sum, n) = self.measured().fold((0.0, 0usize), |(s, n), p| (s + (p.start + p.end) / 2.0, n + 1));
+        sum / n.max(1) as f32
+    }
+
+    /// The mean [`Piece::height`] of the row's measured pieces ([`Row::measured`]; 0 for an empty
+    /// row, which never occurs).
     fn height(&self) -> f32 {
-        self.pieces.iter().map(|p| p.height).sum::<f32>() / self.pieces.len().max(1) as f32
+        let (sum, n) = self.measured().fold((0.0, 0usize), |(s, n), p| (s + p.height, n + 1));
+        sum / n.max(1) as f32
     }
 
     /// Where the row starts: its first (leftmost) piece's left edge.
@@ -1222,6 +1243,7 @@ mod tests {
             piece("B", [40.0, 0.0, 80.0, 20.0]),   // ties with A: A stays the end
             piece("C", [50.0, 2.0, 70.0, 22.0]),   // inside the span
             piece("-", [90.0, 8.0, 100.0, 12.0]),  // a short mark past the text: measured by A
+            piece("F", [30.0, 1.0, 85.0, 21.0]),   // text inside the span past A: the dash's measure now
             piece(".", [95.0, 0.0, 130.0, 40.0]),  // a mark taller than the text: a mark still
             piece("D", [140.0, 1.0, 180.0, 21.0]), // text past both
             piece("E", [150.0, 1.0, 180.0, 21.0]), // ties with D
@@ -1234,6 +1256,47 @@ mod tests {
         marks.push(piece("-", [12.0, 8.0, 22.0, 12.0]));
         check(&marks);
         assert!(marks.end().unwrap().is_mark, "a row of marks ends in a mark");
+    }
+
+    /// A piece's ends are its leftmost and rightmost eligible words by position, whatever order
+    /// Tesseract wrote them in: a right-to-left line comes with its words right to left, and
+    /// taking the first and last words for the ends would measure the piece at the wrong edges.
+    /// On a slanted row (one word's centre 15 px above the next's) a piece to the right of such a
+    /// line joins it when measured at its right end and would be refused when measured at its
+    /// left; the words stay in Tesseract's order. The boxes are the ones a review raised.
+    #[test]
+    fn a_piece_s_ends_are_its_outer_words_whatever_their_order() {
+        let word = |text: &str, rect: [f32; 4]| Word::new(text, rect, "tesseract");
+        let right_to_left = Piece::new(Line { words: vec![word("B", [50.0, 25.0, 90.0, 45.0]), word("A", [0.0, 10.0, 40.0, 30.0])] });
+        let left_to_right = Piece::new(Line { words: vec![word("A", [0.0, 10.0, 40.0, 30.0]), word("B", [50.0, 25.0, 90.0, 45.0])] });
+        assert_eq!((right_to_left.start, right_to_left.end), (20.0, 35.0), "A's centre, then B's");
+        assert_eq!((left_to_right.start, left_to_right.end), (20.0, 35.0));
+        let row = |block: u32, word: u32, left: u32, top: u32, w: u32, h: u32, text: &str| {
+            format!("5\t1\t{block}\t1\t1\t{word}\t{left}\t{top}\t{w}\t{h}\t90\t{text}\n")
+        };
+        let line = [row(1, 1, 50, 25, 40, 20, "B"), row(1, 2, 0, 10, 40, 20, "A")].concat();
+        let next = row(2, 1, 100, 29, 40, 20, "C");
+        let rows = group_into_rows(parse_tsv(&[line, next].concat()));
+        assert_eq!(rows.iter().map(Line::text).collect::<Vec<_>>(), ["B A C"], "C is 4 px from B's centre, 19 from A's: {rows:?}");
+    }
+
+    /// A mark joining a row must not change where the row stands against its neighbours: two
+    /// 20 px words too far apart to join but 8 px apart in centre, within the tolerance, read
+    /// left to right as one baseline, with or without a 4 px dash on the left word's row. The
+    /// dash counted in the row's height would cut it from 20 px to 12, the tolerance from 10 px
+    /// to 6, and the right word, higher by those 8 px, would read first. The boxes are the ones a
+    /// review raised.
+    #[test]
+    fn a_short_dash_does_not_change_the_order_of_two_text_rows() {
+        let row =
+            |block: u32, left: u32, top: u32, w: u32, h: u32, text: &str| format!("5\t1\t{block}\t1\t1\t1\t{left}\t{top}\t{w}\t{h}\t90\t{text}\n");
+        let a = row(1, 0, 10, 40, 20, "A");
+        let b = row(2, 500, 2, 40, 20, "B");
+        let dash = row(3, 50, 18, 10, 4, "-");
+        let without_dash = group_into_rows(parse_tsv(&[a.clone(), b.clone()].concat()));
+        assert_eq!(without_dash.iter().map(Line::text).collect::<Vec<_>>(), ["A", "B"], "{without_dash:?}");
+        let with_dash = group_into_rows(parse_tsv(&[a, dash, b].concat()));
+        assert_eq!(with_dash.iter().map(Line::text).collect::<Vec<_>>(), ["A -", "B"], "{with_dash:?}");
     }
 
     /// A reading longer than the word cap is truncated at [`MAX_WORDS`] (a known limit, not an
