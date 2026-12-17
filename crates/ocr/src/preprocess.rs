@@ -84,7 +84,8 @@ pub fn preprocess_with_judge(
         inverse = compose(&inverse, &InverseTransform::scale(1.0 / scale));
         dpi = 300.0;
     }
-    // (b) Orientation: turn 90/180/270 scans upright (opt-in, skipped for small images).
+    // (b) Orientation: turn 90/180/270 scans upright (opt-in; an image under 32 px on a side or
+    // without ink is left as it is, judge or no judge).
     if options.auto_rotate {
         let (w, h) = (current.width, current.height);
         let turns = choose_orientation(&current, judge)?;
@@ -263,9 +264,12 @@ const JUDGE_MARGIN: usize = 2;
 /// well as the page as it stands (a ruled form fools the profile, #8484), and an unsure
 /// profile puts all four turns to the judge, the page as it stands winning ties and anything
 /// within [`JUDGE_MARGIN`] of it. The judge sees the page shrunk to [`JUDGE_SIDE`]; a judge
-/// that can't read any turn leaves the profile's answer in place.
+/// that can't read any turn leaves the profile's answer in place. An image with nothing to
+/// profile (under 32 px on a side, or without ink) is left as it is, judge or no judge.
 fn choose_orientation(image: &OcrImage, judge: Option<OrientationJudge<'_>>) -> Result<QuarterTurns, OcrError> {
-    let profile = profile_orientation(image);
+    // Nothing to profile is nothing to turn and nothing for a judge to read: the step is a
+    // no-op before any engine is asked.
+    let Some(profile) = profile_orientation(image) else { return Ok(0) };
     let fallback = match profile {
         Profile::Clear(k) => k,
         Profile::Unsure => 0,
@@ -313,19 +317,20 @@ fn judge_image(image: &OcrImage) -> Result<OcrImage, OcrError> {
 /// beats the other axis by a factor of 1.3; within the winning axis the line bands'
 /// bottom-heaviness (real text carries more ink below each line's middle — baselines and
 /// descenders) picks the quarter turn, with a 15%-of-ink margin. Anything less clear is
-/// [`Profile::Unsure`], and images under 32 px are never judged.
-fn profile_orientation(image: &OcrImage) -> Profile {
+/// [`Profile::Unsure`]. `None` where there is nothing to profile: an image under 32 px on a
+/// side, or one without ink; such an image is never turned and never put to a judge.
+fn profile_orientation(image: &OcrImage) -> Option<Profile> {
     if image.min_side() < 32 {
-        return Profile::Unsure;
+        return None;
     }
     let gray = grayscale(image);
-    let (Some(lo), Some(hi)) = (gray.iter().min(), gray.iter().max()) else { return Profile::Unsure };
+    let (Some(lo), Some(hi)) = (gray.iter().min(), gray.iter().max()) else { return None };
     let t = (*lo as u32 + *hi as u32) / 2;
     let ink: Vec<bool> = gray.iter().map(|&g| (g as u32) < t).collect();
     let (w, h) = (image.width as usize, image.height as usize);
     let total: u64 = ink.iter().filter(|i| **i).count() as u64;
     if total == 0 {
-        return Profile::Unsure;
+        return None;
     }
     // The ink grid rotated by k quarter turns (clockwise), as row profiles.
     let mut scores = [0.0f64; 4];
@@ -341,9 +346,9 @@ fn profile_orientation(image: &OcrImage) -> Profile {
     let row_axis = vertical_pair.0.max(vertical_pair.1);
     let column_axis = horizontal_pair.0.max(horizontal_pair.1);
     let heavy = |k: usize| asyms[k] > 0.15 * total as f64;
-    if row_axis >= column_axis {
+    Some(if row_axis >= column_axis {
         if row_axis < column_axis * 1.3 {
-            return Profile::Unsure; // the axes are too close to call
+            return Some(Profile::Unsure); // the axes are too close to call
         }
         if heavy(0) {
             Profile::Clear(0)
@@ -354,7 +359,7 @@ fn profile_orientation(image: &OcrImage) -> Profile {
         }
     } else {
         if column_axis < row_axis * 1.3 {
-            return Profile::Unsure;
+            return Some(Profile::Unsure);
         }
         if heavy(1) {
             Profile::Clear(1)
@@ -363,15 +368,15 @@ fn profile_orientation(image: &OcrImage) -> Profile {
         } else {
             Profile::Unsure
         }
-    }
+    })
 }
 
 /// [`profile_orientation`] as a turn: the clear answer, or no turn.
 #[cfg(test)]
 fn detect_orientation(image: &OcrImage) -> QuarterTurns {
     match profile_orientation(image) {
-        Profile::Clear(k) => k,
-        Profile::Unsure => 0,
+        Some(Profile::Clear(k)) => k,
+        _ => 0,
     }
 }
 
@@ -1126,7 +1131,7 @@ mod orientation_tests {
     fn a_judge_confirms_or_declines_the_profiles_turn() {
         for k in [1, 3] {
             let turned = rotate_quarter_turns(&text_page(), k);
-            let Profile::Clear(answer) = profile_orientation(&turned) else { panic!("k={k}: the profile should be clear") };
+            let Some(Profile::Clear(answer)) = profile_orientation(&turned) else { panic!("k={k}: the profile should be clear") };
             assert_ne!(answer, 0, "k={k}");
             assert_eq!(choose_orientation(&turned, None).unwrap(), answer, "k={k}: without a judge the profile's answer stands");
             // A judge that reads the page upright (landscape again) confirms the turn.
@@ -1150,7 +1155,7 @@ mod orientation_tests {
     #[test]
     fn an_unsure_profile_puts_all_four_turns_to_the_judge() {
         let page = grid(400, 400);
-        assert_eq!(profile_orientation(&page), Profile::Unsure);
+        assert_eq!(profile_orientation(&page), Some(Profile::Unsure));
         assert_eq!(choose_orientation(&page, None).unwrap(), 0, "without a judge an unsure profile is a no-op");
         // The judge sees the turns in order; the one that reads best wins.
         let scripted = |scores: [usize; 4]| {
@@ -1177,6 +1182,31 @@ mod orientation_tests {
         assert_eq!((p.image.width, p.image.height), (300, 400), "turned to the way the judge reads");
         let (x, y) = p.inverse_transform.apply(0.0, 0.0);
         assert!(x.is_finite() && y.is_finite());
+    }
+
+    /// An image with nothing to profile, under 32 px on a side or without ink, is left as it is
+    /// and never shown to the judge, whatever the judge would make of its turns.
+    #[test]
+    fn images_with_nothing_to_profile_are_never_judged() {
+        let mut tiny = white(31, 31);
+        fill(&mut tiny, 4, 10, 28, 13);
+        let blank = white(200, 150);
+        for (name, page) in [("31x31 with ink", tiny), ("blank 200x150", blank)] {
+            assert_eq!(profile_orientation(&page), None, "{name}");
+            // A judge that would read every turn better than the page as it stands.
+            let calls = Cell::new(0usize);
+            let turns_everything = |_: &OcrImage| {
+                calls.set(calls.get() + 1);
+                Some(if calls.get() == 1 { 0 } else { 4 })
+            };
+            assert_eq!(choose_orientation(&page, Some(&turns_everything)).unwrap(), 0, "{name}");
+            let (w, h) = (page.width, page.height);
+            let p =
+                preprocess_with_judge(page, 300.0, &PreprocessOptions { auto_rotate: true, ..Default::default() }, Some(&turns_everything)).unwrap();
+            assert_eq!((p.image.width, p.image.height), (w, h), "{name}");
+            assert_eq!(p.inverse_transform, InverseTransform::identity(), "{name}");
+            assert_eq!(calls.get(), 0, "{name}: the judge was never asked");
+        }
     }
 
     #[test]
