@@ -1948,6 +1948,48 @@ mod tests {
         assert!(nw > nh, "no engine at hand: left as it stands: {nw}x{nh}");
     }
 
+    /// The other half of the #8484 geometry, through the job: an upright ruled form with captions
+    /// against its column rules, which the ink's profile alone would turn sideways (the packing
+    /// slip of #8484). The engine at hand reads it better as it stands and the page keeps its way
+    /// up; without an engine the profile's turn is made, as before.
+    #[test]
+    fn an_upright_form_the_profile_would_turn_keeps_its_way_up_through_the_job() {
+        let (w, h) = (400u32, 300u32);
+        let mut rgba = vec![255u8; (w * h * 4) as usize];
+        let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32| {
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let i = ((y * w + x) * 4) as usize;
+                    rgba[i..i + 3].copy_from_slice(&[0, 0, 0]);
+                }
+            }
+        };
+        for x in (20..w).step_by(40) {
+            fill(x, 0, x + 2, h);
+            for top in [60, 140, 220] {
+                fill(x + 2, top, x + 22, top + 14);
+            }
+        }
+        let png = crate::export::encode_png(w, h, &rgba).unwrap();
+        let settings = OcrSettings { auto_rotate: true, force_ocr: true, ..Default::default() };
+        let shot = |judge: Option<Arc<dyn Recognizer>>| {
+            let mut s = Session::new();
+            let bytes = s.create_from_images(&[("form.png".into(), png.clone())]).unwrap();
+            let id = s.open("form.pdf", None, bytes, None).unwrap();
+            let job = s.ocr_job(id, &[0], settings.clone()).unwrap();
+            let mut steps = job.steps_judged_by(judge);
+            let shot = steps.next_page().unwrap().unwrap();
+            let image = shot.image().unwrap();
+            (image.width(), image.height())
+        };
+        let landscape = Arc::new(ReadsWhen { portrait: false, calls: std::sync::atomic::AtomicUsize::new(0) });
+        let (lw, lh) = shot(Some(landscape.clone()));
+        assert!(lw > lh, "kept its way up when the engine reads it so: {lw}x{lh}");
+        assert_eq!(landscape.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the page as it stands and the profile's turn were read");
+        let (nw, nh) = shot(None);
+        assert!(nh > nw, "no engine at hand: the profile's sideways turn is made: {nw}x{nh}");
+    }
+
     /// Skip-files: a file that already has text is passed over entirely — the engine never
     /// runs, the original bytes come back, and the result is its own skipped bucket.
     #[test]

@@ -1117,6 +1117,20 @@ mod orientation_tests {
         page
     }
 
+    /// An upright ruled form with a caption against each column rule, as a packing slip's field
+    /// labels sit: the rules band sharply across the page and the captions make every band
+    /// lopsided, so the ink's profile alone would turn the page sideways (#8484).
+    fn form() -> OcrImage {
+        let mut page = white(400, 300);
+        for x in (20..400).step_by(40) {
+            fill(&mut page, x, 0, x + 2, 300);
+            for top in [60, 140, 220] {
+                fill(&mut page, x + 2, top, x + 22, top + 14);
+            }
+        }
+        page
+    }
+
     fn landscape_reads(image: &OcrImage) -> Option<usize> {
         Some(if image.width > image.height { 10 } else { 0 })
     }
@@ -1182,6 +1196,22 @@ mod orientation_tests {
         assert_eq!((p.image.width, p.image.height), (300, 400), "turned to the way the judge reads");
         let (x, y) = p.inverse_transform.apply(0.0, 0.0);
         assert!(x.is_finite() && y.is_finite());
+    }
+
+    /// The #8484 geometry drawn in code, the half `an_unsure_profile_puts_all_four_turns_to_the_judge`
+    /// does not cover: an upright form the profile would turn sideways stays as it is when the
+    /// judge reads it better that way. Without a judge the profile's turn is made, as before.
+    #[test]
+    fn an_upright_form_the_profile_would_turn_is_left_alone_by_the_judge() {
+        let page = form();
+        let Some(Profile::Clear(turn)) = profile_orientation(&page) else { panic!("the form fools the profile") };
+        assert!(turn == 1 || turn == 3, "the profile would turn the upright form sideways: {turn}");
+        assert_eq!(choose_orientation(&page, None).unwrap(), turn, "without a judge the profile's turn stands");
+        // The judge reads the form as it stands (landscape) and nothing turned: the turn is declined.
+        assert_eq!(choose_orientation(&page, Some(&landscape_reads)).unwrap(), 0);
+        let p = preprocess_with_judge(page, 300.0, &PreprocessOptions { auto_rotate: true, ..Default::default() }, Some(&landscape_reads)).unwrap();
+        assert_eq!((p.image.width, p.image.height), (400, 300));
+        assert_eq!(p.inverse_transform, InverseTransform::identity());
     }
 
     /// An image with nothing to profile, under 32 px on a side or without ink, is left as it is
