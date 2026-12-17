@@ -30,6 +30,11 @@ fn nearest(moving: &ViewRect, targets: &[ViewRect], axis: Axis) -> f64 {
     best
 }
 
+/// `d` in whole millionths of a point, as `snap` compares distances with its reach.
+fn steps(d: f64) -> f64 {
+    (d.abs() / 1e-6).round()
+}
+
 /// A snapped axis moves by the nearest distance within the tolerance and lands on a reported
 /// line; an axis with nothing in reach doesn't move.
 fn check_nearest_line_wins(moving: ViewRect, targets: &[ViewRect], tolerance_px: f64) -> Result<(), String> {
@@ -39,7 +44,7 @@ fn check_nearest_line_wins(moving: ViewRect, targets: &[ViewRect], tolerance_px:
     for (i, axis) in [Axis::X, Axis::Y].into_iter().enumerate() {
         let (offset, snapped) = (s.offset[i], s.snapped[i]);
         let want = nearest(&moving, targets, axis);
-        if snapped != (want <= tolerance_px) {
+        if snapped != (steps(want) <= steps(tolerance_px)) {
             return Err(format!("{axis:?}: snapped {snapped} with the nearest line {want} away"));
         }
         if (offset.abs() - if snapped { want } else { 0.0 }).abs() > 1e-9 {
@@ -170,6 +175,16 @@ fn narrow_boxes() -> impl Strategy<Value = ViewRect> {
         let q = |v: i32| f64::from(v) / 4.0;
         ViewRect::new(q(x), q(y), q(x + w), q(y + h))
     })
+}
+
+/// Reach counts in millionths of a point: a line 3 points away is in reach of a tolerance that
+/// rounds to 3 points in those steps, and out of reach of one a step short of it.
+#[test]
+fn reach_is_compared_in_millionths_of_a_point() {
+    let target = [ViewRect::new(104.0, 500.0, 200.0, 700.0)];
+    for tolerance in [2.999_999_7, 2.999_999_4] {
+        assert_eq!(check_nearest_line_wins(ViewRect::new(100.0, 100.0, 101.0, 101.0), &target, tolerance), Ok(()), "{tolerance}");
+    }
 }
 
 proptest! {
