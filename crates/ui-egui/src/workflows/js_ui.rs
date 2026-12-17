@@ -146,8 +146,8 @@ impl PdfCraftApp {
             self.notify(scripts_off_notice());
         }
         // A document-level script failed or was skipped (today, one over the 256 KiB limit):
-        // say so where the user looks, not only in the JavaScript console. Field-script
-        // errors stay console-only. The console keeps the whole text; the notice names the
+        // say so where the user looks, not only in the JavaScript console. A field-script
+        // error raises its own failure notice below. The console keeps the whole text; this notice names the
         // first error, shortened. It joins the form-message queue at the front: this run may
         // also ask to submit, whose notice takes the toast, and a notice set now would be
         // replaced before it was seen.
@@ -695,14 +695,15 @@ mod doc_error_notice_tests {
 
     /// A document-level script that failed or was skipped (today, one over the 256 KiB
     /// limit) is queued as a notice naming the script and its error; an ordinary field-script
-    /// error stays a JavaScript console line. The console keeps the error either way, and an
-    /// empty frame queues nothing more.
+    /// error raises the failure notice instead, not a queued message. The console keeps the error either way,
+    /// and an empty frame queues nothing more.
     #[test]
-    fn a_failed_document_script_is_queued_but_a_field_error_is_not() {
+    fn a_failed_document_script_is_queued_but_a_field_error_raises_the_failure_notice() {
         let ctx = egui::Context::default();
         let (mut app, id) = app(&ctx);
         app.handle_js(&ctx, id, JsOutput { errors: vec!["TypeError: can't access property".into()], ..Default::default() });
-        assert!(app.script_messages.is_empty(), "a field-script error is console-only");
+        assert!(app.script_messages.is_empty(), "a field-script error is not a queued message");
+        assert!(app.script_failure.is_some() || app.script_shown.is_some(), "a field-script error raises the failure notice");
         assert!(app.js_console.log.iter().any(|l| l.contains("can't access property")), "{:?}", app.js_console.log);
         let detail = "document script 1: the script is too long (270 KiB; the limit is 256 KiB)";
         app.handle_js(&ctx, id, JsOutput { errors: vec![detail.into()], doc_errors: vec![detail.into()], ..Default::default() });
