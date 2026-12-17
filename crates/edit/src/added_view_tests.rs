@@ -151,3 +151,46 @@ fn an_item_without_a_recorded_view_falls_back_to_its_stream() {
     let shown = listed_after_turn(true, false);
     assert!(on_turned_page(shown), "{shown:?}");
 }
+
+/// A stored `/UserUnit` that is an indirect reference must be read like a direct number: the
+/// listed box and text size are not scaled twice, and a restyle keeps writing the same unit.
+#[test]
+fn an_indirect_recorded_user_unit_is_read_like_a_direct_one() {
+    /// Returns the listed box and size before a restyle, the same after it, and the stored unit.
+    fn listed_and_restyled(indirect: bool) -> ([f64; 4], f64, [f64; 4], f64, Option<f64>) {
+        let mut doc = fixture();
+        set_on_page(&mut doc, 2, b"UserUnit", Object::Real(2.0));
+        let text = AddedText { rect: [50.0, 700.0, 250.0, 750.0], text: "POSITION".into(), size: 24.0, ..AddedText::default() };
+        add_content(&mut doc, 2, &Content::Text(text)).unwrap();
+        if indirect {
+            let obj = list_added(&doc).into_iter().find(|a| a.page == 2).unwrap().obj;
+            let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+            let mut s = s.clone();
+            let mut params = s.dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+            let unit = Object::Ref(doc.add(Object::Real(2.0)));
+            params.set(b"UserUnit".to_vec(), unit);
+            s.dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+            doc.set(obj, Object::Stream(s));
+        }
+        let mut doc = reopen(&doc);
+        let Content::Text(t) = list_added(&doc).into_iter().find(|a| a.page == 2).unwrap().content else { panic!("text") };
+        let before = (t.rect, t.size);
+        update_content(&mut doc, 2, 0, &Content::Text(AddedText { text: "RESTYLED".into(), ..t })).unwrap();
+        let doc = reopen(&doc);
+        let Content::Text(after) = list_added(&doc).into_iter().find(|a| a.page == 2).unwrap().content else { panic!("text") };
+        let obj = list_added(&doc).into_iter().find(|a| a.page == 2).unwrap().obj;
+        let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+        let params = s.dict.get(b"PCAdded").and_then(Object::as_dict).unwrap();
+        let unit = params.get(b"UserUnit").map(|u| doc.resolve(u).as_f64().unwrap());
+        (before.0, before.1, after.rect, after.size, unit)
+    }
+    let direct = listed_and_restyled(false);
+    let indirect = listed_and_restyled(true);
+    assert!(close(direct.0, indirect.0), "direct lists {:?}, indirect lists {:?}", direct.0, indirect.0);
+    assert!((direct.1 - 24.0).abs() < 1e-9, "the direct unit lists the 24 pt size, not the doubled {}", direct.1);
+    assert!((direct.1 - indirect.1).abs() < 1e-9, "direct size {}, indirect size {}", direct.1, indirect.1);
+    assert!(close(direct.2, indirect.2), "direct restyles to {:?}, indirect to {:?}", direct.2, indirect.2);
+    assert!((direct.3 - indirect.3).abs() < 1e-9, "direct restyled size {}, indirect {}", direct.3, indirect.3);
+    assert_eq!(direct.4, Some(2.0), "the direct item keeps its unit");
+    assert_eq!(indirect.4, Some(2.0), "the restyled indirect item keeps the same unit");
+}
