@@ -3745,8 +3745,11 @@ fn content_saving_the_graphics_state_too_deep_is_refused() {
         matches!(&result, Err(RedactError::PageRefused { page: 1, reason }) if reason.starts_with("the content saves the graphics state more than 4096 levels deep")),
         "{result:?}"
     );
-    let mut doc = one_page(&deep, "", vec![]);
-    assert!(under(&mut doc, 0, &rect) >= 1, "the proof counts what it can't follow");
+    // The proof counts it on its own, away from any text: a mark clear of the words finds
+    // nothing on the shallow page and the too-deep stack on the deep one.
+    let clear = [[250.0, 250.0, 290.0, 290.0]];
+    assert_eq!(under(&mut one_page(&depth(100), "", vec![]), 0, &clear), 0);
+    assert!(under(&mut one_page(&deep, "", vec![]), 0, &clear) >= 1, "the proof counts what it can't follow");
 }
 
 /// What the page draws can't be told when content the redaction leaves as it was holds bytes the
