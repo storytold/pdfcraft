@@ -447,7 +447,6 @@ fn preimage_rect(forward: [f64; 6], inverse: [f64; 6], rect: [f64; 4], source: O
 /// affine placement with no inverse cannot be carried this way and is refused before anything is
 /// written.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
-    validate(c)?;
     let all = page_list(doc);
     check(&[page], all.len())?;
     let p = &all[page];
@@ -529,11 +528,16 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
                 _ => preimage_rect(forward, inverse, c.rect(), source_old),
             };
             preimage = c.with_rect(rect);
-            validate(&preimage)?;
             &preimage
         }
         None => c,
     };
+    // Validate the box in the frame the stream is actually drawn in. A page transform can scale
+    // an item's displayed box below the editable minimum while its pre-placement source box is
+    // still valid; rejecting the displayed box would make the item uneditable until undo. The
+    // source box is what `draw` lays out and what a later page transform maps back, so its
+    // dimensions are the ones that must satisfy the content's minimum and other checks.
+    validate(drawn_content)?;
     // The page gets its own copy of its resources with the item's fonts and images added, and
     // without the Arabic fonts of the version it replaces.
     let mut pres = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
