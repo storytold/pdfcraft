@@ -78,17 +78,13 @@ impl RenderReports {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records that `page` could not be rendered.
-    pub fn error(&self, page: usize, message: String) {
-        self.lock().errors.insert(page, message);
-    }
-
     /// Records that `page`'s content was cut at the renderer's limits.
     pub fn cut(&self, page: usize) {
         self.lock().cut.insert(page);
     }
 
     /// Records a render warning other than content truncation for `page` (#4340), once per kind.
+    #[cfg(test)]
     pub fn warn(&self, page: usize, warning: RenderWarning) {
         let mut reports = self.lock();
         let listed = reports.warned.entry(page).or_default();
