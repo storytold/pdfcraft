@@ -346,6 +346,8 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     let mut params = vec![handling_tabs(d)];
 
     let sizing = vec![
+        #[cfg(unix)]
+        ("optimized".to_owned(), lbl(tl!("Optimize for printer"))),
         ("fit".to_owned(), lbl(tl!("Fit"))),
         ("actual".to_owned(), lbl(tl!("Actual size"))),
         ("shrink".to_owned(), lbl(tl!("Shrink oversized pages"))),

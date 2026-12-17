@@ -1997,3 +1997,23 @@ fn texts_read_up_answers_many_pages_from_one_walk() {
     assert!(up.iter().all(|u| !u), "upright text, and no page 3000");
     assert_eq!(up[1], text_reads_up(&doc, 1));
 }
+
+#[test]
+fn optimized_fit_centres_each_page_inside_asymmetric_printer_bounds() {
+    let area = [10., 20., 580., 800.];
+    let mut job = settings(vec![0, 1], Layout::Size(SizeMode::Optimized(Some(area))));
+    job.paper = (595., 842.);
+    job.orientation = Orientation::Auto;
+    let sheets = layout(&[(570., 780.), (780., 570.)], &job).unwrap();
+    assert_eq!(sheets[0].placed[0].matrix.0, [1., 0., 0., 1., 10., 20.]);
+    assert_eq!(sheets[1].placed[0].matrix.0, [1., 0., 0., 1., 20., 15.]);
+    job.pages = vec![0];
+    job.layout = Layout::Size(SizeMode::Optimized(Some([12., 12., 583., 830.])));
+    let sheet = layout(&[(595.26, 841.86)], &job).unwrap();
+    let m = sheet[0].placed[0].matrix.0;
+    assert!((m[0] - 571. / 595.26).abs() < 1e-8 && m[0] == m[3]);
+    assert!(close(m[4], 12.) && m[5] > 12.);
+    job.layout = Layout::Size(SizeMode::Optimized(None));
+    let fallback = layout(&[(595., 842.)], &job).unwrap();
+    assert!(close(fallback[0].placed[0].matrix.0[4], 18.));
+}

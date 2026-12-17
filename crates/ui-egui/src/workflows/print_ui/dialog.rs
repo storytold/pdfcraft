@@ -114,6 +114,7 @@ impl PdfCraftApp {
             custom_new: None,
             ..keep
         };
+        self.print_draft.use_default_paper(crate::i18n::current().code());
         if changed {
             self.print_draft.apply_setup();
         } else {
