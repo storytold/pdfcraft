@@ -1685,6 +1685,92 @@ fn text_box_properties_choose_the_border_shape() {
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Oval, "the default for new text boxes");
 }
 
+#[test]
+fn saved_text_alignment_distinguishes_a_missing_value_from_null() {
+    use pdfcraft_ui_egui::comments::CommentTool::TextBox;
+    let mut app = crate::control::new_app();
+    app.comment_prefs.set_text_alignment(TextBox, Some(2));
+    for (fields, expected) in [
+        (r#""opacity":0.5"#, Some(2)),
+        (r#""text_alignment":"left""#, Some(2)),
+        (r#""text_alignment":3"#, Some(2)),
+        (r#""text_alignment":1"#, Some(1)),
+        (r#""text_alignment":null"#, None),
+    ] {
+        let json = format!(r#"{{"comment_styles":[{{"tool":"comment.freetext",{fields}}}]}}"#);
+        app.apply_settings(&pdfcraft_ui_egui::settings::import_json(&json).0);
+        assert_eq!(app.comment_prefs.style(TextBox).text_alignment, expected, "{fields}");
+    }
+}
+
+#[test]
+fn comment_properties_updates_a_text_box_alignment() {
+    use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+
+    let mut h = harness(|_| {});
+    let shape = Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
+    let style = Style::default_for(&shape);
+    let ctx = h.ctx.clone();
+    assert!(
+        h.state_mut().apply_edit(
+            &ctx,
+            Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: "Keep this text".into(), author: "Tester".into() })
+        )
+    );
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    h.get_by_label("Text alignment");
+    set_prop(&mut h, "text_alignment", FieldValue::Text("right".into()));
+    set_prop(&mut h, "make_default", FieldValue::Bool(true));
+    accept_props(&mut h);
+
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_eq!(doc.comment_props(0, 0).unwrap().text_alignment, Some(2));
+    assert_eq!(doc.info.annotations[0].contents.as_deref(), Some("Keep this text"));
+    assert_eq!(app.comment_prefs.style(pdfcraft_ui_egui::comments::CommentTool::TextBox).text_alignment, Some(2));
+
+    h.set_option("quick", "freetext").unwrap();
+    drag_pt(&mut h, (20.0, 80.0), (180.0, 40.0));
+    post_text(&mut h, "Another box");
+    let index = comments(&h).iter().find(|a| a.contents.as_deref() == Some("Another box")).unwrap().index;
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().comment_props(0, index).unwrap().text_alignment, Some(2));
+}
+
+#[test]
+fn comment_properties_aligns_a_borderless_oval_only_after_converting_it() {
+    use pdfcraft_engine::{BorderShape, Edit, NewAnnotation, Shape, Style};
+
+    let mut h = harness(|_| {});
+    let shape = Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 12.0 };
+    let mut style = Style::default_for(&shape);
+    style.width = 0.0;
+    style.border_shape = BorderShape::Oval;
+    let ctx = h.ctx.clone();
+    assert!(
+        h.state_mut().apply_edit(
+            &ctx,
+            Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: "Keep this text".into(), author: "Tester".into() })
+        )
+    );
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Text alignment").accesskit_node().is_disabled());
+
+    set_prop(&mut h, "border_shape", FieldValue::Text(BorderShape::Rectangle.name().into()));
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Text alignment").accesskit_node().is_disabled());
+    set_prop(&mut h, "text_alignment", FieldValue::Text("right".into()));
+    accept_props(&mut h);
+
+    let app = h.state();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    let props = doc.comment_props(0, 0).unwrap();
+    assert_eq!((props.width, props.border_shape, props.text_alignment), (Some(0.0), Some(BorderShape::Rectangle), Some(2)));
+}
+
 /// Thickness 0 in Comment Properties takes a circle away with the line, as Border ▸ None does on
 /// the toolbar, and a default made from it draws no circle either.
 #[test]
@@ -3646,6 +3732,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             fill: Some([1.0, 0.0, 0.0]),
             fill_opacity: None,
             text_opacity: None,
+            text_alignment: None,
             border_color: None,
             border_shape: pdfcraft_engine::BorderShape::Rectangle,
         };

@@ -27,6 +27,15 @@ pub struct TextStyle {
     pub color: Rgb,
 }
 
+/// Stored horizontal alignment for a text box, independent of its current border shape.
+pub(crate) fn box_alignment(d: &Dict) -> Option<u8> {
+    (d.name(b"Subtype") == Some(b"FreeText") && d.name(b"IT") != Some(b"FreeTextTypeWriter") && !d.contains(b"CL")).then(|| match d.int(b"Q") {
+        Some(1) => 1,
+        Some(2) => 2,
+        _ => 0,
+    })
+}
+
 /// The style of `d`'s text: `/DA`, with what `/DS` sets taking its place. `dr_face` is the face
 /// the `/DA` font resource names in the form's `/DR` ([`dr_face`]); `None` when it isn't there,
 /// and the common resource names (`/Helv`, `/Cour`, `/TiRo`, …) are read instead.
@@ -54,15 +63,41 @@ pub fn text_style(d: &Dict, dr_face: Option<Std14>) -> TextStyle {
 /// `Some` when that resource is there — the standard text face its `/BaseFont` names, or
 /// Helvetica for any other font — and `None` when it isn't.
 pub fn dr_face(doc: &Document, d: &Dict) -> Option<Std14> {
-    let name = da_font_name(d)?;
+    let font = dr_font(doc, &da_font_name(d)?)?;
+    let font = font.as_dict()?;
+    Some(standard_face(font).unwrap_or(Std14::Helvetica))
+}
+
+fn standard_face(font: &Dict) -> Option<Std14> {
+    base_font_face(&String::from_utf8_lossy(font.name(b"BaseFont")?))
+}
+
+/// Changing alignment must not replace an imported face with the display fallback.
+/// An explicit form resource takes precedence even when its key looks standard.
+pub(crate) fn can_align_font(doc: &Document, d: &Dict) -> bool {
+    let Some(name) = da_font_name(d) else { return true };
+    let face = match dr_font(doc, &name) {
+        Some(font) => font.as_dict().and_then(standard_face),
+        None => resource_face(&name),
+    };
+    let Some(face) = face else { return false };
+    // The existing appearance can bind /Helv to a different font in its own resources.
+    // Only offer the edit if redrawing it would keep that face.
+    let Some(ap) = d.get(b"AP").map(|v| doc.resolve(v)) else { return true };
+    let Some(normal) = ap.as_dict().and_then(|v| v.get(b"N")).map(|v| doc.resolve(v)) else { return true };
+    let Some(resources) = normal.as_dict().and_then(|v| v.get(b"Resources")) else { return true };
+    resource_font(doc, resources, &name).is_none_or(|font| font.as_dict().and_then(standard_face) == Some(text_style(d, Some(face)).face))
+}
+
+fn dr_font(doc: &Document, name: &str) -> Option<std::sync::Arc<Object>> {
     let root = doc.trailer().get(b"Root").map(|r| doc.resolve(r))?;
     let form = root.as_dict()?.get(b"AcroForm").map(|f| doc.resolve(f))?;
-    let dr = form.as_dict()?.get(b"DR").map(|r| doc.resolve(r))?;
-    let fonts = dr.as_dict()?.get(b"Font").map(|f| doc.resolve(f))?;
-    let font = fonts.as_dict()?.get(name.as_bytes()).map(|f| doc.resolve(f))?;
-    let font = font.as_dict()?;
-    let base = font.name(b"BaseFont").map(String::from_utf8_lossy);
-    Some(base.as_deref().and_then(base_font_face).unwrap_or(Std14::Helvetica))
+    resource_font(doc, form.as_dict()?.get(b"DR")?, name)
+}
+
+fn resource_font(doc: &Document, resources: &Object, name: &str) -> Option<std::sync::Arc<Object>> {
+    let fonts = doc.resolve(resources).as_dict()?.get(b"Font").map(|f| doc.resolve(f))?;
+    fonts.as_dict()?.get(name.as_bytes()).map(|f| doc.resolve(f))
 }
 
 /// The font resource name of the last `Tf` in `/DA` (without the slash). `Tf` takes a name and
