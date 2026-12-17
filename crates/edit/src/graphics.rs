@@ -678,40 +678,54 @@ fn oc_unknown() -> EditError {
 
 fn oc_config(doc: &Document, layers: &[(ObjRef, bool)]) -> OcConfig {
     let mut cfg = OcConfig::default();
-    let Some(catalog) = doc.root().and_then(|r| doc.get(r).as_dict()) else { return cfg };
-    let Some(raw) = catalog.get(b"OCProperties") else { return cfg };
-    let Some(props) = doc.resolve(raw).as_dict() else {
-        cfg.unsupported = true;
-        return cfg;
-    };
-    let Some(raw_d) = props.get(b"D") else { return cfg };
-    let Some(d) = doc.resolve(raw_d).as_dict() else {
-        cfg.unsupported = true;
-        return cfg;
-    };
-    if d.get(b"AS").map(|a| doc.resolve(a)).and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty()) {
-        cfg.unsupported = true;
-    }
-    match d.get(b"BaseState").map(|b| doc.resolve(b)).and_then(|b| b.as_name()) {
-        Some(b"OFF") => cfg.base_off = true,
-        Some(b"ON") | None => {}
-        Some(_) => cfg.unsupported = true,
-    }
-    for (key, off) in [(b"OFF".as_slice(), true), (b"ON".as_slice(), false)] {
-        if let Some(raw_list) = d.get(key) {
-            let Some(list) = doc.resolve(raw_list).as_array() else {
+    let default_config = doc
+        .root()
+        .and_then(|r| doc.get(r).as_dict())
+        .and_then(|catalog| catalog.get(b"OCProperties"))
+        .and_then(|raw| {
+            let props = doc.resolve(raw).as_dict().cloned();
+            if props.is_none() {
                 cfg.unsupported = true;
-                continue;
-            };
-            for item in list {
-                if let Object::Ref(r) = item {
-                    if off {
-                        cfg.off.insert(*r);
-                    } else {
-                        cfg.on.insert(*r);
-                    }
-                } else {
+            }
+            props
+        })
+        .map(|props| {
+            if let Some(raw_d) = props.get(b"D") {
+                let parsed = doc.resolve(raw_d).as_dict().cloned();
+                if parsed.is_none() {
                     cfg.unsupported = true;
+                }
+                parsed
+            } else {
+                None
+            }
+        })
+        .flatten();
+    if let Some(d) = default_config {
+        if d.get(b"AS").map(|a| doc.resolve(a)).and_then(|a| a.as_array()).is_some_and(|a| !a.is_empty()) {
+            cfg.unsupported = true;
+        }
+        match d.get(b"BaseState").map(|b| doc.resolve(b)).and_then(|b| b.as_name()) {
+            Some(b"OFF") => cfg.base_off = true,
+            Some(b"ON") | None => {}
+            Some(_) => cfg.unsupported = true,
+        }
+        for (key, off) in [(b"OFF".as_slice(), true), (b"ON".as_slice(), false)] {
+            if let Some(raw_list) = d.get(key) {
+                let Some(list) = doc.resolve(raw_list).as_array() else {
+                    cfg.unsupported = true;
+                    continue;
+                };
+                for item in list {
+                    if let Object::Ref(r) = item {
+                        if off {
+                            cfg.off.insert(*r);
+                        } else {
+                            cfg.on.insert(*r);
+                        }
+                    } else {
+                        cfg.unsupported = true;
+                    }
                 }
             }
         }
@@ -1023,7 +1037,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                 if painted {
                     all_paths.push((path_start.unwrap_or(index), index + 1, path_matrix, scope));
                 }
-                if hidden_oc > 0 {
+                if hidden_oc > 0 && paint_operator(keyword) {
                     for &id in &stack {
                         scopes[id].hidden_paint = true;
                     }
@@ -1375,16 +1389,26 @@ fn covers_page(clip: [f64; 4], crop: [f64; 4], rect: [f64; 4]) -> bool {
 /// clip keeps its path and clip, and only its paint becomes `n`. Marked-content operators stay
 /// too, keeping the page's tags balanced.
 pub fn delete_graphic(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
-    delete_graphics(doc, page, &[index])
+    delete_graphic_with_layers(doc, page, index, &[])
+}
+
+/// [`delete_graphic`] resolving the index against the same layer visibility as the listing.
+pub fn delete_graphic_with_layers(doc: &mut Document, page: usize, index: usize, layers: &[(ObjRef, bool)]) -> Result<(), EditError> {
+    delete_graphics_with_layers(doc, page, &[index], layers)
 }
 
 /// Delete several graphics as one rewrite. All the ranges are resolved against the same original
 /// content first, so deleting one cannot regroup the paths and move the index of the next.
 pub fn delete_graphics(doc: &mut Document, page: usize, indexes: &[usize]) -> Result<(), EditError> {
+    delete_graphics_with_layers(doc, page, indexes, &[])
+}
+
+/// [`delete_graphics`] resolving indexes against the same layer visibility as the listing.
+pub fn delete_graphics_with_layers(doc: &mut Document, page: usize, indexes: &[usize], layers: &[(ObjRef, bool)]) -> Result<(), EditError> {
     if indexes.is_empty() {
         return Ok(());
     }
-    let graphics = page_graphics(doc, page)?;
+    let graphics = page_graphics_with_layers(doc, page, layers)?;
     let mut spans = Vec::with_capacity(indexes.len());
     for index in indexes {
         let graphic =
@@ -1767,13 +1791,23 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
 /// Move the graphics `indexes` (from [`page_graphics`]) by the user-space `offset` as one
 /// content rewrite. Part of mixed-object group movement ([`crate::move_objects`]).
 pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
+    translate_graphics_with_layers(doc, page, indexes, offset, &[])
+}
+
+pub(crate) fn translate_graphics_with_layers(
+    doc: &mut Document,
+    page: usize,
+    indexes: &[usize],
+    offset: [f64; 2],
+    layers: &[(ObjRef, bool)],
+) -> Result<(), EditError> {
     if indexes.is_empty() {
         return Ok(());
     }
     if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
         return Err(EditError::Invalid("the object move is out of range".into()));
     }
-    let graphics = page_graphics(doc, page)?;
+    let graphics = page_graphics_with_layers(doc, page, layers)?;
     let mut targets = Targets::default();
     // The page is parsed at most once, when the first path in a shared scope needs it, not once
     // per selected path.
@@ -1825,10 +1859,15 @@ fn sets_clip(ops: &[Op], start: usize, end: usize) -> bool {
 /// page is accepted, and the graphic is listed cut to the page. Where the crop box cuts the
 /// graphic, its whole painted box is what scales. One content rewrite, one undo step in the caller.
 pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64; 4]) -> Result<(), EditError> {
+    resize_graphic_with_layers(doc, page, index, rect, &[])
+}
+
+/// [`resize_graphic`] resolving the index and validating the result with the same layer visibility.
+pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize, rect: [f64; 4], layers: &[(ObjRef, bool)]) -> Result<(), EditError> {
     if !rect.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || rect[2] <= rect[0] || rect[3] <= rect[1] {
         return Err(EditError::Invalid("the graphic rectangle must be finite with positive width and height".into()));
     }
-    let graphics = page_graphics(doc, page)?;
+    let graphics = page_graphics_with_layers(doc, page, layers)?;
     let graphic = graphics.get(index).ok_or_else(|| EditError::Invalid(format!("page {} has no graphic {}", page + 1, index.saturating_add(1))))?;
     let crop = page_of(doc, page)?.crop(doc);
     // A non-rectangular clip cuts the graphic to a region the scan knows only as "still visible",
@@ -1901,14 +1940,14 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
     }
     transform_runs(&mut work, page, &targets, change)?;
     // A resize that leaves geometry the object inventory cannot use is refused before swapping.
-    let inventory = crate::object_inventory(&work, page)?;
+    let inventory = crate::object_inventory_with_layers(&work, page, layers)?;
     if inventory.graphics_omitted {
         return Err(EditError::Invalid("the resized graphic can't be listed with the page's objects".into()));
     }
     // The edited graphic must still be the one listed, by identity: the rewrite keeps every
     // graphic's order, so it is still at `index` unless it split, merged or left the page, and
     // then the count differs. A resize that does that is refused, not matched to another graphic.
-    let after = page_graphics(&work, page)?;
+    let after = page_graphics_with_layers(&work, page, layers)?;
     let Some(result) = after.get(index).filter(|_| after.len() == graphics.len()) else {
         return Err(EditError::Invalid("the resized graphic can no longer be listed as one object".into()));
     };

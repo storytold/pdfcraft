@@ -153,13 +153,24 @@ pub fn object_inventory_with_layers(doc: &Document, page: usize, layers: &[(pdfc
 /// Move selected mixed objects by a user-space vector as one atomic operation. All targets
 /// refer to the original inventories. A refusal leaves the graph, including overlay, untouched.
 pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], offset: [f64; 2]) -> Result<(), EditError> {
+    move_objects_with_layers(doc, page, targets, offset, &[])
+}
+
+/// [`move_objects`] resolving targets and graphics with the same layer visibility as the listing.
+pub fn move_objects_with_layers(
+    doc: &mut Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    offset: [f64; 2],
+    layers: &[(pdfcraft_cos::ObjRef, bool)],
+) -> Result<(), EditError> {
     if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
         return Err(EditError::Invalid("select between 1 and 1000 objects to move".into()));
     }
     if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || offset == [0.0, 0.0] {
         return Err(EditError::Invalid("the move must be finite and non-zero".into()));
     }
-    let before = object_inventory(doc, page)?;
+    let before = object_inventory_with_layers(doc, page, layers)?;
     let graphics_listed = !before.graphics_omitted;
     let inventory: BTreeMap<_, _> = before.objects.into_iter().map(|o| (o.target, o)).collect();
     let mut unique = BTreeSet::new();
@@ -179,10 +190,10 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
-    crate::graphics::translate_graphics(&mut work, page, &indexes(ObjectKind::Graphic), offset)?;
+    crate::graphics::translate_graphics_with_layers(&mut work, page, &indexes(ObjectKind::Graphic), offset, layers)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
-    let after = object_inventory(&work, page)?;
+    let after = object_inventory_with_layers(&work, page, layers)?;
     // The graphics were listed and the move would leave them out: they could no longer be selected.
     if graphics_listed && after.graphics_omitted {
         return Err(EditError::Invalid("after this move the page's graphics could no longer be listed as objects".into()));

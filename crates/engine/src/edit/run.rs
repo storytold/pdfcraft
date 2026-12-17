@@ -391,6 +391,8 @@ pub(crate) struct EditCtx {
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
+    /// Viewer layer visibility, so graphic indexes resolve as listed in the inventory.
+    pub(crate) layers: Vec<(pdfcraft_cos::ObjRef, bool)>,
 }
 
 impl EditCtx {
@@ -447,6 +449,7 @@ impl EditCtx {
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
             permissions: None,
+            layers: Vec::new(),
         }
     }
 
@@ -1095,15 +1098,21 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
-        Edit::DeletePageGraphic { page, index } => pdfcraft_edit::delete_graphic(doc, *page, *index)?,
+        Edit::DeletePageGraphic { page, index } => {
+            pdfcraft_edit::delete_graphic_with_layers(doc, *page, *index, &cx.layers)?;
+        }
         Edit::DeletePageGraphics { page, indexes } => {
             if indexes.is_empty() {
                 return Err(EditError::Invalid("select between 1 and 1000 graphics to delete".into()));
             }
-            pdfcraft_edit::delete_graphics(doc, *page, indexes)?;
+            pdfcraft_edit::delete_graphics_with_layers(doc, *page, indexes, &cx.layers)?;
         }
-        Edit::ResizePageGraphic { page, index, rect } => pdfcraft_edit::resize_graphic(doc, *page, *index, *rect)?,
-        Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
+        Edit::ResizePageGraphic { page, index, rect } => {
+            pdfcraft_edit::resize_graphic_with_layers(doc, *page, *index, *rect, &cx.layers)?;
+        }
+        Edit::MoveObjects { page, objects, offset } => {
+            pdfcraft_edit::move_objects_with_layers(doc, *page, objects, *offset, &cx.layers)?;
+        }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
         Edit::EditTextBlock { page, block, text, style } => {

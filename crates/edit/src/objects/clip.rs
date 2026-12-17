@@ -22,7 +22,8 @@ use pdfcraft_content::{Matrix, Op, serialize_ops};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
 use super::{
-    EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects, object_inventory, valid_rect,
+    EditableObject, MAX_COORDINATE, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, checked_streams, editable_objects, editable_objects_with_layers,
+    object_inventory, valid_rect,
 };
 use crate::EditError;
 use crate::ungroup::{CATEGORIES, DEFAULT_SPACES, MAX_FORM_BYTES, Ungrouped, page_blend_space, resource_operand, ungroup_ops};
@@ -56,10 +57,20 @@ impl CopiedObjects {
 /// Copy `targets` (references from one [`editable_objects`] inventory of `page`). The document
 /// is not changed.
 pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Result<CopiedObjects, EditError> {
+    copy_objects_with_layers(doc, page, targets, &[])
+}
+
+/// [`copy_objects`] resolving targets and graphics with the same layer visibility as the listing.
+pub fn copy_objects_with_layers(
+    doc: &Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    layers: &[(pdfcraft_cos::ObjRef, bool)],
+) -> Result<CopiedObjects, EditError> {
     if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
         return Err(EditError::Invalid("select between 1 and 1000 objects to copy".into()));
     }
-    let mut inventory: BTreeMap<_, _> = editable_objects(doc, page)?.into_iter().map(|o| (o.target, o)).collect();
+    let mut inventory: BTreeMap<_, _> = editable_objects_with_layers(doc, page, layers)?.into_iter().map(|o| (o.target, o)).collect();
     let mut objects = Vec::with_capacity(targets.len());
     for target in targets.iter().collect::<BTreeSet<_>>() {
         objects
@@ -78,7 +89,7 @@ pub fn copy_objects(doc: &Document, page: usize, targets: &[ObjectTarget]) -> Re
     // page the graphics scanner refuses must still copy its text and images, so scan only when a
     // graphic is actually selected.
     let graphic_indexes = indexes(ObjectKind::Graphic);
-    let graphics = if graphic_indexes.is_empty() { Vec::new() } else { crate::graphics::page_graphics(doc, page)? };
+    let graphics = if graphic_indexes.is_empty() { Vec::new() } else { crate::graphics::page_graphics_with_layers(doc, page, layers)? };
     for index in graphic_indexes {
         let graphic =
             graphics.get(index).ok_or_else(|| EditError::Invalid("a selected graphic no longer exists; select the objects again".into()))?;

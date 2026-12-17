@@ -259,6 +259,7 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.layers = doc.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect();
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }

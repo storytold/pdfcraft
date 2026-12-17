@@ -74,7 +74,8 @@ impl Document {
     pub fn copy_objects(&self, page: usize, targets: &[ObjectTarget]) -> Result<ObjectClip, EditError> {
         self.check_copying()?;
         let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly("the document can't be read".into()))?;
-        let copied = pdfcraft_edit::copy_objects(&editor.cos, page, targets)?;
+        let layers: Vec<_> = self.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect();
+        let copied = pdfcraft_edit::copy_objects_with_layers(&editor.cos, page, targets, &layers)?;
         Ok(ObjectClip { copied, source: editor.cos.clone(), doc: self.id, page })
     }
 

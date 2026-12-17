@@ -49,14 +49,18 @@ mod rules;
 pub use rules::page_rules;
 pub mod objects;
 pub use objects::{
-    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, copy_objects, editable_objects,
-    editable_objects_with_layers, move_objects, object_inventory, object_inventory_with_layers, paste_objects,
+    CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, copy_objects, copy_objects_with_layers,
+    editable_objects, editable_objects_with_layers, move_objects, move_objects_with_layers, object_inventory, object_inventory_with_layers,
+    paste_objects,
 };
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};
 pub mod graphics;
 mod image_opacity;
-pub use graphics::{MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphics, page_graphics, page_graphics_with_layers, resize_graphic};
+pub use graphics::{
+    MAX_PAGE_GRAPHICS, PageGraphic, delete_graphic, delete_graphic_with_layers, delete_graphics, delete_graphics_with_layers, page_graphics,
+    page_graphics_with_layers, resize_graphic, resize_graphic_with_layers,
+};
 pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;
