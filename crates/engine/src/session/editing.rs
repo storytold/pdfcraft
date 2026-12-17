@@ -1,7 +1,7 @@
 #[cfg(test)]
 use super::check_refresh_panic;
 use super::{
-    Arc, DocId, Document, Edit, EditCtx, EditError, Label, MAX_UNDO, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session,
+    Arc, DocId, Document, Edit, EditCtx, EditError, Keys, Label, MAX_UNDO, ObjectKind, OnceLock, RenderPool, SaveOptions, Scope, Session, UndoGroup,
     XFA_REMOVED_PREFIX, XFA_SCRIPTS_OFF, carry_verdict_marks, check_permission, comment_list, display_bytes, display_config, editor_signatures,
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
@@ -107,6 +107,90 @@ fn only_places_page_content(edit: &Edit) -> bool {
         Edit::Batch { edits, .. } => !edits.is_empty() && edits.iter().all(only_places_page_content),
         _ => false,
     }
+}
+
+/// The scope a merged undo step has to refresh: content it changed together stays `Content`;
+/// anything else can only be served by a full refresh.
+fn merged_scope(first: Scope, second: Scope) -> Scope {
+    if first == second { first } else { Scope::Full }
+}
+
+/// How one applied edit took its place in the undo history, and what a failed refresh restores.
+struct HistoryStep {
+    /// Whether this edit merged into an open group's undo entry.
+    merged: bool,
+    /// The state before a merged edit, which is not a history entry of its own.
+    rollback: Option<(pdfcraft_cos::Document, Keys)>,
+}
+
+/// Put `next` in place as the editor's graph. A grouped edit with an entry already on the stack
+/// replaces the state undo brings back with the document before that entry, so undo returns to
+/// before the whole group and redo brings back its latest state; this edit's own previous state is
+/// kept only to roll back a failed refresh, never as a second history step.
+fn record_history_step(
+    editor: &mut crate::history::Editor,
+    label: Label,
+    next: pdfcraft_cos::Document,
+    keys: Keys,
+    scope: Scope,
+    group_opened: bool,
+) -> HistoryStep {
+    let previous = std::mem::replace(&mut editor.cos, next);
+    let previous_keys = std::mem::replace(&mut editor.keys, keys);
+    if group_opened && editor.undo.last().is_some() {
+        editor.redo.clear();
+        return HistoryStep { merged: true, rollback: Some((previous, previous_keys)) };
+    }
+    editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone()));
+    if editor.undo.len() > MAX_UNDO {
+        editor.undo.remove(0);
+    }
+    editor.redo.clear();
+    HistoryStep { merged: false, rollback: None }
+}
+
+/// Undo a committed edit whose refreshed view failed, and restore the display as before.
+fn roll_back_failed_refresh(doc: &mut Document, step: HistoryStep) {
+    if let Some(ed) = doc.editor.as_mut() {
+        if let Some((prev, keys)) = step.rollback {
+            ed.cos = prev;
+            ed.keys = keys;
+        } else if let Some((_, prev, keys, _, lineage)) = ed.undo.pop() {
+            ed.cos = prev;
+            ed.keys = keys;
+            ed.redaction_lineage = lineage;
+        }
+    }
+    Session::adopt_keys(doc);
+    if !matches!(guard(|| Session::refresh(doc)), Ok(Ok(()))) {
+        Session::show_released(doc);
+    }
+}
+
+/// A merged edit may have widened the scope what its group's one undo has to refresh.
+fn merge_group_scope(doc: &mut Document, step: &HistoryStep, scope: Scope) {
+    if step.merged
+        && let Some(entry) = doc.editor.as_mut().and_then(|e| e.undo.last_mut())
+    {
+        entry.3 = merged_scope(entry.3, scope);
+    }
+}
+
+/// Settle the document's undo group after an edit was kept. A group member marks the group as
+/// holding its undo entry; any other edit ends the group, so its own step stays separate and
+/// later group pages cannot merge into it. Pages already applied remain one undo entry.
+fn settle_undo_group(groups: &mut std::collections::HashMap<DocId, UndoGroup>, id: DocId, grouped: bool, active: bool) {
+    if !grouped {
+        groups.remove(&id);
+    } else if active && let Some(group) = groups.get_mut(&id) {
+        group.opened = true;
+    }
+}
+
+/// The state of `id`'s undo group as `grouped` edit sees it: `Some(opened)` only for an edit that
+/// belongs to the open group; a non-member edit never merges, even while a group is open.
+fn undo_group_state(groups: &std::collections::HashMap<DocId, UndoGroup>, id: DocId, grouped: bool) -> Option<bool> {
+    if grouped { groups.get(&id).map(|g| g.opened) } else { None }
 }
 
 /// Keep edits to the working copy until both the operation and its script callbacks succeed.
@@ -218,22 +302,46 @@ pub(crate) struct BegunEdit {
     signed: bool,
     /// The document's generation it was made from: a changed document doesn't take it.
     generation: u64,
+    /// Whether this edit belongs to the document's open undo group (and may merge into its step).
+    grouped: bool,
     /// The comments the file's security does not let an edit take away, when `edit` imports data:
     /// checked once the last layout is done, before the edit is kept.
     comments_before: Option<std::collections::HashSet<pdfcraft_cos::ObjRef>>,
 }
 
 impl Session {
+    /// Open an undo group on document `id`: each edit applied until [`Self::end_undo_group`]
+    /// shares the undo entry opened by the group's first successful edit. A run that puts pages
+    /// back one per frame can therefore undo (and redo) all of them as one step, while editing
+    /// stays per page. Ending the group, undo/redo, closing or reverting keeps the pages already
+    /// applied in that one entry. Starting a group when one is open starts a new group.
+    pub fn begin_undo_group(&mut self, id: DocId) {
+        self.undo_groups.insert(id, UndoGroup::default());
+    }
+
+    /// End the undo group open on `id`, if any. Pages already applied stay one undo entry.
+    pub fn end_undo_group(&mut self, id: DocId) {
+        self.undo_groups.remove(&id);
+    }
+
     /// Apply an edit. On success the previous state is undoable and the view data is refreshed.
+    /// An edit made outside an open undo group ends that group and keeps its own undo step.
     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
-        self.apply_reporting(id, edit).map(|_| ())
+        self.apply_reporting(id, edit, false).map(|_| ())
+    }
+
+    /// Apply an edit that belongs to the document's open undo group: the pages a deskew run puts
+    /// back one at a time share the group's undo step. Without an open group this is an ordinary
+    /// edit with its own step.
+    pub(crate) fn apply_grouped(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
+        self.apply_reporting(id, edit, true).map(|_| ())
     }
 
     /// Edit a PDF ▸ Edit text: make the grouped text on `page` (0-based) editable, as one undoable
     /// [`Edit::PrepareText`], and say what it prepared, which fonts' maps it repaired and which
     /// groups it left as they were (and why). The counts are this edit's own, not a preview's.
     pub fn prepare_text(&mut self, id: DocId, page: usize) -> Result<pdfcraft_edit::text::forms::Preparation, EditError> {
-        self.apply_reporting(id, Edit::PrepareText { page })?
+        self.apply_reporting(id, Edit::PrepareText { page }, false)?
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
@@ -250,8 +358,8 @@ impl Session {
     }
 
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
-    fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };
+    fn apply_reporting(&mut self, id: DocId, edit: Edit, grouped: bool) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
+        let Some(mut begun) = self.begin_edit_with(id, edit, grouped)? else { return Ok(None) };
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
         self.finish_edit(id, begun, checked)
@@ -260,6 +368,10 @@ impl Session {
     /// The first part of [`Session::apply`]: check that `edit` may be made, and make the copy of
     /// the document it runs on, with its context. `None`: there is nothing to do.
     pub(crate) fn begin_edit(&mut self, id: DocId, edit: Edit) -> Result<Option<BegunEdit>, EditError> {
+        self.begin_edit_with(id, edit, false)
+    }
+
+    fn begin_edit_with(&mut self, id: DocId, edit: Edit, grouped: bool) -> Result<Option<BegunEdit>, EditError> {
         let now = self.now();
         let today = self.today();
         let js_off = self.js_off;
@@ -325,7 +437,7 @@ impl Session {
         cx.renamed_fields.clear();
         cx.redaction_overlays.clear();
         cx.redaction_marks.clear();
-        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, comments_before }))
+        Ok(Some(BegunEdit { edit, next, cx, scope, is_xfa, signed, generation: doc.generation, grouped, comments_before }))
     }
 
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
@@ -337,7 +449,10 @@ impl Session {
         begun: BegunEdit,
         checked: Result<(), EditError>,
     ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, comments_before } = begun;
+        let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, grouped, comments_before } = begun;
+        // `Some(opened)`: this document has an undo group open, and whether it already holds an
+        // undo entry; `None`: edits keep their own steps.
+        let group = undo_group_state(&self.undo_groups, id, grouped);
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
             discard_edit_callbacks(&cx);
@@ -530,14 +645,8 @@ impl Session {
         if cx.redaction_identification != pdfcraft_redact::Identification::default() {
             notices.push(EditNotice::RedactionIdentification(cx.redaction_identification));
         }
-        let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
-        let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone()));
-        if editor.undo.len() > MAX_UNDO {
-            editor.undo.remove(0);
-        }
-        editor.redo.clear();
+        let step = record_history_step(editor, label, next, keys, scope, group == Some(true));
         Self::adopt_keys(doc);
         let refreshed = guard(|| match checked_bytes {
             Some(bytes) if scope == Scope::Full => Self::refresh_written(doc, bytes),
@@ -548,19 +657,10 @@ impl Session {
         if let Err(e) = refreshed {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
-            if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage)) = ed.undo.pop()
-            {
-                ed.cos = prev;
-                ed.keys = keys;
-                ed.redaction_lineage = lineage;
-            }
-            Self::adopt_keys(doc);
-            if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
-                Self::show_released(doc);
-            }
+            roll_back_failed_refresh(doc, step);
             return Err(e);
         }
+        merge_group_scope(doc, &step, scope);
         doc.dirty = true;
         if let Ok(mut runtime) = doc.js_runtime.lock() {
             runtime.sync_field_ids(doc.form.iter().map(|f| crate::js::field_object_id(f.obj)));
@@ -590,11 +690,16 @@ impl Session {
             doc.js_output.append(js.output);
         }
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
+        settle_undo_group(&mut self.undo_groups, id, grouped, group.is_some());
         Ok(cx.prepared)
     }
 
     /// Undo the last edit of document `id`, keeping it for [`Session::redo`]. Returns its label.
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
+        // Undoing mid-run would otherwise leave the next grouped edit trying to merge into an
+        // entry that is now on the redo stack; close the group so the already-applied pages keep
+        // standing as their one undo step.
+        self.undo_groups.remove(&id);
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
         let (label, prev, keys, scope, lineage) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
@@ -635,6 +740,7 @@ impl Session {
 
     /// Redo the last edit of document `id` that [`Session::undo`] took back. Returns its label.
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
+        self.undo_groups.remove(&id);
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
         let (label, next, keys, scope, lineage) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;

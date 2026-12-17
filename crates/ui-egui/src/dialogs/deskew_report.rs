@@ -60,8 +60,10 @@ impl PdfCraftApp {
     pub(crate) fn deskew_pass(&mut self, ctx: &egui::Context) {
         if self.deskew_job.is_some() && !self.dialogs.is_open::<DeskewReport>() {
             // The report was dismissed: stop putting pages back rather than edit behind the
-            // person's back.
-            self.deskew_job = None;
+            // person's back. Pages already put back stay as the run's one undo step.
+            if let Some(mut job) = self.deskew_job.take() {
+                job.cancel(&mut self.session);
+            }
             return;
         }
         let Some(mut job) = self.deskew_job.take() else { return };
@@ -69,7 +71,8 @@ impl PdfCraftApp {
         let doc = job.doc();
         *self.deskew_text.lock().unwrap_or_else(|e| e.into_inner()) = job.text();
         if job.done() {
-            // Dropped: the run is over.
+            // Dropped: the run is over. Its undo group was closed after the last page.
+            job.cancel(&mut self.session);
         } else {
             self.deskew_job = Some(job);
             ctx.request_repaint();

@@ -12065,6 +12065,7 @@ fn deskew_page_straightens_a_skewed_scan_and_keeps_the_page() {
     let doc = s.get(id).unwrap();
     assert_eq!(doc.info.pages.len(), 1);
     assert_eq!(doc.can_undo(), Some("Deskew page"));
+    assert_eq!(doc.undo_depth(), 1, "straightening one page is still one undo step");
     // The page keeps its size: the picture is rotated, not rebuilt.
     let after = &doc.info.pages[0];
     assert!(
@@ -12191,6 +12192,119 @@ fn deskew_page_does_not_guess_on_a_blank_page() {
     assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
     assert_eq!(s.get(id).unwrap().can_undo(), None);
     assert!(matches!(s.deskew_page(DocId(999), 0, 0.15), Err(EditError::NoDocument)));
+}
+
+/// Applying a run's pages one at a time inside its undo group leaves one history entry: one undo
+/// restores all five pages and one redo puts all five back.
+#[test]
+fn a_deskew_run_of_five_pages_is_one_undo_step() {
+    let (mut s, id) = session_with(5);
+    let before: Vec<_> = (0..5).map(|page| content_streams(&s, id, page)).collect();
+    let prepared = |page| crate::deskew::Prepared { page, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None };
+    s.begin_undo_group(id);
+    for page in 0..5 {
+        assert_eq!(s.apply_prepared(id, prepared(page)).unwrap(), crate::deskew::Deskewed::Straightened(2.0));
+    }
+    s.end_undo_group(id);
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.undo_depth(), 1, "the five applied pages share one undo step");
+    assert_eq!(doc.can_undo(), Some("Deskew page"));
+    assert_eq!(doc.can_redo(), None);
+    let after: Vec<_> = (0..5).map(|page| content_streams(&s, id, page)).collect();
+    for (page, (old, new)) in before.iter().zip(&after).enumerate() {
+        assert_ne!(old, new, "page {page} draws through its straightening matrix");
+    }
+    s.undo(id).unwrap();
+    for (page, expected) in before.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "one undo restores page {page}");
+    }
+    assert_eq!(s.get(id).unwrap().undo_depth(), 0, "no second undo step is left for the run");
+    assert_eq!(s.get(id).unwrap().can_redo(), Some("Deskew page"), "the whole run is one redoable step");
+    s.redo(id).unwrap();
+    for (page, expected) in after.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "one redo puts page {page} back as it was");
+    }
+}
+
+/// A run interrupted after two pages (the report closed, or a page error) closes its group cleanly:
+/// the two pages already applied undo together as one step, and the untouched pages stay untouched.
+#[test]
+fn a_deskew_run_stopped_after_two_pages_leaves_one_undo_step() {
+    let (mut s, id) = session_with(4);
+    let before: Vec<_> = (0..4).map(|page| content_streams(&s, id, page)).collect();
+    let prepared = |page| crate::deskew::Prepared { page, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None };
+    s.begin_undo_group(id);
+    for page in 0..2 {
+        s.apply_prepared(id, prepared(page)).unwrap();
+    }
+    let applied: Vec<_> = (0..2).map(|page| content_streams(&s, id, page)).collect();
+    // A later page that cannot be placed is the error that stops the run; the group closes as the
+    // application does when the report is dismissed.
+    assert!(matches!(s.apply_prepared(id, prepared(99)), Err(EditError::Invalid(_))));
+    s.end_undo_group(id);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1, "the two applied pages are one undo entry");
+    for (page, expected) in before.iter().enumerate().skip(2) {
+        assert_eq!(&content_streams(&s, id, page), expected, "page {page} was never applied");
+    }
+    s.undo(id).unwrap();
+    for (page, expected) in before.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "one undo restores page {page}");
+    }
+    s.redo(id).unwrap();
+    for (page, expected) in applied.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "the stopped run's two pages redo together");
+    }
+    for (page, expected) in before.iter().enumerate().skip(2) {
+        assert_eq!(&content_streams(&s, id, page), expected, "page {page} is still untouched after redo");
+    }
+}
+
+/// A run that applies nothing (every page already straight) opens no undo entry, and an edit
+/// applied after its group ended gets its own step again.
+#[test]
+fn a_group_with_no_applied_page_leaves_no_history() {
+    let (mut s, id) = session_with(3);
+    s.begin_undo_group(id);
+    assert_eq!(
+        s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::AlreadyStraight, error: None }).unwrap(),
+        crate::deskew::Deskewed::AlreadyStraight
+    );
+    s.end_undo_group(id);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 0);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert!(!s.get(id).unwrap().dirty);
+    // Without a group the same page is again one ordinary step.
+    s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None }).unwrap();
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1);
+}
+
+/// An ordinary edit made while a run's undo group is open is not part of the run's step: it ends
+/// the group and gets its own entry. The pages already applied stay one undo step underneath it,
+/// which is the consistent history the job's guard leaves when it stops on that edit.
+#[test]
+fn a_plain_edit_under_an_open_group_ends_the_group_with_its_own_step() {
+    let (mut s, id) = session_with(4);
+    let before: Vec<_> = (0..4).map(|page| content_streams(&s, id, page)).collect();
+    let prepared = |page| crate::deskew::Prepared { page, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None };
+    s.begin_undo_group(id);
+    for page in 0..2 {
+        s.apply_prepared(id, prepared(page)).unwrap();
+    }
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1);
+    let applied: Vec<_> = (0..2).map(|page| content_streams(&s, id, page)).collect();
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Edited under the run".into() }).unwrap();
+    s.end_undo_group(id);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 2, "the plain edit did not merge into the run's step");
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.title.as_deref(), None, "the first undo takes back only the plain edit");
+    for (page, expected) in applied.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "page {page} stays straightened under the plain edit");
+    }
+    s.undo(id).unwrap();
+    for (page, expected) in before.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "the second undo restores page {page}");
+    }
+    assert_eq!(s.get(id).unwrap().undo_depth(), 0);
 }
 
 /// The decoded content streams of a page as the editor holds them.

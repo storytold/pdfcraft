@@ -29,6 +29,9 @@ pub struct Job {
     unmeasured: Vec<usize>,
     skipped: Vec<(usize, String)>,
     failed: Vec<(usize, String)>,
+    /// Whether this run opened an undo group on its document: the pages it applies one per frame
+    /// share one undo step until the run finishes or is cancelled.
+    grouping: bool,
 }
 
 impl Job {
@@ -62,6 +65,7 @@ impl Job {
             unmeasured: Vec::new(),
             skipped: Vec::new(),
             failed: Vec::new(),
+            grouping: false,
         }
     }
 
@@ -75,6 +79,7 @@ impl Job {
                 Err(TryRecvError::Disconnected) => {
                     // The worker died: finish the run rather than wait for a result that will
                     // never come, so the dialog can close.
+                    self.cancel(session);
                     for page in self.applied..self.total {
                         self.failed.push((page + 1, "the measuring thread stopped".into()));
                     }
@@ -92,6 +97,7 @@ impl Job {
         // page back then would overwrite an edit, or land on whatever page now holds that index.
         let generation = session.get(self.id).map(|d| d.edit_generation());
         if generation != Some(self.expected) {
+            self.cancel(session);
             let why = if generation.is_none() {
                 "the document was closed while the pages were being straightened"
             } else {
@@ -107,6 +113,13 @@ impl Job {
         let prepared = ready.pop_front()?;
         let page = prepared.page;
         let error = prepared.error.clone();
+        // Open the run's undo group on its first page that can actually be placed. The pages
+        // already applied when the run stops later (report closed, the document changed under it,
+        // or an error) remain one undo entry for what was done.
+        if matches!(prepared.outcome, Deskewed::Straightened(_)) && !self.grouping {
+            session.begin_undo_group(self.id);
+            self.grouping = true;
+        }
         let mut changed = false;
         match session.apply_prepared(self.id, prepared) {
             Ok(Deskewed::Straightened(angle)) => {
@@ -122,7 +135,19 @@ impl Job {
         }
         self.applied += 1;
         self.expected = session.get(self.id).map(|d| d.edit_generation()).unwrap_or(self.expected);
+        if self.applied >= self.total {
+            self.cancel(session);
+        }
         changed.then_some(page)
+    }
+
+    /// Stop the run, keeping the pages already applied as one undo step. Called when the report
+    /// is dismissed or run finishes, and before dropping the run for any other reason.
+    pub fn cancel(&mut self, session: &mut Session) {
+        if self.grouping {
+            session.end_undo_group(self.id);
+            self.grouping = false;
+        }
     }
 
     /// The document this run is working on.

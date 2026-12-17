@@ -340,8 +340,10 @@ impl Session {
         Ok(self.deskew_inputs(id, pages, min_angle)?.prepare(threads))
     }
 
-    /// Put one measured page back, as one undoable step: its content is placed by the angle the
-    /// measurement found, about the page's centre.
+    /// Put one measured page back: its content is placed by the angle the measurement found,
+    /// about the page's centre. On its own it is one undoable step; inside an undo group opened
+    /// with [`Session::begin_undo_group`] (as a run that applies pages one at a time does) it
+    /// shares that group's step.
     pub fn apply_prepared(&mut self, id: DocId, prepared: Prepared) -> Result<Deskewed, EditError> {
         let Deskewed::Straightened(angle) = prepared.outcome else { return Ok(prepared.outcome) };
         // The matrix is a `cm` in user space, so the page turns about the centre of its crop box
@@ -357,11 +359,12 @@ impl Session {
         };
         let transform = turn_about(angle, cx, cy);
         let turn = Edit::TransformPageContent { page: prepared.page, transform };
-        self.apply(id, Edit::Batch { label: "Deskew page".into(), edits: vec![turn] })?;
+        self.apply_grouped(id, Edit::Batch { label: "Deskew page".into(), edits: vec![turn] })?;
         Ok(prepared.outcome)
     }
 
-    /// Straighten `pages`: measure them all first, then put them back one by one.
+    /// Straighten `pages`: measure them all first, then put them back one by one. The whole run
+    /// is one undo step, even when an error stops it after some pages were already applied.
     pub fn deskew_pages(
         &mut self,
         id: DocId,
@@ -370,14 +373,21 @@ impl Session {
         threads: usize,
     ) -> Result<Vec<(usize, Deskewed, Option<String>)>, EditError> {
         let prepared = self.prepare_deskew(id, pages, min_angle, threads)?;
-        let mut out = Vec::with_capacity(prepared.len());
-        for page in prepared {
-            let index = page.page;
-            let error = page.error.clone();
-            let outcome = self.apply_prepared(id, page)?;
-            out.push((index, outcome, error));
-        }
-        Ok(out)
+        self.begin_undo_group(id);
+        let result = (|| {
+            let mut out = Vec::with_capacity(prepared.len());
+            for page in prepared {
+                let index = page.page;
+                let error = page.error.clone();
+                let outcome = self.apply_prepared(id, page)?;
+                out.push((index, outcome, error));
+            }
+            Ok(out)
+        })();
+        // Close the group whether the run finished or stopped at an error: pages applied before
+        // it stay undoable together as the one step they made.
+        self.end_undo_group(id);
+        result
     }
 
     /// Straighten page `page` (0-based) of document `id`: find the skew of its text lines and
