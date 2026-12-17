@@ -823,6 +823,38 @@ fn a_turned_highlight_maps_every_quad_point() {
 }
 
 #[test]
+fn a_malformed_quad_is_left_as_it_was_while_the_valid_one_moves() {
+    let mut doc = annotation_page(
+        "<< /Type /Annot /Subtype /Highlight /Rect [10 10 100 90] /QuadPoints [10 10 100 10 10 90 100 90 20 20 null 20 20 80 40 80] /C [1 1 0] >>",
+    );
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let points: Vec<Option<f64>> = list(&doc, 0)[0].get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64()).collect();
+    assert_eq!(
+        points,
+        vec![
+            Some(20.0),
+            Some(30.0),
+            Some(110.0),
+            Some(30.0),
+            Some(20.0),
+            Some(110.0),
+            Some(110.0),
+            Some(110.0),
+            Some(20.0),
+            Some(20.0),
+            None,
+            Some(20.0),
+            Some(20.0),
+            Some(80.0),
+            Some(40.0),
+            Some(80.0)
+        ],
+        "the valid quad moved and the one holding a null stayed where it was"
+    );
+}
+
+#[test]
 fn a_turned_line_and_drawing_keep_their_points() {
     let mut doc = annotations_page(&[
         "<< /Type /Annot /Subtype /Line /Rect [10 10 60 60] /L [10 10 60 60] /C [0 0 1] >>",
