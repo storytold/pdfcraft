@@ -15,8 +15,8 @@
 //! A new object is claimed by the operation that claims what refers to it, through the entries
 //! that operation changed, unless it plays a role of its own (an annotation, a field, a
 //! signature, a page): those are claimed only by an operation on them. A new object at a number
-//! the signed revision referred to fills a signed reference: validation data and housekeeping
-//! never claim one. Whatever no operation claims, or claims at a level the signature does not
+//! the signed revision referred to fills a signed reference: only a fill, a signature or a
+//! comment may claim one, never a document timestamp, validation data or housekeeping. Whatever no operation claims, or claims at a level the signature does not
 //! permit, is a change the signature does not permit. A miss is a visible false warning, never a
 //! silent pass.
 
@@ -66,13 +66,15 @@ impl Op {
         }
     }
 
-    /// Whether it may write a new object at a number the signed revision referred to. Validation
-    /// data, the document information and file plumbing are read by nothing the signed revision
-    /// shows or does; written where a signed reference points, an object is read as what that
-    /// reference made of it (an appearance, an action, a script), so none of them claims it
-    /// (review of #7041).
+    /// Whether it may write a new object at a number the signed revision referred to. Written where
+    /// a signed reference points, an object is read as what that reference made of it (an
+    /// appearance, an action, a script). Only an operation that may change what the signed
+    /// revision shows (a fill, a signature, a comment) may write one there. Validation data, the
+    /// document information, file plumbing, a restatement and a document timestamp change nothing
+    /// shown, so none of them claims one, which keeps them from bringing in what a signed link or
+    /// appearance would use (review of #7041).
     fn may_fill_signed_reference(self) -> bool {
-        !matches!(self, Op::ValidationData | Op::Housekeeping | Op::NewInfo | Op::Plumbing)
+        matches!(self, Op::Fill | Op::Sign | Op::Annotate)
     }
 
     /// The word of [`kind`] it is listed by, if it is listed.

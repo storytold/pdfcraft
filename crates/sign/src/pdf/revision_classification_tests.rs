@@ -944,3 +944,55 @@ fn a_signature_value_many_widgets_name_is_read_once() {
     assert_eq!(judged, Modification::Allowed(vec![super::kind::SIGNATURE]));
     assert!(read < WIDGETS as usize, "{read} reads for {WIDGETS} widgets naming one signature value");
 }
+
+/// From review of #7041: a signed link's action, object 40, is missing when signed. A document
+/// timestamp, which a no-changes certification permits, that also names 40 must not make an
+/// action written there its own, standing alone or held in a field that draws nothing: the link
+/// would run what the timestamp brought. The same timestamp naming a new number is a timestamp.
+#[test]
+fn a_document_timestamp_cannot_fill_a_signed_reference() {
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots [5 0 R 7 0 R]"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+        (5, Row::Obj(0, 0, TEXT_FIELD)),
+        (7, Row::Obj(0, 0, "<< /Type /Annot /Subtype /Link /Rect [10 10 290 200] /A 40 0 R >>")),
+    ]);
+    let action = "<< /S /URI /URI (https://forged.invalid/) >>";
+    // The timestamp alone (6), naming `target`, which holds the action.
+    let standalone = |target: u32| {
+        let with_range = |a: usize, b: usize, c: usize| {
+            let stamp =
+                format!("<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> /Foo {target} 0 R >>");
+            signed.clone().revision(&[(6, Row::Obj(0, 0, &stamp)), (target, Row::Obj(0, 0, action))])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    // The timestamp (8) in a field (6) that draws nothing, the field naming `target`.
+    let in_field = |target: u32| {
+        let with_range = |a: usize, b: usize, c: usize| {
+            let value = format!("<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> >>");
+            let field = format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T (Stamp) /V 8 0 R /Rect [0 0 0 0] /P 4 0 R /Foo {target} 0 R >>");
+            signed.clone().revision(&[
+                (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /SigFlags 3 >> >>")),
+                (4, Row::Obj(0, 0, &page("/Annots [6 0 R]"))),
+                (6, Row::Obj(0, 0, &field)),
+                (8, Row::Obj(0, 0, &value)),
+                (target, Row::Obj(0, 0, action)),
+            ])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    for (what, file) in [("standing alone", &standalone as &dyn Fn(u32) -> File), ("in a field", &in_field)] {
+        for p in [Some(1), Some(2), Some(3), None] {
+            let verdict = verdict(&file(40).open(), signed.open(), p);
+            assert!(matches!(verdict, Modification::Disallowed(_)), "{what}, P={p:?}: {verdict:?}");
+        }
+        // The control: at a number nothing signed named, the timestamp's own data.
+        let verdict = verdict(&file(41).open(), signed.open(), Some(1));
+        assert!(matches!(verdict, Modification::Allowed(_)), "{what}, a new number: {verdict:?}");
+    }
+}
