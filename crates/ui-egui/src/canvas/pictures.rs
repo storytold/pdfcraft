@@ -10,7 +10,7 @@ use craft::ui::primitives::textures::{LoadFailure, LoadedPicture, Revision, Thum
 use egui::{Color32, ColorImage, Rect};
 use pdfcraft_engine::{DocId, Session};
 use pdfcraft_render::DocInfo;
-use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
+use pdfcraft_render::{InkMemo, PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
 
 use super::cache::{grayscale, texture_image};
 
@@ -135,6 +135,8 @@ pub struct DocPages<'a> {
     reports: Option<RenderReports>,
     /// Draw the pages ink by ink, as they print (the main view of a document with overprint preview on).
     overprint: bool,
+    /// The document's overprint-preview memory, shared by every tile of a zoomed page.
+    inks: Option<InkMemo>,
 }
 
 impl<'a> DocPages<'a> {
@@ -151,6 +153,7 @@ impl<'a> DocPages<'a> {
             revisions: None,
             reports: None,
             overprint: false,
+            inks: document.map(|d| d.renderer.ink_memo()),
         }
     }
 
@@ -209,7 +212,7 @@ impl<'a> DocPages<'a> {
             w: (part.0 * f64::from(scale)).ceil().max(1.0) as u32,
             h: (part.1 * f64::from(scale)).ceil().max(1.0) as u32,
         });
-        let (bytes, rotation) = (self.bytes.clone(), self.rotation);
+        let (bytes, rotation, inks) = (self.bytes.clone(), self.rotation, self.inks.clone());
         // Installed faces draw on screen only: a print preview must match the printout.
         let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
         let config = RenderConfig { overprint_preview: self.overprint, ..config };
@@ -220,7 +223,11 @@ impl<'a> DocPages<'a> {
                 return Err(LoadFailure::Missing);
             }
             let mut renderer = PageRenderer::new(bytes, config);
-            let out = renderer.render(RenderRequest { page, kind: RequestKind::Pixels, tile, scale, tag, preview: false });
+            if let Some(inks) = &inks {
+                renderer = renderer.share_inks(inks);
+            }
+            let req = RenderRequest { page, kind: RequestKind::Pixels, tile, scale, tag, preview: false };
+            let out = renderer.render_cancellable(req, &|| cancel.is_cancelled());
             if cancel.is_cancelled() {
                 return Err(LoadFailure::Missing);
             }
@@ -230,9 +237,10 @@ impl<'a> DocPages<'a> {
                 }
                 // Every other warning is named too (#4340): a colour painted in a fallback colour,
                 // a malformed indexed image, or a Type 3 font whose spacing came from its procedures.
-                // The whole-page raster speaks for the page; a tile's warnings are not the page's.
-                if whole_page {
-                    for warning in out.warnings.iter().copied().filter(|w| *w != RenderWarning::ContentTruncated) {
+                // The whole-page raster speaks for the page; a tile's warnings are not the page's,
+                // except that a tile drawn without the overprint preview shows the page without it.
+                for warning in out.warnings.iter().copied().filter(|w| *w != RenderWarning::ContentTruncated) {
+                    if whole_page || matches!(warning, RenderWarning::OverprintPreviewOff(_)) {
                         reports.warn(page, warning);
                     }
                 }
@@ -344,6 +352,37 @@ mod tests {
         reports.clear();
         assert!(reports.warned_pages().is_empty());
     }
+    /// A page with more spot inks than are separated, `n` columns of one ink each.
+    fn spot_inks_pdf(n: usize) -> Arc<Vec<u8>> {
+        let spaces: String = (0..n).map(|i| format!("/C{i} [/Separation /Ink{i} /DeviceCMYK 5 0 R] ")).collect();
+        let content: String = (0..n).map(|i| format!("/C{i} cs 1 sc {} 0 4 200 re f ", i * 5)).collect();
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ColorSpace << {spaces}>> >> /Contents 4 0 R >> endobj\n\
+             4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+             5 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 1 0] /N 1 >> endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF",
+            content.len()
+        );
+        Arc::new(pdf.into_bytes())
+    }
+
+    /// A zoomed page is drawn tile by tile: a tile drawn without the overprint preview shows the
+    /// page without it, so the page's warning bar must say so.
+    #[test]
+    fn a_tile_drawn_without_the_overprint_preview_warns_for_its_page() {
+        let mut session = Session::new();
+        let id = session.open_new("inks.pdf", spot_inks_pdf(40)).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut request = ThumbRequest::for_cell(256.0, 1.0);
+        request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
+        let ThumbRender::Later(job) = pages.render(&0usize, &request) else { panic!("a page renders later") };
+        assert!(job(&craft::host::queue::Cancel::new()).is_ok(), "the tile is drawn the usual way");
+        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::OverprintPreviewOff(pdfcraft_render::InkFallback::Failed)])]);
+    }
+
     use crate::PdfCraftApp;
     use craft::host::{AppInfo, Host, ManualJobs, Wake};
     use egui_kittest::Harness;

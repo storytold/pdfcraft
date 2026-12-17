@@ -346,7 +346,7 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             }
             pdfcraft_render::RenderWarning::OverprintPreviewOff(why) => match why {
                 pdfcraft_render::InkFallback::ViewSettings => {
-                    tl!("it's drawn without overprint preview, which can't follow a setting that is on (hidden layers or comments, reading colours)")
+                    tl!("it's drawn without overprint preview, which can't follow a view setting that is on (a password, hidden layers or comments, changed fields, or reading colours)")
                 }
                 pdfcraft_render::InkFallback::TooSlow => tl!("it's drawn without overprint preview, which took too long on this page"),
                 pdfcraft_render::InkFallback::Busy => tl!("it's drawn without overprint preview, which was busy with other pages"),
