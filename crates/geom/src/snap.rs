@@ -497,16 +497,18 @@ mod tests {
     /// screen pixels, so zooming in shrinks it in points.
     #[test]
     fn the_tolerance_is_inclusive_and_in_screen_pixels() {
-        let targets = [r(100.0, 100.0, 300.0, 140.0)];
+        let (left, tolerance) = (100.0, DEFAULT_TOLERANCE_PX);
+        let targets = [r(left, 100.0, 300.0, 140.0)];
         let at = |x: f64, zoom: f64| {
             let mut q = SnapRequest::new(r(x, 300.0, x + 50.0, 330.0), PAGE, &targets);
             q.zoom = zoom;
             snap(&q).unwrap().snapped[0]
         };
-        assert!(at(106.0, 1.0));
-        assert!(!at(106.001, 1.0));
-        assert!(at(103.0, 2.0));
-        assert!(!at(104.0, 2.0));
+        assert!(at(left + tolerance, 1.0));
+        assert!(!at(left + tolerance + 0.001, 1.0));
+        // At 200 % the reach is half as many points, so three quarters of the 100 % reach is past it.
+        assert!(at(left + tolerance / 2.0, 2.0));
+        assert!(!at(left + tolerance * 0.75, 2.0));
     }
 
     /// At equal distance two edges win over an edge and a centre.
