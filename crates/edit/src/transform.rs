@@ -205,25 +205,27 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
 }
 
 /// Move what the page's editable items record of where they are, so that `Document::added()`
-/// keeps pointing at the drawing after the page moved. An item's `/PCAdded` holds its box in
-/// display space (`added::AddedText::rect`), while `m` is a `cm` in user space, so `m` is read
-/// through the page's view matrix; `/Crop` is a fraction of the image and not a box on the page,
-/// and there are no point arrays in `/PCAdded`.
+/// keeps pointing at the drawing after the page moved. An item's `/PCAdded` holds its box in the
+/// display space of the view it was drawn for (`added::AddedText::rect`) — `/MoveOrigin` or
+/// `/DrawBasis`, and the page's current view when it records neither — while `m` is a `cm` in
+/// user space. That view is `B` below, so the user-space move reaches the record as `B m B⁻¹`;
+/// reading it through the page's current view instead would move a box still recorded in an older
+/// frame into the wrong place after a `/Rotate` change. `/Crop` is a fraction of the image and not
+/// a box on the page, and there are no point arrays in `/PCAdded`.
 ///
 /// The item's stream stays inside the page's `q … cm … Q` wrapper, so a stream regenerated later
 /// (as `added::store::write` does when the text or image changes) would have the wrapper's matrix
 /// applied to it a second time. `/PCPlacement` therefore records the matrix the wrapper already
 /// applies to the stream's content: a matrix from an earlier transform comes first, because the
 /// content is placed by the recorded matrix first and by this page's second.
-/// `added::store::write` cancels it when it regenerates the stream, so the fresh content lands
-/// where the recorded box says.
+/// `added::store::write` cancels a translation when it regenerates the stream, and otherwise
+/// draws the fresh content through that affine basis, so the recorded box and the appearance the
+/// page gave the item both survive.
 ///
 /// Each stream is handled once, even when `/Contents` lists it twice, and its box is moved in the
 /// unit it was recorded in: an item written while the page had a different `/UserUnit` stores its
 /// coordinates in that unit, and the display-space move has to be converted to and from it.
 fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6], m: [f64; 6], unit: f64) -> Result<(), EditError> {
-    let Some(inverse) = inverted(view) else { return Ok(()) };
-    let box_matrix = followed(followed(view, m), inverse);
     for &stream in streams {
         let obj = doc.get(stream);
         let Some(dict) = obj.as_dict() else { continue };
@@ -233,9 +235,18 @@ fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6],
         let Some(params) = dict.get(b"PCAdded").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else { continue };
         let mut params = params;
         let scale = unit / crate::added::recorded_unit(doc, &params);
+        // The record is in the display space of its own view. A record written while the page had
+        // another `/UserUnit` is still in that older unit, as before, so only a record already in
+        // this unit can be moved in its recorded view; the rest fall back to the current view.
+        let basis = if scale == 1.0 { crate::added::recorded_basis(doc, &params).filter(|b| inverted(*b).is_some()).unwrap_or(view) } else { view };
+        let Some(inverse) = inverted(basis) else { continue };
+        let box_matrix = followed(followed(basis, m), inverse);
         if let Some(rect) = params.get(b"Rect").and_then(|o| mapped_box(doc, o, box_matrix, scale)) {
             params.set(b"Rect".to_vec(), rect);
         }
+        // Record the view this record is now in, so a later list reads the same frame the box was
+        // just moved in. An item that recorded one already keeps it.
+        params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
         let placement = stored_matrix(doc, &params, b"PCPlacement").map_or(m, |already| followed(already, m));
         params.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
         doc.update_dict(stream, |d| d.set(b"PCAdded".to_vec(), Object::Dict(params)))?;
