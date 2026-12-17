@@ -23,10 +23,16 @@ pub enum AltError {
     Untagged,
     #[error("object {0} is not a figure")]
     NotAFigure(u32),
+    #[error("the tag has child structure elements; mark a leaf tag instead")]
+    HasChildren,
+    #[error("this action does not support form streams, annotation or object references, other pages or invalid content references")]
+    UnsupportedContent,
     #[error("the page has more content than can be edited")]
     TooLarge,
     #[error("the figure's content may be in a damaged or unreadable content stream, or after the damage, so nothing was changed")]
     Damaged,
+    #[error("the structure tree has more than {limit} tags, the most PdfCraft reads, so the page of figure {0} is unknown and nothing was changed", limit = MAX_STRUCTURE_ELEMENTS)]
+    PastLimit(u32),
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
 }
@@ -38,10 +44,14 @@ pub enum ArtifactError {
     Untagged,
     #[error("object {0} is not a reachable indirect structure tag")]
     NotATag(u32),
+    #[error("the structure tree has more than {limit} tags, the most PdfCraft reads, and object {0} is not among them", limit = MAX_STRUCTURE_ELEMENTS)]
+    PastLimit(u32),
     #[error("the tag has child structure elements; mark a leaf tag instead")]
     HasChildren,
     #[error("the tag has no direct marked content")]
     NoMarkedContent,
+    #[error("this action does not support form streams, annotation or object references, other pages or invalid content references")]
+    UnsupportedContent,
     #[error("the tag has no page")]
     NoPage,
     #[error("the tag's marked content was not found on its page")]
@@ -89,17 +99,39 @@ pub(crate) struct Element {
     pub depth: usize,
 }
 
+/// The most structure elements the walk reads; a larger tree is read only this far.
+pub const MAX_STRUCTURE_ELEMENTS: usize = 1_000_000;
+
+/// The structure elements the walk reached, in document order. `truncated` is set when the tree
+/// has more than the walk reads, so an element missing from `list` may still be in the tree.
+#[derive(Default)]
+pub(crate) struct Elements {
+    pub list: Vec<Element>,
+    pub truncated: bool,
+}
+
+/// A list read from the structure tree. When `truncated` is set, the tree has more than
+/// [`MAX_STRUCTURE_ELEMENTS`] tags and the list stops there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listing<T> {
+    pub items: Vec<T>,
+    pub truncated: bool,
+}
+
 /// Indirect structure elements in document order, with their page and hierarchy.
-pub(crate) fn elements(doc: &Document) -> Vec<Element> {
-    let Some(root) = tree_root(doc) else { return Vec::new() };
+pub(crate) fn elements(doc: &Document) -> Elements {
+    walk(doc, MAX_STRUCTURE_ELEMENTS)
+}
+
+/// [`elements`], reading at most `cap` elements.
+pub(crate) fn walk(doc: &Document, cap: usize) -> Elements {
+    let Some(root) = tree_root(doc) else { return Elements::default() };
     let mut out = Vec::new();
+    let mut truncated = false;
     let mut seen = HashSet::new();
     let mut stack: Vec<(Object, Option<ObjRef>, Option<ObjRef>, usize)> =
         root.get(b"K").map(|k| vec![(k.clone(), None, None, 0)]).unwrap_or_default();
     while let Some((k, pg, parent, depth)) = stack.pop() {
-        if out.len() > 1_000_000 {
-            break;
-        }
         match k {
             Object::Array(a) => stack.extend(a.into_iter().rev().map(|x| (x, pg, parent, depth))),
             Object::Ref(r) => {
@@ -114,6 +146,10 @@ pub(crate) fn elements(doc: &Document) -> Vec<Element> {
                 }
                 let Some(d) = target.as_dict().cloned() else { continue };
                 if d.contains(b"S") {
+                    if out.len() >= cap {
+                        truncated = true;
+                        break;
+                    }
                     let pg = d.get(b"Pg").and_then(Object::as_ref).or(pg);
                     if let Some(kids) = d.get(b"K") {
                         stack.push((kids.clone(), pg, Some(r), depth.saturating_add(1)));
@@ -131,7 +167,7 @@ pub(crate) fn elements(doc: &Document) -> Vec<Element> {
             _ => {}
         }
     }
-    out
+    Elements { list: out, truncated }
 }
 
 /// The marked-content ids an element owns directly.
@@ -152,6 +188,74 @@ fn mcids(doc: &Document, d: &Dict) -> Vec<i64> {
         None => {}
     }
     out
+}
+
+/// Validation for the page-only destructive actions. Readout keeps its existing MCID reader.
+enum MutationContentError {
+    HasChildren,
+    Unsupported,
+}
+
+fn mutation_mcids(doc: &Document, tag: &Dict, page: Option<ObjRef>) -> Result<HashSet<i64>, MutationContentError> {
+    fn visit(
+        doc: &Document,
+        item: &Object,
+        page: Option<ObjRef>,
+        depth: usize,
+        remaining: &mut usize,
+        ancestors: &mut HashSet<ObjRef>,
+        ids: &mut HashSet<i64>,
+    ) -> Result<(), MutationContentError> {
+        if depth > 64 || *remaining == 0 {
+            return Err(MutationContentError::Unsupported);
+        }
+        *remaining -= 1;
+        match item {
+            Object::Int(id) if *id >= 0 => {
+                ids.insert(*id);
+            }
+            Object::Array(items) => {
+                for item in items {
+                    visit(doc, item, page, depth + 1, remaining, ancestors, ids)?;
+                }
+            }
+            Object::Ref(reference) => {
+                if reference.generation != doc.generation(reference.num) || !ancestors.insert(*reference) {
+                    return Err(MutationContentError::Unsupported);
+                }
+                let result = visit(doc, &doc.get(*reference), page, depth + 1, remaining, ancestors, ids);
+                ancestors.remove(reference);
+                result?;
+            }
+            Object::Dict(dict) => {
+                if dict.contains(b"S") {
+                    // Retiring a parent also removes descendants whose content was not checked.
+                    return Err(MutationContentError::HasChildren);
+                }
+                // Presence matters: even a malformed stream qualifier must not become a page ID.
+                // Never resolve these targets; this action does not support form streams.
+                if dict.contains(b"Stm") || dict.contains(b"StmOwn") || dict.name(b"Type") != Some(b"MCR") {
+                    return Err(MutationContentError::Unsupported);
+                }
+                if let Some(explicit_page) = dict.get(b"Pg") {
+                    let explicit_page = explicit_page.as_ref().ok_or(MutationContentError::Unsupported)?;
+                    if Some(explicit_page) != page {
+                        return Err(MutationContentError::Unsupported);
+                    }
+                }
+                let id = dict.get(b"MCID").and_then(Object::as_int).filter(|id| *id >= 0).ok_or(MutationContentError::Unsupported)?;
+                ids.insert(id);
+            }
+            _ => return Err(MutationContentError::Unsupported),
+        }
+        Ok(())
+    }
+
+    let mut ids = HashSet::new();
+    if let Some(kids) = tag.get(b"K") {
+        visit(doc, kids, page, 0, &mut 4096, &mut HashSet::new(), &mut ids)?;
+    }
+    Ok(ids)
 }
 
 /// The page's named property lists (`/Resources /Properties`), which a `BDC` can name instead of
@@ -318,11 +422,19 @@ pub(crate) fn content_bboxes(doc: &Document, page: &Dict, ids: &HashSet<i64>) ->
 
 /// The figures, in document order.
 pub fn figures(doc: &Document) -> Vec<Figure> {
-    let Some(root) = tree_root(doc) else { return Vec::new() };
+    figure_listing(doc).items
+}
+
+/// The figures, in document order, and whether the structure tree was too large to read whole.
+pub fn figure_listing(doc: &Document) -> Listing<Figure> {
+    let Some(root) = tree_root(doc) else { return Listing { items: Vec::new(), truncated: false } };
     let role_map = root.get(b"RoleMap").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let pages = pdfcraft_model::pages(doc);
     let index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
-    let figures: Vec<(Element, Option<usize>)> = elements(doc)
+    let walked = elements(doc);
+    let truncated = walked.truncated;
+    let figures: Vec<(Element, Option<usize>)> = walked
+        .list
         .into_iter()
         .filter(|e| e.dict.name(b"S").is_some_and(|s| standard(doc, &role_map, s) == b"Figure"))
         .map(|e| {
@@ -338,7 +450,7 @@ pub fn figures(doc: &Document) -> Vec<Figure> {
     }
     let bounds: HashMap<usize, HashMap<i64, [f64; 4]>> =
         wanted.into_iter().filter_map(|(p, ids)| Some((p, content_bboxes(doc, &pages.get(p)?.dict, &ids)))).collect();
-    figures
+    let items = figures
         .into_iter()
         .map(|(e, page)| {
             let alt = e.dict.get(b"Alt").map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text()));
@@ -346,7 +458,8 @@ pub fn figures(doc: &Document) -> Vec<Figure> {
             let bbox = on_page.and_then(|b| mcids(doc, &e.dict).iter().filter_map(|id| b.get(id)).fold(None, |acc, b| Some(union(acc, *b))));
             Figure { obj: e.object, page, alt, bbox }
         })
-        .collect()
+        .collect();
+    Listing { items, truncated }
 }
 
 fn check_figure(doc: &Document, obj: ObjRef) -> Result<Dict, AltError> {
@@ -384,7 +497,7 @@ fn content_entries(doc: &Document, page: &Dict) -> Vec<Object> {
 
 /// How much of a content stream decoded.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Read {
+pub(crate) enum Read {
     Whole,
     /// Damaged partway: the data is what decoded before the damage. What follows it is unknown,
     /// the syntax the later streams start in too.
@@ -394,11 +507,11 @@ enum Read {
 }
 
 /// A `/Contents` entry and, for a stream, the stream, its decoded data and how much of it decoded.
-type DecodedStream = (Object, Option<(Stream, Vec<u8>, Read)>);
+pub(crate) type DecodedStream = (Object, Option<(Stream, Vec<u8>, Read)>);
 
 /// Decode the page's content streams within the page decode budget. `None` when a stream is
 /// rejected because the budget is exhausted.
-fn decode_page_streams(doc: &Document, page: &Dict) -> Option<Vec<DecodedStream>> {
+pub(crate) fn decode_page_streams(doc: &Document, page: &Dict) -> Option<Vec<DecodedStream>> {
     let entries = content_entries(doc, page);
     let mut streams = Vec::with_capacity(entries.len());
     let mut budget = DecodeBudget::page();
@@ -481,6 +594,18 @@ fn artifact_marked_content(
     if read.iter().zip(&decoded).zip(&spliced).any(|((read, old), new)| *read != Read::Whole && *old != new.as_slice()) {
         return Ok(Marked::Damaged);
     }
+    write_streams(doc, page.obj, streams, spliced)?;
+    Ok(Marked::Done)
+}
+
+/// Point the page at its content streams with `spliced` as their data, one entry per decoded
+/// stream: a stream whose data changes becomes a new object, and every other entry stays.
+pub(crate) fn write_streams(
+    doc: &mut Document,
+    page: ObjRef,
+    streams: Vec<DecodedStream>,
+    spliced: Vec<Vec<u8>>,
+) -> Result<(), pdfcraft_cos::CosError> {
     let mut spliced = spliced.into_iter();
     let mut next = Vec::with_capacity(streams.len());
     for (entry, stream) in streams {
@@ -509,18 +634,38 @@ fn artifact_marked_content(
         [one] => one.clone(),
         _ => Object::Array(next),
     };
-    doc.update_dict(page.obj, |p| p.set(b"Contents".to_vec(), contents))?;
-    Ok(Marked::Done)
+    doc.update_dict(page, |p| p.set(b"Contents".to_vec(), contents))?;
+    Ok(())
 }
 
 /// Decorative figure: its marked content on the page becomes an artifact, and the element
-/// leaves the structure tree (and the parent tree).
+/// leaves the structure tree (and the parent tree). Form references and structure children refuse
+/// before the document changes.
 pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> {
     let d = check_figure(doc, obj)?;
-    let ids: HashSet<i64> = mcids(doc, &d).into_iter().collect();
     let pages = pdfcraft_model::pages(doc);
-    let pg = d.get(b"Pg").and_then(Object::as_ref).or_else(|| elements(doc).into_iter().find(|e| e.object == obj).and_then(|e| e.page));
-    if let Some(page) = pg.and_then(|p| pages.iter().find(|x| x.obj == p)).filter(|_| !ids.is_empty()) {
+    let pg = match d.get(b"Pg").and_then(Object::as_ref) {
+        Some(pg) => Some(pg),
+        None => {
+            let walked = elements(doc);
+            match walked.list.into_iter().find(|e| e.object == obj) {
+                Some(e) => e.page,
+                // Its page would be inherited from a tag the walk never reached; removing it
+                // from the tree alone would leave its content pointing at it.
+                None if walked.truncated => return Err(AltError::PastLimit(obj.num)),
+                None => None,
+            }
+        }
+    };
+    let page = pg.and_then(|p| pages.iter().find(|page| page.obj == p));
+    let ids = mutation_mcids(doc, &d, page.map(|page| page.obj)).map_err(|error| match error {
+        MutationContentError::HasChildren => AltError::HasChildren,
+        MutationContentError::Unsupported => AltError::UnsupportedContent,
+    })?;
+    if !ids.is_empty() && page.is_none() {
+        return Err(AltError::UnsupportedContent);
+    }
+    if let Some(page) = page.filter(|_| !ids.is_empty()) {
         let streams = decode_page_streams(doc, &page.dict).ok_or(AltError::TooLarge)?;
         match artifact_marked_content(doc, page, streams, &ids, false)? {
             // The parent tree no longer points those ids at the figure.
@@ -552,16 +697,20 @@ pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> 
 /// Mark a leaf structure tag's directly owned marked content as an artifact.
 ///
 /// This deliberately refuses a tag with child structure elements. Converting a parent would
-/// otherwise silently discard semantic descendants. The visible page content is preserved: each
+/// otherwise silently discard semantic descendants. Form references and invalid page ownership
+/// also refuse before the document changes. A missing, ambiguous or mismatched parent also refuses before
+/// mutation. The visible page content is preserved: each
 /// matching marked-content sequence changes from `BDC` with an MCID to `/Artifact BMC`.
 pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), ArtifactError> {
     tree_root(doc).ok_or(ArtifactError::Untagged)?;
     let elements = elements(doc);
-    let Some(element) = elements.iter().find(|e| e.object == obj) else { return Err(ArtifactError::NotATag(obj.num)) };
-    if has_child_structure(doc, &element.dict) {
-        return Err(ArtifactError::HasChildren);
-    }
-    let ids: HashSet<i64> = mcids(doc, &element.dict).into_iter().collect();
+    let Some(element) = elements.list.iter().find(|e| e.object == obj) else {
+        return Err(if elements.truncated { ArtifactError::PastLimit(obj.num) } else { ArtifactError::NotATag(obj.num) });
+    };
+    let ids = mutation_mcids(doc, &element.dict, element.page).map_err(|error| match error {
+        MutationContentError::HasChildren => ArtifactError::HasChildren,
+        MutationContentError::Unsupported => ArtifactError::UnsupportedContent,
+    })?;
     if ids.is_empty() {
         return Err(ArtifactError::NoMarkedContent);
     }
@@ -570,6 +719,14 @@ pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), Artifact
     let page = pages.iter().find(|page| page.obj == page_ref).ok_or(ArtifactError::NoPage)?;
     let parent = element.dict.get(b"P").and_then(Object::as_ref).ok_or(ArtifactError::NoParent)?;
     let replacement = replacement_kids(doc, parent, obj)?;
+    // The `/P` the tag names must be the parent it was reached from (or the structure root),
+    // checked before the page changes.
+    let reachable_parent = element
+        .parent
+        .or_else(|| doc.root().and_then(|catalog| doc.get(catalog).as_dict().and_then(|dict| dict.get(b"StructTreeRoot").and_then(Object::as_ref))));
+    if reachable_parent != Some(parent) {
+        return Err(ArtifactError::NoParent);
+    }
     let streams = decode_page_streams(doc, &page.dict).ok_or(ArtifactError::TooLarge)?;
     match artifact_marked_content(doc, page, streams, &ids, true)? {
         Marked::Done => {}
@@ -585,18 +742,6 @@ pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), Artifact
         d.remove(b"P");
     })?;
     Ok(())
-}
-
-fn has_child_structure(doc: &Document, tag: &Dict) -> bool {
-    fn child(doc: &Document, item: &Object) -> bool {
-        match item {
-            Object::Array(items) => items.iter().any(|item| child(doc, item)),
-            Object::Ref(r) => doc.get(*r).as_dict().is_some_and(|d| d.contains(b"S")),
-            Object::Dict(d) => d.contains(b"S"),
-            _ => false,
-        }
-    }
-    tag.get(b"K").is_some_and(|items| child(doc, items))
 }
 
 fn replacement_kids(doc: &Document, parent: ObjRef, obj: ObjRef) -> Result<Object, ArtifactError> {
