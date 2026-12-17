@@ -1117,7 +1117,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                         if a.len() != 4 {
                             return None;
                         }
-                        let mut b = [0.0; 4];
+                        let mut b = [0.0_f64; 4];
                         for (n, v) in b.iter_mut().zip(a) {
                             *n = v.as_f64()?;
                         }
