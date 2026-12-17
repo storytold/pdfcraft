@@ -740,3 +740,51 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
 }
+
+/// A one-page PDF with a text field `log` holding "old", and a link that runs `script`.
+fn script_link_pdf(script: &str) -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V (old) /DV () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /Annot /Subtype /Link /Rect [20 20 180 60] /Border [0 0 0] /A << /S /JavaScript /JS ({script}) >> >>"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// A link's script runs on the document its chained edits leave: a chained form reset is applied
+/// first, and the script's own result is kept, not dropped as stale because the edit changed the
+/// document after the script started.
+#[test]
+fn a_link_script_keeps_its_result_when_a_chained_reset_edits_the_document() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    // The reset is applied as the click's own pass applies it.
+    app.apply_queued_edit(ctx, index);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.script_pending.is_some() && std::time::Instant::now() < deadline {
+        app.poll_script_dialog(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.script_pending.is_none(), "the script finished");
+    let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
+    assert_eq!(log, ["ran"], "the script's result is kept after the chained reset");
+}

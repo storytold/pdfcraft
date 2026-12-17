@@ -849,7 +849,9 @@ pub(crate) fn follow_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: u
 
 /// Runs `targets` in order. The document edits among them (a hide, a form reset) are applied
 /// together as one undoable step. `script`, the page and index of the link whose JavaScript is
-/// the first of `targets`, runs where that action does.
+/// the first of `targets`, runs where that action does: before the chained actions, unless edits
+/// are due (one waiting, or a hide or reset chained), which are applied first so the script starts
+/// on the document they leave.
 fn follow_actions(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -867,13 +869,23 @@ fn follow_actions(
     let doc_id = view.id;
     // Another edit already waiting is applied first, in the same step.
     let mut edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
+    let targets: Vec<LinkTarget> = targets.into_iter().collect();
+    // A script that starts while an edit is waiting to be applied would find the document changed
+    // under it, and its result would be dropped as stale. So when edits are due, they are applied
+    // first and the script starts on the document they leave.
+    let edits_due = !edits.is_empty() || targets.iter().any(|t| matches!(t, LinkTarget::Hide { .. } | LinkTarget::ResetForm { .. }));
     let mut link_open = None;
     // Whether this click started a script: one already running is another click's.
     let mut script_started = false;
+    let mut late_script = None;
     if let Some((page, link)) = script {
-        let busy = app.script_pending.is_some();
-        app.run_link_script(ctx, doc_id, page, link);
-        script_started = !busy && app.script_pending.is_some();
+        if edits_due {
+            late_script = Some((page, link));
+        } else {
+            let busy = app.script_pending.is_some();
+            app.run_link_script(ctx, doc_id, page, link);
+            script_started = !busy && app.script_pending.is_some();
+        }
     }
     for target in targets {
         follow_link_action(app, ctx, index, target, &mut link_open);
@@ -881,16 +893,23 @@ fn follow_actions(
             edits.push(e);
         }
     }
-    if script_started {
-        // The chain may have moved the page: the script started before it is still the click's.
-        app.script_follows_view(doc_id);
-    }
     let edit = match edits.len() {
         0 | 1 => edits.pop(),
         _ => Some(Edit::Batch { label: "Link actions".into(), edits }),
     };
     if let Some(view) = app.views.get_mut(index) {
         view.session.pending_edit = edit;
+    }
+    if let Some((page, link)) = late_script
+        && app.apply_queued_edit(ctx, index)
+    {
+        let busy = app.script_pending.is_some();
+        app.run_link_script(ctx, doc_id, page, link);
+        script_started = !busy && app.script_pending.is_some();
+    }
+    if script_started {
+        // The chain may have moved the page: the script started with it is still the click's.
+        app.script_follows_view(doc_id);
     }
     link_open
 }
