@@ -130,21 +130,33 @@ fn push_reached_paragraphs(doc: &mut Document, page: usize, lines: &[TextLine], 
     // The paragraph is found where the style moved it.
     let [dx, dy] = offset;
     let moved_box = [old.rect[0] + dx, old.rect[1] + dy, old.rect[2] + dx, old.rect[3] + dy];
-    // Only a paragraph the edit wrote: a neighbour the moved box overlaps, found as it was, isn't
-    // the edited one grown (as when the edit emptied it).
+    // Only paragraphs the edit wrote: one found as it was before, such as a neighbour the moved
+    // box overlaps, isn't the edited one grown (as when the edit emptied it).
+    let found: Vec<usize> = before.iter().enumerate().filter(|(i, _)| *i != block).filter_map(|(i, b)| BlockKey::of(b).find(&after, i)).collect();
+    let written: Vec<TextBlock> = after.iter().enumerate().filter(|(i, b)| !found.contains(i) && !b.invisible).map(|(_, b)| b.clone()).collect();
     let overlaps = |b: &TextBlock| block_overlapping(std::slice::from_ref(b), moved_box).is_some();
-    let untouched: Vec<usize> =
-        before.iter().enumerate().filter(|(i, b)| *i != block && overlaps(b)).filter_map(|(i, b)| BlockKey::of(b).find(&after, i)).collect();
-    let written: Vec<TextBlock> = after.iter().enumerate().filter(|(i, b)| !untouched.contains(i) && overlaps(b)).map(|(_, b)| b.clone()).collect();
-    let Some(grown) = block_overlapping(&written, moved_box).and_then(|i| written.get(i)) else { return };
-    let drop = moved_box[1] - grown.rect[1];
+    let touching: Vec<TextBlock> = written.iter().filter(|b| overlaps(b)).cloned().collect();
+    let Some(grown) = block_overlapping(&touching, moved_box).and_then(|i| touching.get(i)) else { return };
+    // The rewritten rows can read back as more than one paragraph, as kerned rows the edit kept
+    // do (#9767). Each written paragraph that continues it downward, less than a row step under
+    // it and across the same column, is still the edited paragraph.
+    let mut grown = grown.rect;
+    let mut below: Vec<&TextBlock> = written.iter().filter(|b| b.rect[3] < grown[3]).collect();
+    below.sort_by(|a, b| b.rect[3].total_cmp(&a.rect[3]));
+    for b in below {
+        let r = b.rect;
+        if r[1] < grown[1] && grown[1] - r[3] < step && r[0] < moved_box[2] && moved_box[0] < r[2] {
+            grown = [grown[0].min(r[0]), r[1], grown[2].max(r[2]), grown[3]];
+        }
+    }
+    let drop = moved_box[1] - grown[1];
     if !(drop.is_finite() && drop > REACH_TOLERANCE) {
         return;
     }
     // Top first, so a paragraph moved down can reach the one under it in turn. Each that can reach
     // one under it: its box now, its last baseline before the edit, and its row step.
     under.sort_by(|(_, a, _), (_, b, _)| b.rect[3].total_cmp(&a.rect[3]));
-    let mut reaching = vec![(grown.rect, old_last, step)];
+    let mut reaching = vec![(grown, old_last, step)];
     let mut moved = Vec::new();
     let Ok(bottom) = page_dict(doc, page).map(|p| p.crop(doc)[1]) else { return };
     for (hint, b, first) in under {

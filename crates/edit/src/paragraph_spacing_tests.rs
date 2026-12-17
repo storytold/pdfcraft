@@ -297,3 +297,64 @@ fn emptying_a_moved_paragraph_leaves_the_neighbour() {
         assert_eq!(kept, neighbour, "{family:?}");
     }
 }
+
+/// Paragraphs as a word processor that writes each row, or part of one, as its own text object
+/// writes them: placed with `Tm`, kerned with `TJ` offsets, rows 11.52 apart, and 6 pt more
+/// between the two paragraphs. The first paragraph has three rows, the second two.
+fn kerned_rows() -> Document {
+    let label = text::text_lines(&page("BT /F1 10 Tf 1 0 0 1 72 700 Tm [([one] )]TJ ET"), 0).unwrap()[0].rect[2];
+    let row = |x: f64, y: f64, shown: &str| format!("BT /F1 10 Tf 1 0 0 1 {x} {y} Tm 0 g [{shown}]TJ ET ");
+    let lower = 700.0 - 2.0 * 11.52 - 17.52;
+    page(
+        &[
+            row(72.0, 700.0, "([one] )"),
+            row(label, 700.0, "(Lo)3(rem ipsum dolor )-2(sit amet, cons)"),
+            row(72.0, 700.0 - 11.52, "(ectetur adi)4(piscing elit, sed do)"),
+            row(72.0, 700.0 - 2.0 * 11.52, "(eius)2(mod tempor.)"),
+            row(72.0, lower, "([two] )"),
+            row(label, lower, "(Lo)3(rem ipsum dolor )-2(sit amet, cons)"),
+            row(72.0, lower - 11.52, "(ectetur e)3(nd.)"),
+        ]
+        .concat(),
+    )
+}
+
+/// Replaces `[label] Lo` in paragraph `k` with longer text, as find and replace does: the
+/// replacement takes the run of the text it replaces.
+fn replace_label(doc: &mut Document, k: usize, label: &str) {
+    let block = text::text_blocks(doc, 0).unwrap().swap_remove(k);
+    let find = format!("[{label}] Lo");
+    let start = block.editor_text.find(&find).unwrap();
+    let found = start..start + find.len();
+    let with = format!("[{label}] Lorem ipsum dolor sit amet sed Lo");
+    let (draft, sources) = block.replaced(std::slice::from_ref(&found), &with).unwrap();
+    text::rewrite_block(doc, 0, k, Some(&draft), &text::BlockStyle { sources, ..Default::default() }).unwrap();
+}
+
+/// Find and replace keeps each row it doesn't change in the run it was drawn with. With kerned
+/// rows, the edited paragraph can then read back as more than one paragraph (#9767), and the row
+/// it gained still pushes the paragraph under it down (#9923), whether or not that paragraph is
+/// replaced in too (the lower one first, as find and replace does).
+#[test]
+fn replacing_words_in_kerned_rows_pushes_the_neighbour_down() {
+    for both in [false, true] {
+        let mut doc = kerned_rows();
+        assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 2);
+        let rows = |doc: &Document| text::text_lines(&reopen(doc), 0).unwrap();
+        let first_baseline = |doc: &Document| rows(doc).iter().find(|l| l.text.starts_with("[two]")).map(|l| l.origin_baseline()).unwrap();
+        let (was, count) = (first_baseline(&doc), rows(&doc).len());
+        if both {
+            replace_label(&mut doc, 1, "two");
+        }
+        replace_label(&mut doc, 0, "one");
+        let now: Vec<[f64; 4]> = rows(&doc).iter().map(|l| l.rect).collect();
+        assert!(now.len() > count, "the first paragraph gained a row: {now:?}");
+        assert!(first_baseline(&doc) < was, "the neighbour moved down: both {both}");
+        for (i, a) in now.iter().enumerate() {
+            for b in &now[i + 1..] {
+                let apart = a[1] >= b[3] - 0.01 || b[1] >= a[3] - 0.01 || a[2] <= b[0] + 0.01 || b[2] <= a[0] + 0.01;
+                assert!(apart, "both {both}: {a:?} and {b:?} overlap");
+            }
+        }
+    }
+}
