@@ -277,6 +277,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 ## Progress log
 - **2026-12-16 (M3, #9227, #9220):** File > Exit no longer shows or binds Ctrl+Q on Windows, matching v0.22.0; macOS keeps Cmd+Q and Linux keeps Ctrl+Q. The tab strip's button reads "Open" (the translated File > Open label without its ellipsis); the File menu item keeps "Open…". Unit and UI regressions cover each platform's quit shortcut and the strip label; estimates unchanged.
 
+- **2026-11-04 (M7, #6145):** A paragraph holding a tab (a list's tab after its bullet, read back from its `/ActualText`) edits when it is rewritten run by run: the tab is written as a space, as the one-style rewrite writes it. Every edit of such a paragraph was refused with "the source font cannot show the replacement text", because the tab went to a substitute font that has no glyph for it either.
+
 - **2026-11-20 (M2, #7867):** The headless text extraction tool reads the displayed copy, including generated field and comment appearances and signature status layers when shown. Search and edits continue to use the stored glyphs.
 - **2026-11-04 (M7, #6145):** Form artwork whose /BBox gives its top first ([0 842 595 0], the same rectangle under ISO 32000-2 §7.9.5) is listed and picked in Edit text & images, so a logo, rules and text drawn through such a Form can be selected, moved and deleted. It used to be skipped as an empty box.
 
