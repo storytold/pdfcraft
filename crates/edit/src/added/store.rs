@@ -199,7 +199,7 @@ pub(crate) fn recorded_basis(doc: &Document, params: &Dict) -> Option<[f64; 6]> 
 /// item written before that was recorded, the matrix its stream starts with (`q … cm`, as `draw`
 /// writes it). Reading the stream inflates it, so only older items pay for that. `None` when none
 /// of them reads as six finite numbers, or the stream can't be decoded.
-fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
+pub(crate) fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
     if let Some(m) = recorded_basis(doc, params) {
         return Some(m);
     }
