@@ -774,24 +774,25 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
                 }
                 let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
                 unlocked_geometry(doc, &d)?;
-                if !map_geometry(doc, &mut d, m)? {
-                    continue;
-                }
-                moved.insert(r);
                 let popup = d.reference(b"Popup");
-                pending.push((r, d));
+                if map_geometry(doc, &mut d, m)? {
+                    moved.insert(r);
+                    pending.push((r, d));
+                }
                 popup
             }
             Object::Dict(d) => {
                 unlocked_geometry(doc, d)?;
-                if !map_geometry(doc, d, m)? {
-                    continue;
+                let popup = d.reference(b"Popup");
+                if map_geometry(doc, d, m)? {
+                    inline = true;
                 }
-                inline = true;
-                d.reference(b"Popup")
+                popup
             }
             _ => continue,
         };
+        // A parent with no geometry of its own (a note whose `/Rect` is missing) can still have a
+        // readable pop-up: place the pop-up's rectangle independently of the parent's geometry.
         if let Some(r) = popup
             && !belongs_elsewhere(r)
             && moved.insert(r)
