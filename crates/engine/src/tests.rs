@@ -12314,6 +12314,63 @@ fn transform_page_content_with_no_pages_does_nothing() {
     assert_eq!(format!("{:?}", s.get(id).unwrap().info.pages), pages);
 }
 
+/// A one-page PDF whose page carries no `/Contents`.
+fn blank_pdf() -> Vec<u8> {
+    let objs: Vec<&[u8]> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        b"<< /Type /Page /Parent 2 0 R >>",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn transforming_a_blank_page_is_not_a_history_step() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("blank.pdf", None, Arc::new(blank_pdf()), None).unwrap();
+    let before = s.get(id).unwrap().bytes.clone();
+    // Leave a redo step in place: a no-op transform must neither add undo nor clear redo.
+    s.apply(id, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+    s.undo(id).unwrap();
+    let (undo, redo) = (s.get(id).unwrap().can_undo().map(String::from), s.get(id).unwrap().can_redo().map(String::from));
+    assert!(undo.is_none() && redo.is_some(), "{undo:?} {redo:?}");
+    assert!(!s.get(id).unwrap().dirty);
+    let pages = format!("{:?}", s.get(id).unwrap().info.pages);
+    s.transform_page_content(id, &[0], turn(10.0, 0.0, 0.0)).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.can_undo().map(String::from), undo, "no undo step for a page with no content");
+    assert_eq!(d.can_redo().map(String::from), redo, "the redo that was there is still there");
+    assert!(!d.dirty, "a transform that changed nothing leaves the document clean");
+    assert_eq!(d.bytes, before, "and its bytes as they were");
+    assert_eq!(format!("{:?}", d.info.pages), pages);
+}
+
+#[test]
+fn a_mixed_selection_of_blank_and_drawn_pages_still_commits() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::InsertBlankPage { at: 0, width: 200.0, height: 300.0 }).unwrap();
+    let before = content_streams(&s, id, 1);
+    s.transform_page_content(id, &[0, 1], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    assert_ne!(content_streams(&s, id, 1), before, "the drawn page moved");
+    assert!(content_streams(&s, id, 0).is_empty(), "the blank page still has no content");
+    assert!(s.get(id).unwrap().dirty);
+}
+
 #[test]
 fn detect_camera_corners_finds_the_sheet_in_user_space() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
