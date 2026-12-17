@@ -115,4 +115,10 @@ fn every_file_manager_entry_is_installed_with_the_linux_packages() {
     for removed in ["usr/share/kio/servicemenus", "usr/share/nemo/actions", "usr/share/file-manager/actions", "usr/share/pdfcraft/nautilus-scripts"] {
         assert!(nightly.contains(removed), "the Nightly package must not carry {removed}");
     }
+    // Its launchers pass everything after `--` as files, so the launcher's `--combine` quicklist
+    // action is removed from the Nightly desktop file too.
+    let nightly_desktop = script.split("IS_NIGHTLY\" = 1 ]]; then\n  # The Nightly launchers").nth(1).expect("the Nightly desktop file step");
+    let nightly_desktop = nightly_desktop.split("\nfi\n").next().unwrap();
+    assert!(nightly_desktop.contains("'/^Actions=/d'"), "{nightly_desktop}");
+    assert!(nightly_desktop.contains("'/^\\[Desktop Action Combine\\]$/,$d'"), "{nightly_desktop}");
 }
