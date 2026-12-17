@@ -433,7 +433,7 @@ impl TextDevice {
     /// replacement, so the two read alike and line layout drops the copy as a redraw. A stroked
     /// copy of filled text (`StrokePass`) can be part of such a redraw, so it is left out only
     /// after them; and a redraw stroked glyph by glyph has its fills and strokes take turns, so
-    /// a redraw is also found among the glyphs without those strokes.
+    /// such strokes may lie between a redraw's glyphs.
     pub(super) fn finish(&mut self) {
         self.end_actual_text();
         self.strokes.end(false);
@@ -441,14 +441,6 @@ impl TextDevice {
         if self.replaced.is_empty() {
             self.glyphs = without_repeats(std::mem::take(&mut self.glyphs), &repeat);
             return;
-        }
-        // The glyphs that are no stroke of a repeat, and where each glyph is among them.
-        let unrepeated: Vec<usize> = (0..self.glyphs.len()).filter(|&i| !repeat.get(i).copied().unwrap_or(false)).collect();
-        let mut place = vec![None; self.glyphs.len()];
-        for (p, &i) in unrepeated.iter().enumerate() {
-            if let Some(slot) = place.get_mut(i) {
-                *slot = Some(p);
-            }
         }
         let mut taken = vec![false; self.glyphs.len()];
         for at in self.replaced.iter().filter_map(|r| r.at) {
@@ -472,37 +464,32 @@ impl TextDevice {
             if x1.saturating_sub(x0).saturating_add(1).saturating_mul(y1.saturating_sub(y0).saturating_add(1)) > MAX_CELLS {
                 continue;
             }
-            // Checking one candidate walks up to two runs twice each (free, then same).
-            let candidate_cost = r.originals.len().saturating_mul(4).saturating_add(1);
-            // Whether the glyphs at `run` are free and the same as the replacement's.
-            let matches = |run: &[usize], taken: &[bool]| {
-                run.len() == r.originals.len()
-                    && run.iter().all(|&j| taken.get(j).is_some_and(|t| !t))
-                    && run.iter().zip(&r.originals).all(|(&j, (text, o))| {
-                        let tol = redraw_tolerance(o);
-                        self.glyphs.get(j).is_some_and(|g| g.2.text == *text && (g.2.rect[0] - o[0]).abs() < tol && (g.2.rect[1] - o[1]).abs() < tol)
-                    })
-            };
             for key in (x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))) {
                 let Some(rest) = budget.checked_sub(1) else { break 'replacements };
                 budget = rest;
                 for &i in grid.get(&key).map_or(&[][..], Vec::as_slice) {
-                    let Some(rest) = budget.checked_sub(candidate_cost) else { break 'replacements };
-                    budget = rest;
-                    // The glyphs as drawn from `i`, then the same without the strokes of repeats.
-                    let Some(end) = i.checked_add(r.originals.len()) else { continue };
-                    let drawn: Vec<usize> = (i..end.min(self.glyphs.len())).collect();
-                    let run = if matches(&drawn, &taken) {
-                        drawn
-                    } else {
-                        let Some(p) = place.get(i).copied().flatten() else { continue };
-                        let Some(end) = p.checked_add(r.originals.len()) else { continue };
-                        let Some(run) = unrepeated.get(p..end) else { continue };
-                        if !matches(run, &taken) {
-                            continue;
+                    // The redraw from `i`, in content order: a free glyph with the next replaced
+                    // glyph's text at its place takes it. A stroke of a repeat that doesn't is
+                    // passed over, so a redraw filled and stroked glyph by glyph is found by its
+                    // fills and one that needs a stroke takes it; any other glyph ends the redraw.
+                    let mut run = Vec::new();
+                    let mut j = i;
+                    while let Some((text, o)) = r.originals.get(run.len()) {
+                        let Some(g) = self.glyphs.get(j) else { break };
+                        let Some(rest) = budget.checked_sub(1) else { break 'replacements };
+                        budget = rest;
+                        let tol = redraw_tolerance(o);
+                        let free = !taken.get(j).copied().unwrap_or(true);
+                        if free && g.2.text == *text && (g.2.rect[0] - o[0]).abs() < tol && (g.2.rect[1] - o[1]).abs() < tol {
+                            run.push(j);
+                        } else if !repeat.get(j).copied().unwrap_or(false) {
+                            break;
                         }
-                        run.to_vec()
-                    };
+                        j = j.saturating_add(1);
+                    }
+                    if run.len() != r.originals.len() {
+                        continue;
+                    }
                     for &j in &run {
                         if let Some(t) = taken.get_mut(j) {
                             *t = true;

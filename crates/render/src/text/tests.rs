@@ -708,6 +708,44 @@ fn every_way_to_draw_a_span_and_its_redraw_reads_once() {
     }
 }
 
+/// Two /ActualText spans share a glyph: "z a" is X and "a b c" is Y, with "a" at the same place.
+/// The unmarked redraw fills "z a", which X takes, and then draws Y's glyphs in every way, so Y's
+/// redraw has to begin with what is left of "a": its stroke, or its second fill.
+#[test]
+fn spans_that_share_a_glyph_take_their_redraws_drawn_every_way() {
+    let ways = [
+        "0 Tr (a) Tj (b) Tj (c) Tj",
+        "1 Tr (a) Tj (b) Tj (c) Tj",
+        "2 Tr (a) Tj (b) Tj (c) Tj",
+        "6 Tr (a) Tj (b) Tj (c) Tj",
+        "1 Tr (a) Tj 2 Tr (b) Tj (c) Tj",
+        "2 Tr (a) Tj 1 Tr (b) Tj 0 Tr (c) Tj",
+        "1 Tr (a) Tj 2 Tr (bc) Tj",
+        "2 Tr (abc) Tj",
+    ];
+    let za = "BT /F1 10 Tf 1 0 0 1 30 200 Tm (z) Tj 1 0 0 1 40 200 Tm (a) Tj ET";
+    let abc = |way: &str| format!("BT /F1 10 Tf 1 0 0 1 40 200 Tm {way} ET");
+    let pages: Vec<String> = ways
+        .iter()
+        .map(|way| format!("/Span <</ActualText (X)>> BDC {za} EMC /Span <</ActualText (Y)>> BDC {} EMC {za} {}", abc(way), abc(way)))
+        .collect();
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    for (page, content) in pages.iter().enumerate() {
+        assert_eq!(marked_text(&pdf, page).plain_text(), "XY", "{content}");
+    }
+}
+
+/// The review's case of spans that share a glyph: Y's redraw begins with the stroke of its "a",
+/// which repeats the filled "a" that X's redraw takes.
+#[test]
+fn a_redraw_can_begin_with_a_stroke_that_repeats_a_fill() {
+    let at = |x: u32, s: &str| format!("1 0 0 1 {x} 200 Tm ({s}) Tj");
+    let ca = format!("BT /F1 10 Tf 0 Tr {} {} ET", at(30, "c"), at(40, "a"));
+    let abd = format!("BT /F1 10 Tf 1 Tr {} 2 Tr {} {} ET", at(40, "a"), at(50, "b"), at(60, "d"));
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (X)>> BDC {ca} EMC /Span <</ActualText (Y)>> BDC {abd} EMC {ca} {abd}")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "XY");
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {
