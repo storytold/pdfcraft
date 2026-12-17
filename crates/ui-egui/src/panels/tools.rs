@@ -175,11 +175,7 @@ fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> 
     if let Some(chip) = availability_chip(item.availability) {
         row = row.trailing_field(Badge::new(chip).variant(Variant::look(Emphasis::Soft, Tone::Neutral)), |_| {});
     }
-    if ready {
-        row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
-    } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
-    }
+    if ready { row.hue(data_hue(g), HueTarget::Icon) } else { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) }
 }
 
 /// The chip beside a tool in a tool group: none for a tool that works, "Coming soon" for one that

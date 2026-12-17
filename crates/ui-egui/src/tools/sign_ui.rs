@@ -1274,8 +1274,12 @@ mod tests {
         // Well past egui's tooltip delay (0.6 s; a kittest step simulates 0.25 s), as the other
         // tooltip tests rest the pointer.
         h.run_steps(30);
-        let whole = format!("{long}\n");
-        assert!(h.query_by_label_contains(whole.as_str()).is_some(), "the whole name in the tooltip");
+        // The tooltip is its own node: its label is the whole name, then the detail line (its line break reads as a space).
+        let tooltip_says_it_whole = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Tooltip && n.label().is_some_and(|text| text.starts_with(long.as_str())))
+            .next()
+            .is_some();
+        assert!(tooltip_says_it_whole, "the whole name in the tooltip");
     }
 
     /// Sign as shows the name the saved signature stamps — the certificate's display name —
