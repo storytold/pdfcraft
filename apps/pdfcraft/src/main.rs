@@ -880,8 +880,7 @@ fn app_creator<'a>(
             startup::open_files(&mut app, &files, two_paged);
         }
         // An update that failed after the last session closed (#5546). Only the Windows update
-        // helper records one, and only Windows builds take craft-update. After the files open, so
-        // a file error shows with it instead of replacing it.
+        // helper records one, and only Windows builds take craft-update. Queue it after any file errors.
         #[cfg(windows)]
         if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
             notify_failed_update(&mut app, &paths);
@@ -932,13 +931,7 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
             error.to_owned()
         };
         log::warn!("the last update didn't install: {shown}");
-        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
-        // such as the software renderer's, above the reason instead of losing it.
-        let earlier = app.toast.take().map(|(message, _)| message);
         app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
-        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
-            *message = format!("{earlier}\n{message}");
-        }
     }
 }
 
