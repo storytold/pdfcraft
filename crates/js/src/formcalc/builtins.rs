@@ -1,9 +1,29 @@
 use super::ast::Expr;
-use super::dates::{MAX_DAYS, civil_from_days, days_from_civil, format_date, parse_date};
+use super::dates::{MAX_DAYS, civil_from_days, days_from_civil, format_date, parse_date, parse_iso_date};
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
-use super::words::{decode_entities, word_num};
-use super::{Interp, MAX_STRING, R, STRING_TOO_LONG, XfaKind, is_limit};
+use super::words::{WordStyle, decode_entities, word_num};
+use super::{EVAL_TOO_LONG, Interp, MAX_STRING, R, STRING_TOO_LONG, XfaKind, is_limit};
+
+/// `Encode(s, "html" | "xml")`: the markup characters by name and every character past ASCII
+/// as a numeric reference, so "Á" is "&#xc1;" (XFA 3.3 p. 1124).
+fn encode_markup(s: &str) -> R<String> {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c if c.is_ascii() => out.push(c),
+            c => out.push_str(&format!("&#x{:x};", u32::from(c))),
+        }
+        if out.len() > MAX_STRING {
+            return Err(STRING_TOO_LONG.into());
+        }
+    }
+    Ok(out)
+}
 
 impl Interp<'_> {
     /// A built-in function: its result is never a string past [`MAX_STRING`], and work on
@@ -21,7 +41,6 @@ impl Interp<'_> {
 
     fn builtin_inner(&mut self, name: &str, args: &[Expr]) -> R<Val> {
         let lower = name.to_ascii_lowercase();
-        let n = |v: f64| Ok(Val::Num(v));
         if let Some(value) = self.date_builtin(&lower, args)? {
             return Ok(value);
         }
@@ -33,18 +52,26 @@ impl Interp<'_> {
         }
         Ok(match lower.as_str() {
             // ── arithmetic
-            "abs" => return n(self.arg_num(args, 0)?.abs()),
-            "ceil" => return n(self.arg_num(args, 0)?.ceil()),
-            "floor" => return n(self.arg_num(args, 0)?.floor()),
+            // A null argument (an empty field) gives null, so the field showing it stays empty.
+            "abs" => return Ok(self.arg_num_or_null(args, 0)?.map_or(Val::Null, |a| Val::Num(a.abs()))),
+            "ceil" => return Ok(self.arg_num_or_null(args, 0)?.map_or(Val::Null, |a| Val::Num(a.ceil()))),
+            "floor" => return Ok(self.arg_num_or_null(args, 0)?.map_or(Val::Null, |a| Val::Num(a.floor()))),
             "mod" => {
-                let (a, b) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?);
+                let (a, b) = (self.arg_num_or_null(args, 0)?, self.arg_num_or_null(args, 1)?);
+                let (Some(a), Some(b)) = (a, b) else { return Ok(Val::Null) };
                 if b == 0.0 {
                     return Err("division by zero".into());
                 }
                 Val::Num(a - b * (a / b).trunc())
             }
             "round" => {
-                let a = self.arg_num(args, 0)?;
+                let Some(a) = self.arg_num_or_null(args, 0)? else {
+                    // The places are still evaluated, for what they do.
+                    if args.len() > 1 {
+                        self.arg(args, 1)?;
+                    }
+                    return Ok(Val::Null);
+                };
                 let places = if args.len() > 1 { self.arg_num(args, 1)?.clamp(0.0, 12.0) as i32 } else { 0 };
                 let k = 10f64.powi(places);
                 let scaled = a * k;
@@ -60,10 +87,17 @@ impl Interp<'_> {
                 Val::Num(vals.iter().filter(|v| counts(v)).count() as f64)
             }
             "sum" | "avg" | "max" | "min" => {
+                // Nulls are left out; with nothing left the result is null, not 0.
                 let vals = self.arg_values(args)?;
                 let nums: Vec<f64> = vals.iter().map(|v| self.to_num(v)).collect();
                 match lower.as_str() {
-                    "sum" => Val::Num(nums.iter().sum()),
+                    "sum" => {
+                        if nums.is_empty() {
+                            Val::Null
+                        } else {
+                            Val::Num(nums.iter().sum())
+                        }
+                    }
                     "avg" => {
                         if nums.is_empty() {
                             Val::Null
@@ -192,14 +226,21 @@ impl Interp<'_> {
             "wordnum" => {
                 let v = self.arg_num(args, 0)?;
                 let kind = if args.len() > 1 { self.arg_num(args, 1)? } else { 0.0 };
-                Val::Str(word_num(v, kind == 2.0))
+                let style = if kind == 1.0 {
+                    WordStyle::Dollars
+                } else if kind == 2.0 {
+                    WordStyle::DollarsAndCents
+                } else {
+                    WordStyle::Number
+                };
+                Val::Str(word_num(v, style))
             }
             "uuid" => Val::Str(format!("{:032x}", (self.steps as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
             "encode" | "decode" => {
                 let s = self.arg_str(args, 0)?;
                 let kind = if args.len() > 1 { self.arg_str(args, 1)?.to_ascii_lowercase() } else { "url".into() };
                 Val::Str(match (lower.as_str(), kind.as_str()) {
-                    ("encode", "html" | "xml") => s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;"),
+                    ("encode", "html" | "xml") => encode_markup(&s)?,
                     ("decode", "xml") => decode_entities(&s, false),
                     ("decode", "html") => decode_entities(&s, true),
                     ("encode", _) => s
@@ -287,6 +328,13 @@ impl Interp<'_> {
             }
             "eval" => {
                 let src = self.arg_str(args, 0)?;
+                // Its syntax tree, many times the size of its source, is held while it runs and
+                // kept for good if it declares a function: a run reads no more source through
+                // Eval than one script may hold.
+                self.evaluated = self.evaluated.saturating_add(src.len());
+                if self.evaluated > crate::MAX_SCRIPT_BYTES {
+                    return Err(EVAL_TOO_LONG.into());
+                }
                 self.charge((src.len() / 16) as u64)?;
                 let body = parse(&src)?;
                 let (_, v) = self.block(&body)?;
@@ -325,6 +373,8 @@ impl Interp<'_> {
                 let s = self.arg_str(args, 0)?;
                 let pic = if lower == "isodate2num" || args.len() < 2 { "YYYY-MM-DD".to_string() } else { self.arg_str(args, 1)? };
                 let parsed = parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"));
+                // IsoDate2Num also reads a year alone or a year and month (`1900`, `1900-01`).
+                let parsed = if lower == "isodate2num" { parsed.or_else(|| parse_iso_date(&s)) } else { parsed };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
@@ -420,13 +470,27 @@ impl Interp<'_> {
                 Val::Num(flows.iter().enumerate().map(|(i, v)| self.to_num(v) / (1.0 + r).powi(i as i32 + 1)).sum())
             }
             "ipmt" | "ppmt" => {
-                let (pv, r, pmt, first, count) = (
+                let (pv, annual, pmt, first, count) = (
                     self.arg_num(args, 0)?,
                     self.arg_num(args, 1)?,
                     self.arg_num(args, 2)?,
                     self.arg_num(args, 3)?.max(1.0),
                     self.arg_num(args, 4)?.max(1.0),
                 );
+                // The rate is annual and the payments monthly (FormCalc specification, IPmt and PPmt).
+                let r = annual / 12.0;
+                // A payment below the first month's interest repays nothing, and both answer 0.
+                // The margin covers rounding only: the three inputs, `annual / 12.0` and `pv * r`
+                // each round by at most half an epsilon, so four epsilons of the interest absorb
+                // them. `IPmt(35, 0.12, 0.35, 1, 12)` has `pv * r` = 0.35000000000000003, and its
+                // payment still covers the interest. The epsilons multiply first, so an interest
+                // near `f64::MAX` keeps a finite margin. An infinite or NaN product keeps a zero
+                // margin, so it compares as before.
+                let first_interest = pv * r;
+                let margin = if first_interest.is_finite() { first_interest.abs() * (4.0 * f64::EPSILON) } else { 0.0 };
+                if pmt < first_interest - margin {
+                    return Ok(Some(Val::Num(0.0)));
+                }
                 let (mut balance, mut interest, mut principal) = (pv, 0.0, 0.0);
                 for period in 1..=((first + count - 1.0).min(10_000.0) as u32) {
                     self.step()?;
@@ -478,6 +542,8 @@ impl Interp<'_> {
                         "cm" | "centimeter" | "centimeters" => "cm",
                         "pt" | "point" | "points" => "pt",
                         "pc" | "pica" => "pc",
+                        "mp" | "millipoint" | "millipoints" => "mp",
+                        // An invalid unit is inches, as the spec says (XFA 3.3 p. 1148).
                         _ => "in",
                     }
                     .into(),
@@ -493,6 +559,9 @@ impl Interp<'_> {
                     "cm" | "centimeter" | "centimeters" => 2.54,
                     "pt" | "point" | "points" => 72.0,
                     "pc" | "pica" => 6.0,
+                    "mp" | "millipoint" | "millipoints" => 72_000.0,
+                    // No unit, or an invalid one, is inches: an invalid target converts to
+                    // inches (XFA 3.3 p. 1149).
                     _ => 1.0,
                 };
                 let target = if to.trim().is_empty() { unit.clone() } else { to };
