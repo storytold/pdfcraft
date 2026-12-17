@@ -132,17 +132,6 @@ usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "bf9f82b0ecadeaef6b366e3178402a602b4a470451a13a3bd4c98fdc278161c7"
 
 [[asset]]
-path = "assets/icons/bell.svg"
-title = "Lucide icon \"bell\""
-author = "Lucide Contributors (portions Cole Bemis, Feather)"
-source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/bell.svg)"
-licence = "ISC AND MIT"
-licence_file = "assets/icons/LICENSE-lucide.txt"
-kind = "icon"
-usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
-sha256 = "5227140d3559a4794233779b5008c75e2475db4f761aaa4fdbec14c914721f8a"
-
-[[asset]]
 path = "assets/icons/book-open.svg"
 title = "Lucide icon \"book-open\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
@@ -174,17 +163,6 @@ licence_file = "assets/icons/LICENSE-lucide.txt"
 kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "c793670f91c7aab05bc58779e5956935a5307c12c62ec91364439d063d4d74c6"
-
-[[asset]]
-path = "assets/icons/camera.svg"
-title = "Lucide icon \"camera\""
-author = "Lucide Contributors (portions Cole Bemis, Feather)"
-source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/camera.svg)"
-licence = "ISC AND MIT"
-licence_file = "assets/icons/LICENSE-lucide.txt"
-kind = "icon"
-usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
-sha256 = "5702e28d75e57ec05aa0ec98ae74e928c3604f5ea4634c4584e33363fd886c3a"
 
 [[asset]]
 path = "assets/icons/check-circle-2.svg"
@@ -462,17 +440,6 @@ usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "8d8fa5955c5e9c86a1104936b1288958f77c6c9b68288d4404299e7817e47b66"
 
 [[asset]]
-path = "assets/icons/film.svg"
-title = "Lucide icon \"film\""
-author = "Lucide Contributors (portions Cole Bemis, Feather)"
-source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/film.svg)"
-licence = "ISC AND MIT"
-licence_file = "assets/icons/LICENSE-lucide.txt"
-kind = "icon"
-usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
-sha256 = "3271f1e5b684d2d60f0370f074fb87d611a138162d27959cb3ec5260eb912771"
-
-[[asset]]
 path = "assets/icons/filter.svg"
 title = "Lucide icon \"filter\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"
@@ -625,17 +592,6 @@ licence_file = "assets/icons/LICENSE-lucide.txt"
 kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "eaad0af0779c6ef7816f2468017b3a1aa58338486dc85aa1ba6b276a6b1454b0"
-
-[[asset]]
-path = "assets/icons/mic.svg"
-title = "Lucide icon \"mic\""
-author = "Lucide Contributors (portions Cole Bemis, Feather)"
-source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/mic.svg)"
-licence = "ISC AND MIT"
-licence_file = "assets/icons/LICENSE-lucide.txt"
-kind = "icon"
-usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
-sha256 = "b1be29238f563ba7e3623ad8e0e0bc51285f17c8bd5d4c37aa5c6b6263e2dbf8"
 
 [[asset]]
 path = "assets/icons/minimize.svg"
@@ -900,17 +856,6 @@ licence_file = "assets/icons/LICENSE-lucide.txt"
 kind = "icon"
 usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "15811db4bba24c2f413a252a78e5ba885e8fe9234ca0f182d0b6039685dee6b0"
-
-[[asset]]
-path = "assets/icons/wrench.svg"
-title = "Lucide icon \"wrench\""
-author = "Lucide Contributors (portions Cole Bemis, Feather)"
-source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.49.0, icons/wrench.svg)"
-licence = "ISC AND MIT"
-licence_file = "assets/icons/LICENSE-lucide.txt"
-kind = "icon"
-usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
-sha256 = "5566c462ba64bc343dd7dd0ba3a45c6b916fdd6f20ff8ffc2099551a3443dd21"
 
 [[asset]]
 path = "assets/fonts/Inter-Regular.ttf"
