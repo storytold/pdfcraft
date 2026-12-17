@@ -223,8 +223,10 @@ impl CanvasTool for TouchSelect<'_> {
         self.touch.stop_glide();
         match self.touch.gesture.take() {
             Some(Gesture::Held { .. } | Gesture::Spent) => {}
-            // Escape during the scroll puts the page back, as it does for a Hand drag.
-            Some(Gesture::Scrolling { view, .. }) => cx.set_view(view),
+            // Escape during the scroll puts the page back, as it does for a Hand drag; after a pinch the view is the
+            // pinch's, and stays.
+            Some(Gesture::Scrolling { view, pinched: false, .. }) => cx.set_view(view),
+            Some(Gesture::Scrolling { pinched: true, .. }) => {}
             Some(Gesture::Selecting { .. }) | None => self.inner.cancel(reason, cx),
         }
     }
