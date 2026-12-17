@@ -1,6 +1,7 @@
 //! Real-shell controls with injected audio: tests must never speak a document automatically.
+use crate::control::new_app;
 use egui_kittest::{Harness, kittest::Queryable};
-use pdfcraft_platform::speech::{Backend, Options, Player, State, Voice};
+use pdfcraft_platform::speech::{Backend, Chunk, Options, Player, State, Voice};
 use pdfcraft_ui_egui::PdfCraftApp;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -54,15 +55,17 @@ fn read_aloud_voice_language_is_independent_of_english_or_italian_interface() {
         }
         let log = Arc::new(Mutex::new(Vec::new()));
         let backend = log.clone();
-        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-            let mut app = PdfCraftApp::new();
-            app.set_option("language", language).unwrap();
-            app.open_bytes("voice.pdf", None, PDF.to_vec()).unwrap();
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = new_app();
+            app.set_option(&cc.egui_ctx, "language", language).unwrap();
+            app.open_bytes(&cc.egui_ctx, "voice.pdf", None, PDF.to_vec()).unwrap();
             app.read_aloud.player = Player::with_backend(Box::new(Fake(backend.clone())));
             app.read_aloud.options.voice = Some(voice.into());
             app
         });
-        assert!(h.state_mut().execute("a11y.read_aloud"));
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "a11y.read_aloud"));
         h.run_steps(4);
         h.get_by_role_and_label(egui::accesskit::Role::Button, button).click();
         wait(&mut h, State::Speaking);
@@ -87,6 +90,34 @@ fn wait(h: &mut Harness<'static, PdfCraftApp>, state: State) {
     }
 }
 
+/// The dialog reflects the player's current failure rather than keeping a copy after recovery.
+#[test]
+fn read_aloud_dialog_drops_a_recovered_player_error() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "voice.pdf", None, PDF.to_vec()).unwrap();
+        app.read_aloud.player = Player::with_backend(Box::new(Fake(log.clone())));
+        app.read_aloud.options.voice = Some("missing".into());
+        app
+    });
+    h.state_mut().open_read_aloud();
+    h.state_mut().start_read_aloud(1, 1).unwrap();
+    wait(&mut h, State::Error);
+    h.run_steps(4);
+    let error = "the selected voice is not installed";
+    h.get_by_label(error);
+
+    // Advance the player directly to apply a successful start independently of the UI's
+    // transient local error. This makes the status transition deterministic.
+    h.state_mut().read_aloud.player.start(vec![Chunk { page: 1, text: "Hello".into() }], Options::default()).unwrap();
+    wait(&mut h, State::Speaking);
+    h.run_steps(4);
+    assert!(h.query_by_label(error).is_none());
+}
+
 /// Verify dialog playback controls preserve document bytes and closing the source stops speech.
 #[test]
 fn read_aloud_shell_controls_preserve_the_pdf_and_close_stops_audio() {
@@ -94,10 +125,11 @@ fn read_aloud_shell_controls_preserve_the_pdf_and_close_stops_audio() {
     let _gpu = shot.as_ref().map(|_| super::gpu());
     let log = Arc::new(Mutex::new(Vec::new()));
     let backend = log.clone();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("voice.pdf", None, PDF.to_vec()).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "voice.pdf", None, PDF.to_vec()).unwrap();
         app.read_aloud.player = Player::with_backend(Box::new(Fake(backend.clone())));
         app
     });
@@ -105,7 +137,8 @@ fn read_aloud_shell_controls_preserve_the_pdf_and_close_stops_audio() {
     let id = h.state().active_ids().unwrap().1;
     let bytes = h.state().session.get(id).unwrap().bytes.clone();
     assert!(log.lock().unwrap().is_empty());
-    assert!(h.state_mut().execute("a11y.read_aloud"));
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().execute(&ctx, "a11y.read_aloud"));
     h.run_steps(4);
     h.get_by_label("Voice");
     h.get_by_label("Speed");
@@ -134,8 +167,8 @@ fn read_aloud_shell_controls_preserve_the_pdf_and_close_stops_audio() {
 #[test]
 fn read_aloud_bad_ranges_do_not_start_audio() {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let mut app = PdfCraftApp::new();
-    app.open_bytes("voice.pdf", None, PDF.to_vec()).unwrap();
+    let mut app = new_app();
+    app.open_bytes(&egui::Context::default(), "voice.pdf", None, PDF.to_vec()).unwrap();
     app.read_aloud.player = Player::with_backend(Box::new(Fake(log.clone())));
     for (first, last) in [(0, 1), (2, 1), (1, 2), (1, usize::MAX)] {
         assert!(app.start_read_aloud(first, last).is_err());
@@ -148,16 +181,18 @@ fn read_aloud_bad_ranges_do_not_start_audio() {
 fn read_aloud_source_switch_and_edit_stop_hidden_playback() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let backend = log.clone();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.open_bytes("first.pdf", None, PDF.to_vec()).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = new_app();
+        app.open_bytes(&cc.egui_ctx, "first.pdf", None, PDF.to_vec()).unwrap();
         app.read_aloud.player = Player::with_backend(Box::new(Fake(backend.clone())));
         app
     });
     h.state_mut().start_read_aloud(1, 1).unwrap();
     wait(&mut h, State::Speaking);
     assert!(!h.state().read_aloud.open);
-    h.state_mut().open_bytes("second.pdf", None, PDF.to_vec()).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, PDF.to_vec()).unwrap();
     wait(&mut h, State::Idle);
     h.state_mut().start_read_aloud(1, 1).unwrap();
     wait(&mut h, State::Speaking);
@@ -172,14 +207,16 @@ fn read_aloud_source_switch_and_edit_stop_hidden_playback() {
 fn read_aloud_split_view_close_keeps_audio_until_the_last_source_tab() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let backend = log.clone();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.open_bytes("split-voice.pdf", None, PDF.to_vec()).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = new_app();
+        app.open_bytes(&cc.egui_ctx, "split-voice.pdf", None, PDF.to_vec()).unwrap();
         app.read_aloud.player = Player::with_backend(Box::new(Fake(backend.clone())));
         app
     });
     let id = h.state().active_ids().unwrap().1;
-    h.state_mut().split_tab(0, false);
+    let ctx = h.ctx.clone();
+    h.state_mut().split_tab(&ctx, 0, false);
     assert_eq!(h.state().views.len(), 2);
     h.state_mut().start_read_aloud(1, 1).unwrap();
     wait(&mut h, State::Speaking);

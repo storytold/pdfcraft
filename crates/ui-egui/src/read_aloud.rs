@@ -1,5 +1,7 @@
 //! A local speech player with cancellable, read-only text preparation off the desktop UI thread.
 use crate::PdfCraftApp;
+use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::pickers::Select;
 use pdfcraft_engine::{DocId, speech::Plan};
 use pdfcraft_platform::speech::{Chunk, Options, Player, State};
 use std::sync::{
@@ -55,7 +57,7 @@ impl PdfCraftApp {
     /// Open controls at the active page and request local voices without starting playback.
     pub fn open_read_aloud(&mut self) {
         if let Some((i, _)) = self.active_ids() {
-            let page = self.views.get(i).map_or(1, |v| v.current.saturating_add(1));
+            let page = self.views.get(i).map_or(1, |v| v.current().saturating_add(1));
             self.read_aloud.first = page;
             self.read_aloud.last = page;
             self.read_aloud.open = true;
@@ -142,9 +144,6 @@ impl PdfCraftApp {
             }
         }
         let status = self.read_aloud.player.status();
-        if let Some(e) = status.error {
-            self.read_aloud.error = Some(e);
-        }
         if self.read_aloud.preparation.is_some() || matches!(status.state, State::Preparing | State::Speaking) {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.read_aloud.open {
@@ -178,29 +177,15 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
                     if ui.button(tl!("Current page")).clicked()
                         && let Some((i, _)) = app.active_ids()
                     {
-                        app.read_aloud.first = app.views.get(i).map_or(1, |v| v.current.saturating_add(1));
+                        app.read_aloud.first = app.views.get(i).map_or(1, |v| v.current().saturating_add(1));
                         app.read_aloud.last = app.read_aloud.first;
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label(tl!("Voice"));
-                    let name = app
-                        .read_aloud
-                        .options
-                        .voice
-                        .as_ref()
-                        .and_then(|id| status.voices.iter().find(|v| &v.id == id))
-                        .map_or_else(|| tl!("Default").to_owned(), |v| format!("{} ({})", v.name, v.language));
-                    craft_ui::ComboBox::from_id_salt("speech_voice").selected_text(name).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut app.read_aloud.options.voice, None, tl!("Default"));
-                        for voice in &status.voices {
-                            ui.selectable_value(
-                                &mut app.read_aloud.options.voice,
-                                Some(voice.id.clone()),
-                                format!("{} ({})", voice.name, voice.language),
-                            );
-                        }
-                    });
+                    let voices = std::iter::once(Entry::new(None, tl!("Default")))
+                        .chain(status.voices.iter().map(|voice| Entry::new(Some(voice.id.clone()), format!("{} ({})", voice.name, voice.language))))
+                        .collect::<Vec<_>>();
+                    Select::new(tl!("Voice"), Bind::bound(&mut app.read_aloud.options.voice), &voices).placeholder(tl!("Default")).show(ui);
                 });
                 ui.horizontal(|ui| {
                     ui.label(tl!("Speed"));
@@ -248,7 +233,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
                     app.read_aloud.empty_pages.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")
                 ));
             }
-            if let Some(e) = &app.read_aloud.error {
+            // While a retry prepares its text, the player still describes the previous run.
+            // Keep dialog/worker errors separate so a recovered player cannot leave a stale copy.
+            let player_error = if app.read_aloud.preparation.is_none() { status.error.as_ref() } else { None };
+            if let Some(e) = app.read_aloud.error.as_ref().or(player_error) {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
         },
