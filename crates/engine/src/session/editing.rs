@@ -97,6 +97,18 @@ fn deletes_pages(edit: &Edit) -> bool {
     }
 }
 
+/// Whether `edit` only places page content: a placement, or a batch of placements. It is the one
+/// kind whose children report that they changed nothing (`false` from
+/// `pdfcraft_edit::transform_page_content` on a page with no `/Contents`), so a whole tree of
+/// them that did not move anything must not be kept as a history step.
+fn only_places_page_content(edit: &Edit) -> bool {
+    match edit {
+        Edit::TransformPageContent { .. } => true,
+        Edit::Batch { edits, .. } => !edits.is_empty() && edits.iter().all(only_places_page_content),
+        _ => false,
+    }
+}
+
 /// Keep edits to the working copy until both the operation and its script callbacks succeed.
 pub(crate) fn run_checked_edit(next: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     let result = guard(|| run_edit(next, edit, cx))
@@ -334,6 +346,13 @@ impl Session {
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         checked?;
+        // A placement that wrapped no page changed nothing at all: keeping it would add an undo
+        // step, clear redo and mark the document dirty for an edit the document did not take. A
+        // batch that also holds any other kind of edit keeps its step as before; a mixed
+        // selection of placements has set the flag if at least one page moved.
+        if only_places_page_content(&edit) && !cx.page_content_changed {
+            return Ok(None);
+        }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.
