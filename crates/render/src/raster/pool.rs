@@ -508,6 +508,7 @@ impl RenderPool {
 
 impl Drop for RenderPool {
     fn drop(&mut self) {
+        self.shared.inks.close();
         #[cfg(not(target_arch = "wasm32"))]
         for busy in lock(&self.shared.busy).iter().flatten() {
             busy.cancelled.store(true, Ordering::Release);

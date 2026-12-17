@@ -548,6 +548,7 @@ fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str 
             InkFallback::ViewSettings => {
                 "overprint preview is off for this page: a view setting it can't follow is on (a password, hidden layers or comments, reading colours, an explicit JBIG2 allowance, or fields the document's scripts show)"
             }
+            InkFallback::TooManyInks => "overprint preview is off for this page: it paints more than 32 spot inks, the most that are separated",
             InkFallback::TooSlow => "overprint preview is off for this page: drawing it ink by ink took too long",
             InkFallback::Busy => "overprint preview is off for this page: other pages were being drawn ink by ink",
             _ => "overprint preview is off for this page: it could not be separated into inks",

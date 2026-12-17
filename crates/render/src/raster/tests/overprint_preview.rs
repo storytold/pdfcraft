@@ -154,7 +154,7 @@ fn spot_inks_page(n: usize) -> RenderedPage {
 #[test]
 fn a_page_with_more_spot_inks_than_are_separated_is_drawn_the_usual_way_and_says_so() {
     let page = spot_inks_page(33);
-    assert_eq!(page.warnings, vec![RenderWarning::OverprintPreviewOff(InkFallback::Failed)]);
+    assert_eq!(page.warnings, vec![RenderWarning::OverprintPreviewOff(InkFallback::TooManyInks)]);
 }
 
 #[test]
@@ -185,6 +185,30 @@ fn a_renderer_for_other_bytes_keeps_its_own_memory() {
     let page = PageRenderer::new(pdf(), preview()).share_inks(&memo).render(request(0, None, 1.0));
     assert!(mixed(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
     assert_eq!(memo.memo.kept(), 0, "another document's composite would be shown for this one");
+}
+
+#[test]
+fn an_ink_that_overlaps_nothing_keeps_its_usual_colour() {
+    let usual = render(RenderConfig::default(), request(0, None, 1.0));
+    let inks = render(preview(), request(0, None, 1.0));
+    for (x, y) in [(20, 20), (180, 30), (100, 180)] {
+        assert_eq!(at(&inks, x, y), at(&usual, x, y), "plain cyan at ({x}, {y})");
+    }
+}
+
+#[test]
+fn dropping_the_pool_lets_go_of_its_composites() {
+    let bytes = pdf();
+    let pool = RenderPool::new(bytes.clone(), 1, preview());
+    let memo = pool.ink_memo();
+    let page = PageRenderer::new(bytes.clone(), preview()).share_inks(&memo).render(request(0, None, 1.0));
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+    assert_eq!(memo.memo.kept(), 1);
+    drop(pool);
+    assert_eq!(memo.memo.kept(), 0, "a closed document's composites are freed though a renderer still holds its memo");
+    let late = PageRenderer::new(bytes, preview()).share_inks(&memo).render(request(0, None, 1.0));
+    assert!(late.warnings.contains(&RenderWarning::OverprintPreviewOff(InkFallback::Busy)), "{:?}", late.warnings);
+    assert_eq!(memo.memo.kept(), 0, "and a render after it separates nothing into it");
 }
 
 #[test]
