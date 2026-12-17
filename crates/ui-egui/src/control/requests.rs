@@ -1,5 +1,6 @@
 use craft::automation::Reply;
 use craft::automation::files::pick_method;
+use craft::automation::protocol::Params;
 use craft::automation::screenshot::CaptureGeometry;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::automation::window::window_method;
@@ -27,11 +28,12 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
     }
     // The save flow takes only `Picked::Saved` as an answer and reads any other as Cancel, and the pinned craft-libs'
     // `pick_method` answers `save` with `Picked::Paths`, so an agent's save would write nothing. The answer still goes
-    // through the host's files, which hold it to the agent folders.
+    // through the host's files, which hold it to the agent folders. A null field is one left out, as `pick_method` reads it.
     // shortcut: craft-libs main answers `Saved` itself; drop this arm when the pinned rev moves past that change.
     if method == "ui.pick"
-        && p.as_object().is_some_and(|fields| fields.len() == 1)
-        && let Some(path) = p.get("save").and_then(Value::as_str)
+        && let Ok(given) = Params(p).only(None, &["files", "folder", "save", "cancel"])
+        && given.as_object().is_some_and(|fields| fields.len() == 1)
+        && let Some(path) = given.get("save").and_then(Value::as_str)
     {
         let answered = app.host.files().answer_next(Picked::Saved { path: path.into(), file_type: None });
         return Reply::from_result(answered.map(|()| json!({ "answered": "next" })).map_err(|e| e.to_string()));
@@ -136,7 +138,7 @@ mod tests {
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(&ctx, "source.pdf", None, bytes.to_vec()).unwrap();
 
-        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy() }));
+        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy(), "cancel": null }));
         app.save_active(&ctx, SaveTarget::As);
         panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
         app.save_flow_pass(&ctx);
