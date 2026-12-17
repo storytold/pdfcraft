@@ -24,11 +24,9 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("arrow-up-from-line"),
     icon!("arrow-up-right"),
     icon!("badge-check"),
-    icon!("bell"),
     icon!("book-open"),
     icon!("bookmark-plus"),
     icon!("braces"),
-    icon!("camera"),
     icon!("check-circle-2"),
     icon!("chevrons-down"),
     icon!("chevrons-up"),
@@ -59,7 +57,6 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("file-text"),
     icon!("file-x"),
     icon!("files"),
-    icon!("film"),
     icon!("filter"),
     icon!("flip-horizontal-2"),
     icon!("flip-vertical-2"),
@@ -78,7 +75,6 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("message-square-quote"),
     icon!("message-square-text"),
     icon!("messages-square"),
-    icon!("mic"),
     icon!("minimize"),
     icon!("minimize-2"),
     icon!("move-horizontal"),
@@ -110,7 +106,6 @@ const ICONS: &[(&str, &[u8])] = &[
     icon!("triangle-alert"),
     icon!("type"),
     icon!("user-round"),
-    icon!("wrench"),
 ];
 
 /// The app's set, registered beside the catalogue by [`register`]. Its documents are drawn as drawn: they carry

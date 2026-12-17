@@ -287,7 +287,7 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn checker_shows_a_figure_finding_on_its_page() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1500.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -299,10 +299,15 @@ fn checker_shows_a_figure_finding_on_its_page() {
     h.run_steps(4);
     h.state_mut().run_accessibility_check();
     h.run_steps(3);
-    // The rule opens as a user opens a tree row: select it, then Right.
+    // The rule opens as a user opens a tree row: select it, then Right. The rows lie below the window's fold, where
+    // a node reports no height (its bounds are clipped to the view), so the window is tall and each row is scrolled in.
+    h.get_by_label("Figures alternate text - Failed").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label("Figures alternate text - Failed").click();
     h.key_press(egui::Key::ArrowRight);
     h.run_steps(2);
+    h.get_by_label_contains("Figure element on page 1: no alternate text").scroll_to_me();
+    h.run_steps(3);
     h.get_by_label_contains("Figure element on page 1: no alternate text").click();
     h.run_steps(1);
     let flash = h.state().views[0].session.flash.map(|(page, rect, _)| (page, rect));
@@ -439,7 +444,7 @@ fn tags_panel_marks_a_leaf_tag_as_an_artifact() {
 
 #[test]
 fn checker_finding_opens_its_structure_tag() {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1500.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
@@ -454,6 +459,8 @@ fn checker_finding_opens_its_structure_tag() {
     h.run_steps(3);
     let finding = h.state().a11y.report.as_ref().unwrap().1.result(Rule::FiguresAltText).unwrap().findings[0].clone();
     assert_eq!(finding.object.map(|o| o.num), Some(7));
+    h.get_by_label(&finding.message).scroll_to_me();
+    h.run_steps(3);
     h.get_by_label(&finding.message).click();
     h.run_steps(3);
     assert_eq!(crate::support::right(h.state()), Some(RightPanel::Tags));
