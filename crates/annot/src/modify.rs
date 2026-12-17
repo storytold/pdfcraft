@@ -4,7 +4,7 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, page_refs, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -664,6 +664,47 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     Ok(())
 }
 
+/// The indirect object a reference ends at, following a chain of references as the inspector
+/// does. `None` for a direct object or a chain longer than the reader follows.
+fn resolved_ref(doc: &Document, o: &Object) -> Option<ObjRef> {
+    let mut r = o.as_ref()?;
+    for _ in 0..32 {
+        match &*doc.get(r) {
+            Object::Ref(next) => r = *next,
+            _ => return Some(r),
+        }
+    }
+    None
+}
+
+/// Which page owns each listed annotation, using the rule the annotation listing applies: a
+/// shared `/Annots` array object belongs to the first leaf page that names it, and an annotation
+/// object belongs to the first page whose array was read that lists it. This is what a reader
+/// reports on that page, so moving it from any later page would move a comment the reader shows
+/// on an earlier one.
+fn annotation_owners(doc: &Document) -> Result<(HashMap<ObjRef, usize>, HashMap<ObjRef, usize>), AnnotError> {
+    let mut arrays: HashMap<ObjRef, usize> = HashMap::new();
+    let mut objects: HashMap<ObjRef, usize> = HashMap::new();
+    for (number, page) in page_refs(doc)?.into_iter().enumerate() {
+        let Some(d) = doc.get(page).as_dict().cloned() else { continue };
+        let Some(annots) = d.get(b"Annots") else { continue };
+        if let Some(id) = resolved_ref(doc, annots) {
+            if arrays.contains_key(&id) {
+                // The inspector skips a later page's sighting of a shared array object whole.
+                continue;
+            }
+            arrays.insert(id, number);
+        }
+        let Some(list) = doc.resolve(annots).as_array().cloned() else { continue };
+        for entry in &list {
+            if let Some(id) = resolved_ref(doc, entry) {
+                objects.entry(id).or_insert(number);
+            }
+        }
+    }
+    Ok((arrays, objects))
+}
+
 /// Map one page's annotations through `m` (a PDF matrix `[a b c d e f]`), geometry only: a
 /// comment stays where the thing it marks now is. No `/M` is written: turning a page is not a
 /// comment edit.
@@ -678,6 +719,19 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
         return Err(AnnotError::Invalid("invalid transform".into()));
     }
     let p = page_ref(doc, page)?;
+    let (owned_arrays, owners) = annotation_owners(doc)?;
+    // A shared `/Annots` array object is listed on its first page only; a later page listing it
+    // owns none of its entries, so there is nothing here the reader places on this page to move.
+    if let Some(annots) = doc.get(p).as_dict().and_then(|d| d.get(b"Annots"))
+        && let Some(id) = resolved_ref(doc, annots)
+        && owned_arrays.get(&id).is_some_and(|&owner| owner != page)
+    {
+        return Ok(false);
+    }
+    // An annotation or pop-up object listed on an earlier page belongs there, not to this page's
+    // transform. One no page lists (a pop-up only a comment's `/Popup` names) is this comment's
+    // own and follows it.
+    let belongs_elsewhere = |r: ObjRef| owners.get(&r).is_some_and(|&owner| owner != page);
     let mut list = annots(doc, p);
     let mut inline = false;
     // A note PdfCraft makes lists its pop-up among the page's annotations and also names it in
@@ -689,9 +743,9 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
     let mut pending: Vec<(ObjRef, Dict)> = Vec::new();
     for entry in &mut list {
         let popup = match entry {
-            Object::Ref(r) => {
-                let r = *r;
-                if moved.contains(&r) {
+            Object::Ref(_) => {
+                let Some(r) = resolved_ref(doc, entry) else { continue };
+                if moved.contains(&r) || belongs_elsewhere(r) {
                     continue;
                 }
                 let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
@@ -713,6 +767,7 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
             _ => continue,
         };
         if let Some(r) = popup
+            && !belongs_elsewhere(r)
             && moved.insert(r)
             && let Some(mut d) = doc.get(r).as_dict().cloned()
             && let Some(rect) = d.get(b"Rect").filter(|o| !resolved_null(doc, o))
