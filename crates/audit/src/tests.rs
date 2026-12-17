@@ -113,6 +113,38 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #10034: nested same-winding rectangles in one fill cover the run once, whether or not an
+/// unrelated non-rectangular subpath is in the same path; separate fills remain separate covers.
+#[test]
+fn nested_same_winding_rectangles_report_one_cover_with_or_without_a_triangle() {
+    let text = "BT /F1 24 Tf 100 700 Td (SAMPLE NOTE 123) Tj ET\n0 g\n";
+    for (name, path) in [
+        ("nested only", "90 680 240 50 re 95 685 230 40 re f\n"),
+        ("with triangle", "400 400 m 450 400 l 425 450 l h\n90 680 240 50 re 95 685 230 40 re f\n"),
+    ] {
+        let content = format!("{text}{path}");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{name}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SAMPLE NOTE 123", "{name}");
+        assert_eq!(findings[0].rect, [90.0, 680.0, 330.0, 730.0], "{name}: keep the outer cover");
+    }
+    let separate = format!("{text}90 680 240 50 re f\n95 685 230 40 re f\n");
+    let findings = audit_redactions(&open(one_page(separate.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 2, "two separate fills are two covers, not deduplicated by text: {findings:?}");
+}
+
+/// The second rectangle is inside the first, but joins the third across the X. The fourth
+/// splits the union into thin bands, none of which covers enough of the X on its own.
+#[test]
+fn a_contained_rectangle_can_join_its_neighbour_to_cover_text() {
+    let content = b"BT /F1 13 Tf 100 300 Td (X) Tj ET\n0 g\n400 400 m 450 400 l 425 450 l h\n\
+                    84 300 20 12 re 94 302 10 7 re 104 302 20 7 re 122 304 22 2 re f\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "X");
+    assert_eq!(findings[0].rect, [94.0, 302.0, 124.0, 309.0]);
+}
+
 /// #9530: a cover whose x edges overflow to infinity under a huge scale still hides the text, and its finding reports
 /// the page's edges there instead of infinities (which JSON writes as `null`).
 #[test]
@@ -1500,6 +1532,170 @@ fn a_skewed_hole_does_not_hide_text_under_the_frame() {
     assert!(!findings.is_empty() && findings.iter().all(|f| f.covered_text == "I"), "{findings:?}");
 }
 
+#[test]
+fn sc_scn_fills_inherited_form_resources_and_translucent_squares_are_handled() {
+    for set_dark in ["/DeviceGray cs 0 sc", "/DeviceRGB cs 0 0 0 scn", "/DeviceCMYK cs 0 0 0 1 sc", "/Indexed /DeviceRGB 1 <FFFFFF000000> cs 1 sc"] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n{set_dark}\n98 688 94 32 re f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{set_dark}: {findings:?}");
+        assert_eq!(findings[0].covered_text, "SECRET");
+    }
+
+    // Named /ColorSpace resource entry for /Indexed and unsupported colour spaces leaving a dark fill intact.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /CS1 [/Indexed /DeviceRGB 1 <FFFFFF000000>] >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n/CS1 cs 1 sc\n98 688 94 32 re f\n");
+    b.add(FONT);
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET");
+
+    let unsupported = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n0 g\n/UnknownCS cs 1 sc\n98 688 94 32 re f\n";
+    let findings = audit_redactions(&open(one_page(unsupported, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "unsupported cs leaves dark fill intact: {findings:?}");
+
+    // A form XObject without its own /Resources inherits the enclosing page/form resources
+    // (ISO 32000-2 §8.10.2), so a nested form drawn from it is still audited.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Outer 6 0 R /Inner 7 0 R >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n/Outer Do\n");
+    b.add(FONT);
+    b.add_stream_with(b"/Inner Do\n", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    b.add_stream_with(b"0 g\n98 688 94 32 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 612 792]");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].covered_text, "SECRET");
+
+    // A /Square annotation without /AP and with non-stroking opacity /ca < 1.0 is translucent,
+    // whereas one with /AP ignores /ca per ISO 32000-2 §12.5.5.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+    b.add(FONT);
+    b.add("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.5 >>");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert!(findings.is_empty(), "{findings:?}");
+
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+    b.add(FONT);
+    b.add("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.5 /AP << /N 7 0 R >> >>");
+    b.add_stream_with(b"0 g\n0 0 105 40 re f\n", "/Type /XObject /Subtype /Form /BBox [0 0 105 40]");
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+/// A square whose appearance paints with a translucent fill is no cover whichever keys carry
+/// the opacity, and one whose appearance paints opaque is, whatever `/ca` says; without an
+/// appearance the fill's opacity is `/ca`, and `/CA` alone is the border's.
+#[test]
+fn square_cover_follows_what_its_appearance_paints() {
+    let audit_square = |annot: &str, appearance: Option<(&str, &str)>| {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n");
+        b.add(FONT);
+        b.add(annot);
+        if let Some((content, resources)) = appearance {
+            b.add_stream_with(content.as_bytes(), &format!("/Type /XObject /Subtype /Form /BBox [0 0 105 40] /Resources << {resources} >>"));
+            // Object 8, for an appearance that draws an image.
+            b.add_stream_with(&[0], "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8");
+        }
+        audit_redactions(&open(b.build())).expect("audit must run")
+    };
+    let translucent = ("/GS0 gs 0 g 0 0 105 40 re f\n", "/ExtGState << /GS0 << /ca 0.3 /CA 0.3 >> >>");
+    for keys in ["/ca 0.3", "/CA 0.3", "/CA 0.3 /ca 0.3"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] {keys} /AP << /N 7 0 R >> >>");
+        let findings = audit_square(&annot, Some(translucent));
+        assert!(findings.is_empty(), "{keys}: {findings:?}");
+    }
+    // The appearance paints opaque black whatever `/ca` claims.
+    let opaque = ("0 g 0 0 105 40 re f\n", "");
+    let findings =
+        audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.3 /ca 0.3 /AP << /N 7 0 R >> >>", Some(opaque));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    // Opaque shapes the audit does not model as rectangles still hide the text: a cloudy border's
+    // curved interior, an image, a shading. Translucent ones do not.
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 /AP << /N 7 0 R >> >>";
+    for (content, resources) in [
+        ("0 g 10 0 m 50 -5 90 5 100 20 c 90 35 50 45 10 40 c 0 20 l h f\n", ""),
+        ("100 0 0 40 0 0 cm /Im Do\n", "/XObject << /Im 8 0 R >>"),
+        ("/Sh0 sh\n", "/Shading << >>"),
+    ] {
+        let findings = audit_square(annot, Some((content, resources)));
+        assert_eq!(findings.len(), 1, "{content}: {findings:?}");
+        let translucent = format!("/GS0 gs {content}");
+        let resources = format!("{resources} /ExtGState << /GS0 << /ca 0.3 >> >>");
+        let findings = audit_square(annot, Some((&translucent, &resources)));
+        assert!(findings.is_empty(), "translucent {content}: {findings:?}");
+    }
+    // No appearance: an opaque fill with a translucent border covers; a translucent fill does not.
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 /ca 1 >>", None);
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 1 /ca 0.5 >>", None);
+    assert!(findings.is_empty(), "{findings:?}");
+    let findings = audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.5 >>", None);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+/// `sc`/`scn` in an ICC-based, CIE-based or Separation space paints a dark cover after a light
+/// fill; so does a space that is not read, which must not keep the light colour.
+#[test]
+fn array_colour_spaces_do_not_keep_a_stale_light_fill() {
+    let spaces = [
+        ("[/ICCBased 6 0 R]", "0 0 0 sc"),
+        ("[/CalRGB << /WhitePoint [0.95 1 1.09] >>]", "0 0 0 sc"),
+        ("[/CalGray << /WhitePoint [0.95 1 1.09] >>]", "0 sc"),
+        ("[/Separation /Black /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 >>]", "1 scn"),
+        ("[/Indexed [/ICCBased 6 0 R] 1 <FFFFFF000000>]", "1 sc"),
+    ];
+    for (space, set_dark) in spaces {
+        for light in ["0.8 g", "/DeviceRGB cs .8 .8 .8 sc"] {
+            let mut b = Builder::new();
+            b.add("<< /Type /Catalog /Pages 2 0 R >>");
+            b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+            b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /Cs1 {space} >> >> >>"));
+            b.add_stream(format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n{light}\n/Cs1 cs {set_dark}\n98 688 94 32 re f\n").as_bytes());
+            b.add(FONT);
+            b.add_stream_with(b"", "/N 3");
+            let findings = audit_redactions(&open(b.build())).expect("audit must run");
+            assert_eq!(findings.len(), 1, "{space} after {light}: {findings:?}");
+        }
+    }
+}
+
+/// A big Indexed lookup string in the page resources is not copied by every `cs` that names it.
+#[test]
+fn repeated_cs_over_a_large_lookup_stays_cheap() {
+    let lookup = "00".repeat(2_000_000);
+    let mut content = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n".to_vec();
+    for _ in 0..20_000 {
+        content.extend_from_slice(b"/C cs\n");
+    }
+    content.extend_from_slice(b"98 688 94 32 re f\n");
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /C [/Indexed /DeviceRGB 255 <{lookup}>] >> >> >>"));
+    b.add_stream(&content);
+    b.add(FONT);
+    let start = std::time::Instant::now();
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
 /// Copying a covered line's text walks all of it, padding included, so a long padded line under
 /// many covers costs its bytes once per cover, not one run per cover (CodeRabbit).
 #[test]
@@ -1745,4 +1941,47 @@ fn nested_marked_content_inside_hidden_oc_is_not_reported() {
     b.add("<< /Type /OCG /Name (Hidden) >>");
     let findings = audit_redactions(&open(b.build())).expect("audit must run");
     assert!(findings.is_empty(), "box inside nested marked content on hidden OC layer must not be reported: {findings:?}");
+}
+
+#[test]
+fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
+    // 1. Selecting a Device space via `cs` resets fill colour to black even without `sc`/`scn`.
+    for cs_op in ["/DeviceGray cs", "/DeviceRGB cs", "/DeviceCMYK cs"] {
+        let content = format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n{cs_op}\n98 688 94 32 re f\n");
+        let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+        assert_eq!(findings.len(), 1, "{cs_op}: {findings:?}");
+    }
+
+    // `cs` into Indexed resets fill to index 0 (white hides nothing over black reset, black catches dark cover).
+    let white_idx = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n0 g\n[/Indexed /DeviceRGB 1 <FFFFFF000000>] cs\n98 688 94 32 re f\n";
+    let findings = audit_redactions(&open(one_page(white_idx, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "index-0 white becomes HiddenUnderWhite: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::HiddenUnderWhite);
+
+    let black_idx = b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n1 g\n[/Indexed /DeviceRGB 1 <000000FFFFFF>] cs\n98 688 94 32 re f\n";
+    let findings = audit_redactions(&open(one_page(black_idx, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "index-0 black resets white fill: {findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+
+    // 2. Unreadable /Indexed lookup stream falls back to Unsupported instead of failing the audit.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ColorSpace << /BadIdx [/Indexed /DeviceRGB 1 6 0 R] >> >> >>",
+    );
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n0 g\n/BadIdx cs\n98 688 94 32 re f\n");
+    b.add(FONT);
+    b.add_stream_with(b"not-flate", "/Filter /FlateDecode");
+    let findings = audit_redactions(&open(b.build())).expect("corrupt lookup stream should not fail audit");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+
+    // 3. Oversized /Indexed lookup table + thousands of `q` copies completes without memory blow-up.
+    let oversized_hex: String = "00".repeat(65_536);
+    let q_ops = "q\n".repeat(5_000);
+    let q_tail = "Q\n".repeat(5_000);
+    let content =
+        format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n[/Indexed /DeviceRGB 1 <{oversized_hex}>] cs\n{q_ops}0 sc\n98 688 94 32 re f\n{q_tail}");
+    let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
 }
