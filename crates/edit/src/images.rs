@@ -2597,6 +2597,21 @@ pub(crate) fn selectable_images(
         .collect())
 }
 
+/// Each added item's own `/Contents` entry occurrence, in page order, as
+/// `(content stream index, added index)`.
+fn added_entry_map(doc: &Document, page: usize, streams: &[ContentStream]) -> std::collections::HashMap<usize, usize> {
+    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let mut claimed = std::collections::HashSet::new();
+    let mut map = std::collections::HashMap::new();
+    for (added_index, a) in added.iter().enumerate() {
+        if let Some((entry, _)) = streams.iter().enumerate().find(|(i, s)| !claimed.contains(i) && s.entry.as_ref() == Some(&a.obj)) {
+            claimed.insert(entry);
+            map.insert(entry, added_index);
+        }
+    }
+    map
+}
+
 /// The added item whose own content stream draws page image `image_index`, when one does.
 ///
 /// A picture placed with Add content lives in its own `/Contents` entry; the selected picture's
@@ -2607,32 +2622,17 @@ pub fn added_index_for_image(doc: &Document, page: usize, image_index: usize) ->
     let streams = content_streams(doc, &p.dict)?;
     let images = page_images(doc, page)?;
     let Some(image) = images.get(image_index) else { return Ok(None) };
-    let Some(entry) = streams.get(image.stream).and_then(|s| s.entry.as_ref()) else { return Ok(None) };
-    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
-    let mut matches = added.iter().enumerate().filter(|(_, a)| a.obj == entry);
-    let found = matches.next().map(|(index, _)| index);
-    Ok(found.filter(|_| matches.next().is_none()))
+    Ok(added_entry_map(doc, page, &streams).get(&image.stream).copied())
 }
 
 /// Every page image drawn by an added item's own content stream, as `(image index, added index)`.
-/// Images whose stream belongs to more than one added item map to none, as in
-/// [`added_index_for_image`]. One pass over the page's streams.
+/// Repeated `/Contents` entries map each occurrence to its own added item.
 pub fn added_image_indexes(doc: &Document, page: usize) -> Result<Vec<(usize, usize)>, EditError> {
     let p = page_of(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let images = page_images(doc, page)?;
-    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
-    let mut out = Vec::new();
-    for (image_index, image) in images.iter().enumerate() {
-        let Some(entry) = streams.get(image.stream).and_then(|s| s.entry.as_ref()) else { continue };
-        let mut matches = added.iter().enumerate().filter(|(_, a)| a.obj == entry);
-        if let Some((added_index, _)) = matches.next()
-            && matches.next().is_none()
-        {
-            out.push((image_index, added_index));
-        }
-    }
-    Ok(out)
+    let map = added_entry_map(doc, page, &streams);
+    Ok(images.iter().enumerate().filter_map(|(image_index, image)| map.get(&image.stream).map(|&added_index| (image_index, added_index))).collect())
 }
 
 /// Whether an XObject drawn at or after operator `from` of the page's joined operators shows

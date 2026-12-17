@@ -529,9 +529,6 @@ fn level_targets(app: &mut PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft
         if let Some(targets) = session.objects.selection() {
             return Some(targets);
         }
-        if let Some((page, index)) = session.content.selected {
-            return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
-        }
         session.image_selection.clone()
     };
     if let Some(selection) = selected_image {
@@ -547,6 +544,9 @@ fn level_targets(app: &mut PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft
         }
         let target = ObjectTarget { kind: ObjectKind::Added, index: *added_images.get(&index)? };
         return objects.iter().any(|o| o.target == target).then_some((page, vec![target]));
+    }
+    if let Some((page, index)) = app.views.get(i)?.session.content.selected {
+        return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
     }
     app.views
         .get(i)?

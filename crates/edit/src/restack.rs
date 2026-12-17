@@ -112,8 +112,8 @@ struct Marked {
     closed: bool,
     /// An optional-content sequence (`/OC … BDC`): splitting it changes what a viewer hides.
     oc: bool,
-    /// A structure-bearing sequence (`/Figure << /MCID … >> BDC`): moving part of it would
-    /// detach that artwork from its structure element.
+    /// A structure-bearing or artifact sequence (`/Figure << /MCID … >> BDC`, `/Artifact BMC`):
+    /// moving part of it would detach that artwork from its structure element or tag.
     structure: bool,
 }
 
@@ -129,7 +129,7 @@ struct Scopes {
 impl Scopes {
     /// The page's scopes. Nesting depth is limited; the number of scopes is bounded by the
     /// operators the sheet accepts.
-    fn new(ops: &[Op]) -> Result<Self, EditError> {
+    fn new(ops: &[Op], props_with_mcid: &std::collections::BTreeSet<Vec<u8>>) -> Result<Self, EditError> {
         let too_deep = || EditError::Invalid("the page content is nested too deeply to restack an object".into());
         let mut list: Vec<Scope> = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
@@ -143,8 +143,16 @@ impl Scopes {
                     return Err(too_deep());
                 }
                 let index = marked.len();
-                let oc = op.is("BDC") && op.operands.first().is_some_and(|o| o.as_name() == Some(b"OC".as_slice()));
-                let structure = op.is("BDC") && op.operands.get(1).and_then(Object::as_dict).is_some_and(|d| d.get(b"MCID").is_some());
+                let tag = op.operands.first().and_then(Object::as_name);
+                let oc = op.is("BDC") && tag == Some(b"OC".as_slice());
+                let artifact = tag == Some(b"Artifact".as_slice());
+                let mcid = op.is("BDC")
+                    && match op.operands.get(1) {
+                        Some(Object::Dict(d)) => d.get(b"MCID").is_some(),
+                        Some(Object::Name(n)) => props_with_mcid.contains(n.as_slice()),
+                        _ => false,
+                    };
+                let structure = artifact || mcid;
                 marked.push(Marked { start: i, end: ops.len(), parent: open.last().copied(), closed: false, oc, structure });
                 open.push(index);
                 marked_of[i] = Some(index);
@@ -588,13 +596,22 @@ impl Sheet {
             }
         }
         let mut masked_gs = BTreeSet::new();
-        if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())
-            && let Some(dict) = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned())
-        {
-            for (name, object) in dict.iter() {
-                let soft = doc.resolve(object).as_dict().and_then(|state| state.get(b"SMask")).is_some_and(|m| doc.resolve(m).as_dict().is_some());
-                if soft {
-                    masked_gs.insert(name.clone());
+        let mut props_with_mcid = BTreeSet::new();
+        if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()) {
+            if let Some(dict) = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
+                for (name, object) in dict.iter() {
+                    let soft =
+                        doc.resolve(object).as_dict().and_then(|state| state.get(b"SMask")).is_some_and(|m| doc.resolve(m).as_dict().is_some());
+                    if soft {
+                        masked_gs.insert(name.clone());
+                    }
+                }
+            }
+            if let Some(dict) = resources.get(b"Properties").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
+                for (name, object) in dict.iter() {
+                    if doc.resolve(object).as_dict().is_some_and(|d| d.get(b"MCID").is_some()) {
+                        props_with_mcid.insert(name.clone());
+                    }
                 }
             }
         }
@@ -647,7 +664,7 @@ impl Sheet {
             }
         }
         let paint_ops = ops.iter().filter(|op| is_paint(op)).count();
-        let scopes = Scopes::new(&ops)?;
+        let scopes = Scopes::new(&ops, &props_with_mcid)?;
         Ok(Self { page, xobjects, masked_gs, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, paint_ops, scopes })
     }
 
@@ -754,6 +771,22 @@ impl Sheet {
             while let Some(id) = at {
                 let m = &self.scopes.marked[id];
                 if m.oc && (m.start < range.start || m.end > range.end || !m.closed) {
+                    return true;
+                }
+                at = m.parent;
+            }
+            false
+        })
+    }
+
+    /// Whether operators in `range` inherit a structure or artifact sequence opened or closed
+    /// outside it.
+    fn inherits_structure(&self, range: &Range<usize>) -> bool {
+        (range.start..range.end.min(self.ops.len())).any(|i| {
+            let mut at = self.scopes.marked_of.get(i).copied().flatten();
+            while let Some(id) = at {
+                let m = &self.scopes.marked[id];
+                if m.structure && (m.start < range.start || m.end > range.end || !m.closed) {
                     return true;
                 }
                 at = m.parent;
@@ -1202,6 +1235,8 @@ impl Sheet {
             let end = self.entry_ops.get(entry + 1).copied().unwrap_or(self.ops.len());
             let unit = if self.inherits_optional_content(&(first..end)) {
                 Unit::Blocked("the added item is drawn in an optional-content layer shared with other content".into())
+            } else if self.inherits_structure(&(first..end)) {
+                Unit::Blocked("the added item is drawn in a structure or artifact sequence shared with other content".into())
             } else if !self.balanced(&(first..end)) {
                 Unit::Blocked("the added item's drawing opens or closes a saved state it does not hold".into())
             } else {
@@ -1394,6 +1429,32 @@ impl Sheet {
         Ok(bytes)
     }
 
+    /// How many operators [`Self::opening`] adds for `frame`.
+    fn opening_ops(&self, frame: &Frame, insert: Matrix) -> usize {
+        let mut count = 1usize;
+        let mut current = insert;
+        for clip in &frame.clips {
+            if current.0 != clip.ctm.0 {
+                count += 1;
+            }
+            count += clip.path.len() + 2;
+            current = clip.ctm;
+        }
+        for (_, anchor) in frame.paint.ops() {
+            if let Some(anchor) = anchor {
+                if current.0 != anchor.0 {
+                    count += 1;
+                }
+                current = anchor;
+            }
+            count += 1;
+        }
+        if current.0 != frame.ctm.0 {
+            count += 1;
+        }
+        count
+    }
+
     /// The parts that draw the moved objects at their new level, in their original stream order:
     /// a range of a paragraph that lies after an image must stay after it when both move.
     fn moved_parts(&self, levels: &[&Level], insert: &Frame, frames: &BTreeMap<usize, Frame>) -> Result<Vec<Part>, EditError> {
@@ -1402,6 +1463,8 @@ impl Sheet {
         // leaves the destination as the insert frame says.
         let bare = levels.iter().all(|level| matches!(&level.unit, Unit::Ops(ranges) if ranges.iter().all(|r| self.self_contained(r))));
         let mut order: Vec<(usize, Vec<Part>)> = Vec::new();
+        let mut output_ops = self.ops.len();
+        let too_many = || EditError::Invalid("the restacked page would have too many operators".into());
         for level in levels {
             match &level.unit {
                 Unit::Entry(e) => {
@@ -1410,6 +1473,12 @@ impl Sheet {
                     let frame =
                         frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
                     let bare = frame.same_as(insert) && self.self_contained(&(first..end));
+                    if !bare {
+                        output_ops = output_ops.saturating_add(self.opening_ops(frame, insert.ctm).saturating_add(1));
+                        if output_ops > MAX_OPERATIONS {
+                            return Err(too_many());
+                        }
+                    }
                     let parts = if bare {
                         vec![Part::Entry(*e)]
                     } else {
@@ -1419,6 +1488,15 @@ impl Sheet {
                 }
                 Unit::Ops(ranges) => {
                     for range in ranges {
+                        let frame = frames
+                            .get(&range.start)
+                            .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+                        if !(bare && frame.same_as(insert)) {
+                            output_ops = output_ops.saturating_add(self.opening_ops(frame, insert.ctm).saturating_add(1));
+                            if output_ops > MAX_OPERATIONS {
+                                return Err(too_many());
+                            }
+                        }
                         order.push((range.start, vec![Part::Bytes(self.wrap(range, insert, bare, frames)?)]));
                     }
                 }
@@ -1667,8 +1745,9 @@ fn restack_inner(
         Restack::Front => contiguous && last + 1 >= levels.len() && !paint_between && !paint_after(max_end),
         Restack::Back => contiguous && above_back_floor && !paint_between && !paint_before(min_start),
         // A group with an unselected level between its members is not at an end: the member on the
-        // edge still has to cross that level.
-        Restack::Forward => contiguous && last + 1 >= levels.len(),
+        // edge still has to cross that level. A paragraph interleaved with the selection can
+        // still paint after it even when its first operator sorts before it.
+        Restack::Forward => contiguous && last + 1 >= levels.len() && !paint_after(max_end),
         Restack::Backward => contiguous && first == 0,
     };
     if nothing_to_do {
@@ -1721,7 +1800,14 @@ fn restack_inner(
                     }
                     op
                 }
-                None => sheet.ops.len(),
+                None => {
+                    // No following level starts after the selection, but an earlier level that
+                    // spans past it cannot be crossed as a single level.
+                    if levels.iter().enumerate().any(|(i, l)| !indexes.contains(&i) && l.end > max_end) {
+                        return Err(too_far());
+                    }
+                    sheet.ops.len()
+                }
             };
             (op, op)
         }
