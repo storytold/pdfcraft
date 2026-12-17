@@ -1751,6 +1751,11 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     let signature = id.key.sign(DigestAlg::Sha256, &covered(&signed)).unwrap();
     let bare = with_cms(&signed, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: None });
     invalid_because(&bare, cades_bare);
+    // The same with encapsulated content, the document's SHA-1 digest as an `adbe.pkcs7.sha1`
+    // signer encapsulates it: still a CAdES signature without attributes, so still refused.
+    let econtent = DigestAlg::Sha1.digest(&[&covered(&signed)]);
+    let signature = id.key.sign(DigestAlg::Sha256, &econtent).unwrap();
+    invalid_because(&with_cms(&signed, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: Some(&econtent) }), cades_bare);
     // Refused, it is still checked: a change after signing it does not permit is still named.
     let changed = edit_after(&bare, change_text);
     invalid_because(&changed, cades_bare);
@@ -1762,11 +1767,11 @@ fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
     );
 
     // `adbe.pkcs7.detached` makes the attributes optional (RFC 5652), and older signers left them
-    // out. Over a PDF's signed bytes, which start with its `%PDF-` header and so can't be read as
-    // signed attributes, such a signature stays valid. Over signed bytes that start with a SET tag
-    // (0x31, the digit 1, as a body without a header does), the same value could be another
-    // signature's, made over attributes those bytes spell, so it is refused. (The `/SubFilter` and
-    // the first byte are rewritten, same length, before the value is made.)
+    // out. Over a PDF's signed bytes, which normally start with its `%PDF-` header and so can't be
+    // read as signed attributes, such a signature stays valid. Over signed bytes that start with a
+    // SET tag (0x31, the digit 1, as a body without a header may), the same value could be another
+    // signature's, made over attributes those bytes spell, so it is refused, genuine or not. (The
+    // `/SubFilter` and the first byte are rewritten, same length, before the value is made.)
     let pkcs7_bare = |first: u8| {
         let mut pdf = signed.clone();
         let at = pdf.windows(20).position(|w| w == b"/ETSI.CAdES.detached").unwrap();

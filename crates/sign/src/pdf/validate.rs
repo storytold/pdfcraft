@@ -432,11 +432,13 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 ///   it covers the byte ranges themselves) is refused when its signed bytes could be read as a set
 ///   of signed attributes: when the first of them, `first_signed`, is a SET tag (0x31), which every
 ///   DER attribute set starts with. Signed attributes are DER, so a lenient parse would add nothing
-///   a leading tag does not already say. A PDF starts with its `%PDF-` header, so genuine older
-///   attribute-less signatures (RFC 5652 makes the attributes optional) stay valid. The tag is
-///   read from the joined ranges, not the file: the first range can be empty.
+///   a leading tag does not already say. A PDF normally starts with its `%PDF-` header, so genuine
+///   older attribute-less signatures (RFC 5652 makes the attributes optional) stay valid; a file
+///   without a header whose first byte is the digit `1` (0x31) is refused too, failing closed. The
+///   tag is read from the joined ranges, not the file: the first range can be empty.
 /// - `ETSI.CAdES.detached` requires signed attributes (ETSI EN 319 122-1, EN 319 142-1), so a
-///   CAdES signature without them is refused whatever it signs.
+///   CAdES signature without them is refused whatever it signs, with or without encapsulated
+///   content.
 /// - Signed attributes must not hold a PDF body: an attribute-less signature of another document,
 ///   presented as signed attributes, holds that document's signed bytes, and so its object
 ///   headers ([`holds_object_header`]). Strict DER would not stop it, since an attribute value of a
@@ -461,7 +463,7 @@ fn holds_object_header(bytes: &[u8]) -> bool {
 /// is issued for time stamping (`Certificate::may_timestamp`), as a document signer's is not.
 fn ambiguous_signed_message(sd: &SignedData, sub_filter: Option<&str>, first_signed: Option<u8>) -> Option<Detail> {
     match (&sd.signer.signed_attrs, &sd.content) {
-        (None, None) if sub_filter == Some("ETSI.CAdES.detached") => {
+        (None, _) if sub_filter == Some("ETSI.CAdES.detached") => {
             Some(Detail::plain("The signature has no signed attributes, which a CAdES signature (ETSI.CAdES.detached) requires."))
         }
         (None, None) => signed_bytes_read_as_attributes(first_signed),
@@ -476,7 +478,8 @@ fn ambiguous_signed_message(sd: &SignedData, sub_filter: Option<&str>, first_sig
 /// `first_signed`, may have been made for another message: when that byte is a SET tag (0x31),
 /// which every DER set of signed attributes starts with, the same value may be a signature over
 /// attributes those bytes spell (#9110, see [`ambiguous_signed_message`]). A PDF's signed bytes
-/// start with its `%PDF-` header. Used for attribute-less CMS signatures and for
+/// normally start with its `%PDF-` header; a file without one that starts with the digit `1` is
+/// refused here too. Used for attribute-less CMS signatures without encapsulated content and for
 /// `adbe.x509.rsa_sha1`, which never has attributes.
 fn signed_bytes_read_as_attributes(first_signed: Option<u8>) -> Option<Detail> {
     /// The DER tag of a SET, which a set of signed attributes starts with.
