@@ -1,9 +1,11 @@
 //! `ocr_model_install` and `ocr_model_remove`: the Manage OCR models dialog's Install and Remove,
-//! confined to the automation roots. Nothing is downloaded: a pack comes from a folder or ZIP file
-//! already on disk (ArtCraft Launcher's OCR page fetches packs).
+//! confined to the automation roots. Nothing is downloaded: a pack comes from a folder, a ZIP file
+//! or a single Tesseract `.traineddata` file already on disk (ArtCraft Launcher's OCR page fetches
+//! packs).
 
 use pdfcraft_engine::ocr::addon_manage;
 use pdfcraft_engine::ocr::addons::{default_roots, discover_ocr_models_within, roots_for};
+use pdfcraft_engine::ocr::language_packs::{self, Pack};
 
 use super::{Args, Automation, Result, ToolError, Value, failed, file_access, json};
 
@@ -14,7 +16,13 @@ impl Automation {
         let source = self.resolve_for(a.str("source")?, file_access::Access::Read, false)?;
         let folder = self.resolve_for(a.str("folder")?, file_access::Access::Write, true)?;
         let replace = a.opt_bool("replace")?.unwrap_or(false);
-        let done = addon_manage::install(&source, &folder, replace).map_err(|e| failed(format!("nothing was installed: {e}")))?;
+        let done = if addon_manage::is_traineddata(&source) {
+            let language = traineddata_language(&source, a.opt_str("language")?)?;
+            addon_manage::install_traineddata(&source, language, &folder, replace)
+        } else {
+            addon_manage::install(&source, &folder, replace)
+        }
+        .map_err(|e| failed(format!("nothing was installed: {e}")))?;
         let mut out = json!({
             "name": done.name,
             "folder": done.folder.to_string_lossy(),
@@ -58,4 +66,19 @@ impl Automation {
         }
         Ok(out)
     }
+}
+
+/// The language a `.traineddata` source is installed for: `language`, a language code
+/// (`ta`) or a Tesseract code (`tam`). It is required, since the file's name is only a guess;
+/// the refusal names the guess when there is one.
+fn traineddata_language(source: &std::path::Path, language: Option<&str>) -> Result<&'static Pack> {
+    let Some(code) = language else {
+        let guess = addon_manage::language_from_file_name(source).map(|p| format!(" (its name suggests `{}`, {})", p.id, p.name)).unwrap_or_default();
+        return Err(ToolError::InvalidArgs(format!(
+            "a .traineddata source needs language: the language the file reads, which its installed name follows{guess}"
+        )));
+    };
+    language_packs::pack(code)
+        .or_else(|| language_packs::catalog().iter().find(|p| p.model == code))
+        .ok_or_else(|| ToolError::InvalidArgs(format!("language `{code}` is not a Tesseract language this app knows")))
 }

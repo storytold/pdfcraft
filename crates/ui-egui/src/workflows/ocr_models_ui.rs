@@ -1,8 +1,10 @@
 //! The OCR models part of Manage OCR Models (storytold/pdfcraft#9300, step 4), shown above the
 //! Tesseract languages of #8786's Manage Languages dialog ([`super::ocr_languages`]): every engine
 //! and pack this app reads, with its languages, version, size, folder and whether it can be used
-//! and why not; the default model; installing a pack from a folder or ZIP file; removing one, with
-//! the space freed; and each pack folder, with why this app can't write to it when it can't.
+//! and why not; the default model; installing a pack from a folder or ZIP file, or a single
+//! Tesseract `.traineddata` file for the language the user picks (most community models come so,
+//! and the official ones change rarely); removing one, with the space freed; and each pack folder,
+//! with why this app can't write to it when it can't.
 //!
 //! Nothing here downloads: new packs come from ArtCraft Launcher's OCR page, which installs into
 //! the shared folder this app reads. The list is read, and packs installed and removed, on a
@@ -14,6 +16,7 @@ use std::time::Duration;
 
 use pdfcraft_engine::ocr::addon_manage::{self, InstallError, Installed, Removed};
 use pdfcraft_engine::ocr::engines::EntrySource;
+use pdfcraft_engine::ocr::language_packs;
 use pdfcraft_engine::ocr::models::{FolderKind, ModelRow, ModelsOverview, PackFolder, models_overview_within};
 
 use craft::theme::variant::Tone;
@@ -30,11 +33,30 @@ use super::ocr_ui::OcrDraft;
 pub(crate) enum Pick {
     Folder,
     Zip,
+    /// A single Tesseract `.traineddata` file.
+    Traineddata,
+}
+
+/// What an install reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// A pack folder or a ZIP file holding one.
+    Pack(PathBuf),
+    /// A `.traineddata` file, installed for the catalog language with this id.
+    Traineddata(PathBuf, String),
+}
+
+impl Source {
+    fn path(&self) -> &PathBuf {
+        match self {
+            Source::Pack(p) | Source::Traineddata(p, _) => p,
+        }
+    }
 }
 
 enum Done {
     Listed(ModelsOverview),
-    Installed { source: PathBuf, folder: PathBuf, result: Result<Installed, InstallError> },
+    Installed { source: Source, folder: PathBuf, result: Result<Installed, InstallError> },
     Removed { name: String, result: Result<Removed, String> },
 }
 
@@ -44,7 +66,10 @@ enum Confirm {
     /// Remove the pack `name` in `pack` from the pack folder `root`.
     Remove { name: String, pack: PathBuf, root: PathBuf, bytes: Option<u64> },
     /// Replace the pack of the same name in `folder` with the one in `source`.
-    Replace { name: String, source: PathBuf, folder: PathBuf },
+    Replace { name: String, source: Source, folder: PathBuf },
+    /// Ask which language the `.traineddata` file `file` reads (a catalog id, empty until chosen)
+    /// before installing it into `folder`.
+    Language { file: PathBuf, folder: PathBuf, language: String },
 }
 
 #[derive(Default)]
@@ -91,17 +116,34 @@ impl Models {
         self.pick.take()
     }
 
-    /// Install the pack the user picked into the chosen pack folder.
+    /// Install what the user picked into the chosen pack folder. A `.traineddata` file first asks
+    /// which language it reads, suggesting the one its name points to.
     pub(crate) fn install_from(&mut self, source: PathBuf) {
         let Some(folder) = self.target.clone() else { return };
-        self.install(source, folder, false);
+        if addon_manage::is_traineddata(&source) {
+            let language = addon_manage::language_from_file_name(&source).map(|p| p.id.to_owned()).unwrap_or_default();
+            self.message.clear();
+            self.confirm = Some(Confirm::Language { file: source, folder, language });
+            self.focus_prompt = true;
+            return;
+        }
+        self.install(Source::Pack(source), folder, false);
     }
 
-    fn install(&mut self, source: PathBuf, folder: PathBuf, replace: bool) {
+    fn install(&mut self, source: Source, folder: PathBuf, replace: bool) {
         self.confirm = None;
-        let shown = source.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let shown = source.path().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let message = crate::i18n::fmt(tl!("Installing {name}…"), &[("name", &shown)]);
-        self.start(message, move || Done::Installed { result: addon_manage::install(&source, &folder, replace), source, folder });
+        self.start(message, move || {
+            let result = match &source {
+                Source::Pack(path) => addon_manage::install(path, &folder, replace),
+                Source::Traineddata(file, id) => match language_packs::pack(id) {
+                    Some(language) => addon_manage::install_traineddata(file, language, &folder, replace),
+                    None => Err(InstallError::Refused(format!("`{id}` is not a Tesseract language this app knows"))),
+                },
+            };
+            Done::Installed { result, source, folder }
+        });
     }
 
     fn remove(&mut self, name: String, pack: PathBuf, root: PathBuf) {
@@ -174,7 +216,9 @@ impl Models {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
         ui.heading(tl!("OCR models"));
-        ui.label(tl!("To download more models and language packs, use the OCR page of ArtCraft Launcher. You can also install a pack from a folder or ZIP file."));
+        ui.label(tl!(
+            "To download more models and language packs, use the OCR page of ArtCraft Launcher. You can also install a pack from a folder or ZIP file, or a single Tesseract model file (.traineddata)."
+        ));
         let busy = self.busy();
         let Some(overview) = self.overview.clone() else {
             ui.horizontal(|ui| {
@@ -236,6 +280,9 @@ impl Models {
                 }
             });
         }
+        if let Some(Confirm::Language { file, folder, mut language }) = self.confirm.clone() {
+            self.language_prompt(ui, file, folder, &mut language);
+        }
         if let Some(Confirm::Remove { name, pack, root, bytes }) = self.confirm.clone() {
             let freed = bytes.map(size).unwrap_or_default();
             ui.label(crate::i18n::fmt(
@@ -266,6 +313,36 @@ impl Models {
             // The result of an action finishing off the user's focus: announced, not only drawn.
             Notice::new(Tone::Neutral, self.message.clone()).announce(Politeness::Polite).show(ui);
         }
+    }
+
+    /// Which language the `.traineddata` file reads: Tesseract finds a language by its file name,
+    /// so the file is installed under that language's code.
+    fn language_prompt(&mut self, ui: &mut egui::Ui, file: PathBuf, folder: PathBuf, language: &mut String) {
+        let shown = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        ui.label(crate::i18n::fmt(
+            tl!("Which language does {name} read? Tesseract uses it for that language, so choose the one the model was trained for."),
+            &[("name", &shown)],
+        ));
+        let entries: Vec<Entry<String>> = language_packs::catalog().iter().map(|p| Entry::new(p.id.to_owned(), p.name)).collect();
+        let mut select = Select::new(tl!("Model language"), Bind::bound(language), &entries).searchable();
+        if self.focus_prompt {
+            select = select.request_focus(FocusRequest::Take);
+        }
+        select.show(ui);
+        let chosen = language_packs::pack(language).map(|p| p.id.to_owned());
+        ui.horizontal(|ui| {
+            let install = ui.add_enabled(chosen.is_some(), egui::Button::new(tl!("Install")));
+            let install = install.on_disabled_hover_text(tl!("Choose the language the model reads first."));
+            if install.clicked()
+                && let Some(id) = chosen.clone()
+            {
+                self.install(Source::Traineddata(file.clone(), id), folder.clone(), false);
+            } else if Button::new(tl!("Cancel")).show(ui).response().clicked() {
+                self.confirm = None;
+            } else {
+                self.confirm = Some(Confirm::Language { file, folder, language: language.clone() });
+            }
+        });
     }
 
     fn model_row(&mut self, ui: &mut egui::Ui, overview: &ModelsOverview, row: &ModelRow, d: &mut OcrDraft) {
@@ -379,6 +456,9 @@ impl Models {
             }
             if ui.add_enabled(can, egui::Button::new(tl!("Install from ZIP File…"))).clicked() {
                 self.pick = Some(Pick::Zip);
+            }
+            if ui.add_enabled(can, egui::Button::new(tl!("Install a Tesseract Model File…"))).clicked() {
+                self.pick = Some(Pick::Traineddata);
             }
         });
     }

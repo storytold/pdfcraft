@@ -16542,6 +16542,37 @@ fn ocr_packs_install_list_and_remove_inside_the_automation_roots() {
     assert!(gone.contains("no OCR pack named"), "{gone}");
 }
 
+/// A single Tesseract `.traineddata` file installs as a pack whose manifest this app writes: it
+/// needs the language (the refusal suggests the one its name points to), goes in under that
+/// language's Tesseract code, lists as checked, and a file that isn't language data is refused.
+#[test]
+fn a_traineddata_file_installs_as_a_checked_pack_for_the_language_given() {
+    let dir = workdir("ocr-traineddata");
+    let mut a = auto(&dir);
+    let mut data = 1i32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[0; 8]);
+    data.extend_from_slice(b"tamil language data");
+    std::fs::write(dir.join("tam_v3.1.traineddata"), &data).unwrap();
+
+    let unsaid = a.call("ocr_model_install", &json!({ "source": "tam_v3.1.traineddata", "folder": "packs" })).unwrap_err().to_string();
+    assert!(unsaid.contains("language") && unsaid.contains("Tamil"), "the language is asked for, with the guess: {unsaid}");
+    assert!(!dir.join("packs").join("tam_v3.1").exists());
+    let bad = a.call("ocr_model_install", &json!({ "source": "tam_v3.1.traineddata", "folder": "packs", "language": "zz" }));
+    assert!(matches!(bad, Err(ToolError::InvalidArgs(_))), "{bad:?}");
+
+    let installed = ok(&mut a, "ocr_model_install", json!({ "source": "tam_v3.1.traineddata", "folder": "packs", "language": "tam" }));
+    let folder = std::path::PathBuf::from(installed["folder"].as_str().unwrap());
+    assert_eq!(std::fs::read(folder.join("tam.traineddata")).unwrap(), data, "named for the language, so Tesseract finds it");
+    let listed = ok(&mut a, "ocr_models", json!({ "folder": "packs" }));
+    assert_eq!(listed["models"][0]["name"], installed["name"], "{listed}");
+    assert_eq!(listed["models"][0]["engine"], "tesseract", "{listed}");
+    assert_eq!(listed["models"][0]["verified"], true, "the written manifest's SHA-256 matches: {listed}");
+
+    std::fs::write(dir.join("notes.traineddata"), b"not language data").unwrap();
+    let wrong = a.call("ocr_model_install", &json!({ "source": "notes.traineddata", "folder": "other", "language": "ta" })).unwrap_err().to_string();
+    assert!(wrong.contains("not Tesseract language data"), "{wrong}");
+}
+
 /// ocr_engines lists the built-in engines, each runnable or with a reason, and counts the default
 /// add-on roots (outside the automation root) without reading them. A recognize tool that names an
 /// add-on it cannot find fails with that name and reads with nothing else; a malformed engine

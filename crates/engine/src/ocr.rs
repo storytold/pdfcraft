@@ -18,6 +18,8 @@ use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, Reque
 pub use pdfcraft_ocr::addon_manage;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pdfcraft_ocr::language_packs;
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
     StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,

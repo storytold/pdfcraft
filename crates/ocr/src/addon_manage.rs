@@ -1,7 +1,7 @@
-//! Installing OCR packs into a pack folder from a folder or a ZIP file, removing them, and the
-//! facts the Manage OCR models dialog shows: a pack's size on disk and whether a folder can be
-//! written. No network: new packs come from ArtCraft Launcher's OCR page or from a file the user
-//! picks.
+//! Installing OCR packs into a pack folder from a folder, a ZIP file or a single Tesseract
+//! `.traineddata` file (for which this app writes the manifest), removing them, and the facts the
+//! Manage OCR models dialog shows: a pack's size on disk and whether a folder can be written. No
+//! network: new packs come from ArtCraft Launcher's OCR page or from a file the user picks.
 //!
 //! A pack is staged in a hidden folder inside the destination, checked (its manifest parses and
 //! every file it lists matches its SHA-256), and only then renamed into place, so a half-copied
@@ -12,7 +12,12 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::addon_manifest::to_hex;
 use crate::addons::{self, MANIFEST_FILE, MAX_VERIFY_BYTES, MAX_VERIFY_FILE_BYTES, OcrModel};
+use crate::language_packs::Pack;
+
+/// The extension of Tesseract language data files.
+pub const TRAINEDDATA: &str = "traineddata";
 
 /// The largest ZIP file read: it is read into memory to be checked before anything is written.
 pub const MAX_ZIP_BYTES: u64 = 1 << 30;
@@ -134,6 +139,136 @@ pub fn install(source: &Path, folder: &Path, replace: bool) -> Result<Installed,
     } else {
         return Err(format!("{} is neither a folder nor a .zip file", source.display()).into());
     }
+    put_in_place(staging, folder, replace)
+}
+
+/// Install one Tesseract language data file (`.traineddata`, as most community models come) into
+/// `folder` as a pack this app writes the manifest of: the file goes in as
+/// `<code>.traineddata`, where `<code>` is `language`'s Tesseract code, because Tesseract finds a
+/// language by its file name, and the manifest lists the SHA-256 computed while copying it. The
+/// pack is named after the file ([`traineddata_pack_name`]). It is staged, checked and put in
+/// place as [`install`] does, and a pack of the same name is replaced only when `replace` is set.
+///
+/// # Errors
+///
+/// The file is not plain, not named `.traineddata`, too large or not Tesseract language data, or
+/// the destination can't be written; nothing is left behind in `folder` then.
+pub fn install_traineddata(file: &Path, language: &Pack, folder: &Path, replace: bool) -> Result<Installed, InstallError> {
+    let meta = std::fs::symlink_metadata(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("{} is not a plain file", file.display()).into());
+    }
+    if !is_traineddata(file) {
+        return Err(format!("{} is not a .{TRAINEDDATA} file", file.display()).into());
+    }
+    if meta.len() > MAX_VERIFY_FILE_BYTES {
+        return Err(format!("{} is over the {} GiB limit for one file", file.display(), MAX_VERIFY_FILE_BYTES >> 30).into());
+    }
+    let name = traineddata_pack_name(file, language);
+    std::fs::create_dir_all(folder).map_err(|e| format!("can't make {}: {e}", folder.display()))?;
+    let staging = tempfile::Builder::new()
+        .prefix(&format!("{STAGING_PREFIX}install-"))
+        .tempdir_in(folder)
+        .map_err(|e| format!("this app can't write to {}: {e}", folder.display()))?;
+    let into = staging.path().join("pack");
+    std::fs::create_dir(&into).map_err(|e| format!("can't make {}: {e}", into.display()))?;
+    let data = format!("{}.{TRAINEDDATA}", language.model);
+    let digest = copy_hashing(file, &into.join(&data))?;
+    let manifest = format!(
+        "# Written by PdfCraft when a single .{TRAINEDDATA} file was installed.\nname = {name}\nengine = tesseract\nlabel = {}\nlanguages = {}\nsha256 = {data} {}\n",
+        language.name,
+        language.id,
+        to_hex(&digest)
+    );
+    write_new(&into.join(MANIFEST_FILE), manifest.as_bytes()).map_err(|e| format!("can't write {MANIFEST_FILE}: {e}"))?;
+    put_in_place(staging, folder, replace)
+}
+
+/// Whether `path` is named like Tesseract language data (`.traineddata`), which
+/// [`install_traineddata`] installs.
+#[must_use]
+pub fn is_traineddata(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(TRAINEDDATA))
+}
+
+/// The language a `.traineddata` file's name points to, if any: the catalog language whose
+/// Tesseract code is the whole name (`tam.traineddata`) or begins it before `_`, `-` or `.`
+/// (`tam_v3.1.traineddata`); the longest code wins, so `aze_cyrl_new` is Azerbaijani (Cyrillic).
+/// A suggestion for the user to confirm, never a check of what the file holds.
+#[must_use]
+pub fn language_from_file_name(path: &Path) -> Option<&'static Pack> {
+    let stem = path.file_stem()?.to_str()?.to_ascii_lowercase();
+    crate::language_packs::catalog()
+        .iter()
+        .filter(|p| stem.strip_prefix(p.model).is_some_and(|rest| rest.is_empty() || rest.starts_with(['_', '-', '.'])))
+        .max_by_key(|p| p.model.len())
+}
+
+/// The name a `.traineddata` file installs as: its name without the extension, each character a
+/// pack name can't hold turned into `-`, so `tam_v3.1.traineddata` is the pack `tam_v3.1` and
+/// installing a newer file of the same name asks to replace it. `tesseract-<code>` when the file's
+/// name leaves nothing usable.
+#[must_use]
+pub fn traineddata_pack_name(path: &Path, language: &Pack) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default();
+    let cleaned: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' }).collect();
+    let trimmed = cleaned.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).chars().take(64).collect::<String>();
+    let trimmed = trimmed.trim_end_matches(['.', '-']);
+    if crate::addon_manifest::checked_name(trimmed).is_ok() && checked_folder_name(trimmed).is_ok() {
+        trimmed.to_owned()
+    } else {
+        format!("tesseract-{}", language.model)
+    }
+}
+
+/// Copy `from` into the new file `to`, refusing what isn't Tesseract language data, and return the
+/// SHA-256 of the bytes written.
+fn copy_hashing(from: &Path, to: &Path) -> Result<[u8; 32], String> {
+    use sha2::Digest as _;
+    use std::io::{Read as _, Write as _};
+    let mut src = std::fs::File::open(from).map_err(|e| format!("can't read {}: {e}", from.display()))?;
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(to).map_err(|e| format!("can't write {}: {e}", to.display()))?;
+    let mut hash = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut head = Vec::with_capacity(4);
+    let mut total = 0u64;
+    loop {
+        let n = src.read(&mut buf).map_err(|e| format!("can't read {}: {e}", from.display()))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > MAX_VERIFY_FILE_BYTES {
+            return Err(format!("{} is over the {} GiB limit for one file", from.display(), MAX_VERIFY_FILE_BYTES >> 30));
+        }
+        let chunk = buf.get(..n).unwrap_or_default();
+        let want = 4usize.saturating_sub(head.len()).min(chunk.len());
+        head.extend_from_slice(chunk.get(..want).unwrap_or_default());
+        hash.update(chunk);
+        out.write_all(chunk).map_err(|e| format!("can't write {}: {e}", to.display()))?;
+    }
+    if !looks_like_traineddata(&head, total) {
+        return Err(format!("{} is not Tesseract language data", from.display()));
+    }
+    out.sync_all().map_err(|e| format!("can't write {}: {e}", to.display()))?;
+    Ok(hash.finalize().into())
+}
+
+/// Whether a file starting with `head` and `len` bytes long can be Tesseract language data: it
+/// opens with a count of its parts (1 to 1,000, in either byte order) followed by an 8-byte offset
+/// for each. A cheap guard against picking the wrong file, not a full check: Tesseract reads the
+/// rest when it runs.
+fn looks_like_traineddata(head: &[u8], len: u64) -> bool {
+    let Ok(bytes) = <[u8; 4]>::try_from(head) else { return false };
+    [i32::from_le_bytes(bytes), i32::from_be_bytes(bytes)]
+        .into_iter()
+        .filter_map(|n| u64::try_from(n).ok())
+        .any(|n| (1..=1_000).contains(&n) && len >= 4 + 8 * n)
+}
+
+/// Check the one pack staged in `staging` and rename it into `folder` under its name, swapping out
+/// a pack of the same name only when `replace` is set.
+fn put_in_place(staging: tempfile::TempDir, folder: &Path, replace: bool) -> Result<Installed, InstallError> {
     let model = staged_pack(staging.path())?;
     let target = folder.join(checked_folder_name(&model.name)?);
     let replaced = std::fs::symlink_metadata(&target).is_ok();
@@ -444,6 +579,55 @@ mod tests {
         pack_folder(&t.path().join("two").join("a"), "a", b"1");
         pack_folder(&t.path().join("two").join("b"), "b", b"2");
         assert!(install(&t.path().join("two"), &t.path().join("p"), false).unwrap_err().to_string().contains("2 OCR packs"));
+    }
+
+    /// Bytes shaped like Tesseract language data: a part count, an offset per part, then `body`.
+    fn traineddata(body: &[u8]) -> Vec<u8> {
+        let mut out = 2i32.to_le_bytes().to_vec();
+        out.extend_from_slice(&[0; 16]);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn language(id: &str) -> &'static Pack {
+        crate::language_packs::pack(id).unwrap()
+    }
+
+    #[test]
+    fn a_traineddata_file_installs_as_a_pack_tesseract_reads_for_the_chosen_language() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("tam_v3.1.traineddata");
+        std::fs::write(&file, traineddata(b"tamil v3.1")).unwrap();
+        let dest = t.path().join("packs");
+        let done = install_traineddata(&file, language("ta"), &dest, false).unwrap();
+        assert_eq!(done.name, "tam_v3.1");
+        assert_eq!(std::fs::read(done.folder.join("tam.traineddata")).unwrap(), traineddata(b"tamil v3.1"), "named for the language picked");
+        assert_eq!(addons::verified_tessdata_dir_in(std::slice::from_ref(&dest), "tam"), Some(done.folder.clone()), "Tesseract reads it");
+        assert!(file.exists(), "the picked file is copied, not moved");
+
+        std::fs::write(&file, traineddata(b"tamil v3.2")).unwrap();
+        assert!(matches!(install_traineddata(&file, language("ta"), &dest, false), Err(InstallError::Taken { .. })));
+        assert!(install_traineddata(&file, language("ta"), &dest, true).unwrap().replaced);
+        assert_eq!(std::fs::read(done.folder.join("tam.traineddata")).unwrap(), traineddata(b"tamil v3.2"));
+
+        let wrong = t.path().join("notes.traineddata");
+        std::fs::write(&wrong, b"just some text, not language data").unwrap();
+        let err = install_traineddata(&wrong, language("ta"), &t.path().join("other"), false).unwrap_err().to_string();
+        assert!(err.contains("not Tesseract language data"), "{err}");
+        assert_eq!(std::fs::read_dir(t.path().join("other")).unwrap().count(), 0, "nothing is left behind");
+    }
+
+    #[test]
+    fn a_traineddata_files_name_suggests_its_language_and_gives_a_safe_pack_name() {
+        let lang = |n: &str| language_from_file_name(Path::new(n)).map(|p| p.id);
+        assert_eq!(lang("tam_v3.1.traineddata"), Some("ta"));
+        assert_eq!(lang("aze_cyrl-best.traineddata"), Some("az-Cyrl"), "the longest code wins");
+        assert_eq!(lang("tamil.traineddata"), None, "a code must end at a separator");
+        for file in ["tam_v3.1.traineddata", "Tamil best (2025).traineddata", "....traineddata", "nul.traineddata", "ü.traineddata"] {
+            let name = traineddata_pack_name(Path::new(file), language("ta"));
+            assert!(crate::addon_manifest::checked_name(&name).is_ok() && checked_folder_name(&name).is_ok(), "{file} gave {name}");
+        }
+        assert!(traineddata_pack_name(Path::new("Tamil best.traineddata"), language("ta")).starts_with("Tamil"), "named after the file");
     }
 
     #[test]

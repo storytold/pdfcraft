@@ -781,7 +781,8 @@ impl PdfCraftApp {
                 Some(CHOOSE_PACK_FOLDER) => Some((pack_folder_request(), "pack_folder")),
                 _ => None,
             };
-            // Manage OCR Models' Install from Folder… and Install from ZIP File… ask for the pack.
+            // Manage OCR Models' Install from Folder…, Install from ZIP File… and Install a Tesseract
+            // Model File… ask for what to install.
             if let Some(pick) = self.dialogs.get_mut::<LanguageDialog>().and_then(LanguageDialog::take_pick) {
                 use super::ocr_models_ui::Pick;
                 let request = match pick {
@@ -791,6 +792,9 @@ impl PdfCraftApp {
                     Pick::Zip => craft::host::PickRequest::open("ocr-pack-zip")
                         .title(tl!("Choose an OCR pack ZIP file to install").to_string())
                         .filter(tl!("ZIP file"), &["zip"]),
+                    Pick::Traineddata => craft::host::PickRequest::open("ocr-traineddata")
+                        .title(tl!("Choose a Tesseract model file to install").to_string())
+                        .filter(tl!("Tesseract model"), &["traineddata"]),
                 };
                 self.pick_first(request, None, |app, _, path| {
                     if let Some(dialog) = app.dialogs.get_mut::<LanguageDialog>() {

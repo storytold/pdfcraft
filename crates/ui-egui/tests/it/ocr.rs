@@ -183,6 +183,69 @@ fn manage_ocr_models_installs_a_pack_makes_it_the_default_and_removes_it() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Manage OCR Models installs a single Tesseract `.traineddata` file: it asks which language the
+/// file reads (Install waits for an answer), then installs it as a pack under that language's
+/// Tesseract code, with a manifest this app wrote that lists the file's SHA-256.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn manage_ocr_models_installs_a_tesseract_model_file_for_the_language_picked() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    let base = std::env::temp_dir().join(format!("pdfcraft-ui-ocr-traineddata-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let packs = base.join("packs");
+    std::fs::create_dir_all(&packs).unwrap();
+    // A name that points to no language, so the language is chosen here.
+    let file = base.join("community-best.traineddata");
+    let mut data = 1i32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[0; 8]);
+    data.extend_from_slice(b"tamil language data");
+    std::fs::write(&file, &data).unwrap();
+    let before = pdfcraft_engine::ocr::addons::pack_sources();
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![file.clone()])]));
+    let pack_folder = packs.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 2400.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(files);
+        app.ocr_draft.launcher_packs = false;
+        app.ocr_draft.pack_folder = Some(pack_folder);
+        app.open_bytes(&cc.egui_ctx, "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Manage OCR Models…").click();
+    h.run_steps(3);
+    let ready = |h: &Harness<'_, PdfCraftApp>| h.query_by_label("Install a Tesseract Model File…").is_some_and(|b| !b.accesskit_node().is_disabled());
+    wait_for(&mut h, "listing the models", ready);
+    h.get_by_label("Install a Tesseract Model File…").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the language question", |h| h.query_by_role_and_label(Role::ComboBox, "Model language").is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Install").accesskit_node().is_disabled(), "Install waits for the language");
+    assert!(std::fs::read_dir(&packs).unwrap().next().is_none(), "nothing is installed before the language is chosen");
+    h.get_by_role_and_label(Role::ComboBox, "Model language").click();
+    h.run_steps(3);
+    for letter in ["T", "a", "m", "i", "l"] {
+        h.get_by_label("Model language Search").type_text(letter);
+        h.run_steps(2);
+    }
+    h.get_by_label("Tamil").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Install").click();
+    h.run_steps(3);
+    wait_for(&mut h, "the install", |h| h.query_by_label_contains("Installed community-best").is_some());
+    let pack = packs.join("community-best");
+    assert_eq!(std::fs::read(pack.join("tam.traineddata")).unwrap(), data, "installed under the Tesseract code of the language picked");
+    let found = pdfcraft_engine::ocr::addons::discover_ocr_models(std::slice::from_ref(&packs));
+    let model = found.by_name("community-best").expect("listed as a pack");
+    assert!(model.verify().is_ok(), "the manifest this app wrote checks");
+    assert_eq!(model.languages(), ["ta"]);
+    assert!(file.exists(), "the picked file is copied, not moved");
+    pdfcraft_engine::ocr::set_pack_sources(before);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// The install buttons, the result of an action and the Replace/Remove questions stay above the
 /// models scroll area's edge (where the Tesseract languages start), and a question takes the
 /// keyboard focus (storytold/pdfcraft#9450).
