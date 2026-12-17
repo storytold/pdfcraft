@@ -916,6 +916,26 @@ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::De
     }
 }
 
+/// `take_failure` returns at most the first 4096 bytes and removes the record. Save a bounded
+/// suffix first if that would lose the recovery path. Like the updater, never follow a link.
+#[cfg(windows)]
+fn update_failure_tail(paths: &craft_update::Paths) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const RECORD_LIMIT: usize = 4096;
+    let path = paths.logs().join("self-update-error.txt");
+    let mut file = std::fs::File::options().read(true).custom_flags(winsafe::co::FILE_FLAG::OPEN_REPARSE_POINT.raw()).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() <= RECORD_LIMIT as u64 {
+        return None;
+    }
+    let mut bytes = [0; RECORD_LIMIT];
+    file.seek(SeekFrom::End(-(RECORD_LIMIT as i64))).ok()?;
+    file.read_exact(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Tell the user why the last update didn't install. On Windows a helper installs it once the app
 /// has closed; when that fails, the helper starts the old copy again and leaves the reason for its
 /// next start. Read by nothing, it left the reporter of #5546 with the same update offered again
@@ -926,12 +946,13 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
     // so a notice can't fill the window and the log line stays a line. Both ends are kept, since
     // an update that couldn't put the previous files back ends by saying where they are.
     const KEEP: usize = 300;
+    let saved_tail = update_failure_tail(paths);
     if let Some(error) = craft_update::self_update::take_failure(paths) {
         let error = error.trim();
-        let count = error.chars().count();
-        let shown = if count > KEEP.saturating_mul(2) {
+        let shown = if saved_tail.is_some() || error.chars().count() > KEEP * 2 {
             let head: String = error.chars().take(KEEP).collect();
-            let tail: String = error.chars().skip(count.saturating_sub(KEEP)).collect();
+            let end = saved_tail.as_deref().unwrap_or(error).trim_end();
+            let tail: String = end.chars().skip(end.chars().count().saturating_sub(KEEP)).collect();
             format!("{head} … {tail}")
         } else {
             error.to_owned()
