@@ -392,12 +392,12 @@ impl<'a> MeasureTool<'a> {
         points
     }
 
-    /// The live reading of the vertices with the pointer's point as the next one.
-    fn refresh_reading(&mut self) {
+    /// The live reading of the vertices, with the pointer's point as the next one when `with_hover`.
+    fn refresh_reading(&mut self, with_hover: bool) {
         if self.view.page.is_none() || self.view.points.is_empty() {
             return;
         }
-        let points = self.vertices(true);
+        let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
             match measure::reading(self.tool.kind(), &points, scale) {
                 Ok(reading) => self.view.reading = Some(reading),
@@ -454,7 +454,7 @@ impl CanvasTool for MeasureTool<'_> {
         if finishes || pointer.clicks == 2 && matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() {
             self.finish(page);
         }
-        self.refresh_reading();
+        self.refresh_reading(true);
         ToolAction::Done
     }
 
@@ -464,7 +464,7 @@ impl CanvasTool for MeasureTool<'_> {
 
     fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         self.view.hover = self.locate(pointer.pos, cx);
-        self.refresh_reading();
+        self.refresh_reading(true);
     }
 
     fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
@@ -477,7 +477,7 @@ impl CanvasTool for MeasureTool<'_> {
         if self.view.points.is_empty() { ToolClaims::NONE } else { ToolClaims::NONE.deletes() }
     }
 
-    fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         match key {
             ToolKey::Submit => match self.view.page {
                 Some(page) if matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() => {
@@ -488,7 +488,9 @@ impl CanvasTool for MeasureTool<'_> {
             },
             ToolKey::Delete { forward: false, .. } => {
                 let popped = self.view.points.pop().is_some();
-                self.refresh_reading();
+                // The hover outlives the pointer's leaving the canvas (`MeasureView::hover`): measured to only while the
+                // pointer is there, as `paint` draws it.
+                self.refresh_reading(cx.pointer.is_some());
                 popped
             }
             ToolKey::Cancel => {

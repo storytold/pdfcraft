@@ -3,6 +3,7 @@ use craft::automation::files::pick_method;
 use craft::automation::screenshot::CaptureGeometry;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::automation::window::window_method;
+use craft::host::Picked;
 use craft::ui::runtime::windows::WindowHost;
 use egui::ViewportId;
 use serde_json::{Value, json};
@@ -23,6 +24,17 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             Ok(_) => Reply::AfterInput,
             Err(e) => Reply::from_result(Err(e)),
         };
+    }
+    // The save flow takes only `Picked::Saved` as an answer and reads any other as Cancel, and the pinned craft-libs'
+    // `pick_method` answers `save` with `Picked::Paths`, so an agent's save would write nothing. The answer still goes
+    // through the host's files, which hold it to the agent folders.
+    // shortcut: craft-libs main answers `Saved` itself; drop this arm when the pinned rev moves past that change.
+    if method == "ui.pick"
+        && p.as_object().is_some_and(|fields| fields.len() == 1)
+        && let Some(path) = p.get("save").and_then(Value::as_str)
+    {
+        let answered = app.host.files().answer_next(Picked::Saved { path: path.into(), file_type: None });
+        return Reply::from_result(answered.map(|()| json!({ "answered": "next" })).map_err(|e| e.to_string()));
     }
     if let Some(result) = pick_method(app.host.files(), method, p) {
         return Reply::from_result(result);
@@ -94,4 +106,42 @@ fn only_params(p: &Value, method: &str, allowed: &[&str]) -> Result<(), String> 
         return Err(format!("{method}: unknown parameter {key:?}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use craft::dialogs::service::FileService;
+    use craft::host::{Host, Wake};
+    use serde_json::json;
+
+    use crate::editing::SaveTarget;
+
+    /// An agent's `ui.pick {save}` answers Save As with a file to write. Any answer but a saved one is a Cancel there,
+    /// which writes nothing and says nothing.
+    #[test]
+    fn a_save_answer_from_the_control_channel_writes_the_document() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-control-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let chosen = dir.join("chosen.pdf");
+        let (files, mut panels) = FileService::scripted(Wake::none(), []);
+        let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+        let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+        let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "source.pdf", None, bytes.to_vec()).unwrap();
+
+        let _ = super::handle(&mut app, &ctx, "ui.pick", &json!({ "save": chosen.to_string_lossy() }));
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+
+        assert!(std::fs::read(&chosen).unwrap_or_default().starts_with(b"%PDF"), "the document is at the path the agent gave");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

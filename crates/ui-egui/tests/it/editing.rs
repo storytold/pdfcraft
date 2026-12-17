@@ -8770,6 +8770,36 @@ fn delete_with_the_pointer_on_the_pages_panel_deletes_a_page() {
     h.get_by_label("Delete").click();
     h.run_steps(4);
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), pages - 1, "a page goes");
+
+    // Every tool leaves the key to the panel, not only Edit text: here a Measure point is there to take back.
+    let mut h = picture_pages(false);
+    h.set_option("quick", "measure-perimeter").unwrap();
+    h.set_option("panel", "pages").unwrap();
+    h.run_steps(4);
+    let on_page = page_at(&h, 0, 60.0, 250.0);
+    slipping_click(&mut h, on_page, on_page);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "a point is placed");
+    let viewport = h.state().views[0].viewport_rect();
+    let on_panel = egui::pos2(viewport.right() + 60.0, viewport.center().y);
+    h.hover_at(on_panel);
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "the point stays");
+    assert!(crate::support::dialog_open(&h), "the panel asks to delete the page");
+
+    // Where a closed panel was, Delete is the page's again.
+    let mut h = picture_pages(false);
+    h.set_option("panel", "pages").unwrap();
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    let pictures = h.state().session.get(id).unwrap().page_images(0).len();
+    h.set_option("panel", "none").unwrap();
+    h.hover_at(on_panel);
+    h.run_steps(4);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().page_images(0).len(), pictures - 1, "the picture goes");
 }
 
 /// An edit that runs between the Pages panel capturing the pages and the ask being processed
