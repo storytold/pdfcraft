@@ -315,6 +315,8 @@ pub(crate) struct MeasureTool<'a> {
     units: crate::units::Unit,
     author: String,
     edit: Option<Edit>,
+    /// The pointer is on the canvas this pass. A key's own context never has a pointer.
+    pointer_here: bool,
 }
 
 impl<'a> MeasureTool<'a> {
@@ -338,7 +340,7 @@ impl<'a> MeasureTool<'a> {
         }
         view.reads
             .get_or_insert_with(|| JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions { name: "measure-snap", ..QueueOptions::default() }));
-        Self { view, doc, pages, tool, units, author: author.into(), edit: None }
+        Self { view, doc, pages, tool, units, author: author.into(), edit: None, pointer_here: false }
     }
 
     /// The measurement the tool finished this pass, for the page body to apply.
@@ -412,6 +414,10 @@ impl<'a> MeasureTool<'a> {
 }
 
 impl CanvasTool for MeasureTool<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.pointer_here = cx.pointer.is_some();
+    }
+
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         if !self.doc.allows_annotation() {
             return ToolAction::Ignored;
@@ -477,7 +483,7 @@ impl CanvasTool for MeasureTool<'_> {
         if self.view.points.is_empty() { ToolClaims::NONE } else { ToolClaims::NONE.deletes() }
     }
 
-    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+    fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
             ToolKey::Submit => match self.view.page {
                 Some(page) if matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() => {
@@ -490,7 +496,7 @@ impl CanvasTool for MeasureTool<'_> {
                 let popped = self.view.points.pop().is_some();
                 // The hover outlives the pointer's leaving the canvas (`MeasureView::hover`): measured to only while the
                 // pointer is there, as `paint` draws it.
-                self.refresh_reading(cx.pointer.is_some());
+                self.refresh_reading(self.pointer_here);
                 popped
             }
             ToolKey::Cancel => {

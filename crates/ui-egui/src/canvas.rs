@@ -1844,7 +1844,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // Edit a PDF: added text and images can be selected, moved and edited.
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
-    let pages_panel_open = app.right() == Some(crate::RightPanel::Pages);
+    // The dock keeps its panels while F8 or full screen hides them, so the layout alone does not say the panel shows.
+    let pages_panel_shown = app.right() == Some(crate::RightPanel::Pages) && !app.hidden_interface().window_ui && !app.full_screen_document();
     let chosen = app.quick_tool;
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
@@ -1914,9 +1915,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
-    // Only while the panel is open: it leaves its place behind when it closes, which would go on keeping Delete from the
-    // tools there.
-    let pages_panel = view.pages_panel.filter(|_| pages_panel_open);
+    // Only while the panel shows: it leaves its place behind when it closes or hides, which would go on keeping Delete
+    // from the tools there.
+    let pages_panel = view.pages_panel.filter(|_| pages_panel_shown);
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };

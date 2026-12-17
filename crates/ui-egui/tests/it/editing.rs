@@ -8788,18 +8788,26 @@ fn delete_with_the_pointer_on_the_pages_panel_deletes_a_page() {
     assert_eq!(h.state().views[0].session.measure.points.len(), 1, "the point stays");
     assert!(crate::support::dialog_open(&h), "the panel asks to delete the page");
 
-    // Where a closed panel was, Delete is the page's again.
-    let mut h = picture_pages(false);
-    h.set_option("panel", "pages").unwrap();
-    h.run_steps(4);
-    let id = h.state().views[0].id;
-    let pictures = h.state().session.get(id).unwrap().page_images(0).len();
-    h.set_option("panel", "none").unwrap();
-    h.hover_at(on_panel);
-    h.run_steps(4);
-    h.key_press(egui::Key::Delete);
-    h.run_steps(4);
-    assert_eq!(h.state().session.get(id).unwrap().page_images(0).len(), pictures - 1, "the picture goes");
+    // Where a closed panel was, or one hidden with the rest of the interface, Delete is the page's again.
+    for hidden in [false, true] {
+        let mut h = picture_pages(false);
+        h.set_option("panel", "pages").unwrap();
+        h.run_steps(4);
+        let id = h.state().views[0].id;
+        let pictures = h.state().session.get(id).unwrap().page_images(0).len();
+        if hidden {
+            h.key_press(egui::Key::F8);
+            h.run_steps(2);
+            assert!(h.state().hidden_interface().window_ui, "the interface is hidden");
+        } else {
+            h.set_option("panel", "none").unwrap();
+        }
+        h.hover_at(on_panel);
+        h.run_steps(4);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(4);
+        assert_eq!(h.state().session.get(id).unwrap().page_images(0).len(), pictures - 1, "the picture goes, hidden: {hidden}");
+    }
 }
 
 /// An edit that runs between the Pages panel capturing the pages and the ask being processed
