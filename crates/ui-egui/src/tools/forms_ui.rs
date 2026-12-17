@@ -162,12 +162,18 @@ fn fillable(f: &FormField) -> bool {
     !f.read_only() && !matches!(f.kind, FormFieldKind::PushButton | FormFieldKind::Signature)
 }
 
-/// The fillable widgets in the order Tab and Shift+Tab visit them.
+/// Whether the field takes the focus, on a click and as a Tab stop: one that can be filled in, or a
+/// push button, as another viewer gives it the focus and a Tab stop too.
+fn takes_focus(f: &FormField) -> bool {
+    fillable(f) || (f.kind == FormFieldKind::PushButton && !f.read_only())
+}
+
+/// The widgets that take the focus, in the order Tab and Shift+Tab visit them.
 pub fn tab_order(form: &[FormField], info: &DocInfo) -> Vec<(usize, usize)> {
     let mut order: Vec<(usize, usize, usize)> = form
         .iter()
         .enumerate()
-        .filter(|(_, field)| fillable(field))
+        .filter(|(_, field)| takes_focus(field))
         .flat_map(|(fi, field)| {
             field
                 .widgets
@@ -202,6 +208,8 @@ fn editable_combo(f: &FormField) -> bool {
 
 /// The text a field's editor starts with: its value, or for a combo box the shown text of the
 /// option it picks (a free value typed into an editable one has no option, and shows as is).
+/// A multiline text value may break its lines with CR or CR LF, as the page appearance reads
+/// it; the editor breaks lines at LF only, so those become LF.
 pub(crate) fn draft_text(f: &FormField) -> String {
     let value = f.value.first().cloned().unwrap_or_default();
     if f.kind == FormFieldKind::Combo
@@ -209,7 +217,30 @@ pub(crate) fn draft_text(f: &FormField) -> String {
     {
         return shown.clone();
     }
+    if f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE) && value.contains('\r') {
+        return lf_breaks(&value).collect();
+    }
     value
+}
+
+/// The characters of `s` with each CR LF and lone CR read as LF.
+fn lf_breaks(s: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = s.chars().peekable();
+    std::iter::from_fn(move || {
+        let c = chars.next()?;
+        if c == '\r' {
+            chars.next_if_eq(&'\n');
+            return Some('\n');
+        }
+        Some(c)
+    })
+}
+
+/// Whether `text` is the text a text field's editor opened with (`draft_text`), compared
+/// without building that text, since the dirty check runs on every UI pass.
+fn is_draft_text(f: &FormField, text: &str) -> bool {
+    let value = f.value.first().map(String::as_str).unwrap_or("");
+    value == text || (f.has(field_flags::MULTILINE) && value.contains('\r') && lf_breaks(value).eq(text.chars()))
 }
 
 impl Focus {
@@ -473,7 +504,25 @@ pub(crate) fn field_press(
             }
         }
         PressPhase::Release { pos, click: true, .. } => clicked(session, doc, info, allowed, (f, w, wi), (press.page, *pos, press.mods), geo),
+        // A press that dragged along a text field's text and comes up over the field is still a click
+        // on it, as another viewer runs it: its Mouse Up runs.
+        PressPhase::Release { pos, click: false, .. } if usable && f.kind == FormFieldKind::Text => {
+            let over = session.page_xform(press.page, geo).is_some_and(|xf| widget_rect(&xf, info, press.page, w.rect).contains(*pos));
+            if over {
+                session.forms.triggers.push((widget_ref(f, wi), pdfcraft_engine::FieldTrigger::MouseUp));
+            }
+        }
         _ => {}
+    }
+}
+
+/// Presses the push button `f` (its widget `w`): queues its action, or says it has none.
+fn press_button(session: &mut PageSession, f: &FormField, w: &FormWidget) {
+    match &f.button {
+        Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone())),
+        // Its press already ran its mouse-down action.
+        None if w.mouse_down => {}
+        None => session.forms.notice = Some(FormNotice::NoAction(f.name.clone())),
     }
 }
 
@@ -494,12 +543,16 @@ fn clicked(
     }
     match f.kind {
         _ if f.read_only() || w.read_only => session.forms.notice = Some(FormNotice::ReadOnly(f.name.clone())),
-        FormFieldKind::PushButton => match &f.button {
-            Some(a) => session.forms.button = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), a.clone())),
-            // Its press already ran its mouse-down action.
-            None if w.mouse_down => {}
-            None => session.forms.notice = Some(FormNotice::NoAction(f.name.clone())),
-        },
+        FormFieldKind::PushButton => {
+            // The button takes the focus, as a check box does: what it leaves commits and blurs first,
+            // and Tab goes on from it.
+            if session.forms.focus.as_ref().is_none_or(|x| !x.is_on(f, wi)) {
+                commit(session, form);
+                session.forms.focus = Some(open_focus(f, wi));
+            }
+            session.forms.refocus = true;
+            press_button(session, f, w);
+        }
         FormFieldKind::Text if let Some(script) = &w.mouse_up_script => {
             // Close the editor so the script can replace its value without a stale draft.
             commit(session, form);
@@ -624,6 +677,13 @@ pub(crate) fn field_key(session: &mut PageSession, info: &DocInfo, form: &[FormF
             None
         }
         Intent::Tab => tab_to_next_field(session, info, form, f, widget, true, geo),
+        // Space or Enter presses the focused push button, as a click's release does.
+        Intent::Activate | Intent::Space if !read_only && f.kind == FormFieldKind::PushButton => {
+            if let Some(w) = f.widgets.get(widget) {
+                press_button(session, f, w);
+            }
+            None
+        }
         Intent::Activate | Intent::Space if !read_only => match f.kind {
             FormFieldKind::Radio => select_edit(f, widget),
             FormFieldKind::CheckBox => toggle_edit(f, widget),
@@ -668,7 +728,9 @@ pub(crate) fn draft_edit(focus: &Focus, form: &[FormField]) -> Option<Edit> {
         return None;
     }
     let value = match f.kind {
-        FormFieldKind::Text if f.value.first().map(String::as_str).unwrap_or("") != focus.text => FieldValue::Text(focus.text.clone()),
+        // Against the text the editor opened with, so opening and leaving a field whose line
+        // breaks the editor normalised writes nothing.
+        FormFieldKind::Text if !is_draft_text(f, &focus.text) => FieldValue::Text(focus.text.clone()),
         // Typed into an editable combo box: a shown text picks its option, anything else is the
         // value itself (the engine maps it, and refuses free text when Edit is clear).
         FormFieldKind::Combo if editable_combo(f) && focus.text != draft_text(f) && f.value.first() != Some(&focus.text) => {
@@ -1010,6 +1072,59 @@ mod tests {
         combo.text = "Apple".into();
         refresh_draft(&mut combo, ("Apple", &["a".to_string()]), ("Banana".into(), &["b".to_string()]));
         assert_eq!((combo.text.as_str(), combo.picked.as_slice()), ("Banana", ["b".to_string()].as_slice()));
+    }
+
+    /// A multiline text field holding `value`, with one widget on page 0.
+    fn multiline(value: &str) -> FormField {
+        let obj = pdfcraft_cos::ObjRef::new(4, 0);
+        FormField {
+            name: "notes".into(),
+            obj,
+            kind: FormFieldKind::Text,
+            value: vec![value.into()],
+            default: Vec::new(),
+            flags: field_flags::MULTILINE,
+            max_len: None,
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: String::new(),
+            quadding: 0,
+            tooltip: None,
+            widgets: vec![pdfcraft_engine::FormWidget {
+                mouse_up_script: None,
+                mouse_down: false,
+                obj,
+                page: Some(0),
+                rect: [20.0, 20.0, 220.0, 120.0],
+                on_state: None,
+                state: None,
+                tab: 0,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                list: None,
+                round: false,
+            }],
+            actions: Default::default(),
+            button: None,
+        }
+    }
+
+    /// A value whose lines break with CR or CR LF (as the page shows them) opens in the editor
+    /// with the same lines, and leaving it untouched writes nothing (#7677).
+    #[test]
+    fn the_editor_keeps_the_line_breaks_a_value_has_on_the_page() {
+        for value in ["one\rtwo\r\rfour", "one\r\ntwo\r\n\r\nfour", "one\ntwo\n\nfour"] {
+            let f = multiline(value);
+            let mut focus = open_focus(&f, 0);
+            assert_eq!(focus.text.split('\n').collect::<Vec<_>>(), ["one", "two", "", "four"], "{value:?}");
+            assert!(draft_edit(&focus, std::slice::from_ref(&f)).is_none(), "{value:?}: opening and leaving writes nothing");
+            focus.text.push_str("\nfive");
+            assert!(draft_edit(&focus, std::slice::from_ref(&f)).is_some(), "{value:?}: an edited draft is written");
+        }
     }
 
     #[test]

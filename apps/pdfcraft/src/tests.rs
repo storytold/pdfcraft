@@ -20,6 +20,16 @@ pub(crate) fn install_runtime(ctx: &egui::Context) {
 }
 
 #[test]
+fn the_desktop_monitor_service_installs_once_on_the_root_context() {
+    use craft::window::policy::{Backend, decide_for};
+    use pdfcraft_ui_egui::i18n::Lang;
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let frame = decide_for(craft::window::Prefix::new("PDFCRAFT"), Backend::from_env(), Default::default());
+    super::install_runtime(&cc, frame.clone(), Lang::EN).expect("the desktop runtime installs before the first frame");
+    assert!(super::install_runtime(&cc, frame, Lang::EN).is_err(), "the same root cannot be initialized twice");
+}
+
+#[test]
 fn a_power_preference_without_an_explicit_renderer_retries_native_opengl_on_windows() {
     use eframe::wgpu::Backends;
     for power in [false, true] {
@@ -161,6 +171,46 @@ fn a_software_renderer_is_shown_to_the_user() {
         let notices = shown(app);
         assert!(notices.is_empty(), "{gpu:?}: {notices:?}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_failed_update_says_why_at_the_next_start() {
+    // Issue #5546: the Windows update helper failed, started the old copy again, and left its
+    // reason where craft-update's `take_failure` reads it (`self-update-error.txt` in the logs).
+    let root = std::env::temp_dir().join(format!("pdfcraft-update-failure-{}", std::process::id()));
+    let paths = craft_update::Paths::under(&root);
+    std::fs::create_dir_all(paths.logs()).unwrap();
+    std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
+    let mut app = super::PdfCraftApp::new();
+    super::notify_failed_update(&mut app, &paths);
+    let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
+    assert!(notice.contains("didn't install") && notice.contains("Access is denied"), "{notice:?}");
+    // Said once: the start after that, like one after an update that worked, says nothing.
+    let mut app = super::PdfCraftApp::new();
+    super::notify_failed_update(&mut app, &paths);
+    assert!(app.toast.is_none(), "{:?}", app.toast);
+    // The file is outside PdfCraft's hands: a long one is cut, not shown whole. Its start and its
+    // end stay, and the end of a failed put-back says where the previous files are.
+    let long = format!(
+        "couldn't replace pdfcraft.exe ({}); couldn't put back pdfcraft.exe (Access is denied). The previous files are in C:\\PdfCraft\\update-recovery-1",
+        "é".repeat(100_000)
+    );
+    std::fs::write(paths.logs().join("self-update-error.txt"), long).unwrap();
+    let mut app = super::PdfCraftApp::new();
+    super::notify_failed_update(&mut app, &paths);
+    let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
+    assert!(notice.chars().count() < 700, "{} chars", notice.chars().count());
+    assert!(notice.contains("couldn't replace pdfcraft.exe (éé") && notice.contains("é … é"), "{notice}");
+    assert!(notice.ends_with("The previous files are in C:\\PdfCraft\\update-recovery-1"), "{notice}");
+    // An earlier start-up notice stays in the toast, above the reason.
+    std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
+    let mut app = super::PdfCraftApp::new();
+    super::notify_software_renderer(&mut app, eframe::wgpu::DeviceType::Cpu);
+    super::notify_failed_update(&mut app, &paths);
+    let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
+    assert!(notice.contains("without a graphics processor") && notice.contains("Access is denied"), "{notice:?}");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

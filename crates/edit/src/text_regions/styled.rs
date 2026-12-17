@@ -572,6 +572,32 @@ fn line_nominal_width(
     metrics: &std::collections::BTreeMap<String, Metrics>,
     space_of: &impl Fn(&str, &Metrics) -> f64,
 ) -> Option<f64> {
+    // A line joined across several resources of one font (#3661) is measured run by run, in
+    // each one's own encoding and widths: the first resource alone may not encode the others'
+    // letters, which then measured nothing and stretched the rewrite up to `200 Tz` (#5769).
+    // A space joining put between two runs is measured in the line's font. A run whose font
+    // has no metrics leaves the line uncalibrated rather than measured in a font that may not
+    // encode it. A row restyled into another face keeps the runs it was read from, but is
+    // written in that face (`apply_range_styles`): it is measured whole in it, as before.
+    let read_as_drawn = source.runs.first().is_some_and(|run| run.3 == source.font);
+    if read_as_drawn && source.runs.iter().any(|run| run.3 != source.font) {
+        return source.runs.iter().try_fold(0.0, |width, (text, _, spaced, font)| {
+            let measure = |font: &str, text: &str| {
+                metrics.get(font).map(|m| {
+                    source_width(
+                        m,
+                        text,
+                        source.origin.state.font.as_ref().map_or(1.0, |(_, s)| *s),
+                        space_of(font, m),
+                        source.origin.state.char_spacing,
+                        source.origin.state.word_spacing,
+                    )
+                })
+            };
+            let gap = if *spaced { measure(&source.font, " ")? } else { 0.0 };
+            Some(width + gap + measure(font, text)?)
+        });
+    }
     let font_name = metrics
         .get(&source.font)
         .filter(|m| source_encodes(m, &source.text))
@@ -607,6 +633,12 @@ fn line_nominal_width(
     })
 }
 
+/// The horizontal scale that makes each source line, rewritten in its own font and text state,
+/// as wide as it is drawn (TJ kerning and justification are not in the text state), clamped to
+/// 50–200 %. A line joined across several resources of one font is measured run by run, each run
+/// in its own resource (see `line_nominal_width`). A line moved to a document font, or given a
+/// family or a resource by its own range, keeps factor 1. No factor is worked out for a line
+/// whose measured width is not positive, or one with a run in a font that has no metrics.
 fn calibration_factors(
     lines: &[TextLine],
     chars: &[(char, usize, String)],
@@ -697,18 +729,24 @@ fn page_font_metrics(
             metrics.insert(String::from_utf8_lossy(name).into_owned(), Metrics::from_dict(doc, font));
         }
     }
-    for index in &block.lines {
-        if let Some(line) = lines.get(*index)
-            && !metrics.contains_key(&line.font)
-            && let Some(font) = fonts.get(line.font.as_bytes()).and_then(|resource| doc.resolve(resource).as_dict().cloned())
+    // The paragraph's own fonts are read even past the 256-font cap: each line's, and each of its runs'
+    // (a line can join several resources of one font, #3661).
+    let shown = block
+        .lines
+        .iter()
+        .filter_map(|index| lines.get(*index))
+        .flat_map(|line| std::iter::once(&line.font).chain(line.runs.iter().map(|run| &run.3)));
+    for name in shown {
+        if !metrics.contains_key(name)
+            && let Some(font) = fonts.get(name.as_bytes()).and_then(|resource| doc.resolve(resource).as_dict().cloned())
         {
-            metrics.insert(line.font.clone(), Metrics::from_dict(doc, &font));
+            metrics.insert(name.clone(), Metrics::from_dict(doc, &font));
         }
     }
     (fonts, metrics)
 }
 
-fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
+fn paragraph_geometry(crop: [f64; 4], axes: Matrix, block: &TextBlock, style: &BlockStyle) -> Result<(f64, f64, f64), EditError> {
     if [style.size, style.line_spacing, style.paragraph_spacing, style.char_spacing, style.scale, style.width]
         .iter()
         .flatten()
@@ -721,8 +759,9 @@ fn paragraph_geometry(doc: &Document, page: &pdfcraft_model::Page, block: &TextB
     if !dx.is_finite() || !dy.is_finite() || style.width.is_some_and(|width| !width.is_finite()) {
         return Err(EditError::Invalid("the paragraph's position and width must be finite".into()));
     }
+    let (dx, dy) = axes.apply(dx, dy);
     let natural = if block.invisible || block.rows.len() == 1 {
-        (page.crop(doc)[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
+        (crop[2] - 36.0 - (block.rect[0] + dx)).max(block.rect[2] - block.rect[0])
     } else {
         block.rect[2] - block.rect[0]
     };
@@ -1393,8 +1432,9 @@ impl<'a> RowSpacing<'a> {
     fn place(&mut self, row_index: usize, mut baseline: f64) -> (f64, &'a TextLine) {
         let source_row = self.sources.get(row_index).copied().flatten();
         let anchor = source_row.and_then(|j| self.run_of(j));
-        // The baseline of the source row above the source row this row starts.
-        let above = source_row.and_then(|j| self.run_of(j.checked_sub(1)?)).map(|l| l.origin.baseline);
+        // The baseline of the source row above the source row this row starts, without its rise:
+        // rows are placed on unraised baselines and each run's rise is drawn on top.
+        let above = source_row.and_then(|j| self.run_of(j.checked_sub(1)?)).map(|l| l.origin.baseline - l.rise());
         // The space this row already had above it, beyond the ordinary row step.
         let existing = source_row.map_or(0.0, |j| existing_gap(self.block, self.lines, self.row_step, j));
         let starts_paragraph =
@@ -1406,9 +1446,9 @@ impl<'a> RowSpacing<'a> {
                 // written `here - (above - previous)` so a row below unmoved rows lands exactly
                 // on its source baseline.
                 (Some(a), Some(above), Some(previous)) => {
-                    baseline = a.origin.baseline - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
+                    baseline = a.origin.baseline - a.rise() - (above - previous) - paragraph.map_or(0.0, |gap| gap - existing);
                 }
-                (Some(a), _, None) => baseline = a.origin.baseline,
+                (Some(a), _, None) => baseline = a.origin.baseline - a.rise(),
                 _ => baseline -= paragraph.unwrap_or(0.0),
             }
         } else {
@@ -1742,9 +1782,9 @@ impl Origins {
     }
 }
 
-/// The baseline of source row `row`'s first run.
+/// The unraised baseline of source row `row`'s first run.
 fn source_baseline(block: &TextBlock, lines: &[TextLine], row: usize) -> Option<f64> {
-    block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.origin.baseline)
+    block.rows.get(row).and_then(|r| r.first()).and_then(|i| lines.get(*i)).map(|l| l.origin.baseline - l.rise())
 }
 
 /// The ordinary step between the block's source rows: the smallest, or `fallback` for one row.
@@ -1888,6 +1928,13 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<V
     Ok(style.sources.clone())
 }
 
+/// Bounds in layout coordinates. The page rotation only interchanges or reverses axes.
+fn turned_bounds(axes: Matrix, rect: [f64; 4]) -> [f64; 4] {
+    let (x0, y0) = axes.apply(rect[0], rect[1]);
+    let (x1, y1) = axes.apply(rect[2], rect[3]);
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
+}
+
 /// Rewrite visual rows while keeping the source style on each surviving character. Resource
 /// names may differ between Unicode subsets of the same face; encoding searches those subsets.
 pub(crate) fn rewrite_styled_block(
@@ -1899,7 +1946,8 @@ pub(crate) fn rewrite_styled_block(
     style: &BlockStyle,
     max_glyphs: usize,
 ) -> Result<LineEdit, EditError> {
-    let first = block.lines.first().and_then(|i| lines.get(*i)).ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let first_index = block.lines.first().copied().ok_or_else(|| EditError::Invalid("the paragraph has no source runs".into()))?;
+    let source_first = lines.get(first_index).ok_or_else(|| EditError::Invalid("the paragraph's source run is missing".into()))?;
     let draft = replacement_text(block, text)?;
     if has_no_effective_style_change(block, draft, style) {
         return Ok(LineEdit { substituted: None });
@@ -1907,15 +1955,46 @@ pub(crate) fn rewrite_styled_block(
     let ranges = validated_ranges(draft, style)?;
     let source_count = lines.len();
     let sources = draft_sources(block, draft, style)?;
-    let styled = apply_range_styles(first, lines, sources, &ranges, style);
+    let source_lines = lines;
+    let source_block = block;
+    let mut styled = apply_range_styles(source_first, lines, sources, &ranges, style);
+    let p = page_dict(doc, page)?;
+    let mut crop = p.crop(doc);
+    let mut axes = Matrix::IDENTITY;
+    let mut layout_block = std::borrow::Cow::Borrowed(block);
+    if style.resource.is_some() && block.lines.iter().filter_map(|i| lines.get(*i)).any(|line| !line.upright()) {
+        let rotation = p.rotation(doc);
+        let inverse_rotation = (360 - rotation) % 360;
+        // Pure rotation keeps the existing PDF units. With a nonzero crop origin
+        // the transformed crop and all the transformed baselines still agree.
+        axes = Matrix(pdfcraft_model::view_matrix_for(inverse_rotation, [0.0; 4]));
+        let upright_on_screen = block.lines.iter().filter_map(|i| lines.get(*i)).all(|line| {
+            let (x, y) = line.direction();
+            let (x, y) = axes.apply(x, y);
+            (x - 1.0).abs() < 1e-3 && y.abs() < 1e-3
+        });
+        if !upright_on_screen {
+            return Err(EditError::Invalid("choosing a document font requires text that is upright on the displayed page".into()));
+        }
+        crop = turned_bounds(axes, crop);
+        layout_block.to_mut().rect = turned_bounds(axes, block.rect);
+        // Rows and widths use display axes. Keep the actual PDF matrices for
+        // emitting glyphs, restoring graphics state and covering the source ink.
+        for line in &mut styled.lines {
+            line.rect = turned_bounds(axes, line.rect);
+            (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
+        }
+    }
+    let block = layout_block.as_ref();
     let lines = styled.lines.as_slice();
+    // apply_range_styles starts with the original lines in their source order.
+    let first = &lines[first_index];
     let styled_spans = styled.spans;
     let underlines = styled.underlines;
     let overrides = styled.overrides;
-    let p = page_dict(doc, page)?;
     let mut res = p.dict.get(b"Resources").and_then(|resource| doc.resolve(resource).as_dict().cloned()).unwrap_or_default();
     let (mut fonts, mut metrics) = page_font_metrics(doc, &res, block, lines);
-    let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
+    let (dx, dy, width) = paragraph_geometry(crop, axes, block, style)?;
     let prepared = CharacterPreparation {
         doc,
         first,
@@ -2024,7 +2103,7 @@ pub(crate) fn rewrite_styled_block(
         kept.iter().enumerate().filter(|(_, k)| **k).filter_map(|(r, _)| block.rows.get(r)).flatten().copied().collect();
     // The rewrite is placed after the last rewritten row unless a text-show operator there
     // would make a kept following row depend on that position.
-    let anchor = rewrite_anchor(block, lines, first, &ops, &kept_lines, &mut kept);
+    let anchor = rewrite_anchor(source_block, source_lines, source_first, &ops, &kept_lines, &mut kept);
     let RewriteAnchor { lead, drop, start, split } = anchor;
     let o = &lead.origin;
     // What is in force where the rewrite is drawn, and what the text after it expects.
@@ -2037,8 +2116,9 @@ pub(crate) fn rewrite_styled_block(
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
     let n = pdfcraft_content::num;
     let mut block_ops = vec![Op::new("q", vec![])];
-    block_ops.extend(reveal_ops(block, lines, style, o.ctm)?);
-    let back = Matrix([o.ctm[0], o.ctm[1], o.ctm[2], o.ctm[3], 0.0, 0.0])
+    block_ops.extend(reveal_ops(source_block, source_lines, style, o.ctm)?);
+    let layout_ctm = Matrix(o.ctm).then(&axes).0;
+    let back = Matrix([layout_ctm[0], layout_ctm[1], layout_ctm[2], layout_ctm[3], 0.0, 0.0])
         .invert()
         .ok_or_else(|| EditError::Invalid("the paragraph is drawn in a space it cannot be edited in".into()))?;
     let (tx, ty) = back.apply(dx, dy);
@@ -2050,7 +2130,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let crop = p.crop(doc);
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
@@ -2058,7 +2137,7 @@ pub(crate) fn rewrite_styled_block(
         .filter_map(|rows| {
             let a = rows[0].first().and_then(|i| lines.get(*i))?;
             let b = rows[1].first().and_then(|i| lines.get(*i))?;
-            Some((a.origin.baseline - b.origin.baseline).abs())
+            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
         })
         .rfind(|v| *v > 0.0)
         .unwrap_or(first.size * 1.5);
@@ -2071,12 +2150,18 @@ pub(crate) fn rewrite_styled_block(
     const LINE_EM: f64 = 1.2;
     let pitch = source_leading.max(row_step(style, largest, source_leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
-    // This path lays rows out along user-space baselines, so the paragraph is upright here.
-    let reach = crate::Reach { rect: block.rect, offset: [dx, dy], width: widest, rows: rows.len(), pitch, upright: true };
+    let reach = crate::Reach {
+        rect: source_block.rect,
+        offset: style.offset.unwrap_or_default(),
+        width: widest,
+        rows: rows.len(),
+        pitch,
+        upright: first.upright(),
+    };
     let over = crate::revealed_under_paint(doc, page, block.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
-    let mut baseline = first.origin.baseline;
+    let mut baseline = first.origin.baseline - first.rise();
     for (row_index, row) in rows.iter().enumerate() {
         let anchor;
         (baseline, anchor) = spacing.place(row_index, baseline);
@@ -2125,7 +2210,7 @@ pub(crate) fn rewrite_styled_block(
             }
             let inverse = Matrix(o.ctm).invert().ok_or_else(|| EditError::Invalid("the paragraph has a singular transform".into()))?;
             let mut tm = Matrix(source.origin.tm).then(&Matrix(source.origin.ctm)).then(&inverse).0;
-            let (ax, ay) = back.apply(x - source.origin.x, baseline - source.origin.baseline);
+            let (ax, ay) = back.apply(x - source.origin.x, baseline - (source.origin.baseline - source.rise()));
             tm[4] += ax;
             tm[5] += ay;
             let mut segment_width = segment_advances.get(&(row_index, pos)).copied().unwrap_or(0.0);
@@ -2173,8 +2258,8 @@ pub(crate) fn rewrite_styled_block(
                 }
                 let [r, g, b] = overrides.get(&style_index).and_then(|r| r.color).or(style.color).unwrap_or(source.color);
                 let underline_size = size_of(source, style_index) * source.origin.k;
-                let (x0, y0) = back.apply(from - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
-                let (x1, y1) = back.apply(to - o.ctm[4], baseline - o.ctm[5] - underline_size * 0.12);
+                let (x0, y0) = back.apply(from - layout_ctm[4], baseline - layout_ctm[5] - underline_size * 0.12);
+                let (x1, y1) = back.apply(to - layout_ctm[4], baseline - layout_ctm[5] - underline_size * 0.12);
                 block_ops.push(Op::new("RG", vec![n(r), n(g), n(b)]));
                 block_ops.push(Op::new("w", vec![n(underline_size * 0.06 / o.ctm[2].hypot(o.ctm[3]).max(1e-6))]));
                 block_ops.push(Op::new("m", vec![n(x0), n(y0)]));
