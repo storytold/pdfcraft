@@ -1096,6 +1096,59 @@ fn copying_a_field_into_a_grid_from_its_context_menu() {
     assert_eq!(names(&h), before, "one undo takes every copy back");
 }
 
+/// The same selection gates the buttons and commands. Page centering moves the selected
+/// widgets as a group and Undo restores all of them together.
+#[test]
+fn arrange_selected_fields_from_the_panel_and_undo() {
+    let mut h = harness();
+    assert!(h.execute("form.prepare"));
+    let first = ("agree".to_owned(), 0);
+    h.state_mut().views[0].session.prepare.selected = Some(first);
+    h.run_steps(3);
+    assert!(h.query_by_label("Align field left edges").is_none());
+    h.state_mut().views[0].session.prepare.also.push(("country".into(), 0));
+    h.run_steps(3);
+    let button = "Distribute fields horizontally";
+    assert!(h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled());
+    assert!(!h.execute("form.arrange.distribute_h"));
+    h.state_mut().views[0].session.prepare.also.push(("size".into(), 0));
+    h.run_steps(3);
+    assert!(!h.get_by_role_and_label(Role::Button, button).accesskit_node().is_disabled());
+    let rects = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        ["agree", "country", "size"].map(|name| doc.form.iter().find(|f| f.name == name).unwrap().widgets[0].rect)
+    };
+    let before = rects(&h);
+    let crop = h.state().session.get(h.state().views[0].id).unwrap().info.pages[0].crop.map(f64::from);
+    h.get_by_role_and_label(Role::Button, "Center fields on page").click();
+    h.run_steps(4);
+    let centered = rects(&h);
+    assert_ne!(before, centered);
+    for axis in 0..2 {
+        let low = centered.iter().map(|r| r[axis]).fold(f64::INFINITY, f64::min);
+        let high = centered.iter().map(|r| r[axis + 2]).fold(f64::NEG_INFINITY, f64::max);
+        assert!(((low - crop[axis]) - (crop[axis + 2] - high)).abs() < 1e-5, "equal outer margins");
+        let delta = centered[0][axis] - before[0][axis];
+        for (old, new) in before.iter().zip(centered.iter()) {
+            assert!((old[axis] + delta - new[axis]).abs() < 1e-5 && (old[axis + 2] + delta - new[axis + 2]).abs() < 1e-5);
+        }
+    }
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(rects(&h), before);
+    // Horizontal in a quarter-turned view moves PDF y and keeps each widget's original x.
+    let view = &mut h.state_mut().views[0];
+    view.view.rotation = 90;
+    view.session.prepare.selected = Some(("agree".into(), 0));
+    view.session.prepare.also = vec![("country".into(), 0), ("size".into(), 0)];
+    assert!(h.execute("form.arrange.center_horizontal"));
+    let turned = rects(&h);
+    for ((old, both), new) in before.into_iter().zip(centered).zip(turned) {
+        assert_eq!([new[0], new[2]], [old[0], old[2]]);
+        assert_eq!([new[1], new[3]], [both[1], both[3]]);
+    }
+}
+
 #[test]
 fn aligning_distributing_and_sizing_several_fields() {
     use pdfcraft_ui_egui::prepare::{Arrange, arrange};
