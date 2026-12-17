@@ -1194,7 +1194,7 @@ fn batch_summary(ok: usize, words: usize, skipped: usize, failed: &[String], not
 }
 
 /// "Recognize text failed: {e}", in the current language.
-fn failed(e: &str) -> String {
+pub(super) fn failed(e: &str) -> String {
     crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", tl!("Recognize text")), ("e", e)])
 }
 
