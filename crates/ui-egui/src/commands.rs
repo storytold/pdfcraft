@@ -281,6 +281,7 @@ impl PdfCraftApp {
                 };
                 self.set_theme_preference(next);
             }
+            crate::panels::overprint::COMMAND => self.toggle_overprint_preview(),
             "tools.expand" => self.expand_all_tools(ctx),
             "tools.collapse" => self.all_tools_full = false,
             "tools.all" => {

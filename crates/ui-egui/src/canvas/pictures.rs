@@ -133,6 +133,8 @@ pub struct DocPages<'a> {
     rotation: u16,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
+    /// Draw the pages ink by ink, as they print (the main view of a document with overprint preview on).
+    overprint: bool,
 }
 
 impl<'a> DocPages<'a> {
@@ -148,7 +150,16 @@ impl<'a> DocPages<'a> {
             rotation: 0,
             revisions: None,
             reports: None,
+            overprint: false,
         }
+    }
+
+    /// Draws the pages with overprint preview on or off; only the main view asks for it, so
+    /// thumbnails and the page grid stay on the usual picture.
+    #[must_use]
+    pub fn overprint_preview(mut self, on: bool) -> Self {
+        self.overprint = on;
+        self
     }
 
     /// Shows the pages turned by the view's rotation (degrees clockwise).
@@ -175,7 +186,7 @@ impl<'a> DocPages<'a> {
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
         let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(self.id, generation, request.side, region, self.rotation, print))
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print, self.overprint))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -201,6 +212,7 @@ impl<'a> DocPages<'a> {
         let (bytes, rotation) = (self.bytes.clone(), self.rotation);
         // Installed faces draw on screen only: a print preview must match the printout.
         let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        let config = RenderConfig { overprint_preview: self.overprint, ..config };
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {

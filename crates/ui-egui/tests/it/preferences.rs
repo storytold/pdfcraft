@@ -75,7 +75,7 @@ fn click(h: &mut H, label: &str) {
 
 /// Picks `option` of the choice row `row`: a short choice is a row of segments (a radio group), a long one a
 /// drop-down whose options show once it opens.
-fn choose(h: &mut H, row: &str, option: &str) {
+pub(crate) fn choose(h: &mut H, row: &str, option: &str) {
     use egui::accesskit::Role;
     if h.query_by_role_and_label(Role::RadioGroup, row).is_some() {
         h.get_by_role_and_label(Role::RadioGroup, row).scroll_to_me();
@@ -132,6 +132,12 @@ fn cases() -> Vec<Case> {
                 choose(h, "Units", Unit::Millimetres.label());
             },
             applied: |a| a.units == Unit::Millimetres,
+        },
+        Case {
+            name: "overprint preview default",
+            page: "Documents and view",
+            edit: |h| choose(h, "Show overprint preview", "Always"),
+            applied: |a| a.session.overprint_default() == pdfcraft_engine::OverprintDefault::Always,
         },
         Case {
             name: "tools side and rail side",

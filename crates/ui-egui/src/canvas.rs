@@ -1993,7 +1993,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         all_text,
         table_preview: table_preview.as_ref(),
     };
-    let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
+    let source = DocPages::new(&app.session, doc_id)
+        .rotated(state.rotation)
+        .revisions(revisions)
+        .reports(reports)
+        .overprint_preview(app.session.overprint_preview(doc_id).unwrap_or(false));
     // A modal over the pages blocks the canvas's keys and presses in the framework, so the view needs no gate here.
     // Scope each tab's PageView by its view key so per-canvas gestures (like middle-button autoscroll) stay tab-local.
     let mut callbacks = PageCallbacks { session, momentary, cx: &cx, out: &mut body_out, parts: None, field_arrived: false };

@@ -98,6 +98,8 @@ pub struct Behavior {
     /// JSON text: the Scan & OCR choices.
     pub ocr: Option<String>,
     pub default_zoom: Option<String>,
+    /// Which documents open with overprint preview: the engine's `OverprintDefault` id (`pdfx`, `always`, `never`).
+    pub overprint_preview: Option<String>,
     pub language: Option<String>,
     pub flatten_fill_sign: Option<bool>,
     pub ask_to_lock_signatures: Option<bool>,
@@ -695,6 +697,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             right_panel_closed: r.bool("right_panel_closed"),
             ocr: r.text("ocr"),
             default_zoom: r.string("default_zoom"),
+            overprint_preview: r.string("overprint_preview"),
             language: r.string("language"),
             flatten_fill_sign: r.bool("flatten_fill_sign"),
             ask_to_lock_signatures: r.bool("ask_to_lock_signatures"),

@@ -344,7 +344,14 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             pdfcraft_render::RenderWarning::Type3WidthsMissing => {
                 tl!("a Type 3 font has no widths, so its glyphs are spaced by their procedures")
             }
-            pdfcraft_render::RenderWarning::OverprintPreviewOff(_) => tl!("overprint preview couldn't draw it, so it's shown without"),
+            pdfcraft_render::RenderWarning::OverprintPreviewOff(why) => match why {
+                pdfcraft_render::InkFallback::ViewSettings => {
+                    tl!("it's drawn without overprint preview, which can't follow a setting that is on (hidden layers or comments, reading colours)")
+                }
+                pdfcraft_render::InkFallback::TooSlow => tl!("it's drawn without overprint preview, which took too long on this page"),
+                pdfcraft_render::InkFallback::Busy => tl!("it's drawn without overprint preview, which was busy with other pages"),
+                _ => tl!("it's drawn without overprint preview, which couldn't draw this page"),
+            },
             // Content truncation has its own bar above, which also covers search and copy.
             pdfcraft_render::RenderWarning::ContentTruncated => tl!("part of the content isn't drawn"),
         })

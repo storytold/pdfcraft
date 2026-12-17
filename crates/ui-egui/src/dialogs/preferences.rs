@@ -28,6 +28,7 @@ use crate::scroll_speed::ScrollSpeed;
 use crate::state::Mode;
 use crate::ui_scale;
 use crate::units::Unit;
+use pdfcraft_engine::OverprintDefault;
 
 /// What the open Preferences window keeps between passes; `PdfCraftApp::preferences` holds it while
 /// the window is open.
@@ -256,6 +257,7 @@ struct PrefsDraft {
     selection_footer_percent: u8,
     units: Unit,
     show_page_boxes: bool,
+    overprint_default: OverprintDefault,
     scroll_speed: ScrollSpeed,
     invert_middle_drag: bool,
     author: String,
@@ -298,6 +300,7 @@ impl PrefsDraft {
             selection_footer_percent: app.selection_footer_percent,
             units: app.units,
             show_page_boxes: app.show_page_boxes,
+            overprint_default: app.session.overprint_default(),
             scroll_speed: app.scroll_speed,
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
@@ -345,6 +348,7 @@ impl PrefsDraft {
             selection_footer_percent: 0,
             units: Unit::default(),
             show_page_boxes: false,
+            overprint_default: engine.overprint_default(),
             scroll_speed: ScrollSpeed::default(),
             invert_middle_drag: false,
             author: prefs.author,
@@ -597,6 +601,14 @@ fn unit_table<'a>() -> Table<'a, Unit> {
     ]
 }
 
+fn overprint_table<'a>() -> Table<'a, OverprintDefault> {
+    vec![
+        (OverprintDefault::PdfX, OverprintDefault::PdfX.id(), tl!("For PDF/X files")),
+        (OverprintDefault::Always, OverprintDefault::Always.id(), tl!("Always")),
+        (OverprintDefault::Never, OverprintDefault::Never.id(), tl!("Never")),
+    ]
+}
+
 fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
     vec![
         (ScrollSpeed::Slow, "slow", tl_ctx!("scroll speed", ScrollSpeed::Slow.label())),
@@ -730,6 +742,7 @@ impl PreferencesModel for Prefs<'_> {
             ("view.text_links", PrefValue::Bool(v)) => d.text_links = v,
             ("view.selection_footer_percent", PrefValue::Int(v)) => d.selection_footer_percent = v.clamp(0, 100) as u8,
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
+            ("view.overprint_preview", PrefValue::Choice(id)) => d.overprint_default = OverprintDefault::from_id(&id).unwrap_or(d.overprint_default),
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
@@ -841,6 +854,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.selection_footer_percent = fresh.selection_footer_percent;
                 d.units = fresh.units;
                 d.show_page_boxes = fresh.show_page_boxes;
+                d.overprint_default = fresh.overprint_default;
                 d.scroll_speed = fresh.scroll_speed;
                 d.invert_middle_drag = fresh.invert_middle_drag;
             }
@@ -945,6 +959,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.set_selection_footer_percent(d.selection_footer_percent);
         self.app.units = d.units;
         self.app.show_page_boxes = d.show_page_boxes;
+        self.app.session.set_overprint_default(d.overprint_default);
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
         // A name of only spaces is no name, as it is when the settings are read back.
@@ -1106,6 +1121,9 @@ impl Prefs<'_> {
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
+            choice_row("view.overprint_preview", tl!("Show overprint preview"), d.overprint_default, &overprint_table()).help(tl!(
+                "Draws overlapping inks the way they print. Applies to files opened from now on; switch one open file under Use print production."
+            )),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),

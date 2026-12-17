@@ -198,6 +198,7 @@ impl PdfCraftApp {
             right_panel_closed: Some(self.right_panel_closed),
             ocr: json_text(&self.ocr_draft.to_pref()),
             default_zoom: Some(self.view_defaults.zoom_name().to_string()),
+            overprint_preview: Some(self.session.overprint_default().id().to_string()),
             language: Some(self.language.clone()),
             flatten_fill_sign: Some(self.flatten_fill_sign_on_save),
             ask_to_lock_signatures: Some(self.ask_to_lock_signatures),
@@ -504,6 +505,10 @@ impl PdfCraftApp {
         }
         if let Some(units) = b.units {
             self.units = units;
+        }
+        // An unknown name (a newer or damaged file) leaves the default as it is.
+        if let Some(default) = b.overprint_preview.as_deref().and_then(pdfcraft_engine::OverprintDefault::from_id) {
+            self.session.set_overprint_default(default);
         }
         if let Some(on) = b.show_page_boxes {
             self.show_page_boxes = on;

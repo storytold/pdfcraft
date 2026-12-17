@@ -14,6 +14,7 @@ mod fields;
 pub(super) mod format_text_ui;
 mod layers;
 pub(super) mod organize_panel;
+pub(crate) mod overprint;
 mod pages;
 mod right;
 pub(super) mod search_ui;
