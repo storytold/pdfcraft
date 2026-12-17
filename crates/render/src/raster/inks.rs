@@ -288,8 +288,7 @@ fn look(memo: &Memo, key: Key) -> Look {
     if state.failed.contains(&key) {
         return Look::Refused(InkFallback::Failed);
     }
-    let claimed = || memo.1.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < MAX_LIVE).then_some(n + 1)).is_ok();
-    if state.running.contains(&key) || !claimed() {
+    if state.running.contains(&key) || !claim(memo.1) {
         return Look::Wait;
     }
     state.running.insert(key);
@@ -337,6 +336,18 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
     }
 }
 
+/// Take one of the [`MAX_LIVE`] separation slots; `false` when all are taken.
+fn claim(live: &AtomicUsize) -> bool {
+    let mut n = live.load(Ordering::Acquire);
+    while n < MAX_LIVE {
+        match live.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(now) => n = now,
+        }
+    }
+    false
+}
+
 /// Run `job` on a thread of its own; `false` when no thread could be started (`job` is then
 /// dropped, filing the separation as failed).
 #[cfg(not(target_arch = "wasm32"))]
@@ -376,8 +387,13 @@ fn composite(bytes: &[u8], key: Key) -> Option<Composite> {
     (rgb.len() == expected && expected > 0).then_some(Composite { key, width: plates.width, height: plates.height, rgb })
 }
 
-/// The target raster sampled bilinearly from the composite, opaque RGBA. `None` when the raster
-/// can't be allocated.
+/// Whether the device pixel starting at `at` covers any of a page `extent` pixels long.
+fn on_page(at: f32, extent: f32) -> bool {
+    at < extent && at + 1.0 > 0.0
+}
+
+/// The target raster sampled bilinearly from the composite, opaque RGBA, white off the page.
+/// `None` when the raster can't be allocated.
 fn resample(c: &Composite, t: &Target) -> Option<Pixels> {
     let (w, h) = (usize::try_from(t.width).ok()?, usize::try_from(t.height).ok()?);
     let mut pixels = Pixels::zeroed(w, h)?;
@@ -396,8 +412,16 @@ fn resample(c: &Composite, t: &Target) -> Option<Pixels> {
         let v = ((t.offset[1] + row as f32 + 0.5) * sy - 0.5).clamp(0.0, max_y);
         let (y0, fy) = (v.floor(), v - v.floor());
         let y1 = (y0 + 1.0).min(max_y);
-        for (col, px) in line.chunks_exact_mut(4).enumerate() {
-            let u = ((t.offset[0] + col as f32 + 0.5) * sx - 0.5).clamp(0.0, max_x);
+        let (line, _) = line.as_chunks_mut::<4>();
+        // Off the page the raster is white, as the usual route clears it.
+        let y_on = on_page(t.offset[1] + row as f32, t.page[1]);
+        for (col, px) in line.iter_mut().enumerate() {
+            let x = t.offset[0] + col as f32;
+            if !y_on || !on_page(x, t.page[0]) {
+                *px = [255; 4];
+                continue;
+            }
+            let u = ((x + 0.5) * sx - 0.5).clamp(0.0, max_x);
             let (x0, fx) = (u.floor(), u - u.floor());
             let x1 = (x0 + 1.0).min(max_x);
             let (a, b) = (at(x0 as usize, y0 as usize), at(x1 as usize, y0 as usize));
