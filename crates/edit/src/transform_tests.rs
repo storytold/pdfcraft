@@ -1113,3 +1113,72 @@ fn a_translation_only_regeneration_keeps_the_cancelling_matrix() {
     assert_moved(line_box(&doc, 0, "Two"), drawn, [5.0, 0.0], "the drawing after a move");
     assert_moved(added_object_box(&doc, 0), record, [5.0, 0.0], "the reported box after a move");
 }
+
+/// CodeRabbit finding: a placed record keeps the frame it was drawn in when the page's
+/// `/UserUnit` and `/Rotate` both change. The box and the drawing stay at the same user-space
+/// place, and a later page transform still moves the record in that recorded frame.
+#[test]
+fn a_placed_item_keeps_its_recorded_frame_when_unit_and_rotation_both_change() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| {
+        d.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        d.set(b"Rotate".to_vec(), Object::Int(90));
+    })
+    .unwrap();
+    let mut doc = reopen(&doc);
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the reported user-space box");
+    let view = pdfcraft_model::pages(&doc)[0].view_matrix(&doc);
+    let shown = pdfcraft_content::Matrix(view).invert().expect("the view inverts").bbox([25.0, 20.0, 65.0, 40.0]);
+    close_to(&crate::list_added(&doc)[0].content.rect(), &shown, "the box shown on the current page");
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 0.0, 5.0]).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    assert_eq!(numbers_in(&doc, &params, b"DrawBasis"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the recorded frame stays");
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[25.0, 25.0, 65.0, 45.0], "the record moved in its frame");
+    close_to(&added_object_box(&doc, 0), &[25.0, 25.0, 65.0, 45.0], "the reported box after the transform");
+}
+
+/// A unit-only change keeps the placed box in the same user-space place, and regenerating the
+/// item applies the unit ratio once: the displayed box is still the old display box scaled to the
+/// new point size, not doubled twice.
+#[test]
+fn a_unit_only_change_keeps_a_placed_box_consistent_through_a_redraw() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"UserUnit".to_vec(), Object::Real(2.0))).unwrap();
+    let mut doc = reopen(&doc);
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the reported box after the unit change");
+    let listed = crate::list_added(&doc)[0].content.clone();
+    close_to(&listed.rect(), &[50.0, 40.0, 130.0, 80.0], "the box shown at the new unit");
+    crate::update_content(&mut doc, 0, 0, &listed).unwrap();
+    let doc = reopen(&doc);
+    close_to(&crate::list_added(&doc)[0].content.rect(), &[50.0, 40.0, 130.0, 80.0], "the redrawn box shown at the new unit");
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the redrawn reported box");
+}
+
+/// A rotation-only change is unchanged from before: the recorded upright frame still maps the
+/// user-space box the drawing occupies.
+#[test]
+fn a_rotation_only_change_keeps_a_placed_item_box() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    let doc = reopen(&doc);
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the reported box after the turn");
+    let view = pdfcraft_model::pages(&doc)[0].view_matrix(&doc);
+    let shown = pdfcraft_content::Matrix(view).invert().expect("the view inverts").bbox([25.0, 20.0, 65.0, 40.0]);
+    close_to(&crate::list_added(&doc)[0].content.rect(), &shown, "the box shown on the turned page");
+}
