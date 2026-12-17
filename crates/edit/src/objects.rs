@@ -51,7 +51,11 @@ pub struct EditableObject {
     pub text: Option<String>,
 }
 
-fn valid_rect(rect: [f64; 4]) -> bool {
+/// Whether the mixed-object inventory can list `rect`: finite, inside the coordinate bound the
+/// geometry writers and readers share, with positive width and height. Page transforms check the
+/// same condition before writing an added item's mapped record so a page they place stays
+/// selectable.
+pub(crate) fn valid_rect(rect: [f64; 4]) -> bool {
     rect.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) && rect[2] > rect[0] && rect[3] > rect[1]
 }
 
