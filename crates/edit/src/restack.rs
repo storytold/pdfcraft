@@ -571,16 +571,20 @@ struct Sheet {
     page: pdfcraft_model::Page,
     /// The page's XObject resources by name, classified for the dependency check.
     xobjects: BTreeMap<Vec<u8>, XObjectKind>,
+    /// The page's font resources by name: whether each is a Type 3 font, whose glyphs can stroke.
+    type3_fonts: BTreeMap<Vec<u8>, bool>,
     /// The page's ExtGState resources that set a soft mask (`/SMask` is a dictionary, not `/None`).
     masked_gs: BTreeSet<Vec<u8>>,
     streams: Vec<crate::text::ContentStream>,
     pieces: Pieces,
     ops: Vec<Op>,
     entries: Vec<Object>,
-    /// Per entry: the content stream must stay whole (`/PCMark`, `/PCAdded`).
+    /// Per entry: the content stream must stay whole (`/PCMark`, `/PCAdded`, `/PCWrap`).
     tagged: Vec<bool>,
     /// Per entry: a plain content stream that may be split and rewritten.
     base: Vec<bool>,
+    /// Per entry: for a restack wrapper stream, the index of the Added entry it wraps.
+    wrapper_of: Vec<Option<usize>>,
     /// Byte offset of each entry in the joined data.
     starts: Vec<usize>,
     /// The entry each operator comes from.
@@ -618,7 +622,18 @@ impl Sheet {
         }
         let mut masked_gs = BTreeSet::new();
         let mut props_with_structure = BTreeSet::new();
+        let mut type3_fonts = BTreeMap::new();
         if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()) {
+            if let Some(dict) = resources.get(b"Font").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
+                for (name, object) in dict.iter() {
+                    let type3 = doc
+                        .resolve(object)
+                        .as_dict()
+                        .and_then(|d| d.get(b"Subtype"))
+                        .is_some_and(|subtype| doc.resolve(subtype).as_name() == Some(b"Type3"));
+                    type3_fonts.insert(name.clone(), type3);
+                }
+            }
             if let Some(dict) = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
                     let soft =
@@ -663,12 +678,29 @@ impl Sheet {
         }
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
+        let mut wrapper_owner = Vec::with_capacity(entries.len());
         for (entry, stream) in entries.iter().zip(&streams) {
-            let whole = crate::place::stream_tag(doc, entry).is_some() || doc.resolve(entry).as_dict().is_some_and(|d| d.get(b"PCAdded").is_some());
+            let dict = doc.resolve(entry).as_dict().cloned();
+            let wrap = dict.as_ref().is_some_and(|d| d.get(b"PCWrap").is_some());
+            let owner = if wrap {
+                dict.as_ref().and_then(|d| d.get(b"PCOwner")).and_then(|o| match &*doc.resolve(o) {
+                    Object::Ref(id) => Some(*id),
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            wrapper_owner.push(owner);
+            let whole =
+                wrap || crate::place::stream_tag(doc, entry).is_some() || doc.resolve(entry).as_dict().is_some_and(|d| d.get(b"PCAdded").is_some());
             tagged.push(whole);
             // A stream not read whole is kept as it is: rewriting it would lose what didn't decode.
             base.push(!whole && stream.read == Read::Whole);
         }
+        let wrapper_of: Vec<Option<usize>> = wrapper_owner
+            .iter()
+            .map(|owner| owner.and_then(|id| entries.iter().position(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id))))
+            .collect();
         let mut op_entry = Vec::with_capacity(ops.len());
         for op in &ops {
             op_entry.push(pieces.pieces_of(op).0.min(entries.len().saturating_sub(1)));
@@ -686,7 +718,24 @@ impl Sheet {
         }
         let paint_ops = ops.iter().filter(|op| is_paint(op)).count();
         let scopes = Scopes::new(&ops, &props_with_structure)?;
-        Ok(Self { page, xobjects, masked_gs, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, paint_ops, scopes })
+        Ok(Self {
+            page,
+            xobjects,
+            type3_fonts,
+            masked_gs,
+            streams,
+            pieces,
+            ops,
+            entries,
+            tagged,
+            base,
+            wrapper_of,
+            starts,
+            op_entry,
+            entry_ops,
+            paint_ops,
+            scopes,
+        })
     }
 
     fn data(&self) -> &[u8] {
@@ -696,6 +745,17 @@ impl Sheet {
     fn entry_range(&self, e: usize) -> Range<usize> {
         let start = self.starts.get(e).copied().unwrap_or(0);
         start..start.saturating_add(self.streams.get(e).map_or(0, |s| s.data.len()))
+    }
+
+    /// The wrapper entries generated for Added entry `e`.
+    fn wrappers_of(&self, e: usize) -> Vec<usize> {
+        self.wrapper_of.iter().enumerate().filter_map(|(w, owner)| (*owner == Some(e)).then_some(w)).collect()
+    }
+
+    /// Whether a byte position lies strictly inside an operator's source span, so cutting or
+    /// inserting there would split that operator.
+    fn split_operator_at(&self, at: usize) -> bool {
+        self.ops.iter().any(|op| op.span.start < at && at < op.span.end)
     }
 
     /// Every scope active at the position before operator `pos`, outermost first.
@@ -857,7 +917,8 @@ impl Sheet {
         // `Q`; a later kept `cm` does not undo it.
         let mut moved_ctm = false;
         let mut text_mode = 0u8;
-        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool, bool, bool);
+        let mut font_is_type3 = false;
+        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool, bool, bool, bool);
         let mut saved: Vec<Saved> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
             let slots: &[usize] = match op.op.as_slice() {
@@ -884,7 +945,11 @@ impl Sheet {
                 b"d" => &LINE[4..5],
                 b"ri" => &[INTENT],
                 b"i" => &[FLATNESS],
-                b"Tf" => &[FONT],
+                b"Tf" => {
+                    font_is_type3 =
+                        op.operands.first().and_then(Object::as_name).and_then(|name| self.type3_fonts.get(name).copied()).unwrap_or(false);
+                    &[FONT]
+                }
                 b"cm" => {
                     if selected(i) {
                         moved_ctm = true;
@@ -902,17 +967,18 @@ impl Sheet {
                     &TEXT[5..6]
                 }
                 b"q" => {
-                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow, moved_clip, moved_ctm));
+                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow, moved_clip, moved_ctm, font_is_type3));
                     continue;
                 }
                 b"Q" => {
-                    if let Some((previous, mode, gs, overflow, clip, ctm)) = saved.pop() {
+                    if let Some((previous, mode, gs, overflow, clip, ctm, type3)) = saved.pop() {
                         setters = previous;
                         text_mode = mode;
                         moved_gs = gs;
                         gs_overflow = overflow;
                         moved_clip = clip;
                         moved_ctm = ctm;
+                        font_is_type3 = type3;
                     }
                     continue;
                 }
@@ -943,7 +1009,9 @@ impl Sheet {
                 b"B" | b"B*" | b"b" | b"b*" => paint = PaintUse { fills: true, strokes: true, colour: true, path: true, ..paint },
                 // Rendering modes 1, 2, 5 and 6 stroke text with the stroke colour and width.
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
-                    paint = PaintUse { fills: true, strokes: matches!(text_mode, 1 | 2 | 5 | 6), text: true, colour: true, ..paint }
+                    // Type 3 glyphs run with the current graphics state, so they can stroke even in
+                    // a non-stroking text mode.
+                    paint = PaintUse { fills: true, strokes: matches!(text_mode, 1 | 2 | 5 | 6) || font_is_type3, text: true, colour: true, ..paint }
                 }
                 // A Form XObject inherits the whole graphics state, the text state included;
                 // without reading it, every state is a dependency of an unselected `Do`. An
@@ -1347,6 +1415,7 @@ enum Place {
 #[derive(Clone, Debug)]
 enum Part {
     Bytes(Vec<u8>),
+    OwnedBytes { bytes: Vec<u8>, owner: Object },
     Entry(usize),
 }
 
@@ -1493,7 +1562,20 @@ impl Sheet {
         // leaves the destination as the insert frame says.
         let bare = levels.iter().all(|level| matches!(&level.unit, Unit::Ops(ranges) if ranges.iter().all(|r| self.self_contained(r))));
         let mut order: Vec<(usize, Vec<Part>)> = Vec::new();
-        let mut output_ops = self.ops.len();
+        let replaced_wrapper_ops: usize = levels
+            .iter()
+            .filter_map(|level| match &level.unit {
+                Unit::Entry(e) => Some(*e),
+                _ => None,
+            })
+            .flat_map(|e| self.wrappers_of(e))
+            .map(|w| {
+                let first = self.entry_ops[w];
+                let end = self.entry_ops.get(w + 1).copied().unwrap_or(self.ops.len());
+                end.saturating_sub(first)
+            })
+            .sum();
+        let mut output_ops = self.ops.len().saturating_sub(replaced_wrapper_ops);
         let too_many = || EditError::Invalid("the restacked page would have too many operators".into());
         for level in levels {
             match &level.unit {
@@ -1512,7 +1594,15 @@ impl Sheet {
                     let parts = if bare {
                         vec![Part::Entry(*e)]
                     } else {
-                        vec![Part::Bytes(self.opening(frame, insert.ctm)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())]
+                        let opening = self.opening(frame, insert.ctm)?;
+                        match self.entries.get(*e).filter(|entry| matches!(entry, Object::Ref(_))).cloned() {
+                            Some(owner) => vec![
+                                Part::OwnedBytes { bytes: opening, owner: owner.clone() },
+                                Part::Entry(*e),
+                                Part::OwnedBytes { bytes: b"\nQ\n".to_vec(), owner },
+                            ],
+                            None => vec![Part::Bytes(opening), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())],
+                        }
                     };
                     order.push((first, parts));
                 }
@@ -1559,9 +1649,9 @@ impl Sheet {
         let removals = self.removals(&units)?;
         let removed_entries: BTreeSet<usize> = levels
             .iter()
-            .filter_map(|level| match level.unit {
-                Unit::Entry(e) => Some(e),
-                _ => None,
+            .flat_map(|level| match &level.unit {
+                Unit::Entry(e) => std::iter::once(*e).chain(self.wrappers_of(*e)).collect::<Vec<_>>(),
+                _ => Vec::new(),
             })
             .collect();
         let mut pending = Some((place, self.moved_parts(levels, insert, frames)?));
@@ -1671,7 +1761,13 @@ impl Sheet {
                 Part::Bytes(bytes) if !bytes.is_empty() => {
                     contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)))));
                 }
-                Part::Bytes(_) => {}
+                Part::OwnedBytes { bytes, owner } if !bytes.is_empty() => {
+                    let mut dict = Dict::new();
+                    dict.set(b"PCWrap".to_vec(), Object::Bool(true));
+                    dict.set(b"PCOwner".to_vec(), owner);
+                    contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes)))));
+                }
+                Part::Bytes(_) | Part::OwnedBytes { .. } => {}
                 Part::Entry(e) => {
                     let entry = self
                         .entries
@@ -1795,6 +1891,12 @@ fn restack_inner(
     // Unselectable paint between two members is crossed by moving the group as one.
     let paint_between = (min_start..max_end).any(|i| !selected_op(i) && sheet.ops.get(i).is_some_and(is_paint));
     let above_back_floor = levels[..first].iter().all(|level| level.end <= back_floor);
+    let too_far = || {
+        EditError::Invalid(
+            "the object can't move just one level here: the next object is drawn together with another one; bring it to the front or send it to the back instead"
+                .into(),
+        )
+    };
     let nothing_to_do = match direction {
         Restack::Front => contiguous && last + 1 >= levels.len() && !paint_between && !paint_after(max_end),
         Restack::Back => contiguous && above_back_floor && !paint_between && !paint_before(min_start),
@@ -1805,6 +1907,14 @@ fn restack_inner(
         Restack::Backward => contiguous && first == 0 && !paint_between,
     };
     if nothing_to_do {
+        return Ok((false, Vec::new()));
+    }
+    // Forward has no destination above the last level: resolve that before checks that only apply
+    // to a move. Interleaved levels below still make the one-level move ambiguous.
+    if matches!(direction, Restack::Forward) && last + 1 >= levels.len() {
+        if !contiguous || levels.iter().enumerate().any(|(i, l)| !indexes.contains(&i) && l.end > max_end) {
+            return Err(too_far());
+        }
         return Ok((false, Vec::new()));
     }
     // A following text object can inherit a font this move would take away; the check is after the
@@ -1827,12 +1937,6 @@ fn restack_inner(
     }
     // Paragraphs that share one text object are a single drawing, crossed together.
     let same_text = |a: &Level, b: &Level| matches!((sheet.scopes.text_scope(&sheet.ops, a.first), sheet.scopes.text_scope(&sheet.ops, b.first)), (Some(x), Some(y)) if x == y);
-    let too_far = || {
-        EditError::Invalid(
-            "the object can't move just one level here: the next object is drawn together with another one; bring it to the front or send it to the back instead"
-                .into(),
-        )
-    };
     let (pos, insert_op) = match direction {
         Restack::Front => (sheet.ops.len(), sheet.ops.len()),
         Restack::Back => {
@@ -1879,8 +1983,8 @@ fn restack_inner(
                 }
                 None => {
                     // No neighbour below: a contiguous group already at the back stays put; an
-                    // interleaved selection cannot move exactly one level.
-                    if !contiguous {
+                    // interleaved selection or paragraph cannot move exactly one level.
+                    if !contiguous || paint_between {
                         return Err(too_far());
                     }
                     return Ok((false, Vec::new()));
@@ -1907,6 +2011,23 @@ fn restack_inner(
         }
         (if sheet.base[entry] { Place::Offset(sheet.ops[pos].span.start) } else { Place::Before(entry) }, entry)
     };
+    // A whole Added entry can move only when neither end splits an operator, and inserting before
+    // a whole entry must not land inside one either.
+    for level in &selected {
+        if let Unit::Entry(e) = &level.unit {
+            let range = sheet.entry_range(*e);
+            if sheet.split_operator_at(range.start) || sheet.split_operator_at(range.end) {
+                return Err(EditError::Invalid(
+                    "the added item shares an operator with content in another stream; it can't be restacked alone".into(),
+                ));
+            }
+        }
+    }
+    if let Place::Before(e) = &place
+        && sheet.split_operator_at(sheet.entry_range(*e).start)
+    {
+        return Err(EditError::Invalid("the object can't be inserted before this stream without splitting one of its operators".into()));
+    }
     // Where the moved block is inserted among the original operators.
     let cut = match &place {
         Place::Before(e) => sheet.entry_ops.get(*e).copied().unwrap_or(sheet.ops.len()),

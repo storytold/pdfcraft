@@ -53,13 +53,19 @@ fn restacking_an_added_item_keeps_it_editable_and_in_place() {
         let old = before.get(&line.text).unwrap_or_else(|| panic!("{} vanished", line.text));
         assert!(close(line.rect, *old), "{} moved: {:?} -> {:?}", line.text, old, line.rect);
     }
-    assert_eq!(after.first().map(|l| l.text.as_str()), Some("Added label"), "it is the first content now");
+    assert_eq!(
+        after.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+        vec!["Added label", "Native"],
+        "the added label is first and the native paragraph stays"
+    );
     assert_eq!(added::list_added(&doc).iter().filter(|a| a.page == 0).count(), 1);
     // Still editable: moving it now shifts only its own text.
     let target = editable_objects(&doc, 0).unwrap().iter().find(|o| o.target.kind == ObjectKind::Added).unwrap().target;
     move_objects(&mut doc, 0, &[target], [10.0, 0.0]).unwrap();
     let moved = text::text_lines(&doc, 0).unwrap();
     assert!(moved.iter().any(|l| l.text == "Added label" && (l.rect[0] - 60.0).abs() < 0.01), "{moved:?}");
+    let native = moved.iter().find(|l| l.text == "Native").unwrap_or_else(|| panic!("Native vanished: {moved:?}"));
+    assert!(close(native.rect, before["Native"]), "Native moved: {:?} -> {:?}", before["Native"], native.rect);
 }
 
 #[test]
@@ -199,9 +205,12 @@ fn moving_text_past_an_image_mask_still_refuses() {
 /// A Form XObject inherits the full graphics state, so the conservative dependency stays.
 #[test]
 fn moving_text_past_a_form_still_refuses() {
-    let mut doc = form_page_with("BT 8 w /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
+    let body = |setter: &str| format!("BT /F1 12 Tf ET BT {setter} 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
+    let mut doc = form_page_with(&body("8 w"));
     let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
+    let mut control = form_page_with(&body(""));
+    assert!(restack_object(&mut control, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap());
 }
 
 /// Text state other than the font is inherited too: character spacing is not reset by `Tf`.
@@ -253,19 +262,25 @@ fn target_of_text(doc: &Document, text: &str) -> ObjectTarget {
 /// still a dependency of a later Form.
 #[test]
 fn moving_text_that_sets_text_state_before_a_form_is_refused() {
-    let mut doc = form_page_with("BT 20 Tc /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
+    let body = |setter: &str| format!("BT /F1 12 Tf ET BT {setter} 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
+    let mut doc = form_page_with(&body("20 Tc"));
     let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
     assert!(error.to_string().contains("colour or graphics state"), "{error}");
+    let mut control = form_page_with(&body(""));
+    assert!(restack_object(&mut control, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap());
 }
 
 /// A Form still depends on the flatness and rendering intent set in a moved paragraph, though
 /// neither is a stroke parameter.
 #[test]
 fn moving_text_that_sets_flatness_before_a_form_is_refused() {
+    let body = |setter: &str| format!("BT /F1 12 Tf ET BT {setter} 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q");
     for setter in ["0.5 i", "/Saturation ri"] {
-        let mut doc = form_page_with(&format!("BT {setter} /F1 12 Tf 72 700 Td (Label) Tj ET q 200 0 0 100 100 100 cm /Fm0 Do Q"));
+        let mut doc = form_page_with(&body(setter));
         let error = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap_err();
         assert!(error.to_string().contains("colour or graphics state"), "{setter}: {error}");
+        let mut control = form_page_with(&body(""));
+        assert!(restack_object(&mut control, 0, ObjectTarget { kind: ObjectKind::Text, index: 0 }, Restack::Front).unwrap(), "{setter}");
     }
 }
 
@@ -498,7 +513,7 @@ fn a_group_with_text_keeps_the_colour_its_member_inherited() {
     let colour = |doc: &Document| text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text == "Inherits").unwrap().color;
     let before = colour(&doc);
     let targets = [target_of_text(&doc, "Blue"), target_of_text(&doc, "Inherits")];
-    restack_objects(&mut doc, 0, &targets, Restack::Front).unwrap();
+    assert!(restack_objects(&mut doc, 0, &targets, Restack::Front).unwrap());
     assert_eq!(colour(&reopen(&doc)), before);
 }
 
