@@ -408,5 +408,16 @@ fn placed_added_item(
     // just moved in. An item that recorded one already keeps it.
     params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
     params.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
+    // The mixed-object inventory refuses a page whose added record, or the box that record is
+    // listed at in user space, falls outside the coordinate range it can represent. Refuse the
+    // whole placement before anything is written, as the singular-matrix and annotation-range
+    // checks do, rather than leave a wrapped page whose items can no longer be selected.
+    let recorded = stored_rect(doc, &params, b"Rect").ok_or_else(|| EditError::Invalid("an added item's moved box could not be read back".into()))?;
+    let listed = Matrix(basis).bbox(recorded);
+    if !crate::objects::valid_rect(recorded) || !crate::objects::valid_rect(listed) {
+        return Err(EditError::Invalid(
+            "the page transform would move an added item's box outside the coordinate range the object list supports".into(),
+        ));
+    }
     Ok(params)
 }

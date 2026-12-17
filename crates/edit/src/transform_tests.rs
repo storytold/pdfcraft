@@ -484,6 +484,40 @@ fn a_singular_matrix_is_refused_on_a_page_with_an_added_image() {
     assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
 }
 
+/// A matrix every annotation accepts can still map an added item's recorded box past the 1e9
+/// coordinate bound the mixed-object inventory reads with. The transform refuses the whole page
+/// before writing anything, and a smaller placement of the same page succeeds with its item
+/// still listed at its moved box.
+#[test]
+fn a_transform_that_pushes_an_added_box_past_the_inventory_bound_is_refused() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [1000.0, 20.0, 1040.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let mut doc = reopen(&doc);
+    let entries_before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    let params_before = added_parameters(&doc, 0);
+    let saved_before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!doc.is_modified());
+    // The scale maps the item's right edge to 1_040_000_500 and the translation moves it past
+    // 1e9; every matrix component is still under the 1e7 limit the annotations share.
+    let refused = transform_page_content(&mut doc, 0, [1_000_000.0, 0.0, 0.0, 1.0, 500.0, 25.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+    assert!(!doc.is_modified(), "a refused placement writes nothing");
+    assert_eq!(content_entries(&doc, 0), entries_before, "no opener, closer or copied stream was added");
+    assert_eq!(streams(&doc, 0), streams_before, "the page's streams are byte-for-byte as they were");
+    assert_eq!(added_parameters(&doc, 0), params_before, "nothing was recorded in /PCAdded");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved_before, "no object was added");
+    // A placement whose mapped box stays inside the inventory's bound succeeds, and the item is
+    // still selectable there.
+    assert!(transform_page_content(&mut doc, 0, [1000.0, 0.0, 0.0, 1.0, 500.0, 25.0]).unwrap());
+    let doc = reopen(&doc);
+    let objects = crate::editable_objects(&doc, 0).expect("a transformed page's objects stay listable");
+    let listed = objects.iter().find(|o| o.target.kind == crate::ObjectKind::Added).expect("the added item is still listed");
+    close_to(&listed.rect, &[1_000_500.0, 45.0, 1_040_500.0, 65.0], "the listed item at its mapped box");
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[1_000_500.0, 45.0, 1_040_500.0, 65.0], "the recorded mapped box");
+}
+
 #[test]
 fn a_singular_matrix_still_flattens_a_page_without_added_items() {
     // The stated policy: a page with no added items has no recorded placement to keep invertible,
