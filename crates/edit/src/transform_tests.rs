@@ -285,6 +285,85 @@ fn a_quarter_turn_wraps_the_page_and_its_comment() {
     assert_eq!(annotation_rect(&doc), [-60.0, 10.0, -10.0, 60.0]);
 }
 
+/// A leading `Q` used to pop the wrapper's saved state, losing the `cm` and drawing the
+/// supposedly straightened page where it was. The opener supplies one extra `q` after the
+/// matrix and the closer one extra `Q`, so the matrix stays in force and the content really
+/// moves. The extracted line box is the placement the content parser sees through the wrapper.
+#[test]
+fn a_leading_q_does_not_pop_the_page_transform() {
+    let mut doc = drawing_page("Q BT /F1 24 Tf 20 150 Td (Lead) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let before = line_box(&doc, 0, "Lead");
+    let (sin, cos) = 3.0_f64.to_radians().sin_cos();
+    let m = [cos, sin, -sin, cos, 0.0, 0.0];
+    assert!(transform_page_content(&mut doc, 0, m).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s.len(), 3, "{s:?}");
+    assert!(s[0].ends_with(" cm\nq\n"), "the opener carries the extra q after cm: {:?}", s[0]);
+    assert_eq!(s[2].lines().filter(|line| !line.is_empty()).collect::<Vec<_>>(), ["Q", "Q"], "the closer pops both states: {:?}", s[2]);
+    let after = line_box(&doc, 0, "Lead");
+    let expected = pdfcraft_content::Matrix(m).bbox(before);
+    close_to(&after, &expected, "the text turns with the page instead of staying put");
+    assert!(after.iter().zip(before).any(|(a, b)| (a - b).abs() > 1.0), "{after:?} did not move from {before:?}");
+}
+
+/// Balanced content needs no padding: the wrapper is exactly the opener and closer it has always
+/// been, so existing documents draw and serialize as before.
+#[test]
+fn balanced_content_keeps_the_plain_wrapper() {
+    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "no padding is added to a balanced page");
+    assert_eq!(s[2], "\nQ\n", "the closer stays one Q");
+}
+
+/// `Q q` has no net deficit, but its `Q` still arrives before the matching `q` and would pop the
+/// wrapper. The deepest prefix underflow (one) supplies one padding state, and both pieces of
+/// text after it are placed by the matrix.
+#[test]
+fn a_q_q_pair_in_the_middle_keeps_the_wrapper_attached() {
+    let body = "BT /F1 12 Tf 20 200 Td (Alpha) Tj ET Q q BT /F1 12 Tf 20 100 Td (Beta) Tj ET";
+    let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let alpha = line_box(&doc, 0, "Alpha");
+    let beta = line_box(&doc, 0, "Beta");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\nq\n", "a prefix underflow of one pads the opener");
+    assert_eq!(s[2], "\nQ\nQ\n", "the closer pops the wrapper and the padding state");
+    assert_moved(line_box(&doc, 0, "Alpha"), alpha, [10.0, 20.0], "the text before the pair");
+    assert_moved(line_box(&doc, 0, "Beta"), beta, [10.0, 20.0], "the text after the pair");
+}
+
+/// Content that only pushes states leaves more open than it closes; it never pops the wrapper,
+/// so no padding is added and the closer stays the single `Q` it always had.
+#[test]
+fn unmatched_qs_in_the_content_need_no_extra_closers() {
+    let mut doc = drawing_page("q BT /F1 12 Tf 20 150 Td (Nested) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let before = line_box(&doc, 0, "Nested");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "q's with nothing to pop need no padding");
+    assert_eq!(s[2], "\nQ\n", "an open content q is not compensated in the closer");
+    assert_moved(line_box(&doc, 0, "Nested"), before, [10.0, 20.0], "the nested text moves with the page");
+}
+
+/// `Q` inside a text string or an inline image's data is not an operator: the content parser
+/// ignores both, so the page is treated as balanced and gets no padding.
+#[test]
+fn q_and_q_inside_strings_and_inline_images_are_not_operators() {
+    let body = "BT /F1 12 Tf 20 150 Td (Q Q Q) Tj ET BI /W 1 /H 1 /CS /G /BPC 8 ID Q EI";
+    let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "non-operator Q bytes do not cause padding");
+    assert_eq!(s[2], "\nQ\n", "the closer is the plain one");
+}
+
 #[test]
 fn a_page_with_nothing_to_wrap_is_left_alone() {
     let mut doc = document(vec![
@@ -417,7 +496,7 @@ fn a_singular_matrix_still_flattens_a_page_without_added_items() {
 }
 
 #[test]
-fn wrapping_a_page_decodes_only_the_streams_of_its_added_items() {
+fn wrapping_a_page_copies_only_the_streams_of_its_added_items() {
     let large = "0 0 m 1 1 l S\n".repeat(100_000);
     let marked = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
     let mut objs: Vec<Vec<u8>> = vec![
@@ -439,7 +518,7 @@ fn wrapping_a_page_decodes_only_the_streams_of_its_added_items() {
     crate::page_streams::STREAMS_DECODED.with(|n| n.set(0));
     assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
     let decoded = crate::page_streams::STREAMS_DECODED.with(|n| n.get());
-    assert_eq!(decoded, 1, "only the marked added-item stream was decoded; the three large plain streams were not");
+    assert_eq!(decoded, 1, "only the marked added-item stream takes the copying decode path; plain streams are copied by reference");
     let entries = content_entries(&doc, 0);
     assert_eq!(entries.len(), 6, "opener, three plain streams, the item's copy and closer");
     assert_eq!(entries[1].0, ObjRef::new(4, 0));
