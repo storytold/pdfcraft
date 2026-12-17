@@ -913,7 +913,7 @@ pub(crate) fn form_call(
 /// when forms past [`MAX_FORM_DEPTH`] or [`MAX_FORM_VISITS`] were left unread.
 pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine>, bool), EditError> {
     // A form that doesn't decode reads as empty here: what the page shows is still read.
-    let (lines, budget) = reading_lines_in(doc, &page_dict(doc, page)?, true)?;
+    let (lines, budget) = reading_lines_in(doc, &page_dict(doc, page)?, true, None)?;
     Ok((lines, budget.truncated))
 }
 
@@ -923,15 +923,27 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
 /// those. The flag is `true` when forms past [`MAX_FORM_DEPTH`], [`MAX_FORM_VISITS`] or the page's
 /// decode budget were left unread, or a form's content could not be decoded whole, so the lines
 /// may not be all the text the forms draw.
-pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page) -> Result<(Vec<TextLine>, bool), EditError> {
-    let (mut lines, budget) = reading_lines_in(doc, page, false)?;
+///
+/// This is the redaction audit's reading: text a clip hides is kept, since it is still in the
+/// file and extracts, as [`glyph_text_lines`] keeps it on the page; and past `max_ops` operators,
+/// the page's and its forms' together, the forms left are unread (the audit's own operator
+/// limit, so this pass does no more work than the audit will accept).
+pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page, max_ops: usize) -> Result<(Vec<TextLine>, bool), EditError> {
+    let (mut lines, budget) = reading_lines_in(doc, page, false, Some(max_ops))?;
     lines.retain(TextLine::in_form);
     Ok((lines, budget.truncated || budget.undecoded))
 }
 
 /// [`reading_lines`] of `p`, with the form budget the walk left, which records forms it could
-/// not read; with `actual_text`, `/ActualText` replaces the glyphs it spans.
-fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool) -> Result<(Vec<TextLine>, FormBudget), EditError> {
+/// not read; with `actual_text`, `/ActualText` replaces the glyphs it spans. With `audit`, the
+/// audit's reading ([`glyph_form_text_lines`]): clipped text is kept, and no form is read once
+/// the operators walked pass the limit it gives.
+fn reading_lines_in(
+    doc: &Document,
+    p: &pdfcraft_model::Page,
+    actual_text: bool,
+    audit: Option<usize>,
+) -> Result<(Vec<TextLine>, FormBudget), EditError> {
     struct Walk<'a> {
         doc: &'a Document,
         lines: Vec<TextLine>,
@@ -939,6 +951,9 @@ fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool)
         path: Vec<pdfcraft_cos::ObjRef>,
         budget: FormBudget,
         actual_text: bool,
+        audit: Option<usize>,
+        /// Operators walked so far, the page's and its forms'.
+        ops: usize,
     }
     /// `stream` gives the stream number of the operator at an index of `ops`.
     fn walk(w: &mut Walk, ops: &[Op], resources: &Dict, carry: &mut Carry, stream: &dyn Fn(usize) -> usize) -> Result<(), EditError> {
@@ -958,7 +973,8 @@ fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool)
             }
             // A run that the clips in force (forms' `/BBox`es and content-stream `re`/`W`/`n`
             // clips, intersected) hide is not drawn, so it is not read either (#3503).
-            if s.state.clip.as_ref().is_some_and(|clip| !clip_shows(s.rect, clip)) {
+            // The audit keeps it: it is still in the file.
+            if w.audit.is_none() && s.state.clip.as_ref().is_some_and(|clip| !clip_shows(s.rect, clip)) {
                 last = None;
                 continue;
             }
@@ -995,6 +1011,11 @@ fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool)
     ) -> Result<(), EditError> {
         let Some(form) = form_call(w.doc, resources, name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
         let ops = parse(&form.data).ops;
+        w.ops = w.ops.saturating_add(ops.len());
+        if w.audit.is_some_and(|max| w.ops > max) {
+            w.budget.truncated = true;
+            return Ok(());
+        }
         // The form starts with the graphics state at its `Do`, its own matrix applied.
         // Its content is clipped to its `/BBox` within whatever clips the page had in force at the
         // `Do`. It starts with a stack of its own, so no `Q` of its own can lift that clip.
@@ -1027,7 +1048,8 @@ fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool)
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut decode = DecodeBudget::page();
     let streams = content_streams_within(doc, &p.dict, &mut decode)?;
-    let mut w = Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode), actual_text };
+    let mut w =
+        Walk { doc, lines: Vec::new(), next_stream: streams.len(), path: Vec::new(), budget: FormBudget::new(decode), actual_text, audit, ops: 0 };
     let mut carry = Carry::new();
     // Read the page's streams as the one stream they are, in one pass, as rendering and editing
     // do: a comment, an operator's operands or a marked-content sequence (its /ActualText too)
@@ -1035,6 +1057,7 @@ fn reading_lines_in(doc: &Document, p: &pdfcraft_model::Page, actual_text: bool)
     // starts in, which keeps lines from different streams apart.
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
+    w.ops = ops.len();
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;

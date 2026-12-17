@@ -2208,6 +2208,50 @@ fn an_undecodable_form_the_text_walk_enters_fails_the_audit() {
     assert!(matches!(result, Err(crate::AuditError::FormTextUnread(_))), "{result:?}");
 }
 
+/// A page drawing `/Fm`, a form whose `/BBox [0 0 50 50]` clips away the text it shows at
+/// `100 100` (page `172 700` after the page's `cm`). With `mark`, an unapplied `/Redact` lies over
+/// that text.
+fn clipped_form_page(content: &[u8], mark: bool) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let annots = if mark { "/Annots [7 0 R]" } else { "" };
+    b.add(&format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {annots} /Resources << /XObject << /Fm 6 0 R >> >> >>"));
+    b.add_stream(content);
+    b.add(FONT);
+    b.add_stream_with(
+        b"BT /F1 14 Tf 100 100 Td (OUTSIDE) Tj ET",
+        "/Type /XObject /Subtype /Form /BBox [0 0 50 50] /Resources << /Font << /F1 5 0 R >> >>",
+    );
+    b.add("<< /Type /Annot /Subtype /Redact /Rect [165 695 260 720] /QuadPoints [165 720 260 720 165 695 260 695] >>");
+    b.build()
+}
+
+#[test]
+fn form_text_its_bbox_clips_away_is_still_audited() {
+    // Clipped text is not shown, but it is in the file and extracts: a mark over it is still
+    // unapplied, and a box over it still hides it, as for clipped text on the page itself.
+    let findings = audit_redactions(&open(clipped_form_page(b"q 1 0 0 1 72 600 cm /Fm Do Q", true))).expect("audit must run");
+    assert!(findings.iter().any(|f| f.kind == FindingKind::UnappliedMark), "{findings:?}");
+    let covered = b"q 1 0 0 1 72 600 cm /Fm Do Q 0 0 0 rg 165 695 95 25 re f";
+    let findings = audit_redactions(&open(clipped_form_page(covered, false))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "OUTSIDE");
+}
+
+#[test]
+fn reading_the_forms_text_stops_at_the_operator_limit() {
+    // The audit's operator limit holds in the form text pass too, page and forms together: past
+    // it the forms read as unread, and the audit fails the page as the cover walk would.
+    let doc = open(form_page(b"q 1 0 0 1 72 600 cm /FmO Do Q", false));
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let (lines, unread) = pdfcraft_edit::glyph_form_text_lines(&doc, page, 1_000).expect("reads");
+    assert!(!unread && lines.iter().any(|l| l.text.contains("SECRET")), "{lines:?}");
+    let (_, unread) = pdfcraft_edit::glyph_form_text_lines(&doc, page, 6).expect("reads");
+    assert!(unread, "six operators are fewer than the page and its two forms hold");
+}
+
 #[test]
 fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
     // 1. Selecting a Device space via `cs` resets fill colour to black even without `sc`/`scn`.

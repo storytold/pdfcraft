@@ -40,8 +40,9 @@ use crate::AuditError;
 /// cover drawn below the cut could otherwise go unseen and the page be reported clean.
 const MAX_DEPTH: usize = 32;
 /// Bound on total operators walked per page, so a hostile stream cannot spin forever.
-/// Hitting it fails the audit: a truncated walk must never report "clean".
-const MAX_OPS: usize = 2_000_000;
+/// Hitting it fails the audit: a truncated walk must never report "clean". The form text pass
+/// (`pdfcraft_edit::glyph_form_text_lines`) stops at it too.
+pub(crate) const MAX_OPS: usize = 2_000_000;
 
 /// One opaque filled rectangle (or a stroke that paints one), in page user space.
 #[derive(Clone, Debug, PartialEq)]

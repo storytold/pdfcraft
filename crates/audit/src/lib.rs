@@ -249,7 +249,8 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         // Text a form XObject draws (n-up pages, stamps, headers, content a producer wraps in a
         // form) is on the page as much as the page's own, and a cover can hide it (#3218).
         if draws_forms(doc, &page.dict) {
-            let (in_forms, unread) = pdfcraft_edit::glyph_form_text_lines(doc, page).map_err(|e| AuditError::Text(n, e.to_string()))?;
+            let (in_forms, unread) =
+                pdfcraft_edit::glyph_form_text_lines(doc, page, cover::MAX_OPS).map_err(|e| AuditError::Text(n, e.to_string()))?;
             if unread {
                 return Err(AuditError::FormTextUnread(n));
             }
