@@ -7726,3 +7726,24 @@ Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `b2bface1c` merged (2026-12-17)
+
+`origin/main` moved seven commits past `fb849a593` to `b2bface1c` (#6145 Form artwork whose
+BBox gives its top first is picked in Edit, #7981 x2 redact drops the XMP packet of a partly
+redacted image and of a rewritten form, #8009 organize adds a bookmark when `/Outlines` points
+at no dictionary, merges #7998, #8022, #6151; 12 files +228/−5). `merge-tree` rc 0; merged
+`--no-ff` as `71ae3a8a5` (`feat/collab-adapter-projection`) and `6c9867780`
+(`collab/integration`). Both heads are 0 behind `origin/main` and their trees match; `.github`
+(fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin `copoka/craft-libs@83724dbd`
+are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `6c9867780`: `cargo xtask ci` 10/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm 33 crates, license-check, deny and parity
+green; nextest 10798 run, 10798 passed (5 slow), 33 skipped; the single red is the known
+host-env upstream `crates/render` `src/text/layout.rs` clippy under stable 1.99.x. Both
+branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
