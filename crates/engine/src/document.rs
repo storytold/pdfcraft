@@ -8,8 +8,8 @@ use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 use crate::history::Editor;
 use crate::{
     CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, SecuritySummary,
-    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, guard, js, measure, optimize, renderer_password,
-    signatures_of, unrestricted,
+    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password, signatures_of,
+    unrestricted,
 };
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
@@ -32,9 +32,9 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
-    /// The generation last handed out by `autosave_snapshots`, or another one when storing that
-    /// snapshot failed (`autosave_failed`), so it is due again.
-    pub(crate) snapshot_generation: u64,
+    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload), not
+    /// by a save or a change of how the pages are shown.
+    pub(crate) content_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -55,6 +55,8 @@ pub struct Document {
     pub(crate) js_runtime: js::Runtime,
     pub(crate) js_zoom: f64,
     pub(crate) js_page: usize,
+    /// How its page actions and timers show it while it is read (see [`Session::show_page`](crate::Session::show_page)).
+    pub(crate) live: crate::live_scripts::LiveView,
     /// Dynamic XFA forms: what laying the template out produced (pages and fields are
     /// PdfCraft's; Adobe's viewers draw the form from the XFA packets themselves).
     pub xfa: Option<XfaLayout>,
@@ -66,6 +68,10 @@ pub struct Document {
     /// since they last gained focus: their exit on losing focus has run already
     /// ([`Session::field_focus`]).
     pub(crate) xfa_exited: std::collections::HashSet<String>,
+    /// An XFA button click run on a worker ([`Session::start_javascript_target`]) had a script
+    /// run away: the next edit turns the form's scripts off, as it would have had the click been
+    /// kept (it may have been dropped: the document changed, or the app stopped waiting).
+    pub(crate) xfa_ran_away: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// A content-only refresh keeps `info` from before the edit; an edit may have added or
     /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
@@ -77,10 +83,12 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
+    pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
 
 /// Something the last successful edit did that the user should hear about, never left silent
-/// (AGENTS.md §4).
+/// (app-agents.md rule 13).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditNotice {
     /// Text stored as typed but drawn with `?`.
@@ -191,6 +199,21 @@ pub struct TextNotice {
     pub redrawn_elsewhere: bool,
 }
 
+/// A measurement of how the file's bytes are spent, owning what it reads so it can run off the UI thread
+/// ([`Document::space_audit_job`]).
+pub struct SpaceAuditJob {
+    /// The document as the editor holds it; `None` when the document can't be read for editing.
+    cos: Option<pdfcraft_cos::Document>,
+    size: u64,
+}
+
+impl SpaceAuditJob {
+    /// The measurement [`Document::audit_space`] makes; empty when the document can't be read for editing.
+    pub fn run(self) -> Vec<optimize::SpaceUse> {
+        self.cos.map(|cos| optimize::audit_space(&cos, self.size)).unwrap_or_default()
+    }
+}
+
 impl std::fmt::Display for TextNotice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ch = format!("\"{}\" (U+{:04X})", self.ch.escape_debug(), u32::from(self.ch));
@@ -288,6 +311,11 @@ impl Document {
         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
     }
 
+    /// [`Self::audit_space`] as a job over a copy of the document's state, to run in the background.
+    pub fn space_audit_job(&self) -> SpaceAuditJob {
+        SpaceAuditJob { cos: self.editor.as_ref().map(|e| e.cos.clone()), size: self.bytes.len() as u64 }
+    }
+
     /// The backdrop `page` (0-based) paints itself, which hides a background (Add Background).
     pub fn page_backdrop(&self, page: usize) -> Option<pdfcraft_edit::Backdrop> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_backdrop(&e.cos, page).ok().flatten())
@@ -305,6 +333,11 @@ impl Document {
     /// Edit a PDF: the images `page` draws (0-based).
     pub fn page_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
+    }
+
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }
 
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
@@ -364,6 +397,11 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
     }
+    /// The document's measurement groups and the measurements in each.
+    pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        Ok(measure::groups::groups(&e.cos))
+    }
     pub fn measurement_scale(&self, page: usize, at: measure::Point) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at(&e.cos, page, at).map_err(|e| e.to_string())
@@ -408,6 +446,13 @@ impl Document {
         self.generation
     }
 
+    /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
+    /// revert or reload. Unlike [`Self::edit_generation`], saving and display settings (hidden
+    /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
+    pub fn content_generation(&self) -> u64 {
+        self.content_generation
+    }
+
     /// The styles the document's text is set in, the largest first, for bookmarks from text
     /// styles (#1693).
     /// Empty when the document doesn't allow copying: the samples are its text.
@@ -416,6 +461,16 @@ impl Document {
             return Vec::new();
         }
         self.editor.as_ref().map(|e| crate::text_style_bookmarks::styles(&e.cos)).unwrap_or_default()
+    }
+
+    /// Suggest outline (#6020): the bookmark tree proposed for the document, from its tagged
+    /// headings or else from how its text looks. `None` when the document doesn't allow copying
+    /// (the titles are its text) or can't be read for editing.
+    pub fn suggest_outline(&self) -> Option<crate::suggest_outline::OutlineSuggestion> {
+        if !self.allows_copying() {
+            return None;
+        }
+        self.editor.as_ref().map(|e| crate::suggest_outline::suggest(&e.cos))
     }
 
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).
@@ -439,14 +494,35 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::figures(&e.cos)).unwrap_or_default()
     }
 
+    /// [`Self::figures`], and whether the structure tree was too large to read whole.
+    pub fn figure_listing(&self) -> a11y::Listing<a11y::Figure> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::figure_listing(&e.cos))
+    }
+
     /// Reachable indirect structure tags, in document order.
     pub fn tags(&self) -> Vec<a11y::TagInfo> {
         self.editor.as_ref().map(|e| a11y::tags(&e.cos)).unwrap_or_default()
     }
 
+    /// [`Self::tags`], and whether the structure tree was too large to read whole.
+    pub fn tag_listing(&self) -> a11y::Listing<a11y::TagInfo> {
+        self.editor.as_ref().map_or(a11y::Listing { items: Vec::new(), truncated: false }, |e| a11y::tag_listing(&e.cos))
+    }
+
     /// Marked-content items directly owned by one reachable indirect structure tag.
     pub fn tag_content(&self, object: pdfcraft_cos::ObjRef) -> Result<Vec<a11y::TagContentItem>, a11y::TagError> {
         self.editor.as_ref().map(|e| a11y::tag_content(&e.cos, object)).unwrap_or_else(|| Ok(Vec::new()))
+    }
+
+    /// What `Edit::MarkUntaggedArtifact` would do to `pages` (0-based; empty is every page),
+    /// refused the same way the edit is: `ReadOnly` when the document can't be edited and
+    /// `NotPermitted` when its permissions forbid the edit.
+    pub fn untagged_artifacts(&self, pages: &[usize]) -> Result<a11y::UntaggedArtifacts, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&Edit::MarkUntaggedArtifact { pages: Vec::new() }, &p)?;
+        }
+        a11y::plan_untagged_artifacts(&editor.cos, pages).map_err(|e| EditError::Accessibility(e.to_string()))
     }
 
     /// The edit that fixes `rule`, for the rules with an automatic fix: the document language
@@ -479,6 +555,23 @@ impl Document {
 
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
+    }
+
+    /// Refuses when the pages shown are not the pages the editor's page-tree walk finds
+    /// (`pdfcraft_model::pages`): a damaged page tree that the viewer reads one way and the
+    /// object model another. A page edit, Extract or Split names pages as they are shown and acts
+    /// on the tree the editor walks, so it would rotate, delete or copy another page than the one
+    /// picked, or save a document with pages missing. Nothing is changed.
+    pub(crate) fn check_page_tree(&self) -> Result<(), EditError> {
+        let Some(editor) = self.editor.as_ref() else { return Ok(()) };
+        let shown = self.info.pages.len();
+        let walked = pdfcraft_model::pages(&editor.cos).len();
+        if shown == walked {
+            return Ok(());
+        }
+        Err(EditError::Invalid(format!(
+            "this document's page tree is damaged: it shows {shown} page(s), but its page tree leads to {walked}, so this change could act on another page than the one picked or leave pages out (nothing was changed)"
+        )))
     }
 
     /// Signed: at least one signature field holds a signature.
@@ -592,6 +685,21 @@ impl Document {
                     .unwrap_or_default()
             })
             .marks
+    }
+
+    /// The headers and footers Update can tell apart (`pdfcraft_edit::header_footers`).
+    pub fn header_footers(&self) -> Vec<pdfcraft_edit::HeaderFooterMark> {
+        self.editor.as_ref().map(|e| pdfcraft_edit::header_footers(&e.cos)).unwrap_or_default()
+    }
+
+    /// The header and footer added last to page `page` (`pdfcraft_edit::newest_header_footer`).
+    pub fn newest_header_footer(&self, page: usize) -> Option<Option<pdfcraft_edit::HeaderFooter>> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::newest_header_footer(&e.cos, page))
+    }
+
+    /// Pages whose header and footer records no settings (`pdfcraft_edit::unrecorded_header_footer_pages`).
+    pub fn unrecorded_header_footer_pages(&self) -> Vec<usize> {
+        self.editor.as_ref().map(|e| pdfcraft_edit::unrecorded_header_footer_pages(&e.cos)).unwrap_or_default()
     }
 
     /// Text and images added with Edit a PDF ▸ Add content (still editable).
@@ -733,6 +841,22 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::page_boxes(&e.cos).ok()).unwrap_or_default()
     }
 
+    /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
+    pub fn defined_page_boxes(&self) -> Vec<[Option<[f64; 4]>; 3]> {
+        self.editor.as_ref().and_then(|e| pdfcraft_organize::defined_page_boxes(&e.cos).ok()).unwrap_or_default()
+    }
+
+    /// Every page's `/UserUnit`: points per user-space unit, read as Acrobat reads it (1 when absent or invalid).
+    pub fn page_user_units(&self) -> Vec<f64> {
+        self.editor.as_ref().map(|e| pdfcraft_model::pages(&e.cos).iter().map(|p| p.user_unit(&e.cos)).collect()).unwrap_or_default()
+    }
+
+    /// Page `page`'s `/UserUnit` (see [`Self::page_user_units`]); 1 when there is no such page.
+    pub fn page_user_unit(&self, page: usize) -> f64 {
+        let Some(e) = self.editor.as_ref() else { return 1.0 };
+        pdfcraft_model::page_at(&e.cos, page).map_or(1.0, |p| p.user_unit(&e.cos))
+    }
+
     /// Current value of a document-information entry (Title, Author, …).
     pub fn info_value(&self, key: &str) -> Option<String> {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::info(&e.cos, key))
@@ -746,6 +870,11 @@ impl Document {
     /// The custom document properties as they are now (name, text), Document Properties ▸ Custom.
     pub fn custom_info(&self) -> Vec<(String, String)> {
         self.editor.as_ref().map(|e| pdfcraft_organize::custom_info(&e.cos)).unwrap_or_default()
+    }
+
+    /// The page templates as they are now: the hidden ones, then the named visible pages (#1429).
+    pub fn templates(&self) -> Vec<pdfcraft_organize::Template> {
+        self.editor.as_ref().map(|e| pdfcraft_organize::templates(&e.cos)).unwrap_or_default()
     }
 
     /// The name shown on the tab and window: the document title when the document asks for it
@@ -772,9 +901,24 @@ impl Document {
         self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.saved.clone())
     }
 
+    /// The file where the document belongs as it is on disk: as opened, then as last saved.
+    /// Unlike [`Self::saved_bytes`], it never holds a revision that opening appended in memory
+    /// (an XFA form's layout, a page tree recovered by scanning), so a save that keeps it as
+    /// its first bytes is the one that is incremental.
+    pub fn file_bytes(&self) -> Arc<Vec<u8>> {
+        self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.file.clone())
+    }
+
     /// Notes about damage repaired while opening (Document Properties ▸ Advanced, notices).
     pub fn repair_log(&self) -> Vec<String> {
         self.editor.as_ref().map(|e| e.cos.repair_log().to_vec()).unwrap_or_default()
+    }
+
+    /// Whether the repair log records something read other than the file says
+    /// ([`pdfcraft_cos::Document::structure_repaired`]): every note but the one that `/Perms`
+    /// disagrees with `/EncryptMetadata`, which changes nothing read.
+    pub fn structure_repaired(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.cos.structure_repaired())
     }
 
     /// Objects of the file that could not be read and read as null, one line each (see
@@ -913,7 +1057,7 @@ pub(crate) fn info_fields<'a>(info: &'a mut DocInfo, cos: &pdfcraft_cos::Documen
 /// and independent viewers. It never changes the source document: a file with nothing to draw, an
 /// unparseable file, a write failure or a parser panic gives back the original bytes.
 pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec<u8>> {
-    guard(|| {
+    crate::doc_state::guard_logged("drawing the display copy", || {
         let cos = pdfcraft_cos::Document::open_with_password(bytes.clone(), password).ok()?;
         let mut signatures = signatures_of(&cos, &bytes, &TrustStore::default(), &pdfcraft_sign::DigestCache::default());
         let layered = pdfcraft_sign::has_status_layers(&cos, &signatures);
@@ -929,7 +1073,6 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
         }
         write_incremental(&display, &SaveOptions::default()).ok().map(Arc::new)
     })
-    .ok()
     .flatten()
     .unwrap_or(bytes)
 }
@@ -942,8 +1085,10 @@ pub fn display_bytes_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Arc<Vec
 /// it, so the renderer reports the same error it always did.
 pub fn render_password_for(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option<String> {
     let password = password?;
-    let recovered =
-        guard(|| pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))).ok().flatten();
+    let recovered = crate::doc_state::guard_logged("recovering the render password", || {
+        pdfcraft_cos::Document::open_with_password(bytes, Some(password)).ok().and_then(|d| recovered_render_password(&d))
+    })
+    .flatten();
     Some(recovered.unwrap_or_else(|| password.to_owned()))
 }
 
@@ -965,41 +1110,60 @@ pub(crate) fn recovered_render_password(cos: &pdfcraft_cos::Document) -> Option<
 /// the document as it was.
 pub(crate) fn shown_under_redactions(
     after: &pdfcraft_cos::Document,
-    marks: &[pdfcraft_redact::Mark],
+    marks: &[(pdfcraft_cos::ObjRef, pdfcraft_redact::Mark)],
     overlays: &[pdfcraft_cos::ObjRef],
-    pages: &[pdfcraft_render::PageInfo],
     password: Option<&str>,
 ) -> Result<(), EditError> {
     use pdfcraft_cos::Object;
     use pdfcraft_redact::RedactError;
-    let mut marked: Vec<usize> = marks.iter().map(|m| m.page).collect();
+    let mut shown = after.clone();
+    let model = pdfcraft_model::pages(&shown);
+    // A batch can move pages after the marks were collected: a mark is found by the page object it
+    // was placed on, not by the index that page had when it was drawn. A page the batch deleted
+    // takes its marks with it, so they are not checked against whatever page now holds the index.
+    // One index, built once: each mark is resolved against it instead of scanning every page,
+    // and the marks are grouped by resolved page in the same pass.
+    let mut index: std::collections::HashMap<pdfcraft_cos::ObjRef, usize> = std::collections::HashMap::new();
+    for (i, p) in model.iter().enumerate() {
+        index.entry(p.obj).or_insert(i);
+    }
+    let mut marked: Vec<usize> = Vec::new();
+    let mut rects_of: std::collections::HashMap<usize, Vec<[f64; 4]>> = std::collections::HashMap::new();
+    for (obj, m) in marks {
+        let Some(&pi) = index.get(obj) else { continue };
+        if !rects_of.contains_key(&pi) {
+            marked.push(pi);
+        }
+        rects_of.entry(pi).or_default().extend(m.rects.iter().map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]));
+    }
     marked.sort_unstable();
-    marked.dedup();
     if marked.is_empty() {
         return Ok(());
     }
-    let mut shown = after.clone();
-    let model = pdfcraft_model::pages(&shown);
     for &pi in &marked {
         let Some(page) = model.get(pi) else { continue };
         let Some(Object::Array(list)) = page.dict.get(b"Contents").map(|c| (*shown.resolve(c)).clone()) else { continue };
         let kept: Vec<Object> = list.into_iter().filter(|o| !o.as_ref().is_some_and(|r| overlays.contains(&r))).collect();
         shown.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(kept))).map_err(|e| EditError::Write(e.to_string()))?;
     }
-    let bytes = write_incremental(&shown, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?;
+    let bytes = Arc::new(write_incremental(&shown, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?);
+    // Page geometry comes from the document as it is now written: a page moved earlier in the batch
+    // brings its own size and rotation with it.
+    let pages = pdfcraft_render::inspect(bytes.clone(), password).map_err(|e| EditError::Write(e.to_string()))?.pages;
+    // The model counts one entry per `/Kids` entry; the renderer one per page it draws. If they
+    // disagree, a mark's index could land on another page's text, and the check cannot confirm
+    // the redaction.
+    if pages.len() != model.len() {
+        return Err(RedactError::AmbiguousPages.into());
+    }
     let config = RenderConfig { password: password.map(Arc::from), ..Default::default() };
-    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), config);
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes, config);
     let mut residue = 0;
     for &pi in &marked {
         let request = pdfcraft_render::RenderRequest { page: pi, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
         // A page that cannot be read back cannot be confirmed clean.
         let (Some(info), Some(text)) = (pages.get(pi), renderer.render(request).text) else { return Err(RedactError::Unreadable(pi + 1).into()) };
-        let rects: Vec<[f64; 4]> = marks
-            .iter()
-            .filter(|m| m.page == pi)
-            .flat_map(|m| m.rects.iter())
-            .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])])
-            .collect();
+        let rects = rects_of.get(&pi).cloned().unwrap_or_default();
         for glyph in text.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
             let [x0, y0, x1, y1] = info.view_rect_to_user(glyph.rect).map(f64::from);
             let area = (x1 - x0) * (y1 - y0);
