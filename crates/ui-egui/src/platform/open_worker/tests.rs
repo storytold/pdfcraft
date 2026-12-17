@@ -677,6 +677,31 @@ fn a_new_file_from_the_os_brings_the_window_forward_before_it_is_prepared() {
     assert_eq!(rig.active_name(), Some(file.name()), "the new document is the selected tab");
 }
 
+/// On Windows the app raises its own window for a file from the OS: the focus command would have
+/// winit press Left Alt for the whole system and fire other programs' shortcuts (#10340). Only when
+/// the app can't find its window does it fall back to the focus command.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_file_from_the_os_raises_the_window_without_the_focus_command() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for found in [true, false] {
+        let mut rig = Rig::new();
+        let raised = Arc::new(AtomicUsize::new(0));
+        let counter = raised.clone();
+        rig.h.state_mut().raise_window = Some(Box::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            found
+        }));
+        let file = TempFile::new("os-raise", "pdf", &fixture(2));
+        rig.intake.open(vec![file.0.clone()]);
+        rig.h.step();
+        let commands: Vec<egui::ViewportCommand> = rig.h.output().viewport_output.values().flat_map(|output| output.commands.clone()).collect();
+        assert_eq!(raised.load(Ordering::SeqCst), 1, "the app raises its window once");
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+        assert_eq!(commands.contains(&egui::ViewportCommand::Focus), !found, "found {found}: {commands:?}");
+    }
+}
+
 #[test]
 fn a_repeated_waiting_open_keeps_the_tool_it_brings() {
     let mut rig = Rig::empty();
