@@ -741,7 +741,7 @@ impl PdfCraftApp {
             {
                 draft.obj = Some(object);
                 draft.widget = index;
-                view.session.forms.preserve_focus_generation = Some(doc.edit_generation());
+                view.session.forms.preserve_focus_widget = Some(widget);
             }
             for (j, v) in self.views.iter_mut().enumerate() {
                 if j != k && v.id == id {
@@ -1141,8 +1141,12 @@ impl PdfCraftApp {
             self.apply_widget_follow(i, follow);
         }
         if !scroll_first {
+            let pass_exits = id.filter(|_| landed).and_then(|id| self.session.xfa_focus_exits(id).map(|exits| (id, exits)));
             self.follow_scroll_target(i, scroll_field);
             scroll = self.apply_scroll_commit(ctx, i, reopen);
+            if let Some((id, exits)) = pass_exits {
+                self.session.preserve_xfa_focus_exits(id, exits);
+            }
         }
         // The older, refused draft wins over one the pass opened or refused itself.
         let scroll_refused = match scroll {
@@ -1596,7 +1600,11 @@ impl PdfCraftApp {
             Some((f.name.clone(), widget, crate::forms_ui::reveal_target(w.page?, w.rect)))
         });
         let Some((name, widget, target)) = found else {
-            self.notify_tr("The rejected field value cannot be reopened because the field has no editable widget");
+            self.notify_tr(if refused {
+                "The rejected field value cannot be reopened at an editable widget"
+            } else {
+                "The pending field edit cannot be reopened because its widget is no longer available"
+            });
             return;
         };
         draft.name = name;
@@ -2422,6 +2430,29 @@ mod revert_draft_tests {
         app.views[0].session.pending_edit = Some(Edit::SetFieldValue { name: "hint".into(), value: FieldValue::Text("separate edit".into()) });
         assert!(app.process_pending_edits(&ctx));
         assert_eq!(value_of(&app, "hint"), ["separate edit"]);
+        assert_eq!(value_of(&app, "exits"), ["1"]);
+    }
+
+    #[test]
+    fn a_pass_first_batch_keeps_its_xfa_focus_exit_through_the_scroll_commit() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let xml = pdfcraft_xfa::fixtures::focus_template();
+        app.open_bytes(&ctx, "focus.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        let id = app.views[0].id;
+        let form = app.session.get(id).unwrap().form.clone();
+        let probe = form.iter().find(|f| f.name == "probe").unwrap();
+        let hint = form.iter().find(|f| f.name == "hint").unwrap();
+        let forms = &mut app.views[0].session.forms;
+        forms.focus = Some(Focus { name: hint.name.clone(), obj: Some(hint.obj), ..focus("scrolled") });
+        forms.focused = Some((probe.name.clone(), Some(probe.obj), 0));
+        crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+        app.views[0].session.pending_edit = Some(Edit::Batch {
+            label: "Edit field".into(),
+            edits: vec![Edit::SetFieldValue { name: probe.name.clone(), value: FieldValue::Text("pass".into()) }],
+        });
+        assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "hint"), ["scrolled"]);
         assert_eq!(value_of(&app, "exits"), ["1"]);
     }
 
@@ -3541,7 +3572,9 @@ mod revert_draft_tests {
         let mut open = crate::forms_ui::open_focus(form.iter().find(|f| f.name == "other").unwrap(), 0);
         open.text = "Still typing".into();
         session.forms.focus = Some(open);
+        app.views[1 - other].session.pending_edit = Some(Edit::SetFieldValue { name: "city".into(), value: FieldValue::Text("Active pane".into()) });
         assert!(app.process_pending_edits(&ctx));
+        assert_eq!(value_of(&app, "city"), ["Active pane"]);
         assert_eq!(value_of(&app, "name"), ["Scrolled"]);
         app.settle_panes(&ctx);
         assert_eq!(app.views[other].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Still typing"));

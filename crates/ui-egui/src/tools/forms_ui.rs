@@ -65,8 +65,8 @@ pub struct Focus {
 #[derive(Clone, Debug, Default)]
 pub struct FormView {
     pub focus: Option<Focus>,
-    /// The generation in which a split-pane scroll commit left this draft active.
-    pub(crate) preserve_focus_generation: Option<u64>,
+    /// The widget of a draft left active by a split-pane scroll commit.
+    pub(crate) preserve_focus_widget: Option<ObjRef>,
     /// The draft whose edit is queued (`DocView::pending_edit`): if the field's format refuses
     /// the value, the editor reopens with it rather than losing the typing. A value the field's
     /// validate action rejects is dropped, and the field keeps its value.
