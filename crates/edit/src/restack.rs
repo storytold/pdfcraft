@@ -112,6 +112,9 @@ struct Marked {
     closed: bool,
     /// An optional-content sequence (`/OC … BDC`): splitting it changes what a viewer hides.
     oc: bool,
+    /// A structure-bearing sequence (`/Figure << /MCID … >> BDC`): moving part of it would
+    /// detach that artwork from its structure element.
+    structure: bool,
 }
 
 /// The scopes of a page, and the innermost one holding each operator.
@@ -141,7 +144,8 @@ impl Scopes {
                 }
                 let index = marked.len();
                 let oc = op.is("BDC") && op.operands.first().is_some_and(|o| o.as_name() == Some(b"OC".as_slice()));
-                marked.push(Marked { start: i, end: ops.len(), parent: open.last().copied(), closed: false, oc });
+                let structure = op.is("BDC") && op.operands.get(1).and_then(Object::as_dict).is_some_and(|d| d.get(b"MCID").is_some());
+                marked.push(Marked { start: i, end: ops.len(), parent: open.last().copied(), closed: false, oc, structure });
                 open.push(index);
                 marked_of[i] = Some(index);
             } else if op.is("EMC") {
@@ -1024,6 +1028,8 @@ impl Sheet {
                     range = m.start..m.end;
                 } else if m.oc {
                     return Err(EditError::Invalid("the object is drawn in an optional-content layer shared with other content".into()));
+                } else if m.structure {
+                    return Err(EditError::Invalid("the object is drawn in a structure sequence shared with other content".into()));
                 }
                 // A shared non-optional sequence stops the widening, but an optional-content
                 // ancestor above it still has to be checked: its delimiters may lie outside.
@@ -1196,6 +1202,8 @@ impl Sheet {
             let end = self.entry_ops.get(entry + 1).copied().unwrap_or(self.ops.len());
             let unit = if self.inherits_optional_content(&(first..end)) {
                 Unit::Blocked("the added item is drawn in an optional-content layer shared with other content".into())
+            } else if !self.balanced(&(first..end)) {
+                Unit::Blocked("the added item's drawing opens or closes a saved state it does not hold".into())
             } else {
                 Unit::Entry(entry)
             };

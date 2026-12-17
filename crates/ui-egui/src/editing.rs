@@ -221,10 +221,7 @@ fn restack_selection(
         } else if let Some(image) = doc.page_images(page).get(selection.index) {
             // An added picture is not listed as an Image: follow it by its own identity, never by
             // the Added index read as an Image index. Its Added target follows the restack mapping.
-            let added = doc
-                .added_image_indexes(page)
-                .ok()
-                .and_then(|pairs| pairs.into_iter().find(|(image_index, _)| *image_index == selection.index).map(|(_, added)| added));
+            let added = doc.added_image_indexes(page).into_iter().find(|(image_index, _)| *image_index == selection.index).map(|(_, added)| added);
             picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix, added });
         }
     }
@@ -269,7 +266,6 @@ fn after_restack(
                     return None;
                 }
                 doc.added_image_indexes(pic.page)
-                    .ok()?
                     .into_iter()
                     .find(|(_, added_index)| *added_index == new_added.index)
                     .map(|(image_index, _)| image_index)
