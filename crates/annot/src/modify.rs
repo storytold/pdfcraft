@@ -4,7 +4,9 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::info::{final_ref, is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, page_refs, set_annots};
+use super::lookup::{
+    annot_dict, annot_ref, annotation_flags, annots, change_annots, drop_apple_markup, is_fill_sign, page_ref, page_refs, set_annots,
+};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -249,7 +251,11 @@ struct Listed {
     /// Locked (`/F` bit 8).
     locked: bool,
     popup_subtype: bool,
-    /// `/IRT`, `/Parent` and `/Popup`, resolved as the comment list resolves them.
+    /// A subordinate of a group (`/RT /Group`), which the comment list links to its primary only on
+    /// the primary's page.
+    grouped: bool,
+    /// `/IRT` and `/Parent`, resolved as the comment list resolves them, and the comment's own
+    /// pop-up ([`own_popup`]).
     irt: Option<ObjRef>,
     parent: Option<ObjRef>,
     popup: Option<ObjRef>,
@@ -269,19 +275,22 @@ impl Listed {
             own_tool: d.zip(subtype).is_some_and(|(d, s)| own_tool(doc, d, s)),
             locked: d.is_some_and(|d| annotation_flags(doc, d) & FLAG_LOCKED != 0),
             popup_subtype: matches!(subtype, Some(b"Popup")),
+            grouped: d.is_some_and(|d| d.name(b"RT") == Some(b"Group")),
             irt: to(b"IRT"),
             parent: to(b"Parent"),
-            popup: to(b"Popup"),
+            popup: d.and_then(|d| own_popup(doc, key, d)).map(|r| final_ref(doc, r)),
         }
     }
 }
 
 /// Whether bulk deletion removes the comment `d` (of `subtype`) when its thread starts at it: not
-/// a status or checkmark, not locked, and not a redaction mark or a Fill & Sign item, which their
+/// a status or checkmark (a `/State`, or a `/StateModel` with a default state, as the comment list
+/// reads it), not locked, and not a redaction mark or a Fill & Sign item, which their
 /// own tools apply, clear and sign. The interface counts by the same rule
 /// (`in_bulk_delete` in `pdfcraft_ui_egui`).
 fn bulk_removable(doc: &Document, d: &Dict, subtype: &[u8]) -> bool {
-    text_value(doc, d, b"State").is_none() && annotation_flags(doc, d) & FLAG_LOCKED == 0 && !own_tool(doc, d, subtype)
+    let default_state = matches!(text_value(doc, d, b"StateModel").as_deref(), Some("Marked" | "Review"));
+    text_value(doc, d, b"State").is_none() && !default_state && annotation_flags(doc, d) & FLAG_LOCKED == 0 && !own_tool(doc, d, subtype)
 }
 
 /// A redaction mark or a Fill & Sign item, which their own tools apply, clear and sign.
@@ -290,11 +299,11 @@ fn own_tool(doc: &Document, d: &Dict, subtype: &[u8]) -> bool {
 }
 
 /// The comment the thread of entry `i` starts at, following `link` (each comment's `/IRT` to
-/// another listed comment) as `pdfcraft_render::link_replies` settles it: a chain that ends within
-/// 64 steps files under its end, and anything else (a loop, a longer chain) is a comment of its own.
+/// another listed comment) as `pdfcraft_render::link_replies` settles it: a chain of any length
+/// files under its end, and one that runs into a loop is a comment of its own.
 fn thread_root(i: usize, link: impl Fn(usize) -> Option<usize>) -> usize {
-    let mut at = i;
-    for _ in 0..=64 {
+    let (mut at, mut seen) = (i, HashSet::new());
+    while seen.insert(at) {
         match link(at) {
             Some(up) => at = up,
             None => return at,
@@ -312,27 +321,33 @@ fn thread_root(i: usize, link: impl Fn(usize) -> Option<usize>) -> usize {
 ///   non-markup annotations stay, and so do redaction marks and Fill & Sign items, even when
 ///   their `/IRT` makes them replies in a thread that goes; they lose that `/IRT`, so a saved copy
 ///   doesn't keep the deleted comment.
-/// - A comment starts a thread unless its `/IRT` chain reaches another listed comment within 64
-///   steps. An `/IRT` to an object that isn't listed, to itself or round a loop leaves it a
-///   comment of its own. Replies, statuses and checkmarks go with their thread, wherever it
+/// - A comment starts a thread unless its `/IRT` chain reaches another listed comment. An `/IRT`
+///   to an object that isn't listed, to itself or round a loop leaves it a comment of its own, and
+///   so does a group's subordinate whose primary is on another page. Replies, statuses and checkmarks go with their thread, wherever it
 ///   starts, and never on their own: a reply on a page being cleared stays when its thread starts
 ///   at a locked comment or on another page.
 /// - A thread with a locked comment anywhere in it stays whole, as deleting its first comment would refuse.
 /// - A deleted comment's replies and pop-ups go from every page, as deleting one comment takes its
 ///   whole thread.
 /// - An annotation listed on several pages, or an `/Annots` array several pages share, is on the
-///   first of them, and every listing of a deleted annotation goes.
+///   first of them, and every listing of a deleted annotation goes. Every page that lists a changed
+///   array drops Apple Markup's private copy of it.
 ///
 /// Only pages whose `/Annots` change are written.
 pub fn delete_all_annotations(doc: &mut Document, pages: Option<&[usize]>) -> Result<usize, AnnotError> {
     let refs = page_refs(doc)?;
-    let mut seen_arrays = HashSet::new();
+    // Each shared array's first page, and the other pages that list it.
+    let mut first_page: HashMap<ObjRef, usize> = HashMap::new();
+    let mut sharers: HashMap<usize, Vec<ObjRef>> = HashMap::new();
     let mut entries: Vec<(usize, Object)> = Vec::new();
     for (pi, &p) in refs.iter().enumerate() {
-        if let Some(r) = doc.get(p).as_dict().and_then(|d| d.reference(b"Annots"))
-            && !seen_arrays.insert(final_ref(doc, r))
-        {
-            continue;
+        if let Some(r) = doc.get(p).as_dict().and_then(|d| d.reference(b"Annots")) {
+            let array = final_ref(doc, r);
+            if let Some(&owner) = first_page.get(&array) {
+                sharers.entry(owner).or_default().push(p);
+                continue;
+            }
+            first_page.insert(array, pi);
         }
         entries.extend(annots(doc, p).into_iter().map(|e| (pi, e)));
     }
@@ -349,9 +364,10 @@ pub fn delete_all_annotations(doc: &mut Document, pages: Option<&[usize]>) -> Re
         .enumerate()
         .map(|(i, ((page, e), &key))| Listed::read(doc, *page, e, key, key.is_none_or(|k| first.get(&k) == Some(&i))))
         .collect();
+    // A group's subordinate links to its primary only on the primary's page.
     let link = |i: usize| {
         let l = listed.get(i).filter(|l| l.comment)?;
-        first.get(&l.irt?).copied().filter(|&j| j != i && listed.get(j).is_some_and(|p| p.comment))
+        first.get(&l.irt?).copied().filter(|&j| j != i && listed.get(j).is_some_and(|p| p.comment && !(l.grouped && p.page != l.page)))
     };
     // A locked reply, status or checkmark keeps its thread, as `deletable` refuses it.
     let blocked: HashSet<usize> = listed.iter().enumerate().filter(|(_, l)| l.comment && l.locked).map(|(i, _)| thread_root(i, link)).collect();
@@ -409,6 +425,9 @@ pub fn delete_all_annotations(doc: &mut Document, pages: Option<&[usize]>) -> Re
     for (page, kept, changed) in left {
         if changed && let Some(&p) = refs.get(page) {
             change_annots(doc, p, kept)?;
+            for &other in sharers.get(&page).into_iter().flatten() {
+                drop_apple_markup(doc, other, &mut [])?;
+            }
         }
     }
     Ok(roots.len())

@@ -986,6 +986,86 @@ fn delete_all_counts_a_comment_listed_twice_on_its_first_page() {
     assert!(names_on(&doc, 0).is_empty() && names_on(&doc, 1).is_empty());
 }
 
+/// A comment's `/Popup` that is another comment's pop-up (its `/Parent` names that one) is not
+/// the comment's: clearing the page doesn't take a locked comment's pop-up from another page.
+#[test]
+fn delete_all_leaves_a_popup_another_comment_owns() {
+    let objects = [named("Text", "a", "/Popup 6 0 R"), named("Popup", "p", "/Parent 7 0 R"), named("Text", "b", "/F 128 /Popup 6 0 R")];
+    let mut doc = two_pages("[5 0 R]", "[6 0 R 7 0 R]", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, Some(&[0])).unwrap(), 1);
+    let doc = reopen(&doc);
+    assert!(names_on(&doc, 0).is_empty());
+    assert_eq!(names_on(&doc, 1), ["p", "b"]);
+}
+
+/// The comment list reads a `/StateModel` without `/State` as the model's default state (Marked:
+/// Unmarked, Review: None), so such an annotation is a status, not a comment, and goes only with
+/// a thread. Another model has no default and is a comment.
+#[test]
+fn delete_all_keeps_a_state_model_without_a_state() {
+    let objects = [
+        named("Text", "review", "/StateModel (Review)"),
+        named("Text", "marked", "/StateModel (Marked)"),
+        named("Text", "other", "/StateModel (Other)"),
+    ];
+    let mut doc = two_pages("[5 0 R 6 0 R 7 0 R]", "[]", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, None).unwrap(), 1);
+    assert_eq!(names_on(&reopen(&doc), 0), ["review", "marked"]);
+}
+
+/// The comment list settles a reply chain of any length, so a locked reply 65 links below its
+/// comment keeps the whole thread.
+#[test]
+fn delete_all_keeps_a_thread_with_a_locked_reply_far_down_its_chain() {
+    let mut objects = vec![named("Text", "r0", "")];
+    for k in 1..=65 {
+        let locked = if k == 65 { " /F 128" } else { "" };
+        objects.push(named("Text", &format!("r{k}"), &format!("/IRT {} 0 R{locked}", 4 + k)));
+    }
+    let refs: Vec<String> = (5..5 + objects.len()).map(|n| format!("{n} 0 R")).collect();
+    let mut doc = two_pages(&format!("[{}]", refs.join(" ")), "[]", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, None).unwrap(), 0);
+    assert_eq!(names_on(&doc, 0).len(), 66);
+}
+
+/// A group is one page's, as the comment list reads it: a subordinate whose primary is on another
+/// page is a comment of its own, cleared with its own page and not with the primary's.
+#[test]
+fn delete_all_treats_a_group_member_on_another_page_as_a_comment() {
+    let objects = [named("Text", "primary", ""), named("Text", "member", "/IRT 5 0 R /RT /Group")];
+    let mut doc = two_pages("[5 0 R]", "[6 0 R]", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, Some(&[0])).unwrap(), 1);
+    assert_eq!((names_on(&doc, 0), names_on(&doc, 1)), (Vec::<String>::new(), vec!["member".to_string()]));
+    let mut doc = two_pages("[5 0 R]", "[6 0 R]", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, Some(&[1])).unwrap(), 1);
+    assert_eq!((names_on(&doc, 0), names_on(&doc, 1)), (vec!["primary".to_string()], Vec::<String>::new()));
+}
+
+/// An `/Annots` array a page reaches through another reference is the array the other page lists
+/// directly: the deletion goes from that array, so neither page lists the comment.
+#[test]
+fn delete_all_writes_an_array_reached_through_another_reference() {
+    let objects = [named("Text", "shared", ""), "[5 0 R]".to_string(), "6 0 R".to_string()];
+    let mut doc = two_pages("7 0 R", "6 0 R", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, None).unwrap(), 1);
+    let doc = reopen(&doc);
+    assert!(names_on(&doc, 0).is_empty() && names_on(&doc, 1).is_empty(), "{:?}", names_on(&doc, 1));
+}
+
+/// Every page listing a shared `/Annots` array that changed drops Apple Markup's private copy of
+/// its annotations, which would otherwise draw the deleted comment on iOS.
+#[test]
+fn delete_all_drops_apple_markup_on_every_page_sharing_the_array() {
+    let objects = [named("Text", "shared", ""), "[5 0 R]".to_string()];
+    let mut doc = two_pages("6 0 R /AAPL:PPK (a)", "6 0 R /AAPL:PPK (b)", &objects);
+    assert_eq!(delete_all_annotations(&mut doc, None).unwrap(), 1);
+    let doc = reopen(&doc);
+    let pages = page_refs(&doc).unwrap();
+    for p in pages {
+        assert!(doc.get(p).as_dict().is_some_and(|d| !d.contains(b"AAPL:PPK")), "page {p:?} keeps its copy");
+    }
+}
+
 #[test]
 fn move_shifts_all_geometry_and_the_popup() {
     let mut doc = fixture();
