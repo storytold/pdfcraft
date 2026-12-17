@@ -449,20 +449,44 @@ fn pressing_a_level_button_keeps_the_selection_for_the_next_press() {
     click(&mut h, p, Modifiers::NONE);
     let before = h.state().views[0].session.line_editor.clone().expect("the paragraph is open");
     assert_eq!(h.state().views[0].session.line_editor.as_ref().unwrap().block, before.block);
+    let generation = |h: &Harness<'static, PdfCraftApp>| {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().edit_generation()
+    };
     for _ in 0..2 {
+        let pressed_at = generation(&h);
         level_button(&h, "Send backward").click();
         h.run_steps(4);
         let editor = h.state().views[0].session.line_editor.as_ref().expect("the paragraph stays selected");
         assert_eq!(editor.text, before.text);
+        assert_eq!(generation(&h), pressed_at + 1, "the paragraph moved");
         assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"));
     }
-    // The group path keeps every selected object too.
+    // The group path keeps every selected object too, through a move that changes the order.
     h.key_press(Key::Escape);
     h.run_steps(3);
     marquee(&mut h);
-    level_button(&h, "Bring forward").click();
+    let selected = |h: &Harness<'static, PdfCraftApp>| {
+        let targets = h.state().views[0].session.selected_object_targets();
+        let inventory = objects(h);
+        let mut chosen: Vec<_> = targets
+            .iter()
+            .map(|t| {
+                let o = inventory.iter().find(|o| o.target == *t).expect("a selected object is in the inventory");
+                (o.target.kind, o.content_type, o.text.clone(), o.rect)
+            })
+            .collect();
+        chosen.sort_by_key(|(kind, ..)| *kind);
+        chosen
+    };
+    let before_group = selected(&h);
+    assert_eq!(before_group.len(), 3);
+    let pressed_at = generation(&h);
+    level_button(&h, "Send backward").click();
     h.run_steps(4);
+    assert_eq!(generation(&h), pressed_at + 1, "the group moved");
     h.get_by_label("3 objects selected");
+    assert_eq!(selected(&h), before_group, "the same objects stay selected");
 }
 
 /// Two pictures drawn in one box, so nothing in the inventory tells them apart but their place in

@@ -1160,12 +1160,18 @@ impl Sheet {
         let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == index).collect();
         let excluded: BTreeSet<_> = added.iter().map(|a| a.obj).collect();
         let mut levels = Vec::new();
+        let mut claimed = BTreeSet::new();
         for (i, a) in added.into_iter().enumerate() {
+            // The same added stream can be listed more than once; each item takes its own
+            // occurrence in page order so a restack never duplicates or drops one.
             let entry = self
                 .entries
                 .iter()
-                .position(|e| e.as_ref() == Some(a.obj))
+                .enumerate()
+                .find(|(e, entry)| !claimed.contains(e) && entry.as_ref() == Some(a.obj))
+                .map(|(e, _)| e)
                 .ok_or_else(|| EditError::Invalid("an added item is not one of the page's content streams".into()))?;
+            claimed.insert(entry);
             let first = self.entry_ops[entry];
             let end = self.entry_ops.get(entry + 1).copied().unwrap_or(self.ops.len());
             levels.push(Level { target: ObjectTarget { kind: ObjectKind::Added, index: i }, first, end, unit: Unit::Entry(entry) });
@@ -1713,12 +1719,33 @@ fn restack_inner(
         }
         (if sheet.base[entry] { Place::Offset(sheet.ops[pos].span.start) } else { Place::Before(entry) }, entry)
     };
+    // Where the moved block is inserted among the original operators.
+    let cut = match &place {
+        Place::Before(e) => sheet.entry_ops.get(*e).copied().unwrap_or(sheet.ops.len()),
+        Place::Offset(_) => pos.min(sheet.ops.len()),
+    };
     // What isn't read whole hides what the content after it is drawn in.
     drawn_before_damage(&sheet.streams, at_entry)?;
     let mut positions = sheet.frame_positions(&selected);
     positions.insert(insert_op);
     let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;
-    let insert_frame = frames.get(&insert_op).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+    // The destination frame is read from the operators that remain at the cut: the selected
+    // operators are removed before the moved block is inserted, so their transforms must not
+    // shift the block when it lands.
+    let kept_cut = (0..cut).filter(|i| !selected_op(*i)).count();
+    let remaining: Vec<Op> = sheet
+        .ops
+        .iter()
+        .enumerate()
+        .take(cut)
+        .filter(|(i, _)| !selected_op(*i))
+        .map(|(_, op)| op.clone())
+        .collect();
+    let destination_positions = BTreeSet::from([kept_cut]);
+    let destination = frames_at(&remaining, &destination_positions, &sheet.masked_gs)?;
+    let insert_frame = destination
+        .get(&kept_cut)
+        .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
     // A path left open where the object lands is consumed by the clip or paint the moved block
     // brings. Only a range that travels bare (same frame at its start as at the destination) and
     // has no path operator leaves the open path alone.
@@ -1758,11 +1785,6 @@ fn restack_inner(
             ));
         }
     }
-    // Where the moved block is inserted among the original operators.
-    let cut = match &place {
-        Place::Before(e) => sheet.entry_ops.get(*e).copied().unwrap_or(sheet.ops.len()),
-        Place::Offset(_) => pos.min(sheet.ops.len()),
-    };
     let mut work = doc.clone();
     sheet.rebuild(&mut work, &selected, place, insert_frame, &frames)?;
     // The moved object adds its wrapper operators: refuse before committing a page the next
@@ -1777,13 +1799,32 @@ fn restack_inner(
     if want_mapping {
         let after = Sheet::open(&work, page)?;
         let now = after.levels(&work, page)?;
+        let old_inventory = crate::objects::editable_objects(doc, page).unwrap_or_default();
+        let new_inventory = crate::objects::editable_objects(&work, page)?;
         let kept_before = (0..cut).filter(|i| !selected_op(*i)).count();
         let kept = (0..sheet.ops.len()).filter(|i| !selected_op(*i)).count();
         if let Some(len) = after.ops.len().checked_sub(kept) {
             let block = kept_before..kept_before + len;
-            let landed: Vec<&Level> = now.iter().filter(|l| block.contains(&l.first)).collect();
-            if landed.len() == selected.len() && landed.iter().zip(&selected).all(|(new, old)| new.target.kind == old.target.kind) {
-                mapping.extend(selected.iter().zip(&landed).map(|(old, new)| (old.target, new.target)));
+            // A level fully inside the moved block is one object that stayed distinct; a
+            // paragraph merged with an unselected one spans beyond it and is left unmapped.
+            let landed: Vec<&Level> = now.iter().filter(|l| l.first >= block.start && l.end <= block.end).collect();
+            let alike = |old: ObjectTarget, new: ObjectTarget| {
+                let Some(old) = old_inventory.iter().find(|o| o.target == old) else { return false };
+                let Some(new) = new_inventory.iter().find(|o| o.target == new) else { return false };
+                old.target.kind == new.target.kind
+                    && old.content_type == new.content_type
+                    && old.text == new.text
+                    && old.rect.iter().zip(new.rect).all(|(a, b)| (a - b).abs() < 0.01)
+            };
+            let mut used = vec![false; landed.len()];
+            for old in &selected {
+                let found = landed.iter().enumerate().position(|(i, new)| {
+                    !used[i] && new.target.kind == old.target.kind && alike(old.target, new.target)
+                });
+                if let Some(pos) = found {
+                    used[pos] = true;
+                    mapping.push((old.target, landed[pos].target));
+                }
             }
         }
     }

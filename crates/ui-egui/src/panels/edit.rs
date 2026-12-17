@@ -489,8 +489,8 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Row::new().show(ui, |ui, _| {
             for (icon, label, direction) in [
                 ("arrow-up-from-line", "Bring to front", pdfcraft_engine::Restack::Front),
-                ("chevron-up", "Bring forward", pdfcraft_engine::Restack::Forward),
-                ("chevron-down", "Send backward", pdfcraft_engine::Restack::Backward),
+                ("chevron_up", "Bring forward", pdfcraft_engine::Restack::Forward),
+                ("chevron_down", "Send backward", pdfcraft_engine::Restack::Backward),
                 ("arrow-down-from-line", "Send to back", pdfcraft_engine::Restack::Back),
             ] {
                 if IconButton::new(IconId::new(icon)).label(tl!(label).to_owned()).enabled(levels.is_some()).show(ui).clicked() {
@@ -534,11 +534,11 @@ fn level_targets(app: &mut PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft
         // cached one: the buttons are drawn on every repaint and must not parse the page again.
         let view_id = app.views.get(i)?.id;
         let doc = app.session.get(view_id)?;
-        let objects = app.views.get_mut(i)?.session.objects.level_inventory(doc, page).ok()?;
+        let (objects, added_images) = app.views.get_mut(i)?.session.objects.level_inventory(doc, page).ok()?;
         if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index }) {
             return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index }]));
         }
-        let target = ObjectTarget { kind: ObjectKind::Added, index: doc.added_index_for_image(page, index)? };
+        let target = ObjectTarget { kind: ObjectKind::Added, index: *added_images.get(&index)? };
         return objects.iter().any(|o| o.target == target).then_some((page, vec![target]));
     }
     app.views

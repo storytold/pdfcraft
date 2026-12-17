@@ -2608,6 +2608,27 @@ pub fn added_index_for_image(doc: &Document, page: usize, image_index: usize) ->
     Ok(found.filter(|_| matches.next().is_none()))
 }
 
+/// Every page image drawn by an added item's own content stream, as `(image index, added index)`.
+/// Images whose stream belongs to more than one added item map to none, as in
+/// [`added_index_for_image`]. One pass over the page's streams.
+pub fn added_image_indexes(doc: &Document, page: usize) -> Result<Vec<(usize, usize)>, EditError> {
+    let p = page_of(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let images = page_images(doc, page)?;
+    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let mut out = Vec::new();
+    for (image_index, image) in images.iter().enumerate() {
+        let Some(entry) = streams.get(image.stream).and_then(|s| s.entry.as_ref()) else { continue };
+        let mut matches = added.iter().enumerate().filter(|(_, a)| a.obj == entry);
+        if let Some((added_index, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            out.push((image_index, added_index));
+        }
+    }
+    Ok(out)
+}
+
 /// Whether an XObject drawn at or after operator `from` of the page's joined operators shows
 /// inside `rect` (user space).
 pub(crate) fn painted_over(doc: &Document, page: usize, rect: [f64; 4], from: usize) -> Result<bool, EditError> {

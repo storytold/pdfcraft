@@ -61,8 +61,8 @@ pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;
 pub use images::{
-    ArrangeOrder, ImageChange, PageImage, added_index_for_image, change_image, page_images, reading_images, rect_to_rect, turn_about_centre,
-    turn_by_degrees,
+    ArrangeOrder, ImageChange, PageImage, added_image_indexes, added_index_for_image, change_image, page_images, reading_images, rect_to_rect,
+    turn_about_centre, turn_by_degrees,
 };
 pub mod bidi;
 pub mod indic;

@@ -19,6 +19,13 @@ use pdfcraft_render::DocInfo;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
 
+struct LevelCache {
+    page: usize,
+    generation: u64,
+    objects: Vec<EditableObject>,
+    added_images: HashMap<usize, usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<u64>,
@@ -37,9 +44,10 @@ pub(crate) struct ObjectSelection {
     select_paragraph: Option<(usize, usize)>,
     /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
     marquee_mods: Mods,
-    /// The editable objects of one page at one edit generation, for callers that ask on every
-    /// repaint (the level buttons): rebuilding the inventory per frame parses the page again.
-    level_cache: Option<(usize, u64, Vec<EditableObject>)>,
+    /// The editable objects and the image-to-added mapping of one page at one edit generation,
+    /// for callers that ask on every repaint (the level buttons): rebuilding the inventory per
+    /// frame parses the page again.
+    level_cache: Option<LevelCache>,
 }
 
 impl ObjectSelection {
@@ -134,6 +142,7 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
+            self.level_cache = None;
             let expected = self.pending.take();
             let moved = std::mem::take(&mut self.moved);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
@@ -199,23 +208,22 @@ impl ObjectSelection {
         Edit::MoveObjects { page, objects: self.selected.iter().map(|o| o.target).collect(), offset }
     }
 
-    /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them, or
-    /// why they can't be.
+    /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them,
+    /// and the page's image-to-added mapping, or why they can't be.
     /// [`Self::inventory`] for a caller that is not the selection: cached by page and edit
     /// generation, so a repaint does not read the page again and an edit still refreshes it.
-    pub(crate) fn level_inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
+    pub(crate) fn level_inventory(&mut self, doc: &Document, page: usize) -> Result<(Vec<EditableObject>, HashMap<usize, usize>), String> {
         let generation = doc.edit_generation();
-        if let Some((cached_page, cached_generation, objects)) = &self.level_cache
-            && *cached_page == page
-            && *cached_generation == generation
+        if let Some(cache) = &self.level_cache
+            && cache.page == page
+            && cache.generation == generation
         {
-            return Ok(objects.clone());
+            return Ok((cache.objects.clone(), cache.added_images.clone()));
         }
-        let objects = doc.editable_objects(page);
-        if let Ok(objects) = &objects {
-            self.level_cache = Some((page, generation, objects.clone()));
-        }
-        Ok(objects.map_err(|e| e.to_string())?)
+        let objects = doc.editable_objects(page)?;
+        let added_images: HashMap<usize, usize> = doc.added_image_indexes(page).into_iter().collect();
+        self.level_cache = Some(LevelCache { page, generation, objects: objects.clone(), added_images: added_images.clone() });
+        Ok((objects, added_images))
     }
 
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
