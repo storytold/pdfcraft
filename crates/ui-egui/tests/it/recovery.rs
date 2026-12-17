@@ -128,8 +128,7 @@ fn leftovers(dir: &Path) -> Vec<craft::platform::autosave::RecoveryEntry> {
 
 /// The label of the question's "don't save" button on this platform.
 fn dont_save() -> &'static str {
-    // PLAN: the words come from `DialogWords` (`unsaved_dont_save` on macOS, `unsaved_no` elsewhere); literal here as the catalog's English.
-    "Don't save"
+    "Don't Save"
 }
 
 #[test]
@@ -267,7 +266,7 @@ fn quitting_cleanly_leaves_nothing_behind() {
     h.state_mut().apply_edit(&ctx_h, Edit::RotatePages { pages: vec![0], degrees: 90 });
     h.state_mut().autosave_now();
     assert_eq!(files_in(&dir), 2);
-    // The window's close → the question → "Don't save" → the app closes and the autosave is removed.
+    // The window's close → the question → "Don't Save" → the app closes and the autosave is removed.
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     h.run_steps(2);
     h.get_by_label(dont_save()).click();

@@ -64,7 +64,8 @@ impl PdfCraftApp {
         self.prompts.full_screen = Some((dialog, id));
     }
 
-    /// "Revert" over the active document: Proceed runs `revert_active`.
+    /// "Revert" over the active document: Proceed runs `revert_active`. Reverting throws edits away, so Cancel is the
+    /// default: it has the focus first and answers Enter, and only a click, its letter or a moved focus reverts.
     pub(crate) fn ask_revert(&mut self) {
         let name = self.active_ids().and_then(|(_, id)| self.session.get(id)).map(|d| d.name.clone()).unwrap_or_default();
         let message = crate::i18n::fmt(
@@ -75,6 +76,7 @@ impl PdfCraftApp {
             .title(tl!("Revert"))
             .button(PromptChoice::Proceed, tl!("Revert"))
             .button(PromptChoice::Cancel, tl!("Cancel"))
+            .default_choice(PromptChoice::Cancel)
             .instance("revert");
         self.prompts.revert = Some(self.dialogs.open(prompt));
     }

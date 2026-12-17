@@ -156,7 +156,7 @@ fn save_answer() -> String {
 
 /// The unsaved-changes question's "don't save" answer, in production's words on every platform.
 fn dont_save_answer() -> String {
-    "Don't save".to_string()
+    "Don't Save".to_string()
 }
 
 /// Presses the button called `label` of the dialog on top (the last such node drawn).
