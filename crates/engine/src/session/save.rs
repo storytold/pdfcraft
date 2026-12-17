@@ -155,6 +155,8 @@ impl Session {
     /// cleared, as in Acrobat, and the document's opening scripts run again.
     pub fn revert(&mut self, id: DocId) -> Result<(), EditError> {
         self.invalidate_javascript(id);
+        // Revert clears undo history, so a group open on the old history ends with it.
+        self.undo_groups.remove(&id);
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let base = editor.saved.clone();
@@ -202,6 +204,8 @@ impl Session {
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
+        // Reload clears undo history, so a group open on the old history ends with it.
+        self.undo_groups.remove(&id);
         let mut doc = self.docs.remove(at);
         doc.id = id;
         // How the document is shown is the reader's, not the file's: reading colours and hidden

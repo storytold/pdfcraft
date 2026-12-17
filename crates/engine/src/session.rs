@@ -26,10 +26,20 @@ mod files;
 mod save;
 mod view;
 
+/// An undo group open on a document: edits applied until [`Session::end_undo_group`] share the
+/// undo entry opened by the group's first successful edit.
+#[derive(Default)]
+pub(crate) struct UndoGroup {
+    /// Whether an edit of this group has already pushed the group's undo entry.
+    pub(crate) opened: bool,
+}
+
 #[derive(Default)]
 pub struct Session {
     pub(crate) docs: Vec<Document>,
     pub(crate) next_id: u64,
+    /// Open undo groups, by document; see [`Session::begin_undo_group`].
+    pub(crate) undo_groups: std::collections::HashMap<DocId, UndoGroup>,
     /// Seconds since the Unix epoch, injected so saves are deterministic in tests.
     clock: Option<fn() -> i64>,
     /// Seconds to add to UTC for local time, read from whoever knows the zone (a browser, say).
