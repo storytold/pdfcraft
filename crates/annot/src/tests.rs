@@ -989,6 +989,48 @@ fn a_popup_listed_and_named_moves_once_and_one_only_named_still_moves() {
 }
 
 #[test]
+fn a_stale_popup_link_to_another_page_does_not_move_that_pages_popup() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] /Parent 6 0 R >>",
+    ]);
+    let page2_before = list(&doc, 1);
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let mut doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the page-2 pop-up");
+    assert_eq!(rect(&popup), [326.0, 296.0, 506.0, 396.0], "page 1's stale /Popup did not move page 2's pop-up");
+    assert_eq!(list(&doc, 1), page2_before, "page 2's listing is unchanged");
+    // Its own page still moves it through the valid link from page 2's note.
+    assert!(transform_annotations(&mut doc, 1, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0]);
+    let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the moved pop-up");
+    assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0]);
+}
+
+#[test]
+fn a_linked_popup_must_have_the_popup_subtype() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [200 200 230 230] >>",
+    ]);
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    let square = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the square");
+    assert_eq!(rect(&square), [200.0, 200.0, 230.0, 230.0], "a /Popup link only moves an object that is a pop-up");
+}
+
+#[test]
 fn a_note_without_a_rect_still_moves_its_linked_unlisted_popup() {
     let mut doc = document_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",
