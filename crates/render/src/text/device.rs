@@ -577,18 +577,30 @@ impl TextDevice {
                     // glyph's text at its place takes it. A stroke of a repeat that doesn't is
                     // passed over, so a redraw filled and stroked glyph by glyph is found by its
                     // fills and one that needs a stroke takes it; any other glyph ends the redraw.
+                    // A stroke of a repeat that fits after the first glyph is passed over first,
+                    // as it may also fit the glyph after; if that way ends, it is taken instead.
                     let mut run = Vec::new();
+                    let mut passed: Vec<(usize, usize)> = Vec::new();
                     let mut j = i;
                     while let Some((text, o)) = r.originals.get(run.len()) {
-                        let Some(g) = self.glyphs.get(j) else { break };
                         let Some(rest) = budget.checked_sub(1) else { break 'replacements };
                         budget = rest;
-                        let tol = redraw_tolerance(o);
-                        let free = !taken.get(j).copied().unwrap_or(true);
-                        if free && g.2.text == *text && (g.2.rect[0] - o[0]).abs() < tol && (g.2.rect[1] - o[1]).abs() < tol {
+                        let fits = self.glyphs.get(j).is_some_and(|g| {
+                            let tol = redraw_tolerance(o);
+                            let free = !taken.get(j).copied().unwrap_or(true);
+                            free && g.2.text == *text && (g.2.rect[0] - o[0]).abs() < tol && (g.2.rect[1] - o[1]).abs() < tol
+                        });
+                        let is_repeat = repeat.get(j).copied().unwrap_or(false);
+                        if fits && is_repeat && j != i {
+                            passed.push((j, run.len()));
+                        } else if fits {
                             run.push(j);
-                        } else if !repeat.get(j).copied().unwrap_or(false) {
-                            break;
+                        } else if !is_repeat || j >= self.glyphs.len() {
+                            // A dead end: back to the last stroke passed over, which is taken.
+                            let Some((back, len)) = passed.pop() else { break };
+                            run.truncate(len);
+                            run.push(back);
+                            j = back;
                         }
                         j = j.saturating_add(1);
                     }

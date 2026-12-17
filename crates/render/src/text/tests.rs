@@ -854,6 +854,17 @@ fn a_redraw_can_begin_with_a_stroke_that_repeats_a_fill() {
     assert_eq!(marked_text(&pdf, 0).plain_text(), "XY");
 }
 
+/// A stroke that repeats a fill can also stand at the place of the next replaced glyph, here a
+/// second `a` one point on: the redraw search tries the way without it too, so the fill it
+/// would leave over isn't read beside the replacement.
+#[test]
+fn a_redraw_passes_over_a_repeat_that_also_fits_the_next_glyph() {
+    let at = |x: u32, s: &str| format!("1 0 0 1 {x} 200 Tm 0 Tr ({s}) Tj 1 0 0 1 {x} 200 Tm 1 Tr ({s}) Tj");
+    let body = format!("BT /F1 10 Tf {} {} {} ET", at(30, "a"), at(31, "a"), at(40, "b"));
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (X)>> BDC {body} EMC {body}")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
+}
+
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {
