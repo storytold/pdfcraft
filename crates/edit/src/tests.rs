@@ -9323,6 +9323,31 @@ fn a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge() {
     assert!(edited.rect[0] < before[0] - 1.0, "longer text grows left: {:?} vs {before:?}", edited.rect);
 }
 
+/// #10020: a row that fills the measure ends on the right margin only because it starts on the
+/// left one. Shortened, it must stay left-aligned, not jump to the right margin.
+#[test]
+fn a_full_width_one_row_paragraph_stays_left_aligned_when_shortened() {
+    let text = "Dear reader, this row is written long enough to fill the measure of the page";
+    let probe = text::text_lines(&text_page(&format!("BT /F1 12 Tf 0 700 Td ({text}) Tj ET")), 0).unwrap()[0].rect;
+    let width = probe[2] - probe[0];
+    // Horizontal scaling makes the row exactly the 528 pt measure, so its left edge is the
+    // left margin too: the full-width case the bug is about.
+    let tz = 528.0 / width * 100.0;
+    // A body row on the left margin: without a neighbour, `is_centred` reads a lone full-width
+    // row as centred and `right_anchored_row` is never reached.
+    let page = format!("BT /F1 12 Tf {tz} Tz 36 700 Td ({text}) Tj ET BT /F1 12 Tf 36 600 Td (Body text) Tj ET");
+    let edited = |lines: Vec<_>| lines.into_iter().find(|l: &text::TextLine| l.rect[1] > 650.0).expect("the edited row");
+    let before = edited(text::text_lines(&text_page(&page), 0).unwrap()).rect;
+    assert!((before[2] - 564.0).abs() < 0.5, "the row ends on the right margin: {before:?}");
+    assert!((before[0] - 36.0).abs() < 0.5, "and starts on the left margin: {before:?}");
+
+    let mut doc = text_page(&page);
+    text::replace_block(&mut doc, 0, 0, "Short").unwrap();
+    let line = edited(text::text_lines(&reopen(&doc), 0).unwrap());
+    assert_eq!(line.text, "Short", "the full-width row is the one edited");
+    assert!((line.rect[0] - before[0]).abs() < 0.5, "left edge {} → {}", before[0], line.rect[0]);
+}
+
 /// The other half of #2582: a row with no evidence of right alignment keeps growing to the right
 /// from its left edge. Anchoring it on the wrong edge would move text in documents that are fine.
 #[test]
