@@ -1182,3 +1182,59 @@ fn a_rotation_only_change_keeps_a_placed_item_box() {
     let shown = pdfcraft_content::Matrix(view).invert().expect("the view inverts").bbox([25.0, 20.0, 65.0, 40.0]);
     close_to(&crate::list_added(&doc)[0].content.rect(), &shown, "the box shown on the turned page");
 }
+
+/// CodeRabbit finding: under a 45° placement the placed bounding box does not determine the
+/// image's own width and height. Replacing the picture with the listed box unchanged reuses the
+/// pre-placement source box and keeps the picture's effective size, instead of drawing from the
+/// 60×60 inverse bounding box.
+#[test]
+fn replacing_an_image_under_a_45_degree_placement_keeps_its_source_size() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let original_image = *stream_cms(&added_stream(&doc, 0)).last().expect("the image's own cm");
+    let turn = [1.0, 1.0, -1.0, 1.0, 100.0, 0.0];
+    transform_page_content(&mut doc, 0, turn).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    close_to(&old.rect, &[80.0, 40.0, 140.0, 100.0], "the placed box");
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the recorded source box");
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Image(old.clone())).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[80.0, 40.0, 140.0, 100.0], "the stored box after the replacement");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the source box survives the replacement");
+    let crate::Content::Image(ai) = &crate::list_added(&doc)[0].content else { panic!("an image item") };
+    close_to(&ai.rect, &[80.0, 40.0, 140.0, 100.0], "the listed box after the replacement");
+    let cms = stream_cms(&added_stream(&doc, 0));
+    close_to(&cms.last().copied().expect("the image's own cm"), &original_image, "the image still draws its own 40×20 source box");
+}
+
+/// A resize under the same 45° placement still changes the box to the size the caller asked
+/// for; only the unchanged-geometry case reuses the source box.
+#[test]
+fn resizing_an_image_under_a_45_degree_placement_changes_the_box() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let turn = [1.0, 1.0, -1.0, 1.0, 100.0, 0.0];
+    transform_page_content(&mut doc, 0, turn).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    let resized = crate::Content::Image(crate::AddedImage { rect: [65.0, 25.0, 155.0, 115.0], ..old.clone() });
+    crate::update_content(&mut doc, 0, 0, &resized).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[65.0, 25.0, 155.0, 115.0], "the stored resized box");
+    // The 45° system is singular but consistent for this square box: the source keeps its 2:1
+    // aspect and grows so that width + height is the requested side.
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[10.0, 15.0, 70.0, 45.0], "the new source box");
+    let crate::Content::Image(ai) = &crate::list_added(&doc)[0].content else { panic!("an image item") };
+    close_to(&ai.rect, &[65.0, 25.0, 155.0, 115.0], "the listed resized box");
+    let placement: [f64; 6] = numbers_in(&doc, &params, b"PCPlacement").try_into().expect("six numbers");
+    let cms = stream_cms(&added_stream(&doc, 0));
+    let effective = crate::transform::followed(*cms.last().expect("the image's cm"), placement);
+    let drawn = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
+    close_to(&drawn, &[65.0, 25.0, 155.0, 115.0], "the drawn resized box");
+}
