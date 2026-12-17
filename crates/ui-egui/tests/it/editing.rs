@@ -2288,13 +2288,22 @@ fn panel_thumb_rect(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Rec
 fn files_dropped_on_the_pages_panel_are_inserted_there() {
     let mut h = harness(3, |app| app.set_option(&egui::Context::default(), "panel", "pages").unwrap());
     // The top half of page 2's thumbnail: between pages 1 and 2.
+    let first = panel_thumb_rect(&h, "Page 1");
     let thumb = panel_thumb_rect(&h, "Page 2");
     h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
     h.run_steps(2);
     h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("extra.pdf".into()), mime: String::new() }];
     h.step();
-    assert_eq!(h.state().views[0].panel_gap, Some(1));
+    // The drag runtime paints the winning target at the end of the first pass. The grid reports
+    // that winner on the next pass, while drop_files still holds the files over the panel.
+    let Some(craft::ui::runtime::drag::DropMark::Line { from, to, .. }) = craft::ui::runtime::drag::mark(&h.ctx) else {
+        panic!("the first hover should show an insertion line");
+    };
+    assert_eq!(from.y, to.y);
+    assert!(from.x.min(to.x) < thumb.center().x && thumb.center().x < from.x.max(to.x));
+    assert!(first.center().y < from.y && from.y < thumb.center().y);
     drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
+    assert_eq!(h.state().views[0].panel_gap, Some(1));
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 1, "dropped files are not opened as documents");
     assert_eq!(texts_of(h.state(), 0), ["Page 1", "Page 1", "Page 2", "a note", "Page 2", "Page 3"]);
