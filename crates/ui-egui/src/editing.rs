@@ -217,6 +217,7 @@ impl PdfCraftApp {
             }
             _ => Vec::new(),
         };
+        let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -288,17 +289,9 @@ impl PdfCraftApp {
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
                 // Before the scripts' output, so an alert they raise still shows.
-                if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
-                    self.notify(match &n {
-                        pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
-                        pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
-                        pdfcraft_engine::EditNotice::RedactionElsewhere(e) => {
-                            crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string())
-                        }
-                        pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
-                            crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
-                        }
-                    });
+                self.notify_first_edit_notice(id);
+                if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
+                    self.count_applied_redactions(i);
                 }
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);
@@ -327,6 +320,41 @@ impl PdfCraftApp {
                 self.notify(text);
                 Err(e)
             }
+        }
+    }
+
+    /// Shows the first notice the last edit left on document `id`, if any.
+    fn notify_first_edit_notice(&mut self, id: pdfcraft_engine::DocId) {
+        if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
+            self.notify(match &n {
+                pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
+                pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
+                pdfcraft_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
+                pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
+                    crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
+                }
+            });
+        }
+    }
+
+    /// Counts an Apply redactions step that succeeded in view `i` and the document's other views.
+    fn count_applied_redactions(&mut self, i: usize) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let delivered_undone = view.redactions_applied < view.redactions_downloaded;
+        view.redactions_applied = view.redactions_applied.saturating_add(1);
+        // A new step clears the redo history, so the undone saved steps can't come back.
+        if view.redactions_undone_after_save > 0 || delivered_undone {
+            view.redactions_undone_after_save = 0;
+            view.saved_redactions_cut_off = true;
+        }
+        self.share_redaction_state(i);
+    }
+
+    /// Copies view `i`'s Apply redactions fields to the document's other views (split view).
+    pub(crate) fn share_redaction_state(&mut self, i: usize) {
+        let Some((id, state)) = self.views.get(i).map(|v| (v.id, v.redaction_state())) else { return };
+        for view in self.views.iter_mut().filter(|v| v.id == id) {
+            view.set_redaction_state(state.clone());
         }
     }
 
@@ -408,6 +436,7 @@ impl PdfCraftApp {
             Some((s.page, target, ambiguous))
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
+        let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
@@ -426,7 +455,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
-                if label == (Edit::ApplyRedactions { pages: None }).label() {
+                if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);
                     // Undo past the last save counts as undone; Redo first takes those back.
@@ -436,6 +465,7 @@ impl PdfCraftApp {
                         (false, _, 0) => view.redactions_applied = applied.saturating_add(1),
                         (false, _, _) => view.redactions_undone_after_save = undone.saturating_sub(1),
                     }
+                    self.share_redaction_state(i);
                 }
                 let label = crate::i18n::edit_label(&label);
                 if undo {
@@ -506,7 +536,8 @@ impl PdfCraftApp {
     }
 
     /// Apply any edit a view queued this frame (organize toolbar, keys).
-    /// Returns false when a field refused the typing queued for it (see [`Self::apply_queued_edit`]).
+    /// Returns false when a field or Fill & Sign placement refused the typing queued for it (see
+    /// [`Self::apply_queued_edit`]).
     pub(crate) fn process_pending_edits(&mut self, ctx: &egui::Context) -> bool {
         let Some(i) = self.active else { return true };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
@@ -782,8 +813,9 @@ impl PdfCraftApp {
     /// Organize ▸ Copy / Cut: remember the selected pages (the document as it is now); Cut also
     /// deletes them (one page always stays).
     pub fn copy_pages(&mut self, ctx: &egui::Context, cut: bool) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166, #3496).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
         let Some((i, id)) = self.active_ids() else { return };
@@ -794,11 +826,29 @@ impl PdfCraftApp {
             self.notify_tr("A document needs at least one page: copy instead");
             return;
         }
-        self.page_clipboard = Some(crate::PageClip { from: id, name: doc.name.clone(), bytes: doc.bytes.clone(), pages: pages.clone() });
+        // A newer copy wins over a whole-document copy still reading its pages.
+        self.cancel_text_copies();
+        let what = if pages.len() == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &pages.len().to_string())]) };
+        let clipboard_marker = crate::i18n::fmt(tl!("{what} from {name}"), &[("what", &what), ("name", &doc.name)]);
+        // Like any copy, this replaces the system clipboard, so whatever is copied afterwards
+        // differs from it, even when it is what the clipboard held before. Where the write
+        // fails or is fenced off, the snapshot is what the clipboard still holds.
+        self.put_text(&clipboard_marker);
+        let system_clip_at_copy = self.read_clipboard();
+        let Some(doc) = self.session.get(id) else { return };
+        self.page_clipboard = Some(crate::PageClip {
+            from: id,
+            name: doc.name.clone(),
+            bytes: doc.bytes.clone(),
+            password: doc.password.clone(),
+            pages: pages.clone(),
+            system_clip_at_copy,
+            clipboard_marker,
+            superseded_by_clip: None,
+        });
         if cut {
             self.apply_edit(ctx, Edit::DeletePages { pages: pages.clone() });
         }
-        let what = if pages.len() == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &pages.len().to_string())]) };
         if cut {
             self.notify_fmt("Cut {what}", &[("what", &what)]);
         } else {
@@ -959,13 +1009,22 @@ impl PdfCraftApp {
     }
 
     /// Apply the edit queued on tab `i` (the active one). Returns false only when it was a
-    /// field's typing and the field refused it, after telling the user why, so the caller can
-    /// stop. Typing the field's format refuses reopens in its editor (#166), so it isn't lost.
+    /// field's typing and the field refused it, or a Fill & Sign placement was refused, after
+    /// telling the user why, so the caller can stop. Typing the field's format refuses reopens
+    /// in its editor (#166), so it isn't lost; a refused text placement keeps its draft open.
     /// A value the field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped
     /// instead, as other readers do: the field keeps the value it had, and the editor Tab or a
     /// click opened on the next field stays open, so the user can go on filling the form.
     fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> bool {
-        let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else { return true };
+        let text_placement = self.views.get_mut(i).and_then(|v| v.session.fill_text_placement.take());
+        let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else {
+            self.finish_fill_text_placement(ctx, i, text_placement, false, false);
+            return true;
+        };
+        // Another page editor can replace the queued edit. Only this draft's actual placement
+        // may clear it; accepting an unrelated edit must leave the user's text available.
+        let placing_text = text_placement.is_some()
+            && self.views.get(i).and_then(|v| v.session.fill_text.as_ref()).is_some_and(|draft| places_fill_text(&edit, draft));
         let signature_page = self.views.get_mut(i).and_then(|v| v.session.fill_signature.take());
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.session.forms.committed.take());
@@ -973,9 +1032,11 @@ impl PdfCraftApp {
             (Edit::SetFieldValue { name, .. }, Some(draft)) => *name == draft.name,
             _ => false,
         };
-        if let Err(e) = self.try_apply_edit(ctx, edit) {
+        let result = self.try_apply_edit(ctx, edit);
+        self.finish_fill_text_placement(ctx, i, text_placement, placing_text, result.is_ok());
+        if let Err(e) = result {
             if !typed {
-                return true;
+                return !placing_text;
             }
             if !e.is_rejected_value()
                 && let (Some(draft), Some(view)) = (committed, self.views.get_mut(i))
@@ -1017,6 +1078,24 @@ impl PdfCraftApp {
             self.quick_tool = crate::QuickTool::Select;
         }
         true
+    }
+
+    fn finish_fill_text_placement(
+        &mut self,
+        ctx: &egui::Context,
+        i: usize,
+        placement: Option<crate::fill_sign::TextPlacement>,
+        submitted: bool,
+        applied: bool,
+    ) {
+        let Some(placement) = placement else { return };
+        let Some(view) = self.views.get_mut(i) else { return };
+        if submitted && applied {
+            view.session.fill_text = placement.next;
+        } else if let Some(draft) = view.session.fill_text.as_mut() {
+            draft.focus = true;
+        }
+        ctx.request_repaint();
     }
 
     /// [`Self::commit_form_typing`] for document `id`, which may not be the active tab (a save
@@ -1102,8 +1181,7 @@ impl PdfCraftApp {
     /// the file (and can be flattened) instead of being left on the screen.
     fn commit_open_fill_text(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
         let Some(tb) = self.views.get(i).and_then(|v| v.session.fill_text.clone()) else { return true };
-        let text = tb.text.trim().to_string();
-        if text.is_empty() {
+        if tb.text.trim().is_empty() {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
             }
@@ -1112,7 +1190,7 @@ impl PdfCraftApp {
         let author = self.comment_prefs.author.clone();
         let rotation = self.session.get(id).map_or(0, |doc| crate::comments::page_rotation(&doc.info, tb.page));
         let look = crate::fill_sign::TypedLook { color: tb.color, border: tb.border };
-        let edit = crate::fill_sign::typed_with(tb.page, tb.at, &text, tb.size, rotation, &author, look);
+        let edit = crate::fill_sign::typed_with(tb.page, tb.at, &tb.text, tb.size, rotation, &author, look);
         if self.apply_edit(ctx, edit) {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
@@ -1272,6 +1350,19 @@ fn one_page_changed(
     } else {
         view.session.comments.document_changed(info);
     }
+}
+
+/// `frame_overlays` can group the directly queued placement with a pop-up's edit. Inspect
+/// those direct batch members too, without recursively walking arbitrary edit trees.
+fn places_fill_text(edit: &Edit, draft: &crate::fill_sign::TypeBox) -> bool {
+    let edits = match edit {
+        Edit::Batch { edits, .. } => edits.as_slice(),
+        _ => std::slice::from_ref(edit),
+    };
+    edits.iter().any(|edit| {
+        matches!(edit, Edit::AddAnnotation(a)
+            if a.page == draft.page && a.contents == draft.text && matches!(a.shape, pdfcraft_engine::Shape::Typewriter { .. }))
+    })
 }
 
 fn comment_page(edit: &Edit) -> Option<usize> {
@@ -1488,6 +1579,37 @@ fn step_typing(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod fill_text_placement_tests {
+    use super::*;
+
+    #[test]
+    fn a_batched_fill_text_placement_finishes_the_draft_once() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "form.pdf", None, include_bytes!("../tests/data/form.pdf").to_vec()).unwrap();
+        let draft = crate::fill_sign::TypeBox {
+            page: 0,
+            at: [30.0, 100.0],
+            text: "Retried text".into(),
+            size: 10.0,
+            color: [0.0; 3],
+            border: crate::fill_sign::TextBorder::NONE,
+            focus: false,
+        };
+        let placement = crate::fill_sign::typed(0, draft.at, &draft.text, draft.size, 0, "test");
+        let view = &mut app.views[0];
+        view.session.fill_text = Some(draft);
+        view.session.fill_text_placement = Some(crate::fill_sign::TextPlacement { next: None });
+        view.session.pending_edit = Some(Edit::Batch { label: "Place text".into(), edits: vec![placement] });
+        assert!(app.apply_queued_edit(&ctx, 0));
+        assert!(app.views[0].session.fill_text.is_none());
+        assert!(app.apply_queued_edit(&ctx, 0));
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert_eq!(doc.info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Retried text")).count(), 1);
+    }
+}
 
 #[cfg(test)]
 mod revert_draft_tests {

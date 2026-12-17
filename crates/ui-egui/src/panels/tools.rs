@@ -168,20 +168,23 @@ enum Line {
     Item(&'static ToolItem),
 }
 
-/// One item row: its icon, label and the availability chip.
+/// One item row: its icon, label and the availability chip, if it has one.
 fn item_row(g: &'static ToolGroup, item: &'static ToolItem) -> ListRow<'static> {
     let ready = item.availability == Availability::Ready;
-    let chip = match item.availability {
-        Availability::Ready => tl!("Ready"),
-        Availability::Planned(m) => m,
-        Availability::Provider => "AI",
-    };
-    let badge = Badge::new(tl!(chip).to_owned()).variant(Variant::look(Emphasis::Soft, if ready { Tone::Good } else { Tone::Neutral }));
-    let row = ListRow::new(tl!(item.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(item.icon))).trailing_field(badge, |_| {});
-    if ready {
-        row.hue(data_hue(g), HueTarget::Icon).tooltip(format!("{} — {}", tl!(item.label), item.command))
-    } else {
-        row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned())
+    let mut row = ListRow::new(tl!(item.label).to_owned()).space_above(true).icon(IconSpec::svg(IconId::new(item.icon)));
+    if let Some(chip) = availability_chip(item.availability) {
+        row = row.trailing_field(Badge::new(chip).variant(Variant::look(Emphasis::Soft, Tone::Neutral)), |_| {});
+    }
+    if ready { row.hue(data_hue(g), HueTarget::Icon) } else { row.ink(RowInk::Dimmed).tooltip(tl!("Planned").to_owned()) }
+}
+
+/// The chip beside a tool in a tool group: none for a tool that works, "Coming soon" for one that
+/// isn't there yet, "AI" for one that needs a provider (#1839).
+pub(super) fn availability_chip(a: Availability) -> Option<String> {
+    match a {
+        Availability::Ready => None,
+        Availability::Planned(_) => Some(tl!("Coming soon").to_string()),
+        Availability::Provider => Some("AI".to_string()),
     }
 }
 

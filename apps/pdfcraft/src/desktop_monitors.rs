@@ -45,17 +45,19 @@ impl WindowSystem for DesktopWindows {
         let Some(window) = self.window.upgrade() else { return Vec::new() };
         let displays: Vec<_> = window
             .available_monitors()
-            .map(|handle| {
-                let size = handle.size();
-                let size = [size.width, size.height];
+            .filter_map(|handle| {
                 let pos = handle.position();
-                let monitor =
-                    Monitor::new(MonitorKey::new(handle.name().unwrap_or_default(), size), [pos.x, pos.y], size, handle.scale_factor() as f32);
+                // winit's `size` and `name` unwrap the same query, which panics if the display has gone since
+                // enumeration. The fallible query supplies the bounds and the name instead; a display it cannot
+                // answer is skipped.
                 let point = POINT { x: pos.x, y: pos.y };
-                let Ok(info) = HMONITOR::MonitorFromPoint(point, co::MONITOR::DEFAULTTONULL).GetMonitorInfo() else { return monitor };
+                let info = HMONITOR::MonitorFromPoint(point, co::MONITOR::DEFAULTTONULL).GetMonitorInfo().ok()?;
+                let bounds = info.rcMonitor;
+                let size = [u32::try_from(bounds.right - bounds.left).ok()?, u32::try_from(bounds.bottom - bounds.top).ok()?];
+                let monitor = Monitor::new(MonitorKey::new(info.szDevice(), size), [pos.x, pos.y], size, handle.scale_factor() as f32);
                 let work = info.rcWork;
-                let (Ok(w), Ok(h)) = (u32::try_from(work.right - work.left), u32::try_from(work.bottom - work.top)) else { return monitor };
-                monitor.with_work_px([work.left, work.top], [w, h])
+                let (Ok(w), Ok(h)) = (u32::try_from(work.right - work.left), u32::try_from(work.bottom - work.top)) else { return Some(monitor) };
+                Some(monitor.with_work_px([work.left, work.top], [w, h]))
             })
             .collect();
         *cached = Some((Instant::now(), displays.clone()));
