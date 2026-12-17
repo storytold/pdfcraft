@@ -226,8 +226,7 @@ pub trait Recognizer: Send + Sync {
     fn available(&self) -> bool;
     /// The languages it reads, as `(code, name)` pairs (`"en"`, `"English"`).
     fn languages(&self) -> Vec<(String, String)>;
-    /// Read the words in `image`, in reading order; with [`RecognizeOptions::sparse_text`], in
-    /// the order the engine finds them.
+    /// Read the words in `image`, in reading order.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError>;
 }
 
