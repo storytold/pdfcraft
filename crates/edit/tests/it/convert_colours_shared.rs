@@ -172,3 +172,34 @@ fn pictures_left_alone_are_counted() {
     let s = ConvertColours { images: false, ..ConvertColours::default() };
     assert_eq!(convert_colours(&mut none, &[0], &s, &mut no_images).unwrap().images_left, 0, "pictures were not asked for");
 }
+
+/// #10328: a page whose form draws a form that draws a form, twenty thousand deep, is converted
+/// without running out of stack: the forms within the nesting bound are converted, and the first
+/// one past it is left as it is and counted.
+#[test]
+fn a_long_chain_of_nested_forms_is_converted_within_a_bound() {
+    const FORMS: usize = 20_000;
+    let worker = std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        let mut objs = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_string(),
+            "<< >>stream:/Fm Do".to_string(),
+        ];
+        // Form k (object 5 + k) paints red and draws form k + 1.
+        for k in 0..FORMS {
+            let next = if k + 1 < FORMS { format!("/Resources << /XObject << /Fm {} 0 R >> >> ", 6 + k) } else { String::new() };
+            objs.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {next}>>stream:1 0 0 rg 0 0 1 1 re f /Fm Do"));
+        }
+        let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        let mut doc = pdf(&refs);
+        let settings = ConvertColours { target: ColourTarget::Gray, ..ConvertColours::default() };
+        let done = convert_colours(&mut doc, &[0], &settings, &mut no_images).unwrap();
+        (done, stream_text(&doc, ObjRef::new(5, 0)), stream_text(&doc, ObjRef::new(5 + 40, 0)))
+    });
+    let (done, first, deep) = worker.unwrap().join().expect("no stack overflow");
+    assert_eq!(done.forms_left, 1, "the first form past the bound is left and counted");
+    assert!(done.colours >= 32, "the forms within the bound are converted: {done:?}");
+    assert!(!first.contains("rg"), "the outermost form is in gray: {first}");
+    assert!(deep.contains("1 0 0 rg"), "a form past the bound is as it was: {deep}");
+}
