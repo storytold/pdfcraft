@@ -8,8 +8,8 @@ use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 use crate::history::Editor;
 use crate::{
     CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, ObjectInventory,
-    SecuritySummary, SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize,
-    renderer_password, signatures_of, unrestricted,
+    SecuritySummary, SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password,
+    signatures_of, unrestricted,
 };
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
@@ -342,9 +342,14 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// Effective layer visibility for edit listings: the viewer's Layers panel state.
+    fn layer_visibility(&self) -> Vec<(pdfcraft_cos::ObjRef, bool)> {
+        self.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect()
+    }
+
     /// Edit a PDF: the vector graphics `page` draws directly (0-based), in drawing order.
     pub fn page_graphics(&self, page: usize) -> Vec<pdfcraft_edit::PageGraphic> {
-        self.editor.as_ref().and_then(|e| pdfcraft_edit::page_graphics(&e.cos, page).ok()).unwrap_or_default()
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::page_graphics_with_layers(&e.cos, page, &self.layer_visibility()).ok()).unwrap_or_default()
     }
 
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
@@ -357,7 +362,7 @@ impl Document {
     /// (they couldn't be read, or there are too many to list); its text and images are listed.
     pub fn object_inventory(&self, page: usize) -> Result<ObjectInventory, String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-        pdfcraft_edit::object_inventory(&editor.cos, page).map_err(|e| e.to_string())
+        pdfcraft_edit::object_inventory_with_layers(&editor.cos, page, &self.layer_visibility()).map_err(|e| e.to_string())
     }
 
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,

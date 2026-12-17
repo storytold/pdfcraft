@@ -61,6 +61,11 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
     object_inventory(doc, page).map(|inventory| inventory.objects)
 }
 
+/// [`editable_objects`] with viewer layer visibility overrides for vector graphics.
+pub fn editable_objects_with_layers(doc: &Document, page: usize, layers: &[(pdfcraft_cos::ObjRef, bool)]) -> Result<Vec<EditableObject>, EditError> {
+    object_inventory_with_layers(doc, page, layers).map(|inventory| inventory.objects)
+}
+
 /// What [`object_inventory`] lists on a page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectInventory {
@@ -72,6 +77,11 @@ pub struct ObjectInventory {
 
 /// [`editable_objects`], and whether the page's vector graphics had to be left out.
 pub fn object_inventory(doc: &Document, page: usize) -> Result<ObjectInventory, EditError> {
+    object_inventory_with_layers(doc, page, &[])
+}
+
+/// [`object_inventory`] with viewer layer visibility overrides for the vector graphic listing.
+pub fn object_inventory_with_layers(doc: &Document, page: usize, layers: &[(pdfcraft_cos::ObjRef, bool)]) -> Result<ObjectInventory, EditError> {
     checked_streams(doc, page)?;
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.len() > MAX_PAGE_OBJECTS {
@@ -115,7 +125,7 @@ pub fn object_inventory(doc: &Document, page: usize) -> Result<ObjectInventory, 
     // Artwork that can't be read, or that is more than the inventory takes, must not take the
     // page's text and images with it.
     let mut graphics_omitted = false;
-    match crate::graphics::page_graphics(doc, page) {
+    match crate::graphics::page_graphics_with_layers(doc, page, layers) {
         Ok(graphics) if objects.len().saturating_add(graphics.len()) <= MAX_PAGE_OBJECTS => {
             // One unlistable graphic must not take the page's text and images with it: leave the
             // graphics out (and say so) while keeping the rest.

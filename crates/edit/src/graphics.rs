@@ -172,6 +172,9 @@ struct Scope {
     impure_child: bool,
     /// It (or a nested pure scope) paints a visible path.
     painted: bool,
+    /// It contains a paint hidden by optional content; a scope mixing hidden and visible paint
+    /// cannot be selected or deleted as a whole.
+    hidden_paint: bool,
     closed: bool,
 }
 
@@ -673,7 +676,7 @@ fn oc_unknown() -> EditError {
     EditError::Invalid("optional content on this page can't be resolved, so its graphics can't be listed".into())
 }
 
-fn oc_config(doc: &Document) -> OcConfig {
+fn oc_config(doc: &Document, layers: &[(ObjRef, bool)]) -> OcConfig {
     let mut cfg = OcConfig::default();
     let Some(catalog) = doc.root().and_then(|r| doc.get(r).as_dict()) else { return cfg };
     let Some(raw) = catalog.get(b"OCProperties") else { return cfg };
@@ -713,6 +716,15 @@ fn oc_config(doc: &Document) -> OcConfig {
             }
         }
     }
+    for &(layer, visible) in layers {
+        if visible {
+            cfg.off.remove(&layer);
+            cfg.on.insert(layer);
+        } else {
+            cfg.on.remove(&layer);
+            cfg.off.insert(layer);
+        }
+    }
     cfg
 }
 
@@ -726,7 +738,7 @@ fn oc_listed_state(cfg: &OcConfig, r: &ObjRef) -> bool {
     }
 }
 
-fn oc_visible_of(doc: &Document, cfg: &OcConfig, obj: &Object) -> Result<bool, EditError> {
+fn oc_visible_of(doc: &Document, cfg: &OcConfig, obj: &Object, layers: &[(ObjRef, bool)]) -> Result<bool, EditError> {
     if cfg.unsupported {
         return Err(oc_unknown());
     }
@@ -743,18 +755,29 @@ fn oc_visible_of(doc: &Document, cfg: &OcConfig, obj: &Object) -> Result<bool, E
         }
         Object::Dict(d) => {
             if let Some(inner) = d.get(b"OC") {
-                return oc_visible_of(doc, cfg, inner);
+                return oc_visible_of(doc, cfg, inner, layers);
             }
-            if d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name()) == Some(b"OCG".as_slice()) {
+            let kind = d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name());
+            if kind == Some(b"OCG".as_slice()) {
                 return Ok(true);
             }
-            Err(oc_unknown())
+            if d.get(b"OCGs").is_some() || kind == Some(b"OCMD".as_slice()) {
+                return Err(oc_unknown());
+            }
+            // An ordinary property list (for example `/Lang`) is not optional-content membership.
+            Ok(true)
         }
         _ => Err(oc_unknown()),
     }
 }
 
-fn oc_visible_operand(doc: &Document, page: &pdfcraft_cos::Dict, cfg: &OcConfig, operand: &Object) -> Result<bool, EditError> {
+fn oc_visible_operand(
+    doc: &Document,
+    page: &pdfcraft_cos::Dict,
+    cfg: &OcConfig,
+    operand: &Object,
+    layers: &[(ObjRef, bool)],
+) -> Result<bool, EditError> {
     if cfg.unsupported {
         return Err(oc_unknown());
     }
@@ -769,9 +792,9 @@ fn oc_visible_operand(doc: &Document, page: &pdfcraft_cos::Dict, cfg: &OcConfig,
                 .and_then(|p| p.as_dict())
                 .ok_or_else(oc_unknown)?;
             let value = properties.get(name).ok_or_else(oc_unknown)?;
-            oc_visible_of(doc, cfg, value)
+            oc_visible_of(doc, cfg, value, layers)
         }
-        Object::Ref(_) | Object::Dict(_) => oc_visible_of(doc, cfg, operand),
+        Object::Ref(_) | Object::Dict(_) => oc_visible_of(doc, cfg, operand, layers),
         _ => Err(oc_unknown()),
     }
 }
@@ -834,6 +857,12 @@ fn close_scope(scopes: &mut [Scope], stack: &mut Vec<usize>, saved: &mut Vec<Sav
 /// page-sized rectangles are left out. A page whose content can't be completely decoded is refused:
 /// the part that is unread could change the transform and clip everything after it is drawn in.
 pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, EditError> {
+    page_graphics_with_layers(doc, page, &[])
+}
+
+/// [`page_graphics`] with viewer layer visibility overrides; layers not listed keep the document's
+/// default configuration.
+pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef, bool)]) -> Result<Vec<PageGraphic>, EditError> {
     let p = page_of(doc, page)?;
     let crop = p.crop(doc);
     let streams = content_streams(doc, &p.dict)?;
@@ -852,6 +881,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
         other: false,
         impure_child: false,
         painted: false,
+        hidden_paint: false,
         closed: false,
     }];
     let mut stack = vec![0usize];
@@ -861,7 +891,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut clip = crop;
     let mut stroke_width = 1.0f64;
     let gstates = extgstates(doc, &p.dict);
-    let oc_cfg = oc_config(doc);
+    let oc_cfg = oc_config(doc, layers);
     let mut hidden_oc = 0usize;
     let mut path = Bounds::new();
     let mut path_start: Option<usize> = None;
@@ -900,6 +930,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                     other: false,
                     impure_child: false,
                     painted: false,
+                    hidden_paint: false,
                     closed: false,
                 });
                 let id = scopes.len() - 1;
@@ -966,7 +997,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 b"BDC" => {
                     let hidden = if hidden_oc == 0 && op.name(0) == Some(b"OC") {
                         let operand = op.operands.get(1).ok_or_else(oc_unknown)?;
-                        !oc_visible_operand(doc, &p.dict, &oc_cfg, operand)?
+                        !oc_visible_operand(doc, &p.dict, &oc_cfg, operand, layers)?
                     } else {
                         false
                     };
@@ -991,6 +1022,11 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                 let scope = current(&stack);
                 if painted {
                     all_paths.push((path_start.unwrap_or(index), index + 1, path_matrix, scope));
+                }
+                if hidden_oc > 0 {
+                    for &id in &stack {
+                        scopes[id].hidden_paint = true;
+                    }
                 }
                 // A path can paint and set a clip in the same operator (`re W f`): include it in
                 // the inventory when it paints, while still applying its clip. A stroked line has
@@ -1132,7 +1168,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
         let mut outer = None;
         while let Some(scope) = id {
             let s = &scopes[scope];
-            if s.pure() {
+            if s.pure() && !s.hidden_paint {
                 outer = Some(scope);
             }
             id = s.parent;

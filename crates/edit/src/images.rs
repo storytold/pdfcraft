@@ -2810,7 +2810,8 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             return Err(EditError::Invalid("the image crop cannot be moved independently".into()));
         };
         let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
-        let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+        let [a, b, c, d, _, _] = inverse.0;
+        let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
         if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
             return Err(EditError::Invalid("the image move is too large".into()));
         }
@@ -2844,14 +2845,14 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
     // translation just inside its own graphics-state scope, exactly as a single-image move does.
     // Folding into the `cm` an earlier move left there keeps repeated moves from adding an
     // operator each time.
-    let translation = Matrix([1.0, 0.0, 0.0, 1.0, offset[0], offset[1]]);
     let mut inserts = std::collections::BTreeMap::new();
     // An image with no `q … Q` of its own gets one, so the `cm` cannot outlive its `Do`.
     let mut wrapped = std::collections::BTreeSet::new();
     for (target, (_, placement, _)) in &plans {
         let (start, end, scope) = scopes_of.get(target).and_then(|scopes| scopes.transform_scope(*target)).unwrap_or((*target, *target, *placement));
         let inverse = scope.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
-        let local = scope.then(&translation).then(&inverse);
+        let [a, b, c, d, _, _] = inverse.0;
+        let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
         if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
             return Err(EditError::Invalid("the image move is too large".into()));
         }

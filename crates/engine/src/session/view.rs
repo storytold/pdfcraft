@@ -271,6 +271,7 @@ impl Session {
         }
         l.visible = visible;
         use_layer_choices(doc);
+        doc.generation += 1;
         true
     }
 
@@ -285,6 +286,7 @@ impl Session {
             return false;
         }
         use_layer_choices(doc);
+        doc.generation += 1;
         true
     }
 
@@ -300,6 +302,7 @@ impl Session {
         }
         if changed {
             use_layer_choices(doc);
+            doc.generation += 1;
         }
         changed
     }

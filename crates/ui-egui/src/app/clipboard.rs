@@ -337,7 +337,10 @@ impl PdfCraftApp {
         } else {
             // Nothing text or image-based goes to the system clipboard: clear it so an older
             // copy or a later copy in another application cannot be mistaken for this artwork.
-            let _ = self.clipboard.write(&[]);
+            // If clearing fails, report failure without storing the new clipboard state or cutting.
+            if self.clipboard.write(&[]).is_err() {
+                return false;
+            }
             ObjectClipMark::None
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
