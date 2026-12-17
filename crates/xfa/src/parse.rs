@@ -863,6 +863,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     Field {
         common: parse_common(n, warnings),
         ui: kind,
+        pdf417: ui_el.and_then(parse_pdf417),
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
@@ -897,6 +898,38 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
     }
+}
+
+/// XFA 3.3 PDF417 geometry, error correction and fixed or automatic layout.
+fn parse_pdf417(n: XmlNode) -> Option<crate::barcode::Pdf417Options> {
+    if n.tag_name().name() != "barcode"
+        || !n.attribute("type").is_some_and(|value| value.trim().eq_ignore_ascii_case("pdf417"))
+        || n.attribute("dataPrep").is_some_and(|value| value != "none")
+        || n.attribute("charEncoding").map(str::trim).is_some_and(|value| !value.eq_ignore_ascii_case("none") && !value.eq_ignore_ascii_case("UTF-8"))
+        || child(n, "encrypt").is_some()
+    {
+        return None;
+    }
+    let module_width = measure(n.attribute("moduleWidth").unwrap_or("0.25mm")).filter(|&width| width > 0.0)?;
+    // ISO/IEC 15438 requires rows at least three times as high as the narrowest bar.
+    let row_height = measure(n.attribute("moduleHeight").unwrap_or("5mm")).filter(|&height| height > 0.0)?.max(3.0 * module_width);
+    let error_correction = n.attribute("errorCorrectionLevel").unwrap_or("2").trim().parse::<u8>().ok().filter(|&level| level <= 8)?;
+    // Some form generators write zero instead of omitting an automatic dimension.
+    let rows = n.attribute("dataRowCount").map(|value| value.trim().parse::<u8>()).transpose().ok()?.filter(|&count| count != 0);
+    let columns = n.attribute("dataColumnCount").map(|value| value.trim().parse::<u8>()).transpose().ok()?.filter(|&count| count != 0);
+    if rows.is_some() && columns.is_none() {
+        return None;
+    }
+    let row_column_ratio = match (rows, n.attribute("rowColumnRatio")) {
+        (None, Some(ratio)) => Some(ratio.trim().parse::<f64>().ok().filter(|&ratio| ratio.is_finite() && ratio > 0.0)?),
+        _ => None,
+    };
+    let truncated = match n.attribute("truncate").map(str::trim) {
+        None | Some("0" | "false") => false,
+        Some("1" | "true") => true,
+        _ => return None,
+    };
+    Some(crate::barcode::Pdf417Options { module_width, row_height, error_correction, rows, columns, row_column_ratio, truncated })
 }
 
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
@@ -1417,14 +1450,16 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
-        if !embedded && !f.draws_data_as_text() {
+        // A script can change a growing widget to non-interactive, making its bound value page text.
+        let drawn_value = f.ui == Ui::Barcode || f.draws_data_as_text() || (f.binds_data() && f.grows_with_text());
+        if !embedded && !drawn_value {
             continue;
         }
         let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
         if embedded {
             paths.insert(path.clone());
         }
-        if f.draws_data_as_text() {
+        if drawn_value {
             drawn.insert(path);
         }
     }
