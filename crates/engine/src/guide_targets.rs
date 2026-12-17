@@ -30,6 +30,9 @@ pub struct GuideTargets {
     /// Why the page's paragraphs, artwork and added items are missing from `boxes`, when they
     /// couldn't be read. Comments, fields and the page still snap.
     pub objects_unread: Option<String>,
+    /// The page's hidden form field widgets. They are no targets, but they are on the page, so a
+    /// caller may still name one.
+    pub hidden: Vec<GuideSource>,
 }
 
 /// How `info`'s page is shown, as [`PageInfo::user_to_view_f64`] maps it.
@@ -44,10 +47,10 @@ pub fn page_frame(info: &PageInfo) -> PageFrame {
 impl Document {
     /// The boxes on `page` (0-based) a moved box can line up with: editable paragraphs, images
     /// and added items, comments, and visible form field widgets, in user space, with the frame
-    /// the page is shown through.
+    /// the page is shown through and the hidden widgets left out.
     pub fn guide_targets(&self, page: usize) -> Result<GuideTargets, String> {
         let info = self.info.pages.get(page).ok_or("the page no longer exists")?;
-        let mut out = GuideTargets { frame: page_frame(info), boxes: Vec::new(), objects_unread: None };
+        let mut out = GuideTargets { frame: page_frame(info), boxes: Vec::new(), objects_unread: None, hidden: Vec::new() };
         match self.editable_objects(page) {
             Ok(objects) => out.boxes.extend(objects.into_iter().map(|o| (GuideSource::Object(o.target), o.rect))),
             Err(why) => out.objects_unread = Some(why),
@@ -56,8 +59,13 @@ impl Document {
             out.boxes.push((GuideSource::Comment(c.index), c.shown_rect(info.rotation).map(f64::from)));
         }
         for field in self.form.iter() {
-            for (i, w) in field.widgets.iter().enumerate().filter(|(_, w)| w.page == Some(page) && !w.hidden) {
-                out.boxes.push((GuideSource::Field { name: field.name.clone(), widget: i }, w.rect));
+            for (i, w) in field.widgets.iter().enumerate().filter(|(_, w)| w.page == Some(page)) {
+                let source = GuideSource::Field { name: field.name.clone(), widget: i };
+                if w.hidden {
+                    out.hidden.push(source);
+                } else {
+                    out.boxes.push((source, w.rect));
+                }
             }
         }
         Ok(out)

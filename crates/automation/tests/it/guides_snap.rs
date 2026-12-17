@@ -123,6 +123,35 @@ fn ignored_boxes_are_no_targets_and_unknown_ones_are_refused() {
     assert!(matches!(unknown, Err(ToolError::Failed(_))), "{unknown:?}");
 }
 
+/// A hidden field widget is no target, yet ignore may name it, alone or as the whole field, as
+/// form_fields numbers it; a widget the field doesn't have is still refused.
+#[test]
+fn hidden_widgets_are_no_targets_but_ignore_may_name_them() {
+    let (mut a, doc) = setup("hidden", [24.0, 120.0, 96.0, 140.0]);
+    for (export, y) in [("One", 200.0), ("Two", 240.0)] {
+        ok(
+            &mut a,
+            "form_add_field",
+            json!({"doc": doc, "page": 1, "type": "radio", "group": "two", "export": export, "rect": [44, y, 60, y + 16.0]}),
+        );
+    }
+    let field = rect(&ok(&mut a, "form_fields", json!({"doc": doc}))["fields"][0]["rect"]);
+    let moved = probe(field, 0.5);
+    let near = json!({"doc": doc, "page": 1, "rect": moved, "tolerance": 1, "ignore": [{"kind": "text", "index": 1}]});
+    let shown = ok(&mut a, "guides_snap", near.clone());
+    assert!(left_guide_to(&shown, &json!({"kind": "field", "name": "two", "widget": 1})), "{shown}");
+    let out = ok(&mut a, "js_run", json!({"doc": doc, "script": "getField('two').display = display.hidden;"}));
+    assert!(out["error"].is_null(), "{out}");
+    let hidden = ok(&mut a, "guides_snap", near);
+    assert!(hidden["guides"].as_array().unwrap().iter().all(|g| g["target"]["kind"] != "field"), "a hidden widget is no target: {hidden}");
+    for entry in [json!({"kind": "field", "name": "two", "widget": 2}), json!({"kind": "field", "name": "two"})] {
+        let s = a.call("guides_snap", &json!({"doc": doc, "page": 1, "rect": moved, "ignore": [entry]}));
+        assert!(s.is_ok(), "{entry}: {s:?}");
+    }
+    let missing = a.call("guides_snap", &json!({"doc": doc, "page": 1, "rect": moved, "ignore": [{"kind": "field", "name": "two", "widget": 3}]}));
+    assert!(matches!(missing, Err(ToolError::Failed(_))), "{missing:?}");
+}
+
 /// A resize by the right edge lands that edge on the added item's right edge and leaves the left
 /// edge where it was; a resize naming two edges across x is refused.
 #[test]

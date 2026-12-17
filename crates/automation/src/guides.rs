@@ -136,7 +136,9 @@ impl Automation {
         let all = &targets.boxes;
         // An object can't be checked against a page whose objects couldn't be read; it is no target either way.
         let unread_object = |i: &Ignore| targets.objects_unread.is_some() && matches!(i, Ignore::Source(GuideSource::Object(_)));
-        if let Some(missing) = ignore.iter().find(|i| !unread_object(i) && !all.iter().any(|(s, _)| i.covers(s))) {
+        // A hidden widget is no target, but it is on the page.
+        let on_page = |i: &Ignore| all.iter().map(|(s, _)| s).chain(&targets.hidden).any(|s| i.covers(s));
+        if let Some(missing) = ignore.iter().find(|i| !unread_object(i) && !on_page(i)) {
             return Err(failed(format!(
                 "ignore: {} is not on page {} (see object_list, comment_list and form_fields)",
                 missing.describe(),

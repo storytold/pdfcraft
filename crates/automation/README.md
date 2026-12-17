@@ -175,12 +175,12 @@ into the same or another open document, stepped as the app steps a paste. See
 `guides_snap {doc, page, rect, ignore?, zoom?, tolerance?, resize?}` says where a box moved to `rect` lands
 once it snaps to the page and to the boxes on it, and which guides line up. It reads the page's
 paragraphs, Image/Form artwork and added items (`object_list` numbering), comments
-(`comment_list`) and form field widgets (`form_fields` names). The box's left, centre and right are
-matched with theirs and with the page's, and its top, middle and bottom likewise, each axis on its
-own. The nearest line within `tolerance` screen pixels (default 6) at `zoom` (default 1) wins. At
-equal distance two edges win over an edge and a centre, then the nearer box, objects before the
-page. Pass the boxes being moved in `ignore`; an entry that names nothing on the page is refused.
-For a resize, `resize` names the edges the handle drags (one of `left`/`right`, one of
+(`comment_list`) and shown form field widgets (`form_fields` names). The box's left, centre and
+right are matched with theirs and with the page's, and its top, middle and bottom likewise, each
+axis on its own. The nearest line within `tolerance` screen pixels (default 6) at `zoom` (default
+1) wins. At equal distance two edges win over an edge and a centre, then the nearer box, objects
+before the page. Pass the boxes being moved in `ignore`; an entry that names nothing on the page is
+refused. A hidden widget is no target, but `ignore` may name it. For a resize, `resize` names the edges the handle drags (one of `left`/`right`, one of
 `top`/`bottom`); only they snap and move.
 
 It returns the landed `rect`, the `offset`, `snapped: {x, y}` and `guides`. Each guide has its
