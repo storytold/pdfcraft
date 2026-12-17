@@ -298,12 +298,12 @@ impl Automation {
         if let (Some(edited), Some((key, ambiguous))) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i)))
         {
             *key = BlockKey::of(edited);
-            *ambiguous = after.iter().filter(|b| key.matches(b)).count() > 1;
+            *ambiguous = after.iter().filter(|b| key.matches(b)).take(2).count() > 1;
         }
         keys.iter()
             .enumerate()
             .filter(|(i, (key, ambiguous))| {
-                let ambiguous_now = after.iter().filter(|b| key.matches(b)).count() > 1;
+                let ambiguous_now = expired && after.iter().filter(|b| key.matches(b)).take(2).count() > 1;
                 (expired && (*ambiguous || ambiguous_now)) || key.find(after, *i).is_none()
             })
             .map(|(i, _)| i + 1)

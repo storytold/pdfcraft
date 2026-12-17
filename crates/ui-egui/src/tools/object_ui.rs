@@ -37,6 +37,8 @@ pub(crate) struct ObjectSelection {
     /// Where a restack put each object of `pending`, as `(before, after)`: pictures that look
     /// alike are told apart by this, not by their geometry.
     moved: Vec<(ObjectTarget, ObjectTarget)>,
+    /// The document edit generation the saved restack mapping belongs to.
+    moved_generation: Option<u64>,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -62,10 +64,11 @@ impl ObjectSelection {
     /// Keep the selection across a restack: the edit only moves the drawings in the page's paint
     /// order, so the same objects are remapped by their unchanged geometry and text. `moved` says
     /// where the engine put each one, which decides between objects that look alike.
-    pub(crate) fn keep_after_restack(&mut self, moved: &[(ObjectTarget, ObjectTarget)]) {
+    pub(crate) fn keep_after_restack(&mut self, moved: &[(ObjectTarget, ObjectTarget)], generation: u64) {
         if !self.selected.is_empty() {
             self.pending = Some(self.selected.clone());
             self.moved = moved.to_vec();
+            self.moved_generation = Some(generation);
         }
     }
 
@@ -128,6 +131,7 @@ impl ObjectSelection {
         self.selected.clear();
         self.pending = None;
         self.moved.clear();
+        self.moved_generation = None;
         self.select_paragraph = None;
     }
 
@@ -148,7 +152,12 @@ impl ObjectSelection {
             self.cache.clear();
             self.level_cache = None;
             let expected = self.pending.take();
-            let moved = std::mem::take(&mut self.moved);
+            let moved = if self.moved_generation.take() == Some(generation) {
+                std::mem::take(&mut self.moved)
+            } else {
+                self.moved.clear();
+                Vec::new()
+            };
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
                 let mut out = Vec::new();
@@ -191,6 +200,7 @@ impl ObjectSelection {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
             self.moved.clear();
+            self.moved_generation = None;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)

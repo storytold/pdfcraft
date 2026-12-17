@@ -221,21 +221,21 @@ impl Scopes {
 /// colour to the space's initial one, so a restated colour is written after its space.
 #[derive(Clone, Default)]
 struct Colour {
-    space: Option<Op>,
-    color: Option<Op>,
+    space: Option<Rc<Op>>,
+    color: Option<Rc<Op>>,
 }
 
 impl Colour {
-    fn ops(&self, default_space: Op, default: Op) -> Vec<Op> {
+    fn ops(&self, default_space: Op, default: Op) -> Vec<Rc<Op>> {
         if self.space.is_none() && self.color.is_none() {
-            return vec![default];
+            return vec![Rc::new(default)];
         }
         // A colour set with `sc`/`SC` and no `cs`/`CS` was in the initial DeviceGray space; at the
         // new level the same operands would be read in whatever space is current there.
-        let space = self.space.clone().unwrap_or(default_space);
+        let space = self.space.clone().unwrap_or_else(|| Rc::new(default_space));
         let mut ops = vec![space];
         if let Some(color) = &self.color {
-            ops.push(color.clone());
+            ops.push(Rc::clone(color));
         }
         ops
     }
@@ -249,15 +249,15 @@ struct PaintState {
     stroke: Colour,
     /// Each line parameter with the sequence number of its last setter, so a `gs` and an explicit
     /// `w`/`J`/... restate in the order that decides which one wins.
-    line: BTreeMap<&'static str, (u64, Op)>,
-    text: BTreeMap<&'static str, Op>,
+    line: BTreeMap<&'static str, (u64, Rc<Op>)>,
+    text: BTreeMap<&'static str, Rc<Op>>,
     /// The font, ordered against `gs`: an ExtGState can select a font too.
-    font: Option<(u64, Op)>,
+    font: Option<(u64, Rc<Op>)>,
     /// The `gs` operators in effect, the last per resource name, in the order they last applied.
     ///
     /// A soft mask is placed by the transform in force at its `gs` (ISO 32000-2 §11.6.5.2), so a
     /// masked state keeps that transform with it.
-    gs: Vec<(u64, Op, Option<Matrix>)>,
+    gs: Vec<(u64, Rc<Op>, Option<Matrix>)>,
     /// More `gs` resources than a moved object restates.
     too_many: bool,
     /// Advances with every line setter and `gs`, ordering them against each other.
@@ -326,28 +326,28 @@ impl PaintState {
             _ => (matches!(keyword, b"CS" | b"SC" | b"SCN"), None),
         };
         if let Some(name) = device {
-            let colour = Colour { space: Some(colour_space(name, stroke)), color: Some(op.clone()) };
+            let colour = Colour { space: Some(Rc::new(colour_space(name, stroke))), color: Some(Rc::new(op.clone())) };
             if stroke { self.stroke = colour } else { self.fill = colour }
         } else if matches!(keyword, b"cs" | b"CS") {
-            let colour = Colour { space: Some(op.clone()), color: None };
+            let colour = Colour { space: Some(Rc::new(op.clone())), color: None };
             if stroke { self.stroke = colour } else { self.fill = colour }
         } else if matches!(keyword, b"sc" | b"scn" | b"SC" | b"SCN") {
             let colour = if stroke { &mut self.stroke } else { &mut self.fill };
-            colour.color = Some(op.clone());
+            colour.color = Some(Rc::new(op.clone()));
         } else if let Some(name) = line_name(keyword) {
             self.order += 1;
-            self.line.insert(name, (self.order, op.clone()));
+            self.line.insert(name, (self.order, Rc::new(op.clone())));
         } else if keyword == b"TD" {
             // `tx ty TD` also sets the leading to `-ty`.
             if let Some(ty) = op.operands.get(1).and_then(Object::as_f64) {
-                self.text.insert("TL", Op::new("TL", vec![num(-ty)]));
+                self.text.insert("TL", Rc::new(Op::new("TL", vec![num(-ty)])));
             }
         } else if let Some(name) = text_name(keyword) {
             if name == "Tf" {
                 self.order += 1;
-                self.font = Some((self.order, op.clone()));
+                self.font = Some((self.order, Rc::new(op.clone())));
             } else {
-                self.text.insert(name, op.clone());
+                self.text.insert(name, Rc::new(op.clone()));
             }
         }
     }
@@ -362,13 +362,13 @@ impl PaintState {
             return;
         }
         self.gs.retain(|(_, g, _)| g.operands.first().and_then(Object::as_name) != key);
-        self.gs.push((self.order, op.clone(), anchor));
+        self.gs.push((self.order, Rc::new(op.clone()), anchor));
         self.too_many = self.gs.len() > MAX_RESTATED;
     }
 
     /// The operators that restate it, defaults included so nothing leaks in from the level it
     /// moves to.
-    fn ops(&self) -> Vec<(Op, Option<Matrix>)> {
+    fn ops(&self) -> Vec<(Rc<Op>, Option<Matrix>)> {
         let device = |stroke| Op::new(if stroke { "CS" } else { "cs" }, vec![Object::name("DeviceGray")]);
         let mut ops = self.fill.ops(device(false), Op::new("g", vec![Object::Int(0)]));
         ops.extend(self.stroke.ops(device(true), Op::new("G", vec![Object::Int(0)])));
@@ -387,10 +387,10 @@ impl PaintState {
             // would mean the device's own default instead.
             Op::new("i", vec![Object::Int(1)]),
         ] {
-            ops.push(default);
+            ops.push(Rc::new(default));
         }
-        let mut ops: Vec<(Op, Option<Matrix>)> = ops.into_iter().map(|op| (op, None)).collect();
-        let mut events: Vec<(u64, &Op, Option<Matrix>)> = self
+        let mut ops: Vec<(Rc<Op>, Option<Matrix>)> = ops.into_iter().map(|op| (op, None)).collect();
+        let mut events: Vec<(u64, &Rc<Op>, Option<Matrix>)> = self
             .gs
             .iter()
             .map(|(order, op, anchor)| (*order, op, *anchor))
@@ -398,7 +398,7 @@ impl PaintState {
             .chain(self.font.iter().map(|(order, op)| (*order, op, None)))
             .collect();
         events.sort_by_key(|(order, ..)| *order);
-        ops.extend(events.into_iter().map(|(_, op, anchor)| (op.clone(), anchor)));
+        ops.extend(events.into_iter().map(|(_, op, anchor)| (Rc::clone(op), anchor)));
         for (name, default) in [
             ("Tc", Op::new("Tc", vec![Object::Int(0)])),
             ("Tw", Op::new("Tw", vec![Object::Int(0)])),
@@ -407,7 +407,7 @@ impl PaintState {
             ("Ts", Op::new("Ts", vec![Object::Int(0)])),
             ("Tr", Op::new("Tr", vec![Object::Int(0)])),
         ] {
-            ops.push((self.text.get(name).cloned().unwrap_or(default), None));
+            ops.push((self.text.get(name).cloned().unwrap_or_else(|| Rc::new(default)), None));
         }
         ops
     }
@@ -575,6 +575,8 @@ struct Sheet {
     type3_fonts: BTreeMap<Vec<u8>, bool>,
     /// The page's ExtGState resources that set a soft mask (`/SMask` is a dictionary, not `/None`).
     masked_gs: BTreeSet<Vec<u8>>,
+    /// ExtGState resources that select a font (`/Font`), classified as Type 3 or not.
+    gs_fonts: BTreeMap<Vec<u8>, bool>,
     streams: Vec<crate::text::ContentStream>,
     pieces: Pieces,
     ops: Vec<Op>,
@@ -621,6 +623,7 @@ impl Sheet {
             }
         }
         let mut masked_gs = BTreeSet::new();
+        let mut gs_fonts = BTreeMap::new();
         let mut props_with_structure = BTreeSet::new();
         let mut type3_fonts = BTreeMap::new();
         if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()) {
@@ -636,10 +639,23 @@ impl Sheet {
             }
             if let Some(dict) = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
-                    let soft =
-                        doc.resolve(object).as_dict().and_then(|state| state.get(b"SMask")).is_some_and(|m| doc.resolve(m).as_dict().is_some());
+                    let state = doc.resolve(object);
+                    let soft = state.as_dict().and_then(|s| s.get(b"SMask")).is_some_and(|m| doc.resolve(m).as_dict().is_some());
                     if soft {
                         masked_gs.insert(name.clone());
+                    }
+                    if state.as_dict().is_some_and(|s| s.get(b"Font").is_some()) {
+                        let type3 = state
+                            .as_dict()
+                            .and_then(|s| s.get(b"Font"))
+                            .and_then(|font| doc.resolve(font).as_array().and_then(|a| a.first().cloned()))
+                            .is_some_and(|font| {
+                                doc.resolve(&font)
+                                    .as_dict()
+                                    .and_then(|d| d.get(b"Subtype"))
+                                    .is_some_and(|subtype| doc.resolve(subtype).as_name() == Some(b"Type3"))
+                            });
+                        gs_fonts.insert(name.clone(), type3);
                     }
                 }
             }
@@ -678,29 +694,31 @@ impl Sheet {
         }
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
-        let mut wrapper_owner = Vec::with_capacity(entries.len());
+        let mut wrapper_of = Vec::with_capacity(entries.len());
         for (entry, stream) in entries.iter().zip(&streams) {
             let dict = doc.resolve(entry).as_dict().cloned();
             let wrap = dict.as_ref().is_some_and(|d| d.get(b"PCWrap").is_some());
             let owner = if wrap {
-                dict.as_ref().and_then(|d| d.get(b"PCOwner")).and_then(|o| match &*doc.resolve(o) {
+                let owner_ref = dict.as_ref().and_then(|d| d.get(b"PCOwner")).and_then(|o| match o {
                     Object::Ref(id) => Some(*id),
                     _ => None,
-                })
+                });
+                let occurrence = dict.as_ref().and_then(|d| d.get(b"PCOccurrence")).and_then(|v| v.as_int()).and_then(|i| usize::try_from(i).ok());
+                match (owner_ref, occurrence) {
+                    (Some(id), Some(i)) if entries.get(i).is_some_and(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)) => Some(i),
+                    (Some(id), _) => entries.iter().position(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)),
+                    _ => None,
+                }
             } else {
                 None
             };
-            wrapper_owner.push(owner);
+            wrapper_of.push(owner);
             let whole =
                 wrap || crate::place::stream_tag(doc, entry).is_some() || doc.resolve(entry).as_dict().is_some_and(|d| d.get(b"PCAdded").is_some());
             tagged.push(whole);
             // A stream not read whole is kept as it is: rewriting it would lose what didn't decode.
             base.push(!whole && stream.read == Read::Whole);
         }
-        let wrapper_of: Vec<Option<usize>> = wrapper_owner
-            .iter()
-            .map(|owner| owner.and_then(|id| entries.iter().position(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id))))
-            .collect();
         let mut op_entry = Vec::with_capacity(ops.len());
         for op in &ops {
             op_entry.push(pieces.pieces_of(op).0.min(entries.len().saturating_sub(1)));
@@ -723,6 +741,7 @@ impl Sheet {
             xobjects,
             type3_fonts,
             masked_gs,
+            gs_fonts,
             streams,
             pieces,
             ops,
@@ -750,6 +769,18 @@ impl Sheet {
     /// The wrapper entries generated for Added entry `e`.
     fn wrappers_of(&self, e: usize) -> Vec<usize> {
         self.wrapper_of.iter().enumerate().filter_map(|(w, owner)| (*owner == Some(e)).then_some(w)).collect()
+    }
+
+    /// Wrapper entries discarded with the selected Added entries.
+    fn discarded_wrappers(&self, levels: &[&Level]) -> BTreeSet<usize> {
+        levels
+            .iter()
+            .filter_map(|level| match &level.unit {
+                Unit::Entry(e) => Some(self.wrappers_of(*e)),
+                _ => None,
+            })
+            .flatten()
+            .collect()
     }
 
     /// Whether a byte position lies strictly inside an operator's source span, so cutting or
@@ -933,8 +964,13 @@ impl Sheet {
                             moved_gs.insert(name);
                             gs_overflow = moved_gs.len() > MAX_RESTATED;
                         }
-                    } else if !gs_overflow {
-                        moved_gs.remove(name);
+                    } else {
+                        if !gs_overflow {
+                            moved_gs.remove(name);
+                        }
+                        if let Some(type3) = self.gs_fonts.get(name) {
+                            font_is_type3 = *type3;
+                        }
                     }
                     continue;
                 }
@@ -1415,7 +1451,7 @@ enum Place {
 #[derive(Clone, Debug)]
 enum Part {
     Bytes(Vec<u8>),
-    OwnedBytes { bytes: Vec<u8>, owner: Object },
+    OwnedBytes { bytes: Vec<u8>, owner: Object, owner_entry: usize },
     Entry(usize),
 }
 
@@ -1499,7 +1535,7 @@ impl Sheet {
                 bytes.extend(cm(current, anchor)?);
                 current = anchor;
             }
-            bytes.extend(serialize_ops(&[op]));
+            bytes.extend(serialize_ops(std::slice::from_ref(op.as_ref())));
         }
         bytes.extend(cm(current, frame.ctm)?);
         Ok(bytes)
@@ -1556,21 +1592,22 @@ impl Sheet {
 
     /// The parts that draw the moved objects at their new level, in their original stream order:
     /// a range of a paragraph that lies after an image must stay after it when both move.
-    fn moved_parts(&self, levels: &[&Level], insert: &Frame, frames: &BTreeMap<usize, Frame>) -> Result<Vec<Part>, EditError> {
+    fn moved_parts(
+        &self,
+        levels: &[&Level],
+        insert: &Frame,
+        frames: &BTreeMap<usize, Frame>,
+        discarded_wrappers: &BTreeSet<usize>,
+    ) -> Result<Vec<Part>, EditError> {
         // The insert frame is read from the original operators, so it still holds what a moved
         // `BT … ET` or loose operator sets: only a selection made wholly of self-contained scopes
         // leaves the destination as the insert frame says.
         let bare = levels.iter().all(|level| matches!(&level.unit, Unit::Ops(ranges) if ranges.iter().all(|r| self.self_contained(r))));
         let mut order: Vec<(usize, Vec<Part>)> = Vec::new();
-        let replaced_wrapper_ops: usize = levels
+        let replaced_wrapper_ops: usize = discarded_wrappers
             .iter()
-            .filter_map(|level| match &level.unit {
-                Unit::Entry(e) => Some(*e),
-                _ => None,
-            })
-            .flat_map(|e| self.wrappers_of(e))
             .map(|w| {
-                let first = self.entry_ops[w];
+                let first = self.entry_ops[*w];
                 let end = self.entry_ops.get(w + 1).copied().unwrap_or(self.ops.len());
                 end.saturating_sub(first)
             })
@@ -1597,9 +1634,9 @@ impl Sheet {
                         let opening = self.opening(frame, insert.ctm)?;
                         match self.entries.get(*e).filter(|entry| matches!(entry, Object::Ref(_))).cloned() {
                             Some(owner) => vec![
-                                Part::OwnedBytes { bytes: opening, owner: owner.clone() },
+                                Part::OwnedBytes { bytes: opening, owner: owner.clone(), owner_entry: *e },
                                 Part::Entry(*e),
-                                Part::OwnedBytes { bytes: b"\nQ\n".to_vec(), owner },
+                                Part::OwnedBytes { bytes: b"\nQ\n".to_vec(), owner, owner_entry: *e },
                             ],
                             None => vec![Part::Bytes(opening), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())],
                         }
@@ -1644,17 +1681,23 @@ impl Sheet {
     }
 
     /// Rebuild the page with `levels` moved to `place`, removing them from where they were.
-    fn rebuild(&self, doc: &mut Document, levels: &[&Level], place: Place, insert: &Frame, frames: &BTreeMap<usize, Frame>) -> Result<(), EditError> {
+    fn rebuild(
+        &self,
+        doc: &mut Document,
+        levels: &[&Level],
+        place: Place,
+        insert: &Frame,
+        frames: &BTreeMap<usize, Frame>,
+        discarded_wrappers: &BTreeSet<usize>,
+    ) -> Result<(), EditError> {
         let units: Vec<&Unit> = levels.iter().map(|l| &l.unit).collect();
         let removals = self.removals(&units)?;
-        let removed_entries: BTreeSet<usize> = levels
-            .iter()
-            .flat_map(|level| match &level.unit {
-                Unit::Entry(e) => std::iter::once(*e).chain(self.wrappers_of(*e)).collect::<Vec<_>>(),
-                _ => Vec::new(),
-            })
-            .collect();
-        let mut pending = Some((place, self.moved_parts(levels, insert, frames)?));
+        let mut removed_entries: BTreeSet<usize> = discarded_wrappers.clone();
+        removed_entries.extend(levels.iter().filter_map(|level| match &level.unit {
+            Unit::Entry(e) => Some(*e),
+            _ => None,
+        }));
+        let mut pending = Some((place, self.moved_parts(levels, insert, frames, discarded_wrappers)?));
         let mut out: Vec<Part> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         // A stream ends at an end of line, so a comment left open at its end can't swallow what
@@ -1761,10 +1804,11 @@ impl Sheet {
                 Part::Bytes(bytes) if !bytes.is_empty() => {
                     contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)))));
                 }
-                Part::OwnedBytes { bytes, owner } if !bytes.is_empty() => {
+                Part::OwnedBytes { bytes, owner, owner_entry } if !bytes.is_empty() => {
                     let mut dict = Dict::new();
                     dict.set(b"PCWrap".to_vec(), Object::Bool(true));
                     dict.set(b"PCOwner".to_vec(), owner);
+                    dict.set(b"PCOccurrence".to_vec(), Object::Int(owner_entry as i64));
                     contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes)))));
                 }
                 Part::Bytes(_) | Part::OwnedBytes { .. } => {}
@@ -1845,30 +1889,7 @@ fn restack_inner(
             _ => Vec::new(),
         })
         .collect();
-    // A compatibility section (`BX … EX`) protects unrecognized operators from readers that
-    // reject them. Move the whole section with them, or refuse a move that would split it.
-    let mut compat: Vec<Range<usize>> = Vec::new();
-    let mut bx_open: Vec<usize> = Vec::new();
-    for (i, op) in sheet.ops.iter().enumerate() {
-        if op.is("BX") {
-            bx_open.push(i);
-        } else if op.is("EX")
-            && let Some(start) = bx_open.pop()
-        {
-            compat.push(start..i + 1);
-        }
-    }
-    for start in bx_open {
-        compat.push(start..sheet.ops.len());
-    }
-    if compat.iter().any(|section| {
-        moved_ranges.iter().any(|r| r.start < section.end && r.end > section.start)
-            && !moved_ranges.iter().any(|r| r.start <= section.start && r.end >= section.end)
-    }) {
-        return Err(EditError::Invalid(
-            "moving this object would separate an operator from its compatibility section; it can't be restacked alone".into(),
-        ));
-    }
+    let discarded_wrappers = sheet.discarded_wrappers(&selected);
     let (first, last) = (indexes[0], indexes[indexes.len() - 1]);
     // A group only counts as already at an end when its members are contiguous there: with
     // `A, B, C` selected as `A, C`, `B` lies between them and must still be crossed.
@@ -1886,6 +1907,15 @@ fn restack_inner(
         }
     }
     let selected_op = |i: usize| moved_mask.get(i).copied().unwrap_or(false);
+    let mut wrapper_mask = vec![false; sheet.ops.len()];
+    for w in &discarded_wrappers {
+        let first = sheet.entry_ops[*w];
+        let end = sheet.entry_ops.get(w + 1).copied().unwrap_or(sheet.ops.len());
+        if let Some(chosen) = wrapper_mask.get_mut(first.min(end)..end.min(sheet.ops.len())) {
+            chosen.fill(true);
+        }
+    }
+    let discarded_op = |i: usize| selected_op(i) || wrapper_mask.get(i).copied().unwrap_or(false);
     let paint_after = |end: usize| sheet.ops.iter().enumerate().skip(end).any(|(_, op)| is_paint(op));
     let paint_before = |start: usize| sheet.ops.iter().enumerate().take(start).skip(back_floor).any(|(_, op)| is_paint(op));
     // Unselectable paint between two members is crossed by moving the group as one.
@@ -1937,6 +1967,23 @@ fn restack_inner(
     }
     // Paragraphs that share one text object are a single drawing, crossed together.
     let same_text = |a: &Level, b: &Level| matches!((sheet.scopes.text_scope(&sheet.ops, a.first), sheet.scopes.text_scope(&sheet.ops, b.first)), (Some(x), Some(y)) if x == y);
+    let crosses_unselected = |op: usize, anchor: &Level, anchor_index: usize| -> bool {
+        moved_ranges.iter().any(|range| {
+            levels.iter().enumerate().any(|(i, level)| {
+                if indexes.contains(&i) || i == anchor_index || same_text(anchor, level) {
+                    return false;
+                }
+                let old_before = range.end <= level.first;
+                let old_after = range.start >= level.end;
+                let new_before = level.first >= op;
+                let new_after = level.end <= op;
+                if !(old_before || old_after) || !(new_before || new_after) {
+                    return true;
+                }
+                (old_before && new_after) || (old_after && new_before)
+            })
+        })
+    };
     let (pos, insert_op) = match direction {
         Restack::Front => (sheet.ops.len(), sheet.ops.len()),
         Restack::Back => {
@@ -1952,8 +1999,8 @@ fn restack_inner(
                 Some(anchor) => {
                     let op = sheet.place_after(anchor.end, &keep)?;
                     // One level means the neighbour only: a cut moved past a shared sequence or
-                    // clipped scope would also cross the next independent level.
-                    if levels.iter().skip(last + 2).any(|l| l.first < op && !same_text(anchor, l)) {
+                    // clipped scope would also cross another independent level.
+                    if crosses_unselected(op, anchor, last + 1) {
                         return Err(too_far());
                     }
                     op
@@ -1976,7 +2023,7 @@ fn restack_inner(
             let op = match first.checked_sub(1).and_then(|i| levels.get(i)) {
                 Some(anchor) => {
                     let op = sheet.place_before(anchor.first, &keep)?;
-                    if levels.iter().take(first.saturating_sub(1)).any(|l| l.end > op && !same_text(anchor, l)) {
+                    if crosses_unselected(op, anchor, first - 1) {
                         return Err(too_far());
                     }
                     op
@@ -1993,6 +2040,30 @@ fn restack_inner(
             (op, op)
         }
     };
+    // A compatibility section (`BX … EX`) protects unrecognized operators from readers that reject
+    // them. A move that has a destination must keep the section whole or refuse.
+    let mut compat: Vec<Range<usize>> = Vec::new();
+    let mut bx_open: Vec<usize> = Vec::new();
+    for (i, op) in sheet.ops.iter().enumerate() {
+        if op.is("BX") {
+            bx_open.push(i);
+        } else if op.is("EX")
+            && let Some(start) = bx_open.pop()
+        {
+            compat.push(start..i + 1);
+        }
+    }
+    for start in bx_open {
+        compat.push(start..sheet.ops.len());
+    }
+    if compat.iter().any(|section| {
+        moved_ranges.iter().any(|r| r.start < section.end && r.end > section.start)
+            && !moved_ranges.iter().any(|r| r.start <= section.start && r.end >= section.end)
+    }) {
+        return Err(EditError::Invalid(
+            "moving this object would separate an operator from its compatibility section; it can't be restacked alone".into(),
+        ));
+    }
     // The end of the page lies inside any sequence that is never closed: whatever direction put the
     // object there, it would take the visibility of that layer.
     if pos >= sheet.ops.len() && sheet.scopes.marked.iter().any(|m| !m.closed) {
@@ -2041,8 +2112,8 @@ fn restack_inner(
     // The destination frame is read from the operators that remain at the cut: the selected
     // operators are removed before the moved block is inserted, so their transforms must not
     // shift the block when it lands.
-    let kept_cut = (0..cut).filter(|i| !selected_op(*i)).count();
-    let remaining: Vec<Op> = sheet.ops.iter().enumerate().take(cut).filter(|(i, _)| !selected_op(*i)).map(|(_, op)| op.clone()).collect();
+    let kept_cut = (0..cut).filter(|i| !discarded_op(*i)).count();
+    let remaining: Vec<Op> = sheet.ops.iter().enumerate().take(cut).filter(|(i, _)| !discarded_op(*i)).map(|(_, op)| op.clone()).collect();
     let destination_positions = BTreeSet::from([kept_cut]);
     let destination = frames_at(&remaining, &destination_positions, &sheet.masked_gs)?;
     let insert_frame =
@@ -2099,7 +2170,7 @@ fn restack_inner(
         }
     }
     let mut work = doc.clone();
-    sheet.rebuild(&mut work, &selected, place, insert_frame, &frames)?;
+    sheet.rebuild(&mut work, &selected, place, insert_frame, &frames, &discarded_wrappers)?;
     // The moved object adds its wrapper operators: refuse before committing a page the next
     // restack or the object inventory could no longer read. `Sheet::open` checks the operator
     // count; the inventory also enforces its nesting and object limits.
@@ -2113,8 +2184,8 @@ fn restack_inner(
     let now = after.levels(&work, page)?;
     let old_inventory = crate::objects::editable_objects(doc, page).unwrap_or_default();
     let new_inventory = crate::objects::editable_objects(&work, page)?;
-    let kept_before = (0..cut).filter(|i| !selected_op(*i)).count();
-    let kept = (0..sheet.ops.len()).filter(|i| !selected_op(*i)).count();
+    let kept_before = (0..cut).filter(|i| !discarded_op(*i)).count();
+    let kept = (0..sheet.ops.len()).filter(|i| !discarded_op(*i)).count();
     if let Some(len) = after.ops.len().checked_sub(kept) {
         let block = kept_before..kept_before + len;
         // A level fully inside the moved block is one object that stayed distinct; a

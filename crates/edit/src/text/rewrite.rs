@@ -1381,14 +1381,13 @@ pub(crate) fn reveal_ops(block: &TextBlock, lines: &[TextLine], style: &BlockSty
     Ok(ops)
 }
 
-/// Existing paragraph indexes with their show operators, from one shared inventory pass:
-/// restacking a paragraph moves exactly the text it shows, and the index is the one before
-/// streams owned by an added-content item are filtered out.
-pub(crate) fn selectable_paragraphs(
+/// Existing paragraph indexes, excluding streams owned by an added-content item from one inventory pass.
+fn selectable_blocks_map<T>(
     doc: &Document,
     page: usize,
     excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
-) -> Result<Vec<(usize, TextBlock, Vec<usize>)>, EditError> {
+    mut map: impl FnMut(usize, TextBlock, &[TextLine]) -> T,
+) -> Result<Vec<T>, EditError> {
     let p = page_dict(doc, page)?;
     let streams = content_streams(doc, &p.dict)?;
     let lines = text_lines(doc, page)?;
@@ -1401,11 +1400,22 @@ pub(crate) fn selectable_paragraphs(
                 .filter_map(|i| lines.get(*i))
                 .any(|l| streams.get(l.stream).and_then(|s| s.entry.as_ref()).is_some_and(|r| excluded.contains(&r)))
         })
-        .map(|(index, b)| {
-            let ops = b.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()).collect();
-            (index, b, ops)
-        })
+        .map(|(index, block)| map(index, block, &lines))
         .collect())
+}
+
+/// Existing paragraph indexes with their show operators, from one shared inventory pass:
+/// restacking a paragraph moves exactly the text it shows, and the index is the one before
+/// streams owned by an added-content item are filtered out.
+pub(crate) fn selectable_paragraphs(
+    doc: &Document,
+    page: usize,
+    excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
+) -> Result<Vec<(usize, TextBlock, Vec<usize>)>, EditError> {
+    selectable_blocks_map(doc, page, excluded, |index, block, lines| {
+        let ops = block.lines.iter().filter_map(|i| lines.get(*i)).flat_map(|l| l.ops.iter().copied()).collect();
+        (index, block, ops)
+    })
 }
 
 /// Existing paragraph indexes, excluding streams owned by an added-content item.
@@ -1414,7 +1424,7 @@ pub(crate) fn selectable_blocks(
     page: usize,
     excluded: &std::collections::BTreeSet<pdfcraft_cos::ObjRef>,
 ) -> Result<Vec<(usize, TextBlock)>, EditError> {
-    Ok(selectable_paragraphs(doc, page, excluded)?.into_iter().map(|(index, block, _)| (index, block)).collect())
+    selectable_blocks_map(doc, page, excluded, |index, block, _| (index, block))
 }
 
 /// The vertical advance per unit of font size of a font that writes vertically: `/DW2`'s w1
