@@ -4322,6 +4322,20 @@ fn editor_background_refuses_clipping_text_without_mutation() {
 }
 
 #[test]
+fn paragraphs_drawn_as_a_clipping_path_are_flagged() {
+    // #4786: the editor reads this instead of offering a paragraph every edit refuses (#3447).
+    // One clipping run is enough, as for the refusal: a line can start as ink and end as a mask.
+    let doc = text_page(
+        "BT /F1 12 Tf 72 700 Td (Ink) Tj ET \
+         BT /F1 12 Tf 7 Tr 72 500 Td (Mask) Tj ET \
+         BT /F1 12 Tf 0 Tr 72 300 Td (Half) Tj 4 Tr (way) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let flags: Vec<_> = blocks.iter().map(|b| (b.text.as_str(), b.clips)).collect();
+    assert_eq!(flags, [("Ink", false), ("Mask", true), ("Halfway", true)]);
+}
+
+#[test]
 fn explicit_colour_spaces_expose_the_text_colour() {
     let doc = text_page("/DeviceRGB cs 0 0.23 0.45 sc BT /F1 12 Tf 72 700 Td (Blue) Tj ET");
     assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].color, [0.0, 0.23, 0.45]);
@@ -9099,6 +9113,117 @@ fn hebrew_edits_are_drawn_right_to_left_and_keep_their_right_edge() {
     assert!((line.rect[0] - before[0]).abs() < 0.5, "left-aligned: {:?} vs {before:?}", line.rect);
 }
 
+/// #2582: a one-row paragraph aligned to the right margin kept its left edge, so longer text ran
+/// past the edge it was aligned to and then wrapped into whatever column was left over.
+#[test]
+fn a_one_row_paragraph_aligned_to_the_right_margin_keeps_its_right_edge() {
+    // The page is 600 wide, so the right margin is at 564, and "15 October 2026" is 89.388 wide.
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[2] - 564.0).abs() < 0.01, "the row starts on the right margin: {before:?}");
+
+    // Shorter text stays at the old right edge, and starts further right.
+    let mut doc = text_page(row);
+    assert_eq!(text::replace_block(&mut doc, 0, 0, "October").unwrap().substituted, None);
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert_eq!(line.text, "October");
+    assert!((line.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], line.rect[2]);
+    assert!(line.rect[0] > before[0] + 1.0, "shorter text starts further right: {:?} vs {before:?}", line.rect);
+
+    // Longer text grows to the left; once it no longer fits, every row ends at the same edge and
+    // none of them starts left of the left margin.
+    let mut doc = text_page(row);
+    text::replace_block(
+        &mut doc,
+        0,
+        0,
+        "15 October 2026 with many more words added so that this single row has to become much much longer than the page is wide",
+    )
+    .unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[2] - before[2]).abs() < 0.5, "row right edge {} → {}", before[2], line.rect[2]);
+        assert!(line.rect[0] >= 36.0 - 0.5, "row runs off the left margin: {:?}", line.rect);
+    }
+}
+
+/// #2582: an alignment asked for on a detected right-aligned row is measured from the left edge,
+/// so it must not take the row's right-anchored box: the text would run off the page.
+#[test]
+fn an_alignment_asked_for_on_a_right_aligned_row_stays_on_the_page() {
+    let row = "BT /F1 12 Tf 474.612 740 Td (15 October 2026) Tj ET";
+    for align in [Align::Center, Align::Left, Align::Justify] {
+        let mut doc = text_page(row);
+        let style = text::BlockStyle { align: Some(align), ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some("15 October 2026 with many more words added to this row"), &style).unwrap();
+        for line in text::text_lines(&reopen(&doc), 0).unwrap() {
+            assert!(line.rect[2] <= 600.0, "{align:?} runs off the page: {:?}", line.rect);
+        }
+    }
+}
+
+/// #2582: the other evidence that a one-row paragraph is right-aligned — its right edge lines up
+/// with other text's right edge on the page, and its own left edge lines up with nothing.
+#[test]
+fn a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge() {
+    // Two paragraphs 140pt apart, so they are not one block: both end at x = 400.
+    let page = "BT /F1 12 Tf 333.964 740 Td (Chapter one) Tj ET \
+                BT /F1 12 Tf 351.976 600 Td (Contents) Tj ET";
+    let doc = text_page(page);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "the two rows are separate paragraphs: {blocks:?}");
+    let before = blocks[0].rect;
+    assert!((before[2] - 400.0).abs() < 0.01, "{before:?}");
+
+    let mut doc = text_page(page);
+    text::replace_block(&mut doc, 0, 0, "Chapter one and a good deal more besides").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let edited = lines.iter().find(|l| l.rect[1] > 700.0).expect("the edited row");
+    assert!((edited.rect[2] - before[2]).abs() < 0.5, "right edge {} → {}", before[2], edited.rect[2]);
+    assert!(edited.rect[0] < before[0] - 1.0, "longer text grows left: {:?} vs {before:?}", edited.rect);
+}
+
+/// The other half of #2582: a row with no evidence of right alignment keeps growing to the right
+/// from its left edge. Anchoring it on the wrong edge would move text in documents that are fine.
+#[test]
+fn a_one_row_paragraph_at_the_left_margin_still_grows_to_the_right() {
+    let row = "BT /F1 12 Tf 36 700 Td (Dear reader,) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[0] - 36.0).abs() < 0.01, "{before:?}");
+
+    let mut doc = text_page(row);
+    text::replace_block(&mut doc, 0, 0, "Dear reader, here is a much longer salutation that runs on").unwrap();
+    let line = text::text_lines(&reopen(&doc), 0).unwrap().swap_remove(0);
+    assert!((line.rect[0] - before[0]).abs() < 0.5, "left edge {} → {}", before[0], line.rect[0]);
+    assert!(line.rect[2] > before[2] + 1.0, "longer text grows right: {:?} vs {before:?}", line.rect);
+    assert!(line.rect[2] <= 564.0 + 0.5, "and stops at the right margin: {:?}", line.rect);
+}
+
+/// The tolerance that recognises a right-aligned row is a rounding tolerance, not the text size.
+/// A document states its own font size, and one claiming a large size must not be able to widen
+/// that tolerance until every row on the page looks right-aligned (#2582).
+#[test]
+fn an_oversized_font_does_not_make_every_row_look_right_aligned() {
+    // 60pt: "Dear reader," is 336.8 wide, so this row runs from 280 to 616.8 — within 53pt of the
+    // right margin at 564, which a tolerance taken from the font size (60) would swallow.
+    let row = "BT /F1 60 Tf 280 700 Td (Dear reader,) Tj ET";
+    let before = text::text_lines(&text_page(row), 0).unwrap()[0].rect;
+    assert!((before[0] - 280.0).abs() < 0.01, "{before:?}");
+    assert!((before[2] - 616.8).abs() < 0.1, "{before:?}");
+    assert!((616.8_f64 - 564.0).abs() < 60.0, "the size alone would match the right margin");
+
+    // So it keeps its left edge: every row it wraps to starts at the old left edge, rather than
+    // ending at the old right one.
+    let mut doc = text_page(row);
+    text::replace_block(&mut doc, 0, 0, "Dear reader, and hello").unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.len() > 1, "it has to wrap to show the difference: {lines:?}");
+    for line in &lines {
+        assert!((line.rect[0] - before[0]).abs() < 1.0, "row left edge {} → {}", before[0], line.rect[0]);
+    }
+}
+
 /// A generated Type 3 font numbers its glyphs from 1, so code 32 is a character, not the space:
 /// justified rows are stretched after each space, never with word spacing.
 #[test]
@@ -10205,21 +10330,88 @@ fn group_moves_preserve_encoded_glyphs_and_refuse_vertical_cmaps() {
     assert_eq!(encoded(&doc).as_string().unwrap().bytes, [0, 65, 0, 66, 0, 67]);
     let after = text::text_lines(&doc, 0).unwrap();
     assert_eq!(original[0].text, after[0].text);
+    let (one, zero) = (doc.add(Object::Int(1)), doc.add(Object::Int(0)));
+    // Horizontal, and the text moves: a CMap whose `/WMode` is 0, in its program and by reference in
+    // its dictionary; and one that uses a vertical CMap, by name or as a stream, but says no `/WMode`
+    // of its own, which the renderer lays out as a row.
+    let ranges = b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange";
+    let vertical = doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(1))]), b"/WMode 1 def")));
+    let vertical_program = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/WMode 1 def")));
+    let missing = Object::Ref(pdfcraft_cos::ObjRef::new(999, 0));
+    // A used CMap that gives `/WMode 1` by its dictionary, directly or by reference, ends the chain
+    // before a CMap that is missing.
+    let stops_by_dictionary = |doc: &mut Document, mode: Object| {
+        doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), mode), (b"UseCMap".to_vec(), missing.clone())]), b"")))
+    };
+    let stops_at_one = stops_by_dictionary(&mut doc, Object::Int(1));
+    let stops_at_one_by_reference = stops_by_dictionary(&mut doc, Object::Ref(one));
+    let stops = doc.add(Object::Stream(Stream::flate(
+        Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(999, 0)))]),
+        &[b"/WMode 0 def ".as_slice(), ranges].concat(),
+    )));
+    let program = b"/WMode 1 def";
+    let deltas: Vec<u8> = program.iter().enumerate().map(|(i, b)| b.wrapping_sub(if i == 0 { 0 } else { program[i - 1] })).collect();
+    let parms =
+        doc.add(Object::Dict(Dict::from_iter([(b"Predictor".to_vec(), Object::Int(2)), (b"Columns".to_vec(), Object::Int(program.len() as i64))])));
+    let mut predicted = Stream::flate(Dict::new(), &deltas);
+    predicted.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
+    let predicted = Object::Stream(predicted);
     for encoding in [
-        Object::name("Identity-V"),
-        Object::Stream(Stream::flate(Dict::new(), b"/WMode 1 def")),
-        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(1))]), b"")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Ref(zero))]), &[b"/WMode 0 def ".as_slice(), ranges].concat())),
+        Object::Stream(Stream::flate(Dict::new(), &[b"/V usecmap ".as_slice(), ranges].concat())),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::name("V"))]), ranges)),
+        Object::Stream(Stream::flate(Dict::new(), b"/Identity-V usecmap")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(vertical))]), ranges)),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(vertical_program))]), ranges)),
+        // A chain read as far as the first CMap that gives a writing mode, not past it to a CMap
+        // that is missing, as on `main`.
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(stops))]), ranges)),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(stops_at_one))]), ranges)),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(stops_at_one_by_reference))]), ranges)),
     ] {
         let mut f = font.clone();
-        f.set(b"Encoding".to_vec(), encoding);
+        f.set(b"Encoding".to_vec(), encoding.clone());
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(f));
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone()))).unwrap();
+        move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).unwrap_or_else(|e| panic!("{encoding:?}: {e}"));
+    }
+    for encoding in [
+        Object::name("Identity-V"),
+        Object::name("V"),
+        Object::Stream(Stream::flate(Dict::new(), b"/WMode 1 def")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(1))]), b"")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Ref(one))]), b"/WMode 1 def")),
+        // The program decides where the dictionary says 0, as it does for the renderer.
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(0))]), b"/WMode 1 def")),
+        // A program behind a predictor whose `/DecodeParms` is given by reference.
+        predicted,
+    ] {
+        let mut f = font.clone();
+        f.set(b"Encoding".to_vec(), encoding.clone());
         let mut fonts = Dict::new();
         fonts.set(b"F1".to_vec(), Object::Dict(f));
         resources.set(b"Font".to_vec(), Object::Dict(fonts));
         doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone()))).unwrap();
         let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
-        assert!(move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).is_err());
+        let refused = move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).unwrap_err();
+        assert!(refused.to_string().contains("vertical"), "{encoding:?}: {refused}");
         assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
     }
+    // A chain that breaks before any CMap gives a writing mode is still refused, as on `main`: the
+    // font's own CMap uses one that gives none, which uses one that is missing.
+    let gives_none = doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), missing)]), ranges)));
+    let mut f = font.clone();
+    f.set(b"Encoding".to_vec(), Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(gives_none))]), ranges)));
+    let mut fonts = Dict::new();
+    fonts.set(b"F1".to_vec(), Object::Dict(f));
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone()))).unwrap();
+    let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+    let refused = move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).unwrap_err();
+    assert!(refused.to_string().contains("invalid"), "{refused}");
+    assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
 
 #[test]
@@ -18315,6 +18507,28 @@ fn thai_paragraphs_break_the_row_on_unicode_row_breaks() {
         text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default())
             .unwrap_or_else(|e| panic!("matching U+{:04X}: {e}", u32::from(separator)));
         assert_eq!(rows(&doc), ["กข", "ค"], "matching U+{:04X}", u32::from(separator));
+    }
+}
+
+/// (#7862) An image's `/Width` and `/Height` given by reference (ISO 32000-2 §7.3.10) are its
+/// size in the page's image list and in the reading-order list, as if written directly.
+#[test]
+fn image_sizes_given_by_reference_are_listed() {
+    const BY_REFERENCE: [&[&[u8]]; 3] = [&[b"Width"], &[b"Height"], &[b"Width", b"Height"]];
+    for keys in BY_REFERENCE {
+        let mut doc = image_page();
+        let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();
+        let Object::Stream(mut s) = (*doc.get(image)).clone() else { panic!("{image:?} is the image") };
+        for key in keys {
+            let held = doc.add(s.dict.get(key).cloned().unwrap());
+            s.dict.set(key.to_vec(), Object::Ref(held));
+        }
+        doc.set(image, Object::Stream(s));
+        let doc = reopen(&doc);
+        let named: Vec<_> = keys.iter().map(|k| String::from_utf8_lossy(k)).collect();
+        let sizes = |list: Vec<images::PageImage>| list.iter().map(|i| (i.width, i.height)).collect::<Vec<_>>();
+        assert_eq!(sizes(images::page_images(&doc, 0).unwrap()), [(4, 2)], "page_images, {named:?} by reference");
+        assert_eq!(sizes(images::reading_images(&doc, 0).unwrap()), [(4, 2)], "reading_images, {named:?} by reference");
     }
 }
 
