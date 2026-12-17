@@ -1097,6 +1097,18 @@ evidence = ["crates/ui-egui/tests/it/view.rs::the_hand_tool_pans_by_dragging", "
 notes = "drag to pan: the page follows the pointer point for point in the frame it moves, and stops where it is let go (no fling); Grab/Grabbing cursors; H picks it, V goes back to Select, Space held pans temporarily. Checked with kittest pointer events, not yet on a desktop"
 
 [[feature]]
+id = "view.touch-select-scroll"
+title = "Finger scrolling with the Select tool"
+area = "B"
+tier = "P1"
+milestone = "M3"
+status = "shipped"
+commands = []
+tools = []
+evidence = ["crates/ui-egui/tests/it/touch_select.rs::a_finger_drag_scrolls_the_page_and_selects_nothing", "crates/ui-egui/tests/it/touch_select.rs::a_flicked_finger_glides_on_and_stops", "crates/ui-egui/tests/it/touch_select.rs::no_glide_with_animation_effects_off", "crates/ui-egui/tests/it/touch_select.rs::a_finger_resting_before_it_lifts_does_not_glide", "crates/ui-egui/tests/it/touch_select.rs::a_finger_down_holds_a_glide", "crates/ui-egui/tests/it/touch_select.rs::a_long_press_selects_the_word_under_the_finger", "crates/ui-egui/tests/it/touch_select.rs::a_mouse_drag_still_selects_text", "crates/ui-egui/tests/it/touch_select.rs::a_scroll_a_second_finger_joins_does_not_glide", "crates/ui-egui/tests/it/touch_select.rs::a_second_finger_tapping_during_a_scroll_stops_the_glide", "crates/ui-egui/tests/it/touch_select.rs::a_key_stops_a_glide", "crates/ui-egui/tests/it/touch_select.rs::a_press_held_across_a_tool_change_selects_nothing_later"]
+notes = "Issue #1231. With the Select tool on a touch screen, a one-finger drag scrolls the page instead of selecting, and a flick glides on after the finger lifts (the framework's FlickPan), unless Animation effects is off; a finger or a press anywhere (a form field too), a key (the presenter's page keys too) or the end of the document stops it. A long press (half a second) selects the word under the finger and a drag from there extends it; a tap is the Select tool's click. A second finger joining a scroll stops it without a glide. Mouse and touchpad keep selecting text, and the Hand tool still stops at release. Windows reports a pen as touch, so a pen scrolls like a finger (a long press with it still selects). Checked by hand on a Windows 11 ARM64 touch tablet."
+
+[[feature]]
 id = "view.rotate-view"
 title = "Rotate the view without changing the file"
 area = "B"

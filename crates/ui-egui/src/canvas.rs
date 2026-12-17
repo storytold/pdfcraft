@@ -51,6 +51,7 @@ pub mod rulers;
 pub mod scroll_speed;
 mod selection;
 pub(super) mod signature_drag;
+pub(crate) mod touch_select;
 mod xform;
 mod zoom;
 pub(super) mod zoom_snap;
@@ -433,6 +434,9 @@ pub struct PageSession {
     /// point, a flick's glide) from pass to pass, so the page tool lends them rather than building them.
     pub(crate) hand: craft::ui::canvas::HandTool,
     pub(crate) marquee_zoom: craft::ui::canvas::ZoomTool,
+    /// A finger's gesture under the Select tool (a scroll, its glide, a long press), kept from pass to pass as the Hand
+    /// tool's is.
+    pub(crate) touch: touch_select::TouchPan,
     /// What an area-mark press (Redact or Highlight off text) is doing, from the press to its release.
     pub(crate) mark_gesture: crate::tools::redact_ui::tool::AreaMarkGesture,
     /// The Stamp tool's press, from the press to its release.
@@ -506,6 +510,7 @@ impl PageSession {
             box_drag: PageBoxDrag::default(),
             hand: craft::ui::canvas::HandTool::new(Default::default()),
             marquee_zoom: craft::ui::canvas::ZoomTool::new(Default::default()),
+            touch: Default::default(),
             mark_gesture: Default::default(),
             stamp_press: None,
             menu_for: None,
@@ -1461,7 +1466,11 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             }
         }
         let button_held = ui.input(|i| i.pointer.any_down());
-        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, ..cx.tools };
+        let pointer = craft::ui::runtime::pointer::frame(ui.ctx());
+        // A press or a key anywhere this pass (a form field's, the presenter's) stops a finger's glide.
+        let pressed = ui.input(|i| i.pointer.any_pressed() || i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, .. })));
+        let touch = touch_select::TouchInput::of(pointer.kind, pointer.multi_touch.is_some(), cx.tools.touch.glide).pressed(pressed);
+        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, touch, ..cx.tools };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
         let mut area_mark = None;
@@ -1926,6 +1935,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         viewport: Rect::NOTHING,
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
+        // A finger's flick glides on only with Animation effects on.
+        touch: touch_select::TouchInput { glide: !app.animation_effects.reduced(None), ..Default::default() },
         text_style: &app.text_style,
         text_font_page: app.text_font_page,
         allowed,

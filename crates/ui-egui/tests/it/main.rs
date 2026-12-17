@@ -105,6 +105,7 @@ mod stamps;
 mod status_layers;
 mod text_select;
 mod theme;
+mod touch_select;
 mod trust_signer;
 mod ui;
 mod updates;

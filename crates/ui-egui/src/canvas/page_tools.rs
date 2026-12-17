@@ -21,6 +21,7 @@ use super::crop::{CropResult, CropTool};
 use super::page_parts::{Owner, PagePress};
 use super::page_select::{PageSelectTool, PickSlots};
 use super::selection::DocTexts;
+use super::touch_select::{TouchInput, TouchSelect};
 use super::zoom_snap::SnapshotTool;
 use super::{PageGeometry, PageSession, PageXform, presenter};
 use crate::QuickTool;
@@ -79,6 +80,9 @@ pub(crate) struct PageToolCx<'a> {
     /// A pointer button is down this pass, filled from the body each run as `pages` is: a key waits for it to come
     /// up where the press held would then name another item.
     pub(crate) button_held: bool,
+    /// What the pointer is this pass, filled from the body each run as `pages` is: a finger scrolls the page under the
+    /// Select tool ([`TouchSelect`]).
+    pub(crate) touch: TouchInput,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
     pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
@@ -299,6 +303,13 @@ pub(crate) fn page_tool<'a>(
     let map: &'a comments::PageMap<'a> = map_slot.insert(comments::PageMap::new(cx.info, cx.pages, cx.rotation, cx.view));
     let selects_text = tool_selects_text(tool, cx.preparing);
     let content_delete = tool == QuickTool::Select && session.content.selected.is_some() && session.content.draft.is_none();
+    // A finger scrolls the page under the Select tool itself, not under a hanging paste, whose press places it.
+    let finger_scrolls =
+        chosen == QuickTool::Select && !placing(session) && !cx.preparing && matches!(tool, QuickTool::Select | QuickTool::Comment(_));
+    // Any other tool this pass ends the finger's gesture and glide: a press held across a tool change never comes back.
+    if !finger_scrolls {
+        session.touch = Default::default();
+    }
     let arm = match tool {
         // Prepare a form under the Select tool: the selection rectangle and the moves of fields are Prepare's.
         QuickTool::Select if cx.preparing => {
@@ -353,6 +364,8 @@ pub(crate) fn page_tool<'a>(
                     if cx.preparing && matches!(tool, QuickTool::Comment(_)) {
                         let prepare = PrepareTool::new(None, cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms);
                         Arm::Area(Box::new(PrepareWithComment { prepare, comments: Box::new(annotate) }))
+                    } else if finger_scrolls {
+                        Arm::Area(Box::new(TouchSelect::new(Box::new(annotate), &mut session.touch, cx.touch)))
                     } else {
                         Arm::Area(Box::new(annotate))
                     }
