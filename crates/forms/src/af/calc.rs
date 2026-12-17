@@ -627,7 +627,8 @@ pub(super) fn eval_notation(src: &str, value_of: &dyn Fn(&str) -> f64) -> Option
     (i == toks.len() && v.is_finite()).then_some(v)
 }
 
-/// Most field values one `AFSimple_Calculate` list may expand to (a form has some thousands).
+/// Most field values one `AFSimple_Calculate` list may expand to (a form has some thousands); a
+/// name that finds no value counts as one.
 const MAX_EXPANDED_VALUES: usize = 1 << 20;
 
 /// The Calculate event: the new value, given the current values of the other fields
@@ -637,24 +638,38 @@ pub fn calculate(c: &Calculate, values: &dyn Fn(&str) -> Vec<String>) -> Option<
     match c {
         // A custom script is the JavaScript engine's to run.
         Calculate::None | Calculate::Custom(_) => None,
-        // A product of no values is 0, as an empty sum, average, minimum or maximum is, not the
-        // empty product 1: a blank quantity × price row reads 0, and a total over the rows
-        // doesn't count it as 1. (The form's `values` leaves out a field that has no value.)
-        Calculate::Simple { op: CalcOp::Product, fields } if fields.iter().all(|f| values(f).is_empty()) => Some("0".into()),
         Calculate::Simple { op, fields } => {
             // The values are folded as they are read, never collected: a group name listed many
-            // times would otherwise be held once per listing. A list that expands past
-            // MAX_EXPANDED_VALUES is not calculated.
-            let mut n = 0usize;
-            let xs = fields.iter().flat_map(|f| values(f)).map(|v| num(&v)).inspect(|_| n += 1).take(MAX_EXPANDED_VALUES + 1);
+            // times would otherwise be held once per listing. Every name is a lookup, whether or
+            // not it finds a field, so each counts as one value at least: a list that expands
+            // past MAX_EXPANDED_VALUES, or names more than that, stops there and is not
+            // calculated.
+            let (mut spent, mut n) = (0usize, 0usize);
+            let xs = fields
+                .iter()
+                .map_while(|f| {
+                    let vs = values(f);
+                    spent = spent.saturating_add(vs.len().max(1));
+                    (spent <= MAX_EXPANDED_VALUES).then_some(vs)
+                })
+                .flatten()
+                .map(|v| num(&v))
+                .inspect(|_| n += 1);
             let v = match op {
                 CalcOp::Sum | CalcOp::Average => xs.sum(),
                 CalcOp::Product => xs.product(),
                 CalcOp::Minimum => xs.fold(f64::INFINITY, f64::min),
                 CalcOp::Maximum => xs.fold(f64::NEG_INFINITY, f64::max),
             };
-            if n > MAX_EXPANDED_VALUES {
+            if spent > MAX_EXPANDED_VALUES {
                 return None;
+            }
+            // A product of no values is 0, as an empty sum, average, minimum or maximum is, not
+            // the empty product 1: a blank quantity × price row reads 0, and a total over the
+            // rows doesn't count it as 1. (The form's `values` leaves out a field that has no
+            // value.)
+            if *op == CalcOp::Product && n == 0 {
+                return Some("0".into());
             }
             let v = if *op == CalcOp::Average { if n == 0 { 0.0 } else { v / n as f64 } } else { v };
             Some(if v.is_finite() { js_number(v) } else { "0".into() })
@@ -719,5 +734,44 @@ mod tests {
         assert_eq!(parse_format(for_of_iterable), Some(Format::Percent { decimals: 2, sep: 1 }));
         let unterminated_tail = "event.value = `${this.getField(\"a\").value} unterminated + this.getField(\"b\").value";
         assert_eq!(calculation_reads(unterminated_tail), vec!["a".to_owned()]);
+    }
+
+    /// Every name in a Simple list is looked up, whether or not it finds a field, so each counts
+    /// toward the allowance at least once: a list of names that match nothing stops there and is
+    /// not calculated, as a list whose values pass the allowance isn't (#10240).
+    #[test]
+    fn a_simple_list_of_names_that_match_nothing_stops_at_the_allowance() {
+        let looked = std::cell::Cell::new(0usize);
+        let nothing = |_: &str| {
+            looked.set(looked.get() + 1);
+            Vec::new()
+        };
+        let many_values = |_: &str| vec!["1".to_owned(); 1000];
+        let values_past = Calculate::Simple { op: CalcOp::Sum, fields: vec!["g".to_owned(); 2000] };
+        assert_eq!(calculate(&values_past, &many_values), None, "the value allowance's own case");
+        for op in [CalcOp::Sum, CalcOp::Average, CalcOp::Product, CalcOp::Minimum, CalcOp::Maximum] {
+            looked.set(0);
+            let names_past = Calculate::Simple { op, fields: vec!["zz".to_owned(); 2 * MAX_EXPANDED_VALUES] };
+            assert_eq!(calculate(&names_past, &nothing), None, "{op:?} is not calculated");
+            assert!(looked.get() <= MAX_EXPANDED_VALUES + 1, "{op:?} stopped looking at the allowance, not after {} names", looked.get());
+        }
+    }
+
+    /// The control: names that match nothing within the allowance are passed over, and the values
+    /// found are calculated as before (a product of none is 0).
+    #[test]
+    fn a_simple_list_with_some_names_that_match_nothing_calculates_the_ones_found() {
+        let vals = |name: &str| match name {
+            "a" => vec!["3".to_owned()],
+            "b" => vec!["4".to_owned()],
+            _ => Vec::new(),
+        };
+        let simple = |op, f: &[&str]| calculate(&Calculate::Simple { op, fields: f.iter().map(|s| s.to_string()).collect() }, &vals);
+        let with_missing = ["zz", "a", "yy", "b", "zz"];
+        assert_eq!(simple(CalcOp::Sum, &with_missing), simple(CalcOp::Sum, &["a", "b"]));
+        assert_eq!(simple(CalcOp::Average, &with_missing), simple(CalcOp::Average, &["a", "b"]));
+        assert_eq!(simple(CalcOp::Product, &with_missing), simple(CalcOp::Product, &["a", "b"]));
+        assert_ne!(simple(CalcOp::Sum, &with_missing), simple(CalcOp::Sum, &["a"]), "b is still counted after the missing names");
+        assert_eq!(simple(CalcOp::Product, &["zz", "yy"]).as_deref(), Some("0"));
     }
 }

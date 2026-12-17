@@ -8811,3 +8811,37 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
 }
+
+/// A calculation reads a name's own field and the fields under it (`g.…`), in the form's order,
+/// and no field whose name only begins with it: `g-x`, `g b` and `g!` sort between `g` and
+/// `g.a`, and `gz` after them.
+#[test]
+fn a_calculation_reads_a_name_and_the_fields_under_it_in_form_order() {
+    use crate::af::{Calculate, calculate_js};
+    let widget = |name: &str, y: u32, rest: &str| {
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [50 {y} 250 {}] /P 3 0 R {rest} >>", y + 20)
+    };
+    let script = |js: String| format!("/AA << /C << /S /JavaScript /JS ({}) >> >>", js.replace('(', "\\(").replace(')', "\\)"));
+    let sum = script("AFSimple_Calculate(\"SUM\", \"g\");".to_owned());
+    let first = script(calculate_js(&Calculate::Notation("g".to_owned())).unwrap());
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        widget("g.b", 700, "/V (2)"),
+        widget("g-x", 670, "/V (100)"),
+        widget("g.a", 640, "/V (5)"),
+        widget("g b", 610, "/V (1000)"),
+        widget("g", 580, "/V (7)"),
+        widget("g!", 550, "/V (10000)"),
+        widget("gz", 520, "/V (100000)"),
+        widget("sum", 490, &format!("/V (0) {sum}")),
+        widget("first", 460, &format!("/V (0) {first}")),
+    ];
+    let mut doc = document(&objs);
+    recalculate(&mut doc).unwrap();
+    let all = fields(&doc);
+    assert_eq!(field(&all, "sum").value, ["14"], "g, g.a and g.b, and nothing that only begins with g");
+    assert_eq!(field(&all, "first").value, ["2"], "the first of them in the form's order is g.b");
+}
