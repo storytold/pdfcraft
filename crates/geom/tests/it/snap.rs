@@ -92,9 +92,9 @@ fn check_any_numbers(v: [f64; 8], tolerance_px: f64, zoom: f64) -> Result<(), St
     q.pointer = Some([g, h]);
     q.visible = Some(ViewRect::new(a, b, g, h));
     let Ok(s) = snap(&q) else { return Ok(()) };
-    // Distances count to the nearest millionth of a point, so a snap reaches half of one further.
-    let reach = tolerance_px / zoom + 0.5e-6;
-    if s.offset.iter().any(|o| !o.is_finite() || o.abs() > reach) {
+    // Distances and the tolerance both count to the nearest millionth of a point.
+    let reach = steps(tolerance_px / zoom);
+    if s.offset.iter().any(|o| !o.is_finite() || steps(*o) > reach) {
         return Err(format!("offset {:?} with reach {reach}", s.offset));
     }
     if ![s.rect.x0, s.rect.y0, s.rect.x1, s.rect.y1].iter().all(|v| v.is_finite()) || s.considered > MAX_CANDIDATES {

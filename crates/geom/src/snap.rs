@@ -316,13 +316,13 @@ pub fn snap(request: &SnapRequest<'_>) -> Result<Snap, SnapError> {
     let motion = request.motion;
     let dx = best_offset(&request.moving, &candidates, Axis::X, tolerance, motion);
     let dy = best_offset(&request.moving, &candidates, Axis::Y, tolerance, motion);
-    let offset = [dx.unwrap_or(0.0), dy.unwrap_or(0.0)];
+    let offset = [dx.map_or(0.0, |(d, _)| d), dy.map_or(0.0, |(d, _)| d)];
     let snapped = [dx.is_some(), dy.is_some()];
     let rect = motion.land(request.moving, offset);
     let mut guides = Vec::new();
-    for (axis, on) in [Axis::X, Axis::Y].into_iter().zip(snapped) {
-        if on {
-            guides.extend(guides_on(&rect, &candidates, axis, motion));
+    for (axis, best) in [(Axis::X, dx), (Axis::Y, dy)] {
+        if let Some((_, winner)) = best {
+            guides.extend(guides_on(&rect, &candidates, axis, motion, winner));
         }
     }
     Ok(Snap { offset, rect, snapped, guides, considered: candidates.len().saturating_sub(1), truncated })
@@ -355,8 +355,9 @@ fn check(request: &SnapRequest<'_>) -> Result<(), SnapError> {
     Ok(())
 }
 
-/// The targets one snap considers, in tie-break order (on screen first, then nearest the pointer
-/// or the box, then the caller's order), the page last; and whether valid targets were dropped.
+/// The targets one snap considers, in tie-break order (nearest the pointer or the box, then the
+/// caller's order), the page last; and whether valid targets were dropped. Past the cap, those on
+/// screen are kept first; being on screen doesn't decide ties.
 fn candidates(request: &SnapRequest<'_>) -> (Vec<(Target, ViewRect)>, bool) {
     let focus = request.pointer.unwrap_or_else(|| request.moving.centre());
     let mut ranked: Vec<(bool, f64, usize, ViewRect)> = request
@@ -369,6 +370,7 @@ fn candidates(request: &SnapRequest<'_>) -> (Vec<(Target, ViewRect)>, bool) {
     ranked.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
     let truncated = ranked.len() > MAX_CANDIDATES;
     ranked.truncate(MAX_CANDIDATES);
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.2.cmp(&b.2)));
     let mut out: Vec<(Target, ViewRect)> = ranked.into_iter().map(|(_, _, i, r)| (Target::Object(i), r)).collect();
     out.push((Target::Page, request.page));
     (out, truncated)
@@ -392,8 +394,11 @@ fn order(a: &Rank, b: &Rank) -> Ordering {
     a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.cmp(&b.3)).then(a.4.cmp(&b.4))
 }
 
-/// The offset along `axis` of the best match within `tolerance`, if any.
-fn best_offset(moving: &ViewRect, candidates: &[(Target, ViewRect)], axis: Axis, tolerance: f64, motion: Motion) -> Option<f64> {
+/// Which match won: the target's rank, the moving box's anchor and the target's anchor.
+type Winner = (usize, usize, usize);
+
+/// The offset along `axis` of the best match within `tolerance`, and that match, if any.
+fn best_offset(moving: &ViewRect, candidates: &[(Target, ViewRect)], axis: Axis, tolerance: f64, motion: Motion) -> Option<(f64, Winner)> {
     let reach = steps(tolerance);
     let mut best: Option<(Rank, f64)> = None;
     for (rank, (_, target)) in candidates.iter().enumerate() {
@@ -411,12 +416,12 @@ fn best_offset(moving: &ViewRect, candidates: &[(Target, ViewRect)], axis: Axis,
             }
         }
     }
-    best.map(|(_, d)| d)
+    best.map(|((_, _, rank, mi, ti), d)| (d, (rank, mi, ti)))
 }
 
-/// Every line the landed box shares with a candidate along `axis`, fewest centres first, then in
-/// candidate order.
-fn guides_on(landed: &ViewRect, candidates: &[(Target, ViewRect)], axis: Axis, motion: Motion) -> Vec<Guide> {
+/// Every line the landed box shares with a candidate along `axis`: the winning match's first, then
+/// fewest centres first, then in candidate order.
+fn guides_on(landed: &ViewRect, candidates: &[(Target, ViewRect)], axis: Axis, motion: Motion, winner: Winner) -> Vec<Guide> {
     let across = match axis {
         Axis::X => Axis::Y,
         Axis::Y => Axis::X,
@@ -433,7 +438,8 @@ fn guides_on(landed: &ViewRect, candidates: &[(Target, ViewRect)], axis: Axis, m
         for (mi, (me, mp)) in anchors(landed, axis).into_iter().enumerate().filter(|(_, (e, _))| motion.moves(axis, *e)) {
             for (ti, (te, tp)) in anchors(rect, axis).into_iter().enumerate() {
                 if (tp - mp).abs() <= SAME {
-                    let key = (0.0, u8::from(me.is_centre()) + u8::from(te.is_centre()), rank, mi, ti);
+                    let first = if (rank, mi, ti) == winner { 0.0 } else { 1.0 };
+                    let key = (first, u8::from(me.is_centre()) + u8::from(te.is_centre()), rank, mi, ti);
                     found.push((key, Guide { axis, position: tp, from, to, moving: me, target: *target, target_edge: te }));
                 }
             }
@@ -534,8 +540,26 @@ mod tests {
         assert_eq!(snap(&q).unwrap().guides.first().map(|g| g.target), Some(Target::Object(1)));
         q.pointer = Some([150.0, 710.0]);
         assert_eq!(snap(&q).unwrap().guides.first().map(|g| g.target), Some(Target::Object(0)), "the pointer decides nearness");
+        q.pointer = Some([150.0, 210.0]);
+        q.visible = Some(r(0.0, 690.0, 600.0, 730.0));
+        let s = snap(&q).unwrap();
+        assert_eq!(s.guides.first().map(|g| g.target), Some(Target::Object(1)), "being on screen doesn't decide a tie");
+        assert!(s.offset[0] < 0.0);
         let s = snap_ok(r(2.0, 300.0, 50.0, 310.0), &[r(4.0, 500.0, 60.0, 520.0)]);
         assert_eq!(s.guides.first().map(|g| g.target), Some(Target::Object(0)));
+    }
+
+    /// The winning match's guide comes first and survives the per-axis cap, even when lines a hair
+    /// off it, which lost, come earlier in candidate order.
+    #[test]
+    fn the_winning_guide_survives_the_cap() {
+        let hair = |x: f64| r(x, 100.0, x, 140.0);
+        let targets = [hair(100.000_000_6), hair(100.000_000_6), hair(100.000_000_6), hair(100.000_000_6), hair(100.000_000_4)];
+        let s = snap_ok(r(100.0, 300.0, 150.0, 330.0), &targets);
+        assert_eq!(s.rect.x0, 100.000_000_4);
+        let x: Vec<&Guide> = s.guides.iter().filter(|g| g.axis == Axis::X).collect();
+        assert_eq!(x.len(), MAX_GUIDES_PER_AXIS, "the lines a hair off still show");
+        assert_eq!(x.first().map(|g| g.target), Some(Target::Object(4)));
     }
 
     /// Past the cap, targets on screen are kept and those off it dropped, even when an off-screen

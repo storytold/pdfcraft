@@ -27,15 +27,16 @@ pub struct GuideTargets {
     /// Why the page's paragraphs, artwork and added items are missing from `boxes`, when they
     /// couldn't be read. Comments, fields and the page still snap.
     pub objects_unread: Option<String>,
-    /// The page's hidden form field widgets. They are no targets, but they are on the page, so a
-    /// caller may still name one.
+    /// The page's hidden form field widgets, hidden by their flags or by the page's scripts. They
+    /// are no targets, but they are on the page, so a caller may still name one.
     pub hidden: Vec<GuideSource>,
 }
 
 impl Document {
     /// The boxes on `page` (0-based) a moved box can line up with: editable paragraphs, images
-    /// and added items, comments, and visible form field widgets, in user space, with the frame
-    /// the page is shown through and the hidden widgets left out.
+    /// and added items, comments, and shown form field widgets, in user space, with the frame the
+    /// page is shown through and the hidden widgets left out. A widget is shown as the viewer shows
+    /// it: as the page's scripts last showed or hid its field, else by its own flags.
     pub fn guide_targets(&self, page: usize) -> Result<GuideTargets, String> {
         let info = self.info.pages.get(page).ok_or("the page no longer exists")?;
         let mut out = GuideTargets { frame: info.frame(), boxes: Vec::new(), objects_unread: None, hidden: Vec::new() };
@@ -49,7 +50,7 @@ impl Document {
         for field in self.form.iter() {
             for (i, w) in field.widgets.iter().enumerate().filter(|(_, w)| w.page == Some(page)) {
                 let source = GuideSource::Field { name: field.name.clone(), widget: i };
-                if w.hidden {
+                if !self.shown_by_scripts(&field.name).unwrap_or(!w.hidden) {
                     out.hidden.push(source);
                 } else {
                     out.boxes.push((source, w.rect));
