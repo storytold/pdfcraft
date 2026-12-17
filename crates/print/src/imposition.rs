@@ -17,23 +17,35 @@ fn n(v: f64) -> String {
 }
 
 /// `s` with an indirect `/Filter` (or one in a filter array) made direct, so the decoder sees
-/// the filter chain instead of an empty one. `/DecodeParms` stays to `decoding_view`, which the
-/// decoder goes through and which resolves them too.
+/// the filter chain instead of an empty one. Only validated filter names up to the decoder's
+/// chain limit are copied; anything else keeps the stream as it was. `/DecodeParms` stays to
+/// `decoding_view`, which the decoder goes through and which resolves them too.
 fn direct_filter<'a>(doc: &Document, s: &'a Stream) -> std::borrow::Cow<'a, Stream> {
-    let needs = match s.dict.get(b"Filter") {
-        Some(Object::Ref(_)) => true,
-        Some(Object::Array(items)) => items.iter().any(|i| matches!(i, Object::Ref(_))),
+    let Some(filter) = s.dict.get(b"Filter") else { return std::borrow::Cow::Borrowed(s) };
+    let needs = match filter {
+        Object::Ref(_) => true,
+        Object::Array(items) => items.iter().any(|i| matches!(i, Object::Ref(_))),
         _ => false,
     };
     if !needs {
         return std::borrow::Cow::Borrowed(s);
     }
-    let Some(filter) = s.dict.get(b"Filter") else { return std::borrow::Cow::Borrowed(s) };
     let resolved = doc.resolve(filter);
-    let filter = match &*resolved {
-        Object::Array(items) => Object::Array(items.iter().map(|i| doc.resolve(i).as_ref().clone()).collect()),
-        other => other.clone(),
+    let direct = match &*resolved {
+        Object::Name(name) => Some(Object::Name(name.clone())),
+        Object::Array(items) if items.len() <= pdfcraft_filters::MAX_CHAIN => {
+            let names: Option<Vec<Object>> = items
+                .iter()
+                .map(|i| match &*doc.resolve(i) {
+                    Object::Name(name) => Some(Object::Name(name.clone())),
+                    _ => None,
+                })
+                .collect();
+            names.map(Object::Array)
+        }
+        _ => None,
     };
+    let Some(filter) = direct else { return std::borrow::Cow::Borrowed(s) };
     let mut made = s.clone();
     made.dict.set(b"Filter".to_vec(), filter);
     std::borrow::Cow::Owned(made)
@@ -45,19 +57,14 @@ fn direct_filter<'a>(doc: &Document, s: &'a Stream) -> std::borrow::Cow<'a, Stre
 pub(crate) fn decoded_contents(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     let Some(contents) = page.get(b"Contents") else { return Some(Vec::new()) };
     let resolved = doc.resolve(contents);
-    let streams: Vec<Stream> = match &*resolved {
-        Object::Stream(s) => vec![s.clone()],
-        Object::Array(list) => list
-            .iter()
-            .filter_map(|entry| match &*doc.resolve(entry) {
-                Object::Stream(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+    let entries: Vec<&Object> = match &*resolved {
+        Object::Array(list) => list.iter().collect(),
+        _ => vec![contents],
     };
     let mut out = Vec::new();
-    for stream in &streams {
+    for entry in entries {
+        let object = doc.resolve(entry);
+        let Object::Stream(stream) = &*object else { continue };
         match budget.decode_with_damage(doc, &direct_filter(doc, stream), usize::MAX) {
             Ok((data, _)) => {
                 out.extend_from_slice(&data);
