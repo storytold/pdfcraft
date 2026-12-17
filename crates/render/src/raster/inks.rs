@@ -15,6 +15,9 @@
 //! the route can't draw falls back to the usual raster with
 //! [`RenderWarning::OverprintPreviewOff`] saying why. The web has no threads: there a page is
 //! separated where it is asked for, bounded by the plates' own caps but not by the deadline.
+//!
+//! The plates carry no diagnostics, so a drawn preview reports none of the interpreter's own
+//! warnings (a Type 3 font without widths, content cut at a limit); those come with the usual raster.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,7 +56,7 @@ const POLL: Duration = Duration::from_millis(20);
 #[non_exhaustive]
 pub enum InkFallback {
     /// A view setting the ink route doesn't follow is on: hidden layers or comments, reading
-    /// colours, fields shown by the document's scripts, or a password.
+    /// colours, fields shown by the document's scripts, an explicit JBIG2 allowance, or a password.
     ViewSettings,
     /// The page took longer than the time allowed for it ink by ink.
     TooSlow,

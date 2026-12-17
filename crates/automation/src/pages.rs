@@ -546,7 +546,7 @@ fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str 
         RenderWarning::Type3WidthsMissing => "a Type 3 font has no /Widths; its glyphs were spaced by the widths their glyph procedures give",
         RenderWarning::OverprintPreviewOff(why) => match why {
             InkFallback::ViewSettings => {
-                "overprint preview is off for this page: a view setting it can't follow is on (a password, hidden layers or comments, reading colours, or fields the document's scripts show)"
+                "overprint preview is off for this page: a view setting it can't follow is on (a password, hidden layers or comments, reading colours, an explicit JBIG2 allowance, or fields the document's scripts show)"
             }
             InkFallback::TooSlow => "overprint preview is off for this page: drawing it ink by ink took too long",
             InkFallback::Busy => "overprint preview is off for this page: other pages were being drawn ink by ink",
