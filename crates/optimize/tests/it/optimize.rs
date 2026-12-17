@@ -91,12 +91,16 @@ fn print_preserves_a_jpeg_soft_mask_also_drawn_as_a_picture() {
     let mask = image(&mut doc, 600, 600, 1, true, None);
     let base = image(&mut doc, 600, 600, 3, true, Some(mask));
     // The base is a resource but the page only paints its mask as a picture.
-    page(&mut doc, &[("Mask", mask), ("Base", base)], "q 72 0 0 72 0 0 cm /Mask Do Q");
+    // A comparable unmasked JPEG is a positive control, with different dimensions
+    // so resource deduplication cannot coalesce it with the mask.
+    let control = image(&mut doc, 600, 601, 1, true, None);
+    page(&mut doc, &[("Mask", mask), ("Base", base), ("Control", control)], "q 72 0 0 72 0 0 cm /Mask Do Q q 72 0 0 72 80 0 cm /Control Do Q");
     let before = stream(&doc, mask);
     optimize(&mut doc, &ReduceQuality::Print.settings()).unwrap();
     let after = stream(&doc, mask);
     assert_eq!(after.dict.int(b"Width"), before.dict.int(b"Width"));
     assert_eq!(after.raw, before.raw);
+    assert!(stream(&doc, control).dict.int(b"Width").is_some_and(|width| (1..600).contains(&width)), "an ordinary JPEG is still downsampled");
 }
 
 #[test]

@@ -302,7 +302,7 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     let before = annot_dict(doc, r);
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
     refuse_undrawable_thai(free_text, text)?;
-    let snug = free_text && is_snug(&before);
+    let snug = free_text && is_snug(doc, &before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
     doc.update_dict(r, |d| {
@@ -326,13 +326,7 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         // where the standard fonts can't draw some of it (marked and reported, see
         // `draw_appearance`). A circle snug around its text stays snug around the new text; one
         // made larger by hand keeps its size, only growing for more lines.
-        let fit = if snug {
-            snug_refit(doc, r)
-        } else {
-            let d = annot_dict(doc, r);
-            let circle = text_box_of(&d).filter(|_| BorderShape::of(&d) == BorderShape::Circle);
-            fitted_box(doc, r, text).map(|fit| circle.map_or(fit, |old| [fit[0], fit[1].min(old[1]), fit[2], fit[3]]))
-        };
+        let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, text, false) };
         match fit {
             Some(rect) => apply_text_box(doc, r, rect, meta, true)?,
             None => draw_appearance(doc, r)?,
@@ -341,10 +335,10 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     Ok(())
 }
 
-/// The rectangle a FreeText annotation's text box needs for `text`: the current wrap width and
-/// top edge stay and the height fits the wrapped lines, as at creation. `None` keeps the old
-/// rectangle (the box can't be measured, so only the appearance is redrawn).
-fn fitted_box(doc: &Document, r: ObjRef, text: &str) -> Option<[f64; 4]> {
+/// Fit `text` in the appearance's own axes, preserving the wrap width and top-left corner.
+/// Existing circles and font-size changes can grow the box without shrinking it.
+/// `None` keeps the old rectangle, so only the appearance is redrawn.
+fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<[f64; 4]> {
     let d = annot_dict(doc, r);
     let nums = |key: &[u8]| -> Option<Vec<f64>> { d.get(key)?.as_array()?.iter().map(|o| o.as_f64()).collect() };
     // Measured in the face and size the text is drawn in (`/DA`, or `/DS` where it sets one).
@@ -355,14 +349,18 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str) -> Option<[f64; 4]> {
     let rect = [rect[0], rect[1], rect[2], rect[3]];
     // A callout re-fits its text box (`/Rect` inset by `/RD`); the leader line keeps its place.
     // So does a text box inside an oval or a circle.
-    let tb = if d.contains(b"CL") {
+    let callout = d.contains(b"CL");
+    let existing = if callout { None } else { text_box_of(&d) };
+    let tb = if callout {
         let rd = nums(b"RD").filter(|v| v.len() == 4 && v.iter().all(|x| *x >= 0.0))?;
         [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]]
     } else {
-        text_box_of(&d).unwrap_or(rect)
+        existing.unwrap_or(rect)
     };
-    let (x0, top) = (tb[0].min(tb[2]), tb[1].max(tb[3]));
-    let w = tb[2] - tb[0];
+    // Match draw_free_text: a callout uses user-space axes, and other boxes keep the turn
+    // saved in the annotation when they were placed, even if the page was turned later.
+    let turn = if callout { 0 } else { appearance::text_turn(&d) };
+    let w = if matches!(turn, 90 | 270) { tb[3] - tb[1] } else { tb[2] - tb[0] };
     let w = if w.is_finite() && w >= 1.0 {
         w
     } else {
@@ -370,8 +368,19 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str) -> Option<[f64; 4]> {
         let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
-    let height = appearance::text_lines_height(&pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure), size);
-    Some([x0, top - height - 2.0 * pad - 2.0, x0 + w, top])
+    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
+    let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
+    let h = match existing {
+        Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
+        _ => h,
+    };
+    let [left, bottom, right, top] = normalize(tb);
+    Some(match turn {
+        90 => [left, bottom, left + h, bottom + w],
+        180 => [right - w, bottom, right, bottom + h],
+        270 => [right - h, top - w, right, top],
+        _ => [left, top - h, left + w, top],
+    })
 }
 
 /// Reply to a comment; returns the reply's index in the page's `/Annots`.
@@ -715,9 +724,9 @@ pub(crate) fn text_box_of(d: &Dict) -> Option<[f64; 4]> {
 /// Give text box or typewriter text `d`, whose text box is `tb`, the border `shape` (`width`
 /// wide): `/Rect` around it, `/RD` and `/PCBorderShape`, or for a rectangle `/Rect` the text
 /// box itself again.
-pub(crate) fn shape_text_box(d: &mut Dict, tb: [f64; 4], shape: BorderShape, width: f64) {
+pub(crate) fn shape_text_box(d: &mut Dict, tb: [f64; 4], shape: BorderShape, width: f64, style: Option<TextStyle>) {
     // A circle goes around the text as the box lays it out.
-    let text = (shape == BorderShape::Circle).then(|| text_extent(d, displayed_sides(d, tb).0 - 2.0 * (2.0 + width.max(0.0))));
+    let text = style.map(|style| text_extent(d, displayed_sides(d, tb).0 - 2.0 * (2.0 + width.max(0.0)), style));
     let outer = shape.around(tb, width, text);
     d.set(b"Rect".to_vec(), num_array(&outer));
     if shape == BorderShape::Rectangle {
@@ -732,13 +741,22 @@ pub(crate) fn shape_text_box(d: &mut Dict, tb: [f64; 4], shape: BorderShape, wid
     }
 }
 
+/// Resolve the text style before changing the dictionary, just as drawing resolves /DA and /DS
+/// and the /DR font named by /DA. Only circles use text metrics to size the border.
+pub(crate) fn circle_text_style(doc: &Document, d: &Dict, shape: BorderShape) -> Option<TextStyle> {
+    (shape == BorderShape::Circle).then(|| {
+        let direct = crate::draw::with_direct_values(doc, d);
+        text_style::text_style(&direct, text_style::dr_face(doc, &direct))
+    })
+}
+
 /// The width of the widest line and the height of the lines of FreeText `d`'s text, as its
 /// appearance lays the text out `wrap` wide.
-fn text_extent(d: &Dict, wrap: f64) -> [f64; 2] {
+fn text_extent(d: &Dict, wrap: f64, TextStyle { face, size, .. }: TextStyle) -> [f64; 2] {
     let text = d.get(b"Contents").and_then(|o| o.as_string()).map(PdfString::to_text).unwrap_or_default();
-    let (_, size) = appearance::parse_da(d);
-    let lines = appearance::wrap(&text, size, wrap.max(1.0));
-    let widest = lines.iter().map(|l| appearance::text_width(l, size)).fold(0.0, f64::max);
+    let measure = |s: &str, size| appearance::text_width_in(face, s, size);
+    let lines = pdfcraft_fonts::wrap_with(&text, size, wrap.max(1.0), measure);
+    let widest = lines.iter().map(|line| measure(line, size)).fold(0.0, f64::max);
     [widest, appearance::text_lines_height(&lines, size)]
 }
 
@@ -753,10 +771,10 @@ fn displayed_sides(d: &Dict, tb: [f64; 4]) -> (f64, f64) {
 /// FreeText `d`'s text box `tb`, with a border `width` wide, made as large as its text wrapped
 /// `wrap` wide needs (its widest line and its lines, inside the padding a box sized to its text
 /// has) and centred where it was: a circle goes around this, not around a box wider than its text.
-fn snug_text_box(d: &Dict, tb: [f64; 4], width: f64, wrap: f64) -> [f64; 4] {
+fn snug_text_box(d: &Dict, tb: [f64; 4], width: f64, wrap: f64, style: TextStyle) -> [f64; 4] {
     let tb = normalize(tb);
     let pad = 2.0 + width.max(0.0);
-    let [w, h] = text_extent(d, wrap);
+    let [w, h] = text_extent(d, wrap, style);
     let (hx, hy) = (w / 2.0 + pad + 2.0, h / 2.0 + pad + 1.0);
     let (hx, hy) = if matches!(appearance::text_turn(d), 90 | 270) { (hy, hx) } else { (hx, hy) };
     let (cx, cy) = ((tb[0] + tb[2]) / 2.0, (tb[1] + tb[3]) / 2.0);
@@ -765,10 +783,11 @@ fn snug_text_box(d: &Dict, tb: [f64; 4], width: f64, wrap: f64) -> [f64; 4] {
 
 /// Whether FreeText `d` is a circle whose text box is snug around its text ([`snug_text_box`]):
 /// it then follows its text as that changes, where one made larger by hand keeps its size.
-fn is_snug(d: &Dict) -> bool {
-    let Some(tb) = text_box_of(d).filter(|_| BorderShape::of(d) == BorderShape::Circle) else { return false };
+fn is_snug(doc: &Document, d: &Dict) -> bool {
+    let Some(style) = circle_text_style(doc, d, BorderShape::of(d)) else { return false };
+    let Some(tb) = text_box_of(d) else { return false };
     let width = border_width_of(d);
-    let s = snug_text_box(d, tb, width, displayed_sides(d, tb).0 - 2.0 * (2.0 + width));
+    let s = snug_text_box(d, tb, width, displayed_sides(d, tb).0 - 2.0 * (2.0 + width), style);
     let tb = normalize(tb);
     ((s[2] - s[0]) - (tb[2] - tb[0])).abs() < 0.5 && ((s[3] - s[1]) - (tb[3] - tb[1])).abs() < 0.5
 }
@@ -778,7 +797,8 @@ fn is_snug(d: &Dict) -> bool {
 fn snug_refit(doc: &Document, r: ObjRef) -> Option<[f64; 4]> {
     let d = annot_dict(doc, r);
     let width = border_width_of(&d);
-    Some(snug_text_box(&d, text_box_of(&d)?, width, 300.0 - 2.0 * (2.0 + width)))
+    let style = circle_text_style(doc, &d, BorderShape::of(&d))?;
+    Some(snug_text_box(&d, text_box_of(&d)?, width, 300.0 - 2.0 * (2.0 + width), style))
 }
 
 /// Give a text box or typewriter text an oval, a circle or a rectangle for its border, and redraw
@@ -792,17 +812,15 @@ pub fn set_border_shape(doc: &mut Document, page: usize, index: usize, shape: Bo
         return Err(AnnotError::Invalid("only text boxes and typewriter text have a border shape".into()));
     }
     let tb = text_box_of(&d).ok_or_else(|| AnnotError::Invalid("the text box can't be read".into()))?;
-    let tb = match shape {
-        BorderShape::Circle => {
-            let width = border_width_of(&d);
-            snug_text_box(&d, tb, width, displayed_sides(&d, tb).0 - 2.0 * (2.0 + width))
-        }
-        _ => tb,
-    };
+    let style = circle_text_style(doc, &d, shape);
+    let tb = style.map_or(tb, |style| {
+        let width = border_width_of(&d);
+        snug_text_box(&d, tb, width, displayed_sides(&d, tb).0 - 2.0 * (2.0 + width), style)
+    });
     refuse_foreign_text(doc, &d)?;
     let before = d;
     doc.update_dict(r, |d| {
-        shape_text_box(d, tb, shape, border_width_of(d));
+        shape_text_box(d, tb, shape, border_width_of(d), style);
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)
@@ -1126,6 +1144,7 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
     };
     let (shape, width) = (BorderShape::of(&d), border_width_of(&d));
     let free_text = d.name(b"Subtype") == Some(b"FreeText");
+    let style = if free_text { circle_text_style(doc, &d, shape) } else { None };
     doc.update_dict(r, |d| {
         d.set(b"Rect".to_vec(), num_array(&outer));
         match &cl {
@@ -1134,7 +1153,7 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
                 d.set(b"RD".to_vec(), num_array(&[rect[0] - outer[0], rect[1] - outer[1], outer[2] - rect[2], outer[3] - rect[3]]));
             }
             // An oval or a circle goes around the text box again.
-            None if free_text => shape_text_box(d, rect, shape, width),
+            None if free_text => shape_text_box(d, rect, shape, width, style),
             None => {
                 d.remove(b"RD");
             }
@@ -1306,10 +1325,11 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
         let rect = grow(text_box_of(&d)?, by);
         (by != 0.0 && finite(&rect) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some((rect, w.max(0.0)))
     });
+    let circle_style = regrow.and_then(|_| circle_text_style(doc, &direct, shape));
     let before = d;
     doc.update_dict(r, |d| {
         if let Some((rect, w)) = regrow {
-            shape_text_box(d, rect, shape, w);
+            shape_text_box(d, rect, shape, w, circle_style);
         }
         if let Some(c) = color {
             if free_text {
@@ -1396,7 +1416,7 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
         return Err(AnnotError::Invalid("font size must be 1\u{2013}400 pt".into()));
     }
     refuse_foreign_text(doc, &d)?;
-    let snug = is_snug(&d);
+    let snug = is_snug(doc, &d);
     // The face and colour the text is drawn in, which the new size keeps.
     let drawn = text_style::text_style(&d, text_style::dr_face(doc, &d));
     let before = d;
@@ -1405,18 +1425,10 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
         touch(d, meta);
     })?;
     let text = text_value(doc, &annot_dict(doc, r), b"Contents").unwrap_or_default();
-    let result = match (snug, if snug { snug_refit(doc, r) } else { fitted_box(doc, r, &text) }) {
-        // A circle snug around its text stays snug around it at the new size.
-        (true, Some(fit)) => apply_text_box(doc, r, fit, meta, false),
-        (false, Some(fit)) => {
-            let cur = annot_dict(doc, r);
-            // Keep the top and sides; only the bottom edge moves, and only downwards.
-            match text_box_of(&cur) {
-                Some(old) if !cur.contains(b"CL") => apply_text_box(doc, r, [fit[0], fit[1].min(old[1]), fit[2], fit[3]], meta, false),
-                _ => apply_text_box(doc, r, fit, meta, false),
-            }
-        }
-        (_, None) => redraw_or_restore(doc, r, before.clone()),
+    let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, &text, true) };
+    let result = match fit {
+        Some(fit) => apply_text_box(doc, r, fit, meta, false),
+        None => redraw_or_restore(doc, r, before.clone()),
     };
     if result.is_err() {
         doc.set(r, Object::Dict(before));

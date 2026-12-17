@@ -251,8 +251,8 @@ impl PdfCraftApp {
                     }
                     images
                 }
-                // Save answers (a failed write, a download) never come to an open pick.
-                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return,
+                // Save answers (a saved file, a failed write, a download) never come to an open pick.
+                Picked::Cancelled | Picked::Unavailable(_) | Picked::Saved { .. } | Picked::Failed(_) | Picked::Downloaded(_) => return,
             };
             app.begin_image_import(ctx, images);
         });
@@ -380,10 +380,7 @@ impl PdfCraftApp {
         };
         let after = bytes.len();
         if kind == crate::optimize_ui::OptimizeKind::Reduce && after >= before {
-            self.notify_fmt(
-                "This file is already as small as it can be made ({size}). No copy was saved.",
-                &[("size", &crate::panels::human_size(before))],
-            );
+            self.notify_not_smaller(before);
             return;
         }
         let saved = move |app: &mut PdfCraftApp, place: String| {
@@ -406,6 +403,14 @@ impl PdfCraftApp {
             Some(path) => self.write_optimized(path, name, folder, bytes, saved),
             None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
         }
+    }
+
+    /// Say that Reduce File Size saved no copy of a file of `before` bytes: it can't be made smaller.
+    pub(crate) fn notify_not_smaller(&mut self, before: usize) {
+        self.notify_fmt(
+            "This file is already as small as it can be made ({size}). No copy was saved.",
+            &[("size", &crate::panels::human_size(before))],
+        );
     }
 
     /// Write an optimized copy to `path`. The copy can have taken minutes: a place that has gone bad since doesn't
@@ -458,7 +463,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
+    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PendingPick, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -530,8 +535,8 @@ mod tests {
         fn forget(&self, id: PickId) {
             self.inner.forget(id);
         }
-        fn pick_pending(&self) -> bool {
-            self.inner.pick_pending()
+        fn pending_pick(&self) -> Option<PendingPick> {
+            self.inner.pending_pick()
         }
         fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
             self.inner.read(path)
@@ -604,6 +609,24 @@ mod tests {
         let mut reopened = PdfCraftApp::for_unit_tests();
         reopened.apply_settings(store().get());
         assert_eq!(reopened.reduce_quality, ReduceQuality::Print);
+    }
+
+    #[test]
+    fn confirmed_quality_is_retained_when_another_optimization_blocks_reduction() {
+        use crate::optimize_ui::OptimizeKind;
+        use egui::accesskit::Role;
+        let files = Arc::new(ScriptedFiles::held());
+        let mut h = reducing(files.clone(), Arc::new(ManualJobs::new()), text_pdf("Minutes"));
+        let ctx = h.ctx.clone();
+        h.state_mut().reduce_file_size(&ctx);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::RadioButton, "Print").click();
+        h.state_mut().start_optimize(&ctx, OptimizeKind::Advanced, &ReduceQuality::Screen.settings(), &[]);
+        assert!(h.state().optimize_run.is_some());
+        confirm_reduction(&mut h);
+        assert_eq!(h.state().reduce_quality, ReduceQuality::Print);
+        assert_eq!(files.open(), 0, "the running job prevents a second save picker");
+        assert!(matches!(h.state().optimize_run.as_ref().map(|run| run.kind), Some(OptimizeKind::Advanced)));
     }
 
     #[test]
