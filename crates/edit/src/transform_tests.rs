@@ -686,3 +686,130 @@ fn moving_an_item_recorded_in_an_older_unit_by_ten_display_points_moves_its_reco
     let cm = ops.iter().find(|op| op.is("cm")).and_then(|op| op.nums::<6>()).expect("the item's placement");
     assert!((cm[4] - 5.0).abs() < 1e-9, "the drawing must move by the requested display distance: {cm:?}");
 }
+
+/// The `cm` operands of an item's decoded stream, in drawing order.
+fn stream_cms(s: &str) -> Vec<[f64; 6]> {
+    pdfcraft_content::parse(s.as_bytes()).ops.iter().filter(|op| op.is("cm")).map(|op| op.nums::<6>().expect("a cm has six operands")).collect()
+}
+
+/// A one-by-one gray image in `doc`, as an item positioned at `rect`.
+fn image_item(doc: &mut Document, rect: [f64; 4]) -> crate::Content {
+    let mut d = Dict::new();
+    d.set(b"Type".to_vec(), Object::name("XObject"));
+    d.set(b"Subtype".to_vec(), Object::name("Image"));
+    d.set(b"Width".to_vec(), Object::Int(1));
+    d.set(b"Height".to_vec(), Object::Int(1));
+    d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+    let image = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(d, vec![128])));
+    crate::Content::Image(crate::AddedImage::new(rect, image))
+}
+
+fn close_to(got: &[f64], want: &[f64], what: &str) {
+    assert_eq!(got.len(), want.len(), "{what}: {got:?} vs {want:?}");
+    for (got, want) in got.iter().zip(want) {
+        assert!((got - want).abs() < 1e-6, "{what}: {got:?} is not {want:?}");
+    }
+}
+
+/// CodeRabbit finding: after a page is turned since its item was added, the record is in the
+/// item's recorded view, not the page's current view. A later page translation must move it in
+/// that view, so the stored and reported boxes stay on the drawing.
+#[test]
+fn a_placed_item_from_a_recorded_basis_moves_in_that_basis() {
+    let mut doc = added_page();
+    let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &image).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[25.0, 20.0, 65.0, 40.0], "the stored box in its recorded view");
+    close_to(&added_object_box(&doc, 0), &[25.0, 20.0, 65.0, 40.0], "the reported box in user space");
+    let view = pdfcraft_model::pages(&doc)[0].view_matrix(&doc);
+    let drawn = pdfcraft_content::Matrix([1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).bbox([20.0, 20.0, 60.0, 40.0]);
+    close_to(&drawn, &[25.0, 20.0, 65.0, 40.0], "the user-space box the drawing occupies");
+    let shown = crate::list_added(&doc)[0].content.rect();
+    let displayed = pdfcraft_content::Matrix(view).invert().expect("the view inverts").bbox(drawn);
+    close_to(&shown, &displayed, "the box listed as the turned page shows it");
+    assert_eq!(numbers_in(&doc, &params, b"DrawBasis"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    assert_eq!(numbers_in(&doc, &params, b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+    // A later byte-preserving move is a user-space vector; the box is in the recorded view, so
+    // the move has to be read in that view rather than in the page's current one.
+    let target = added_target(&doc, 0);
+    let mut doc = doc;
+    crate::move_objects(&mut doc, 0, &[target], [5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[30.0, 20.0, 70.0, 40.0], "the moved box in the recorded view");
+    close_to(&added_object_box(&doc, 0), &[30.0, 20.0, 70.0, 40.0], "the moved box reported in user space");
+}
+
+/// `/MoveOrigin` and `/DrawBasis` are both the item's recorded view, and an item with neither
+/// reads in the page's current view.
+#[test]
+fn a_basis_recorded_by_a_move_or_by_write_is_used_for_the_box() {
+    for (key, basis) in [(b"MoveOrigin".as_slice(), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), (b"DrawBasis".as_slice(), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0])] {
+        let mut doc = added_page();
+        let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+        crate::add_content(&mut doc, 0, &image).unwrap();
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+        // Keep only the key under test at `basis`.
+        let item = crate::list_added(&doc)[0].obj;
+        let Object::Stream(s) = &*doc.get(item) else { panic!("a stream") };
+        let mut dict = s.dict.clone();
+        let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+        params.remove(b"MoveOrigin");
+        params.remove(b"DrawBasis");
+        params.set(key.to_vec(), Object::Array(basis.map(Object::Real).to_vec()));
+        dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+        doc.set(item, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+        transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+        let doc = reopen(&doc);
+        close_to(
+            &numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"),
+            &[25.0, 20.0, 65.0, 40.0],
+            &format!("the box recorded through {}", String::from_utf8_lossy(key)),
+        );
+    }
+    // Neither key: the current view is the fallback, so after the turn a page translation maps
+    // through the turned display frame.
+    let mut doc = added_page();
+    let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &image).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    let item = crate::list_added(&doc)[0].obj;
+    let Object::Stream(s) = &*doc.get(item) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    params.remove(b"MoveOrigin");
+    params.remove(b"DrawBasis");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(item, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    // The current view is the 90-degree turn: its display-space move is (0, -5) on the record.
+    close_to(&numbers_in(&doc, &added_parameters(&doc, 0), b"Rect"), &[20.0, 15.0, 60.0, 35.0], "the box moved in the current view");
+}
+
+/// An item already placed by one transform maps its record in its recorded view again, and the
+/// new wrapper composes after the existing placement.
+#[test]
+fn a_placed_item_from_a_recorded_basis_composes_another_transform() {
+    let mut doc = added_page();
+    let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &image).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    let first = [1.0, 0.0, 0.0, 1.0, 5.0, 0.0];
+    let second = [1.0, 0.0, 0.0, 1.0, 0.0, 3.0];
+    transform_page_content(&mut doc, 0, first).unwrap();
+    transform_page_content(&mut doc, 0, second).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[25.0, 23.0, 65.0, 43.0], "the twice moved box");
+    close_to(&numbers_in(&doc, &params, b"PCPlacement"), &crate::transform::followed(first, second), "the wrapper placements composed in order");
+    close_to(&added_object_box(&doc, 0), &[25.0, 23.0, 65.0, 43.0], "the reported user-space box");
+}
