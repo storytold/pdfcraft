@@ -11,7 +11,7 @@ use craft::theme::variant::{Tone, Variant};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::Gap;
 use craft::ui::contract::{ActivateOn, CollectionEvent, Pad, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, clicked};
-use craft::ui::display::{PictureSize, Text};
+use craft::ui::display::{PictureSize, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbSize;
 use craft::ui::notices::Notice;
@@ -148,7 +148,15 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // PLAN: assumed fields `recent_view: RecentView` and `recent_sort: RecentSort` on PdfCraftApp (pdf-hub-w1).
     let (mut view, mut sort) = (app.recent_view, app.recent_sort);
     let mut screen = StartScreen::new(craft::ui::contract::Bind::bound(&mut view), craft::ui::contract::Bind::bound(&mut sort), &files)
-        .max_recent(app.recent_limit)
+        .max_recent(app.recent_limit);
+    if files.is_empty() && app.recent_limit > 0 {
+        screen = screen.max_recent(0).section(StartPlace::AfterSections, |ui, _| {
+            Section::fixed(tl!("Recent").to_string()).strength(HeaderStrength::Heading).quiet_header().show(ui, |ui, _| {
+                Text::new(tl!("Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.").to_string()).shade(Shade::Muted).show(ui);
+            });
+        });
+    }
+    screen = screen
         // Production's start screen: heading-strength section titles (Clear recent beside Recent) and the pinned
         // folders above the recent files.
         .heading_sections()
@@ -157,40 +165,43 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // Open is in the title bar, as in production.
         .offers_open(false)
         .pinned_title(tl!("Folders").to_string())
-        .drop_hint(tl!("Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.").to_string())
         .section(StartPlace::BeforeRecent, |ui, _| {
             let _ = Text::new(tl!("Welcome to PdfCraft").to_string()).role(TypeRole::Display).show(ui);
             let _ = Text::new(tl!("An open-source PDF workbench — local, private, and scriptable.").to_string()).show(ui);
-            if community_card {
-                Stack::new().label(tl!("Join the ArtCraft community")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).show(
-                    ui,
-                    |ui, _| {
-                        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
-                                brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
-                                let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
-                            });
-                            if clicked(&IconButton::new(IconId::new("close")).id_salt("community-close").label(tl!("Close")).show(ui)) {
-                                asked.borrow_mut().push(Asked::CloseCommunityCard);
-                            }
-                        });
-                        let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
-                        Row::new().wrap(true).show(ui, |ui, _| {
-                            for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
-                                let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };
-                                let variant = if i == 0 { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
-                                if clicked(&Button::new(label.to_string()).variant(variant).icon(IconId::new(link.icon)).show(ui)) {
-                                    asked.borrow_mut().push(Asked::Link(link.command));
-                                }
-                            }
-                        });
-                    },
-                );
-            }
-            Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Regular).show(ui, |ui, _| {
+        });
+    if community_card {
+        screen = screen.section(StartPlace::BeforeRecent, |ui, _| {
+            Stack::new().label(tl!("Join the ArtCraft community")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
+                Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        brand::mark(ui, PictureSize::Thumb(ThumbSize::Medium));
+                        let _ = Text::new(tl!("Join the ArtCraft community").to_string()).role(TypeRole::Heading).show(ui);
+                    });
+                    if clicked(&IconButton::new(IconId::new("close")).id_salt("community-close").label(tl!("Close")).show(ui)) {
+                        asked.borrow_mut().push(Asked::CloseCommunityCard);
+                    }
+                });
+                let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
+                Row::new().wrap(true).show(ui, |ui, _| {
+                    for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
+                        let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };
+                        let variant = if i == 0 { craft::theme::Variant::PRIMARY } else { craft::theme::Variant::SECONDARY };
+                        if clicked(&Button::new(label.to_string()).variant(variant).icon(IconId::new(link.icon)).show(ui)) {
+                            asked.borrow_mut().push(Asked::Link(link.command));
+                        }
+                    }
+                });
+            });
+        });
+    }
+    screen = screen
+        .section(StartPlace::BeforeRecent, |ui, _| {
+            Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
                 let _ = Text::new(tl!("Recommended tools").to_string()).role(TypeRole::Heading).show(ui);
                 recommended_grid(ui, &recommended, &asked);
             });
+        })
+        .section(StartPlace::BeforeRecent, |ui, _| {
             // The heading is the page's, with "Pin a tool…" at its end, as the framework's own sections show theirs.
             let _ = Section::fixed(tl!("Pinned Tools").to_string())
                 .strength(HeaderStrength::Heading)
@@ -217,14 +228,38 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 });
         })
         .section(StartPlace::AfterSections, |ui, _| {
-            let _ = Text::new(tl!("Privacy").to_uppercase()).role(TypeRole::Label).show(ui);
+            let _ = Text::new(tl!("Privacy").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
             let _ =
                 Text::new(tl!("PdfCraft works offline. No telemetry, no account, and no cloud processing unless you add a provider.").to_string())
                     .show(ui);
         });
     #[cfg(not(target_arch = "wasm32"))]
     {
-        screen = screen.pinned(&pinned_folders);
+        screen = if pinned_folders.is_empty() {
+            screen.section(StartPlace::BeforeRecent, |ui, _| {
+                Section::fixed(tl!("Folders").to_string())
+                    .strength(HeaderStrength::Heading)
+                    .quiet_header()
+                    .header_gap(Gap::Section)
+                    .controls(|ui, _| {
+                        Button::command("file.pin_folder")
+                            .label(tl!("Pin a folder…"))
+                            .icon(IconId::new("folder-plus"))
+                            .variant(Variant::GHOST)
+                            .show(ui);
+                    })
+                    .show(ui, |ui, _| {
+                        Text::new(
+                            tl!("Pin a folder to list its newest PDFs here, such as where your scanner or a synced cloud drive saves them.")
+                                .to_string(),
+                        )
+                        .shade(craft::ui::display::Shade::Muted)
+                        .show(ui);
+                    });
+            })
+        } else {
+            screen.pinned(&pinned_folders)
+        };
     }
     let actions = screen.show(ui).actions;
     app.recent_view = view;
