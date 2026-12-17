@@ -9,8 +9,8 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: fully covered paths are removed; partly covered ones are clipped so nothing shows
-//!   inside the regions; shadings are clipped the same way;
+//! - vectors: paths intersecting a region are removed whole; shadings are clipped so nothing
+//!   paints inside the regions;
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
@@ -591,6 +591,9 @@ struct Walk {
     /// Painting operators written again under a clip that cuts the regions out: unchanged as
     /// operators, but what they paint is no longer all there.
     clipped: HashSet<usize>,
+    /// Clipping glyphs removed and retained across all shows in the current text object.
+    clip_removed: bool,
+    clip_kept: bool,
     out: Output,
 }
 
@@ -611,6 +614,8 @@ impl Walk {
             clip: false,
             pending: Vec::new(),
             clipped: HashSet::new(),
+            clip_removed: false,
+            clip_kept: false,
             out: Output::default(),
         }
     }
@@ -645,6 +650,24 @@ impl Walk {
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
+                Some(op)
+            }
+            b"ET" => {
+                // An empty text show does not intersect the clip; preserve the empty mask
+                // for the remainder of the original graphics-state scope.
+                let needs_empty_clip = scope.mode == Mode::Apply && self.clip_removed && !self.clip_kept;
+                self.clip_removed = false;
+                self.clip_kept = false;
+                if needs_empty_clip {
+                    piece.ops.push(op);
+                    // A move-only subpath has no segments to scan-convert. A closed
+                    // zero-area rectangle can retain the pixel at the transformed origin.
+                    piece.ops.push(Op::new("m", vec![num(0.0); 2]));
+                    piece.ops.push(Op::new("W", vec![]));
+                    piece.ops.push(Op::new("n", vec![]));
+                    piece.changed = true;
+                    return;
+                }
                 Some(op)
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
@@ -846,6 +869,8 @@ impl Walk {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
             b"BT" => {
+                self.clip_removed = false;
+                self.clip_kept = false;
                 self.tm = Matrix::IDENTITY;
                 self.tlm = Matrix::IDENTITY;
             }
@@ -927,6 +952,10 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        if (4..=7).contains(&mode) {
+            self.clip_removed |= removed > 0 && !self.gs.font.type3;
+            self.clip_kept |= !self.gs.font.type3 && new_items.iter().any(|item| matches!(item, Object::String(s) if !s.bytes.is_empty()));
+        }
         if removed == 0 {
             return Some(op);
         }
