@@ -1626,6 +1626,13 @@ mod formcalc {
         assert_eq!(calc("null == null"), "1");
         assert_eq!(calc("1 == null"), "0");
         assert_eq!(calc("1 <> null"), "1");
+        // Equality binds looser than the relational operators (XFA 3.3 p. 1061).
+        assert_eq!(calc("1 < 2 == 3 < 4"), "1");
+        assert_eq!(calc("3 > 2 == 2 > 1"), "1");
+        assert_eq!(calc("3 gt 2 eq 2 gt 1"), "1");
+        assert_eq!(calc("2 > 1 <> 1 > 2"), "1");
+        assert_eq!(calc("2 gt 1 ne 1 ge 2"), "1");
+        assert_eq!(calc("0 == 1 < 2"), "0");
         assert!(go("1 / 0", "form1[0].page1[0].total[0]", "calculate").error.is_some());
         // Comments and newlines inside brackets.
         assert_eq!(calc("; a comment\n// another\nSum(1,\n 2,\n 3)"), "6");
@@ -1668,6 +1675,42 @@ mod formcalc {
         assert_eq!(calc(r#"Format("9.9", 0.25)"#), "0.3");
         assert_eq!(calc(r#"Format("9.9", -0.25)"#), "-0.3");
         assert_eq!(calc(r#"Format("9.99", 2.344)"#), "2.34");
+    }
+
+    /// A numeric built-in given null (`null`, an empty field) gives null, so a total on a blank
+    /// form stays empty; Sum, Avg, Max and Min leave nulls out and give null when nothing is
+    /// left, Count gives 0, and the operators still read null as 0 (XFA 3.3, the Returns of
+    /// Abs, Ceil, Floor, Mod, Round and Sum).
+    #[test]
+    fn numeric_builtins_give_null_for_null_arguments() {
+        // `total` is an empty numeric field, `table.row[*].amount` holds 10 and 5.
+        for script in [
+            "Abs(null)",
+            "Abs(total)",
+            "Ceil(total)",
+            "Floor(null)",
+            "Mod(null, 3)",
+            "Mod(7, total)",
+            "Mod(total, 0)",
+            "Round(total)",
+            "Round(total, 2)",
+            "Round(total * total, 2)",
+            "Sum(null)",
+            "Sum(total, null)",
+            "Avg(total)",
+            "Max(null, total)",
+            "Min(total)",
+        ] {
+            assert_eq!(calc(script), "", "{script}");
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc("Sum(total, 2, null, 3)"), "5");
+        assert_eq!(calc("Sum(table.row[*].amount, total)"), "15");
+        assert_eq!(calc("Max(total, -1)"), "-1");
+        assert_eq!(calc("Count(total, null)"), "0");
+        assert_eq!(calc("Round(2.345, null)"), "2");
+        assert_eq!(calc("5 + null + 3"), "8");
+        assert_eq!(calc("Abs(total) + 1"), "1");
     }
 
     #[test]
@@ -1719,9 +1762,9 @@ mod formcalc {
         assert_eq!(calc(r#"Substr("abcdef", 2, 3)"#), "bcd");
         assert_eq!(calc(r#"Stuff("abcdef", 2, 3, "XY")"#), "aXYef");
         assert_eq!(calc(r#"Replace("a-b-c", "-", "+")"#), "a+b+c");
-        assert_eq!(calc(r#"WordNum(42)"#), "Forty-Two");
-        assert_eq!(calc(r#"WordNum(1.999, 2)"#), "Two Dollars And 00 Cents");
-        assert_eq!(calc(r#"WordNum(1.01, 2)"#), "One Dollar And 01 Cent");
+        assert_eq!(calc(r#"WordNum(42)"#), "Forty-two");
+        assert_eq!(calc(r#"WordNum(1.999, 2)"#), "Two Dollars And Zero Cents");
+        assert_eq!(calc(r#"WordNum(1.01, 2)"#), "One Dollar And One Cent");
         assert_eq!(calc(r#"Encode("a b&c", "url")"#), "a%20b%26c");
         assert_eq!(calc(r#"Decode("a%20b", "url")"#), "a b");
     }
@@ -1760,6 +1803,17 @@ mod formcalc {
         assert!(go("Nope(1)", "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("unknown function"));
     }
 
+    /// `WordNum` writes the examples of the FormCalc specification and reference: the word after a
+    /// hyphen in lower case, `Dollars` for format 1 and the cents in words for format 2.
+    #[test]
+    fn word_num_writes_dollars_and_cents_in_words() {
+        assert_eq!(calc(r#"WordNum(123.54)"#), "One Hundred Twenty-three");
+        assert_eq!(calc(r#"WordNum(1011.54, 1)"#), "One Thousand Eleven Dollars");
+        assert_eq!(calc(r#"WordNum(73.54, 2)"#), "Seventy-three Dollars And Fifty-four Cents");
+        assert_eq!(calc(r#"WordNum(1154.67, 2)"#), "One Thousand One Hundred Fifty-four Dollars And Sixty-seven Cents");
+        assert_eq!(calc(r#"WordNum(43, 2)"#), "Forty-three Dollars And Zero Cents");
+    }
+
     /// `IPmt` and `PPmt` take the annual rate and accrue interest monthly; a payment below the
     /// monthly interest answers 0 (the examples in the FormCalc specification and reference).
     #[test]
@@ -1794,6 +1848,33 @@ mod formcalc {
         assert_eq!(calc(r#"Format("999.99", 4.5)"#), "004.50");
         assert_eq!(calc(r#"Format("zzz9", 42)"#), "42");
         assert_eq!(calc(r#"Format("99", 12345)"#), "12345");
+    }
+
+    /// IsoDate2Num reads the shorter ISO 8601 forms the XFA spec lists (`YYYY[MM[DD]]` and
+    /// `YYYY[-MM[-DD]]`): a month or day left out is the first. The spec's example gives 1 for
+    /// `1900` and `1900-01`, the same as for `1900-01-01`.
+    #[test]
+    fn isodate2num_reads_a_year_alone_or_a_year_and_month() {
+        for text in ["1900", "1900-01", "190001", "1900-01-01", "19000101"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "1", "{text}");
+        }
+        assert_eq!(calc(r#"IsoDate2Num("1996")"#), calc(r#"IsoDate2Num("1996-01-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("1996-03")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("199603")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        assert_eq!(calc(r#"IsoDate2Num("1996-03T10:00:00")"#), calc(r#"IsoDate2Num("1996-03-01")"#));
+        // Still not dates: a month past 12, too few digits, a mixed form.
+        for text in ["1900-13", "190", "1996-0301", "1996-3"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
+        // A short date with a time reads as its date, whichever ISO time form follows the T.
+        for text in ["1996-03T20", "1996-03T2020", "1996-03T20:20:20", "1996-03T20:20:20.5Z", "199603T202020+0100", "1996-03T20:20-05:00"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), calc(r#"IsoDate2Num("1996-03-01")"#), "{text}");
+        }
+        assert_eq!(calc(r#"IsoDate2Num("19960315T20:20:20")"#), calc(r#"IsoDate2Num("1996-03-15")"#));
+        // A short date followed by a T and no valid time is not a date.
+        for text in ["1996-03T", "1996-03Tnoon", "1996-03Txyz", "1900T", "1996-03T25:00", "1996-03T20:20:20Zjunk"] {
+            assert_eq!(calc(&format!(r#"IsoDate2Num("{text}")"#)), "0", "{text}");
+        }
     }
 
     #[test]

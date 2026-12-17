@@ -1,5 +1,5 @@
 use super::listing::{DigestCache, mk_rotation, nums, sig_fields, text, walk_sig_fields};
-use super::{Certificate, Dict, DigestAlg, DigitalId, Document, HashSet, Object, PdfString, SaveOptions, SignError, SignedData, Stream};
+use super::{Certificate, Dict, DigestAlg, DigitalId, Document, HashSet, ObjRef, Object, PdfString, SaveOptions, SignError, SignedData, Stream};
 
 // ── signing ─────────────────────────────────────────────────────────────────────────────────
 
@@ -81,6 +81,7 @@ pub struct SignOptions {
     /// The signing time as a PDF date (`/M`), from the caller's clock.
     pub date: String,
     /// Certify with these DocMDP permissions (1 no changes, 2 form fill and signing, 3 also comments).
+    /// Refused when the document already holds a signature (see [`has_signatures`]).
     pub certify: Option<u8>,
     pub appearance: Appearance,
     /// The words of the labels the visible signature shows.
@@ -175,6 +176,9 @@ fn check_signing_permissions(doc: &Document, opts: &SignOptions) -> Result<(), S
     Ok(())
 }
 
+/// Why a document that already holds a signature can't be certified.
+const CERTIFY_SIGNED: &str = "this document is already signed, so it can't be certified: a certification has to be the document's first signature (sign it without certifying instead)";
+
 /// Placeholder `/ByteRange` values: fixed width, patched after writing.
 const BR_MARK: [i64; 3] = [1_111_111_111, 2_222_222_222, 3_333_333_333];
 
@@ -242,8 +246,14 @@ fn sign_inner(
     }
     check_certification(doc)?;
     check_signing_permissions(doc, opts)?;
+    let earlier_signatures = has_signatures(doc);
+    // A document holds at most one certification, and approval signatures follow it (ISO 32000-2
+    // §12.8.1; §12.8.2.2.1: one signature field with a DocMDP transform). So only a document that
+    // holds no signature yet, a certification or a document timestamp included, can be certified.
+    if opts.certify.is_some() && earlier_signatures {
+        return Err(SignError::Pdf(CERTIFY_SIGNED.into()));
+    }
     let mut doc = doc.clone();
-    let earlier_signatures = has_signatures(&doc);
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
     let alg = id.key.preferred_digest();
     let reserve =
@@ -288,14 +298,15 @@ fn sign_inner(
     }
     // The field and its widget.
     let pages = pdfcraft_annot::page_refs(&doc).map_err(|e| SignError::Pdf(e.to_string()))?;
-    let existing = opts
-        .field
-        .as_deref()
-        .map(|n| sig_fields(&doc).into_iter().find(|f| f.name == n).ok_or_else(|| SignError::Pdf(format!("there is no signature field {n:?}"))));
+    let all_fields = sig_fields(&doc);
     // `turn`: how far the appearance is turned to read upright (`/MK /R`, counterclockwise).
-    let (widget, rect, turn) = match existing {
-        Some(f) => {
-            let f = f?;
+    let widgets = match opts.field.as_deref() {
+        Some(n) => {
+            let mut matching = all_fields.iter().enumerate().filter(|(_, f)| f.name == n);
+            let (idx, f) = matching.next().ok_or_else(|| SignError::Pdf(format!("there is no signature field {n:?}")))?;
+            if matching.next().is_some() {
+                return Err(SignError::Pdf(format!("more than one signature field is named {n:?}")));
+            }
             if f.signature(&doc).is_some() {
                 return Err(SignError::Pdf(format!("the field {:?} is already signed", f.name)));
             }
@@ -306,20 +317,49 @@ fn sign_inner(
                 return Err(SignError::Pdf(format!("the value of the field {:?} is not a signature", f.name)));
             }
             let fr = f.r.ok_or_else(|| SignError::Pdf("the field is not an indirect object".into()))?;
+            if f.widgets.is_empty() {
+                return Err(SignError::Pdf("the field has no widget".into()));
+            }
+            if f.kids_truncated {
+                return Err(SignError::Pdf(
+                    "this form has too many fields, or too many widget entries, for PdfCraft to read them all, so it can't sign this signature field"
+                        .into(),
+                ));
+            }
+            let claimed_elsewhere: HashSet<u32> = all_fields
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != idx)
+                .flat_map(|(_, other)| other.widgets.iter().filter_map(|(wr, _)| wr.map(|r| r.num)))
+                .collect();
+            let mut seen_widgets = HashSet::new();
+            let mut list = Vec::with_capacity(f.widgets.len());
+            for (wr, wd) in &f.widgets {
+                let target = (*wr).ok_or_else(|| SignError::Pdf("the field's widget is not an indirect object".into()))?;
+                if claimed_elsewhere.contains(&target.num) {
+                    return Err(SignError::Pdf(format!("the field {:?} shares a widget with another signature field", f.name)));
+                }
+                if !seen_widgets.insert(target) {
+                    continue;
+                }
+                let rect = nums(&doc, wd, b"Rect")
+                    .filter(|r| r.len() == 4)
+                    .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])])
+                    .unwrap_or([0.0; 4]);
+                // Each widget's own rotation, as a form author set it: an existing field is not
+                // reoriented, so one without `/MK /R` is drawn as before.
+                list.push((target, rect, mk_rotation(&doc, wd)));
+            }
             doc.update_dict(fr, |d| d.set(b"V".to_vec(), Object::Ref(sig)))?;
-            let (wr, wd) = f.widgets.first().cloned().ok_or_else(|| SignError::Pdf("the field has no widget".into()))?;
-            let rect = nums(&doc, &wd, b"Rect").filter(|r| r.len() == 4).map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
-            // The field's own rotation, as a form author set it: an existing field is not
-            // reoriented, so one without `/MK /R` is drawn as before.
-            (wr.unwrap_or(fr), rect.unwrap_or([0.0; 4]), mk_rotation(&doc, &wd))
+            list
         }
         None => {
             let page = *pages.get(opts.page).ok_or_else(|| SignError::Pdf(format!("page {} does not exist", opts.page + 1)))?;
-            let taken: HashSet<String> = sig_fields(&doc).into_iter().map(|f| f.name).collect();
+            let taken: HashSet<&str> = all_fields.iter().map(|f| f.name.as_str()).collect();
             let fname = opts
                 .new_field_name
                 .clone()
-                .unwrap_or_else(|| (1..).map(|i| format!("Signature{i}")).find(|n| !taken.contains(n)).unwrap_or_default());
+                .unwrap_or_else(|| (1..).map(|i| format!("Signature{i}")).find(|n| !taken.contains(n.as_str())).unwrap_or_default());
             let rect = opts.rect.unwrap_or([0.0; 4]);
             let mut w = Dict::new();
             w.set(b"Type".to_vec(), Object::name("Annot"));
@@ -386,7 +426,7 @@ fn sign_inner(
                         .into(),
                 ));
             }
-            (wr, rect, turn)
+            vec![(wr, rect, turn)]
         }
     };
     if opts.field.is_some() {
@@ -417,12 +457,26 @@ fn sign_inner(
             }
         })?;
     }
-    // The appearance.
-    let ap = appearance(&mut doc, rect, turn, &name, &id.certificate, opts)?;
-    let ap_ref = doc.add(Object::Stream(ap));
-    let mut apd = Dict::new();
-    apd.set(b"N".to_vec(), Object::Ref(ap_ref));
-    doc.update_dict(widget, |w| w.set(b"AP".to_vec(), Object::Dict(apd)))?;
+    // The appearance. Widgets of a duplicated field that share a box and rotation share one
+    // appearance stream, while a widget with its own size or `/MK /R` gets one drawn to fit.
+    let mut drawn: Vec<([u64; 4], i64, ObjRef)> = Vec::new();
+    // The font program and the signature image are embedded once for all the streams.
+    let mut shared = SharedParts::default();
+    for (widget, rect, turn) in widgets {
+        let key = rect.map(f64::to_bits);
+        let ap_ref = match drawn.iter().find(|&&(k, t, _)| k == key && t == turn) {
+            Some(&(_, _, r)) => r,
+            None => {
+                let ap = appearance(&mut doc, rect, turn, &name, &id.certificate, opts, &mut shared)?;
+                let r = doc.add(Object::Stream(ap));
+                drawn.push((key, turn, r));
+                r
+            }
+        };
+        let mut apd = Dict::new();
+        apd.set(b"N".to_vec(), Object::Ref(ap_ref));
+        doc.update_dict(widget, |w| w.set(b"AP".to_vec(), Object::Dict(apd)))?;
+    }
     // Write with the placeholders, then patch them. What the user removed again before signing
     // (a cleared redaction mark) stays out of the file, as in a save; what signing added is
     // reachable (the signature through the field's `/V`), and the placeholders are found in the
@@ -550,6 +604,14 @@ pub fn display_date_checked(pdf: &str) -> Option<String> {
     crate::der::time_from_pdf(pdf).map(|_| display_date(pdf))
 }
 
+/// What the appearance streams of one signing share: the embedded font (its resource
+/// dictionary, tag and metrics) and the signature image, each added to the document once.
+#[derive(Default)]
+struct SharedParts {
+    font: Option<(Dict, String, pdfcraft_fonts::pdf::Metrics)>,
+    image: Option<ObjRef>,
+}
+
 /// The visible signature: the signer's name large on the left, or the graphic in its place, and
 /// the details on the right (Acrobat's standard layout), in Helvetica, or in the bundled Inter
 /// font when a detail needs characters beyond Western European. A graphic with no details beside
@@ -561,7 +623,15 @@ pub fn display_date_checked(pdf: &str) -> Option<String> {
 ///
 /// `turn` is the widget's `/MK /R` (0, 90, 180 or 270; anything else counts as 0): the layout is
 /// drawn upright in the box as turned by it, and a `/Matrix` maps that box onto `rect`.
-fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &Certificate, opts: &SignOptions) -> Result<Stream, SignError> {
+fn appearance(
+    doc: &mut Document,
+    rect: [f64; 4],
+    turn: i64,
+    name: &str,
+    cert: &Certificate,
+    opts: &SignOptions,
+    shared: &mut SharedParts,
+) -> Result<Stream, SignError> {
     use pdfcraft_fonts::{first_undrawable, helvetica_width, inter_width, literal, undrawable_message, win_ansi, wrap, wrap_with};
     let turn = if matches!(turn, 90 | 180 | 270) { turn } else { 0 };
     let (rw, rh) = ((rect[2] - rect[0]).max(0.0), (rect[3] - rect[1]).max(0.0));
@@ -637,14 +707,19 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
     let mut image = None;
     let mut fonts = Dict::new();
     let (font_tag, metrics) = if needs_unicode {
-        let tag = pdfcraft_fonts::embedding::embed(doc, &mut fonts, pdfcraft_fonts::INTER_REGULAR, "Inter")
-            .map_err(|e| SignError::Pdf(format!("failed to embed signature font: {e}")))?;
-        let font_dict = fonts
-            .get(tag.as_bytes())
-            .map(|o| doc.resolve(o))
-            .and_then(|o| o.as_dict().cloned())
-            .ok_or_else(|| SignError::Pdf("embedded signature font dictionary not found".into()))?;
-        let m = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
+        if shared.font.is_none() {
+            let tag = pdfcraft_fonts::embedding::embed(doc, &mut fonts, pdfcraft_fonts::INTER_REGULAR, "Inter")
+                .map_err(|e| SignError::Pdf(format!("failed to embed signature font: {e}")))?;
+            let font_dict = fonts
+                .get(tag.as_bytes())
+                .map(|o| doc.resolve(o))
+                .and_then(|o| o.as_dict().cloned())
+                .ok_or_else(|| SignError::Pdf("embedded signature font dictionary not found".into()))?;
+            let m = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &font_dict);
+            shared.font = Some((fonts.clone(), tag, m));
+        }
+        let (dict, tag, m) = shared.font.clone().ok_or_else(|| SignError::Pdf("embedded signature font not found".into()))?;
+        fonts = dict;
         (tag, Some(m))
     } else {
         let mut font = Dict::new();
@@ -669,7 +744,7 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         };
         let right_w = (w - right_x - pad).max(1.0);
         if let Some(g) = &opts.graphic {
-            let (ops, im) = g.draw(doc, [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)])?;
+            let (ops, im) = g.draw(doc, [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)], &mut shared.image)?;
             out.extend(ops.bytes());
             image = im;
         }
@@ -736,4 +811,248 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
 pub(crate) fn fmt(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::pdf::{Status, TrustStore, list};
+
+    fn multi_widget_sig_doc() -> Result<Document, Box<dyn std::error::Error>> {
+        let mut doc = Document::new_empty();
+        let root = doc.root().ok_or("missing catalog")?;
+        let pages_ref = doc.get(root).as_dict().and_then(|c| c.get(b"Pages")).and_then(Object::as_ref).ok_or("missing Pages")?;
+
+        let field_ref = doc.add(Object::Dict(Dict::new()));
+        let mut page_refs = Vec::new();
+        let mut widget_refs = Vec::new();
+        let specs = [([50.0, 50.0, 250.0, 100.0], 0i64), ([50.0, 50.0, 250.0, 100.0], 0i64), ([50.0, 50.0, 150.0, 90.0], 90i64)];
+
+        for (rect, rot) in specs {
+            let mut ap_dict = Dict::new();
+            ap_dict.set(b"Type".to_vec(), Object::name("XObject"));
+            ap_dict.set(b"Subtype".to_vec(), Object::name("Form"));
+            ap_dict.set(
+                b"BBox".to_vec(),
+                Object::Array(vec![Object::Real(0.0), Object::Real(0.0), Object::Real(rect[2] - rect[0]), Object::Real(rect[3] - rect[1])]),
+            );
+            let empty_ap = doc.add(Object::Stream(Stream::flate(ap_dict, b"q 0.8 G 0.5 w 0 0 100 50 re S Q")));
+
+            let page_ref = doc.add(Object::Dict(Dict::new()));
+            let mut w = Dict::new();
+            w.set(b"Type".to_vec(), Object::name("Annot"));
+            w.set(b"Subtype".to_vec(), Object::name("Widget"));
+            w.set(b"Parent".to_vec(), Object::Ref(field_ref));
+            w.set(b"P".to_vec(), Object::Ref(page_ref));
+            w.set(b"F".to_vec(), Object::Int(4));
+            w.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect()));
+            if rot != 0 {
+                let mut mk = Dict::new();
+                mk.set(b"R".to_vec(), Object::Int(rot));
+                w.set(b"MK".to_vec(), Object::Dict(mk));
+            }
+            let mut ap = Dict::new();
+            ap.set(b"N".to_vec(), Object::Ref(empty_ap));
+            w.set(b"AP".to_vec(), Object::Dict(ap));
+            let w_ref = doc.add(Object::Dict(w));
+            widget_refs.push(w_ref);
+
+            let mut page = Dict::new();
+            page.set(b"Type".to_vec(), Object::name("Page"));
+            page.set(b"Parent".to_vec(), Object::Ref(pages_ref));
+            page.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(612), Object::Int(792)]));
+            page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(w_ref)]));
+            doc.set(page_ref, Object::Dict(page));
+            page_refs.push(page_ref);
+        }
+
+        doc.update_dict(pages_ref, |p| {
+            p.set(b"Kids".to_vec(), Object::Array(page_refs.iter().copied().map(Object::Ref).collect()));
+            p.set(b"Count".to_vec(), Object::Int(page_refs.len() as i64));
+        })?;
+
+        let mut field = Dict::new();
+        field.set(b"FT".to_vec(), Object::name("Sig"));
+        field.set(b"T".to_vec(), PdfString::text("Sig"));
+        field.set(b"Kids".to_vec(), Object::Array(widget_refs.iter().copied().map(Object::Ref).collect()));
+        doc.set(field_ref, Object::Dict(field));
+
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(field_ref)]));
+        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+
+        let bytes = pdfcraft_cos::write_full(&doc, &SaveOptions::default())?;
+        Ok(Document::open(Arc::new(bytes))?)
+    }
+
+    fn ap_ref_of(doc: &Document, w_ref: ObjRef) -> Result<ObjRef, Box<dyn std::error::Error>> {
+        doc.get(w_ref)
+            .as_dict()
+            .and_then(|w| w.get(b"AP"))
+            .map(|ap| doc.resolve(ap))
+            .and_then(|ap| ap.as_dict().and_then(|d| d.get(b"N")).and_then(Object::as_ref))
+            .ok_or_else(|| format!("widget {w_ref:?} missing /AP /N").into())
+    }
+
+    #[test]
+    fn signing_multi_widget_field_updates_every_widget_appearance() -> Result<(), Box<dyn std::error::Error>> {
+        let doc = multi_widget_sig_doc()?;
+        let fields = sig_fields(&doc);
+        let f = fields.first().ok_or("missing Sig field")?;
+        let widgets: [ObjRef; 3] = f.widgets.iter().filter_map(|(r, _)| *r).collect::<Vec<_>>().try_into().map_err(|_| "expected 3 widgets")?;
+        let placeholders = [ap_ref_of(&doc, widgets[0])?, ap_ref_of(&doc, widgets[1])?, ap_ref_of(&doc, widgets[2])?];
+
+        let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ec-p256.p12"))?;
+        let id = crate::pkcs12::open(&p12, "test")?;
+        let opts = SignOptions { field: Some("Sig".into()), date: "D:20261027120000Z".into(), ..SignOptions::default() };
+
+        let signed_bytes = sign(&doc, &id, &opts)?;
+        let signed_doc = Document::open(Arc::new(signed_bytes.clone()))?;
+
+        let ap0 = ap_ref_of(&signed_doc, widgets[0])?;
+        let ap1 = ap_ref_of(&signed_doc, widgets[1])?;
+        let ap2 = ap_ref_of(&signed_doc, widgets[2])?;
+
+        // None of the widgets may keep its unsigned placeholder box.
+        for (ap, old) in [(ap0, placeholders[0]), (ap1, placeholders[1]), (ap2, placeholders[2])] {
+            assert_ne!(ap, old, "widget kept its unsigned placeholder appearance");
+            let obj = signed_doc.get(ap);
+            let Object::Stream(stream) = &*obj else {
+                return Err("appearance is not a stream".into());
+            };
+            let data = stream.decoded()?;
+            assert!(String::from_utf8_lossy(&data).contains("BT"), "signed widget appearance should draw signature text");
+        }
+
+        // Identical widgets share one appearance stream; a widget with its own size/rotation gets its own.
+        assert_eq!(ap0, ap1, "widgets with the same rect and rotation should share one appearance stream");
+        assert_ne!(ap0, ap2, "widget with a different rect and rotation should get its own appearance stream");
+        let ap2_obj = signed_doc.get(ap2);
+        let Object::Stream(ap2_stream) = &*ap2_obj else {
+            return Err("ap2 is not a stream".into());
+        };
+        assert!(ap2_stream.dict.contains(b"Matrix"), "rotated widget appearance should carry /Matrix");
+
+        let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+        let sigs = list(&signed_doc, &signed_bytes, &trust);
+        assert_eq!(sigs.len(), 1);
+        assert_eq!(sigs[0].status, Status::Valid);
+
+        // If another signature field also claims one of the field's widgets, signing is rejected
+        // before overwriting the shared widget's appearance.
+        let mut shared_doc = doc.clone();
+        let root = shared_doc.root().ok_or("missing catalog")?;
+        let mut other = Dict::new();
+        other.set(b"FT".to_vec(), Object::name("Sig"));
+        other.set(b"T".to_vec(), PdfString::text("OtherSig"));
+        other.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(widgets[1])]));
+        let other_ref = shared_doc.add(Object::Dict(other));
+        let field_ref = f.r.ok_or("missing field ref")?;
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(field_ref), Object::Ref(other_ref)]));
+        shared_doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+        let err = sign(&shared_doc, &id, &opts).unwrap_err();
+        assert_eq!(err.to_string(), "the field \"Sig\" shares a widget with another signature field");
+
+        // A direct child widget dictionary inside `/Kids` has no `ObjRef` (`wr = None`) and must
+        // be rejected rather than falling back to the parent field dictionary `fr`.
+        let mut direct_kid_doc = doc.clone();
+        let mut direct_w = Dict::new();
+        direct_w.set(b"Type".to_vec(), Object::name("Annot"));
+        direct_w.set(b"Subtype".to_vec(), Object::name("Widget"));
+        direct_w.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(50), Object::Int(20)]));
+        direct_kid_doc.update_dict(field_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(widgets[0]), Object::Dict(direct_w)]));
+        })?;
+        let err = sign(&direct_kid_doc, &id, &opts).unwrap_err();
+        assert_eq!(err.to_string(), "the field's widget is not an indirect object");
+
+        // If `walk_sig_fields` stops at `MAX_ENTRIES` before reading all of the field's `/Kids`,
+        // signing is rejected rather than leaving trailing widgets unsigned.
+        let mut capped_doc = doc.clone();
+        let mut capped_kids = vec![Object::Ref(widgets[0]); super::super::listing::MAX_ENTRIES];
+        capped_kids.push(Object::Ref(widgets[1]));
+        capped_doc.update_dict(field_ref, |d| {
+            d.set(b"Kids".to_vec(), Object::Array(capped_kids));
+        })?;
+        let err = sign(&capped_doc, &id, &opts).unwrap_err();
+        assert!(err.to_string().contains("too many fields"), "{err}");
+
+        // When another part of the form sets `whole = false` (e.g. an overly long `/T` on an
+        // unrelated signature field, or `MAX_FIELDS` trailing fields), a split signature field
+        // whose own `/Kids` were completely read must still sign cleanly.
+        let mut partial_form_long_t = doc.clone();
+        let root = partial_form_long_t.root().ok_or("missing catalog")?;
+        let mut long_sig = Dict::new();
+        long_sig.set(b"FT".to_vec(), Object::name("Sig"));
+        long_sig.set(b"T".to_vec(), PdfString::text(&"x".repeat(super::super::listing::MAX_FIELD_NAME_BYTES * 2)));
+        let long_ref = partial_form_long_t.add(Object::Dict(long_sig));
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(field_ref), Object::Ref(long_ref)]));
+        partial_form_long_t.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+        let (fields_check, whole_check) = super::super::listing::walk_sig_fields(&partial_form_long_t);
+        assert!(!whole_check && fields_check.iter().any(|item| item.name == "Sig" && !item.kids_truncated));
+        let signed_partial = sign(&partial_form_long_t, &id, &opts)?;
+        let signed_partial_doc = Document::open(Arc::new(signed_partial))?;
+        for (idx, w) in widgets.iter().enumerate() {
+            assert_ne!(ap_ref_of(&signed_partial_doc, *w)?, placeholders[idx], "widget {idx} kept placeholder");
+        }
+
+        let mut many_fields_doc = doc.clone();
+        let root = many_fields_doc.root().ok_or("missing catalog")?;
+        let mut fields_arr = vec![Object::Ref(field_ref)];
+        let mut dummy = Dict::new();
+        dummy.set(b"FT".to_vec(), Object::name("Tx"));
+        dummy.set(b"T".to_vec(), PdfString::text("Dummy"));
+        let dummy_ref = many_fields_doc.add(Object::Dict(dummy));
+        for _ in 0..super::super::listing::MAX_FIELDS {
+            fields_arr.push(Object::Ref(dummy_ref));
+        }
+        let mut af = Dict::new();
+        af.set(b"Fields".to_vec(), Object::Array(fields_arr));
+        many_fields_doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af)))?;
+        let signed_many = sign(&many_fields_doc, &id, &opts)?;
+        let signed_many_doc = Document::open(Arc::new(signed_many))?;
+        for (idx, w) in widgets.iter().enumerate() {
+            assert_ne!(ap_ref_of(&signed_many_doc, *w)?, placeholders[idx], "widget {idx} kept placeholder");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn widgets_with_their_own_appearance_share_the_font_and_the_image() -> Result<(), Box<dyn std::error::Error>> {
+        let doc = multi_widget_sig_doc()?;
+        let f = sig_fields(&doc).into_iter().next().ok_or("missing Sig field")?;
+        let widgets: Vec<ObjRef> = f.widgets.iter().filter_map(|(r, _)| *r).collect();
+        let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/ec-p256.p12"))?;
+        let id = crate::pkcs12::open(&p12, "test")?;
+        let opts = SignOptions {
+            field: Some("Sig".into()),
+            date: "D:20261027120000Z".into(),
+            // Characters Helvetica can't draw, so the Inter font is embedded.
+            reason: Some("Подпись".into()),
+            appearance: Appearance { reason: true, ..Appearance::default() },
+            graphic: Some(crate::graphic::Graphic::Image { width: 2, height: 2, rgba: vec![0; 16].into() }),
+            ..SignOptions::default()
+        };
+        let signed = Document::open(Arc::new(sign(&doc, &id, &opts)?))?;
+        // The first and last widgets differ in size and rotation, so each has its own stream.
+        let (first, last) = (ap_ref_of(&signed, widgets[0])?, ap_ref_of(&signed, widgets[2])?);
+        assert_ne!(first, last);
+        let resource = |ap: ObjRef, kind: &[u8]| -> Result<Vec<ObjRef>, Box<dyn std::error::Error>> {
+            let obj = signed.get(ap);
+            let Object::Stream(s) = &*obj else { return Err("appearance is not a stream".into()) };
+            let res = signed.resolve(s.dict.get(b"Resources").ok_or("no resources")?);
+            let group = signed.resolve(res.as_dict().and_then(|r| r.get(kind)).ok_or("no resource group")?);
+            Ok(group.as_dict().ok_or("resource group is not a dictionary")?.iter().filter_map(|(_, o)| o.as_ref()).collect())
+        };
+        for kind in [&b"XObject"[..], &b"Font"[..]] {
+            let (a, b) = (resource(first, kind)?, resource(last, kind)?);
+            assert!(!a.is_empty(), "the appearance has no {}", String::from_utf8_lossy(kind));
+            assert_eq!(a, b, "the two streams should share their {}", String::from_utf8_lossy(kind));
+        }
+        Ok(())
+    }
 }

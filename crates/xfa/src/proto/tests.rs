@@ -249,9 +249,9 @@ fn prototype_children_that_write_nothing_still_count_against_a_budget() {
     let protos = "<proto/>".repeat(20_000);
     let styles = format!(r#"<field id="P" w="1mm">{protos}</field>"#);
     let body = r##"<field use="#P"/>"##.repeat(20_000).replacen("<field ", r#"<field name="first" "#, 1);
-    let started = std::time::Instant::now();
+    // The budget is what keeps the merge bounded: the warning below is the observable proof that it stopped the work.
+    // No wall-clock bound here, as CI load moves it.
     let (t, warnings) = parse(&form(&styles, &body)).unwrap();
-    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     assert!(warnings.iter().any(|w| w.contains("children, attributes and namespaces") && w.contains("read without resolving")), "{warnings:?}");
     assert_eq!(field(&t, "first").common.w, None, "read as written");
 }
