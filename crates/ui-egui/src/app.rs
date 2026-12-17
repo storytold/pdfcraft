@@ -529,6 +529,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_folders: None,
             agent_input: None,
+            retired_agent_command_guard: None,
             bookmark_clipboard: None,
             word_count_options: Default::default(),
             printer_marks_draft: Default::default(),

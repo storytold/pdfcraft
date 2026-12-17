@@ -17,6 +17,25 @@ impl PdfCraftApp {
         self.agent_input.as_ref().map(|input| input.guard.clone())
     }
 
+    /// Stop carrying the old input's authority into the next UI pass. Retain its guard for commands
+    /// the previous pass already fired and the next raw-input hook has yet to drain.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn retire_agent_input(&mut self) {
+        if let Some(input) = self.agent_input.take() {
+            self.retired_agent_command_guard.get_or_insert(input.guard);
+        }
+    }
+
+    pub(crate) fn take_agent_command_guard(&mut self) -> Option<crate::agent_scope::Guard> {
+        match (self.retired_agent_command_guard.take(), self.agent_scope()) {
+            (Some(retired), Some(active)) => Some(std::sync::Arc::new(move |path, use_| {
+                retired(path, use_)?;
+                active(path, use_)
+            })),
+            (retired, active) => retired.or(active),
+        }
+    }
+
     /// `ui.state`'s `agents`: the link's status and the launcher's switch; `null` where agents
     /// can't use the window.
     pub(crate) fn agents_ui_state(&self) -> serde_json::Value {

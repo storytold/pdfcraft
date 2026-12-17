@@ -213,7 +213,7 @@ pub(crate) fn sync(app: &mut PdfCraftApp, ctx: &egui::Context) {
         // Retargeting keeps queued keys and text. End the input session to drop pending steps
         // and release held synthetic input before the platform supplies the next frame.
         host.end_injection();
-        app.agent_input = None;
+        app.retire_agent_input();
         if let Some(channel) = app.control.as_mut() {
             channel.input_cancelled("agent access or folders changed");
         }
@@ -315,6 +315,30 @@ mod tests {
         assert!(app.agents.as_ref().unwrap().allowed() && consent(&app, &dir) != before, "the person's own change lets them in");
         assert_eq!(read_prefs(&dir), app.agents.as_ref().unwrap().prefs(), "saved as the window holds it");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn access_changes_keep_the_old_guard_for_the_already_fired_command_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = app(dir.path());
+        let ctx = egui::Context::default();
+        PdfCraftApp::install_runtime(&ctx);
+        let mut prefs = app.agents_page_state().unwrap().0;
+        prefs.connect_agents = true;
+        app.set_agent_settings(prefs.clone()).unwrap();
+        sync(&mut app, &ctx);
+        assert!(app.control.is_some());
+
+        let old_guard = app.agent_guard.clone().unwrap();
+        app.hold_agent_input(old_guard.clone());
+        prefs.connect_agents = false;
+        app.set_agent_settings(prefs).unwrap();
+        sync(&mut app, &ctx);
+        assert!(app.agent_scope().is_none(), "no old guard on fresh input");
+
+        let commands = app.take_agent_command_guard().expect("the already fired batch is still confined");
+        assert!(std::sync::Arc::ptr_eq(&commands, &old_guard));
+        assert!(app.take_agent_command_guard().is_none(), "only the pending batch uses the old guard");
     }
 
     #[test]
