@@ -989,6 +989,30 @@ fn a_popup_listed_and_named_moves_once_and_one_only_named_still_moves() {
 }
 
 #[test]
+fn a_locked_comment_refuses_the_page_transform_and_its_popup_stays_too() {
+    let mut doc = annotations_page(&[
+        "<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /F 128 /Popup 5 0 R >>",
+        "<< /Type /Annot /Subtype /Popup /Rect [126 96 306 196] /Parent 4 0 R >>",
+        "<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+        "<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] /Parent 6 0 R >>",
+    ]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "neither the locked comment, its pop-up nor the unlocked comment moved");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    // Unlocking it lets the whole page move again, its pop-up with it.
+    set_locked(&mut doc, 0, 0, false).unwrap();
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    assert_eq!(rect(&all[0]), [110.0, 120.0, 128.0, 138.0]);
+    assert_eq!(rect(&all[1]), [136.0, 116.0, 316.0, 216.0]);
+    assert_eq!(rect(&all[2]), [310.0, 320.0, 328.0, 338.0]);
+    assert_eq!(rect(&all[3]), [336.0, 316.0, 516.0, 416.0]);
+}
+
+#[test]
 fn a_radius_and_a_diameter_move_the_points_they_were_fitted_to() {
     let mut doc = document_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",

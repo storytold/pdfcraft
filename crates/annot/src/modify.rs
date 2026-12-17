@@ -773,6 +773,7 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
                     continue;
                 }
                 let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
+                unlocked_geometry(doc, &d)?;
                 if !map_geometry(doc, &mut d, m)? {
                     continue;
                 }
@@ -782,6 +783,7 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
                 popup
             }
             Object::Dict(d) => {
+                unlocked_geometry(doc, d)?;
                 if !map_geometry(doc, d, m)? {
                     continue;
                 }
@@ -796,6 +798,7 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
             && let Some(mut d) = doc.get(r).as_dict().cloned()
             && let Some(rect) = d.get(b"Rect").filter(|o| !resolved_null(doc, o))
         {
+            unlocked_geometry(doc, &d)?;
             let rect = mapped_rect(doc, rect, m)?;
             d.set(b"Rect".to_vec(), rect);
             pending.push((r, d));
@@ -810,6 +813,14 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
         change_annots(doc, p, list)?;
     }
     Ok(changed)
+}
+
+/// Refuse to map a locked annotation's geometry. The ordinary comment edits refuse a locked
+/// comment ([`unlocked`]), and a page transform moves the same geometry, so it refuses the whole
+/// page rather than leaving the locked comment behind while the page turns. A pop-up follows its
+/// annotation, so the lock also keeps its linked pop-up where it is.
+fn unlocked_geometry(doc: &Document, d: &Dict) -> Result<(), AnnotError> {
+    if annotation_flags(doc, d) & FLAG_LOCKED != 0 { Err(AnnotError::Invalid("the comment is locked".into())) } else { Ok(()) }
 }
 
 /// A point through the PDF matrix `m`.
