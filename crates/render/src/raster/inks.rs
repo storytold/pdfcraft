@@ -15,6 +15,9 @@
 //! the route can't draw falls back to the usual raster with
 //! [`RenderWarning::OverprintPreviewOff`] saying why. The web has no threads: there a page is
 //! separated where it is asked for, bounded by the plates' own caps but not by the deadline.
+//!
+//! The plates carry no diagnostics, so a drawn preview reports none of the interpreter's own
+//! warnings (a Type 3 font without widths, content cut at a limit); those come with the usual raster.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
