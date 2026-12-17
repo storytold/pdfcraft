@@ -7766,3 +7766,21 @@ pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `3adc6829c` merged (2026-12-17)
+
+`origin/main` moved ten commits past `e891cb04c` to `3adc6829c` (#7975/#8661/#8516/#7603,
+M2 extract text from the displayed page, M11 PDF/A nested graphics states, M12 FormCalc
+Encode non-ASCII numeric references, XFA Thai dynamic-form text; 15 files +387/−78).
+`merge-tree` rc 0; merged `--no-ff` as `8e4c3f680` (`feat/collab-adapter-projection`) and
+`bf8c0a67d` (`collab/integration`); both heads are 0 behind `origin/main` and their trees
+match, `.github`, `Cargo.toml`/`Cargo.lock` and the pin unchanged.
+
+Gate on `agents` (same gate env) at merge head `bf8c0a67d`: `cargo xtask ci` 10/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm, license-check, deny and parity green;
+nextest 10804 run, 10804 passed (16 slow), 33 skipped; the single red is the known host-env
+upstream `crates/render` `src/text/layout.rs` clippy under stable 1.99.x. Both branches
+pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
