@@ -7702,3 +7702,27 @@ clippy under stable 1.99.x. Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `fb849a593` merged (2026-12-17)
+
+`origin/main` moved seven commits past `3008afbd7` to `fb849a593` (#7870 search filter heads
+with the page label, #7920 Replace Pages registers no field of the replacement file, #7921
+redact removes XMP thumbnails of the unredacted page, #7871, #7941, #7942; 13 files
++322/−38). Merged `--no-ff` as `416847c3e` (`feat/collab-adapter-projection`) and `44507f200`
+(`collab/integration`); the single conflict in `crates/organize/src/lib.rs` was resolved by
+hand: our `replace_pages` → `replace_shown` refactor (for template pages) stays and
+`replace_shown` calls upstream `import::import_pages_for_content`, so Replace Pages drops
+every field of the replacement document while the template revision keeps its adapter path.
+Both heads are 0 behind `origin/main` and their trees match; `.github` (fork base),
+`Cargo.lock` and the `craft-live` pin `copoka/craft-libs@83724dbd` are untouched (upstream
+`3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `44507f200`: `cargo xtask ci` 10/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm, i18n-report, license-check, deny and
+parity green; nextest 10793 run, 10793 passed (5 slow), 33 skipped; the single red is the
+known host-env upstream `crates/render` `src/text/layout.rs` clippy under stable 1.99.x.
+Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
