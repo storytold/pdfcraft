@@ -84,7 +84,7 @@ impl Session {
             return false;
         }
         doc.overprint_preview = on;
-        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::view_config(doc));
+        doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::live_scripts::screen_config(doc));
         doc.generation += 1;
         true
     }

@@ -101,3 +101,37 @@ fn the_pool_draws_the_preview_too() {
     assert!(page.error.is_none(), "{:?}", page.error);
     assert!(mixed(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
 }
+
+/// A page that paints `n` distinct spot inks, one 4 pt column each.
+fn spot_inks_pdf(n: usize) -> Arc<Vec<u8>> {
+    let spaces: String = (0..n).map(|i| format!("/C{i} [/Separation /Ink{i} /DeviceCMYK 5 0 R] ")).collect();
+    let content: String = (0..n).map(|i| format!("/C{i} cs 1 sc {} 0 4 200 re f ", i * 5)).collect();
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ColorSpace << {spaces}>> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 1 1 0] /N 1 >> endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    Arc::new(pdf.into_bytes())
+}
+
+fn spot_inks_page(n: usize) -> RenderedPage {
+    let page = PageRenderer::new(spot_inks_pdf(n), preview()).render(request(0, None, 1.0));
+    assert!(page.error.is_none(), "{:?}", page.error);
+    page
+}
+
+#[test]
+fn a_page_with_more_spot_inks_than_are_separated_is_drawn_the_usual_way_and_says_so() {
+    let page = spot_inks_page(33);
+    assert_eq!(page.warnings, vec![RenderWarning::OverprintPreviewOff(InkFallback::Failed)]);
+}
+
+#[test]
+fn a_page_within_the_spot_ink_limit_keeps_the_preview() {
+    let page = spot_inks_page(32);
+    assert!(page.warnings.is_empty(), "{:?}", page.warnings);
+}

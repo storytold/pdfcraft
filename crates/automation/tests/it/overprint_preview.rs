@@ -85,3 +85,13 @@ fn pdfx_files_open_with_the_preview_unless_the_default_says_otherwise() {
     assert!(bad.is_err_and(|e| e.to_string().contains("pdfx, always, never")), "a bad default names the good ones");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_rejected_call_changes_neither_setting() {
+    let (dir, mut a) = setup("rejected");
+    let doc = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].as_u64().unwrap();
+    assert!(a.call("view_overprint_preview", &json!({ "doc": doc, "default": "never", "on": "bad" })).is_err());
+    let state = ok(&mut a, "view_overprint_preview", json!({ "doc": doc }));
+    assert_eq!((state["default"].clone(), state["on"].clone()), (json!("pdfx"), json!(false)), "{state}");
+    let _ = std::fs::remove_dir_all(dir);
+}

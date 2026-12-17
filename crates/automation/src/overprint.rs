@@ -10,14 +10,19 @@ impl Automation {
     /// Switch the document's overprint preview, and which documents open with it, and report both.
     pub(crate) fn view_overprint_preview(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
-        if let Some(name) = a.opt_str("default")? {
-            let Some(default) = OverprintDefault::from_id(name) else {
+        // Both arguments are read before either setting changes, so a rejected call changes nothing.
+        let default = match a.opt_str("default")? {
+            Some(name) => Some(OverprintDefault::from_id(name).ok_or_else(|| {
                 let names = OverprintDefault::ALL.map(OverprintDefault::id).join(", ");
-                return Err(ToolError::InvalidArgs(format!("default must be one of: {names}")));
-            };
+                ToolError::InvalidArgs(format!("default must be one of: {names}"))
+            })?),
+            None => None,
+        };
+        let on = a.opt_bool("on")?;
+        if let Some(default) = default {
             self.session.set_overprint_default(default);
         }
-        if let Some(on) = a.opt_bool("on")?
+        if let Some(on) = on
             && self.session.set_overprint_preview(id, on)
         {
             // The cached renderer drew with the old setting; page_render must read it again.

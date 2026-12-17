@@ -253,14 +253,16 @@ enum Look {
 
 fn look(memo: &Memo, key: Key) -> Look {
     let mut state = lock(&memo.0);
+    // A page that timed out stays on the usual raster until the pool is rebuilt, even when its
+    // separation finished late: every resolution of it must look the same.
+    if state.slow.contains(&key.page) {
+        return Look::Refused(InkFallback::TooSlow);
+    }
     if let Some(at) = state.kept.iter().position(|c| c.key == key) {
         // The most recently used stays longest.
         let c = state.kept.remove(at);
         state.kept.insert(0, c.clone());
         return Look::Done(c);
-    }
-    if state.slow.contains(&key.page) {
-        return Look::Refused(InkFallback::TooSlow);
     }
     if state.failed.contains(&key) {
         return Look::Refused(InkFallback::Failed);
@@ -297,8 +299,9 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
         let mut state = lock(&memo.0);
         if !state.running.contains(&key) {
             if waited >= SLOT_WAIT.as_millis() {
-                // Its own separation may have just finished.
-                return Ok(state.kept.iter().find(|c| c.key == key).cloned().ok_or(InkFallback::Busy));
+                // Its own separation may have just finished, unless the page is already marked slow.
+                let late = state.kept.iter().find(|c| c.key == key && !state.slow.contains(&key.page)).cloned();
+                return Ok(late.ok_or(InkFallback::Busy));
             }
         } else if waited >= DEADLINE.as_millis() {
             state.slow.insert(key.page);
@@ -341,6 +344,10 @@ fn composite(bytes: &[u8], key: Key) -> Option<Composite> {
     let (page, asked) = (key.page, f32::from_bits(key.asked));
     let opts = craft_prepress::Options::default();
     let plates = craft_prepress::plates(bytes, page, asked, &opts).ok()?;
+    // A spot ink past the separation limit has no plate: the composite would lose it.
+    if !plates.unseparated.is_empty() {
+        return None;
+    }
     let press = craft_prepress::press_profile(bytes, page, &opts).ok()??;
     let output = craft_prepress::Output::new(&press, craft_cms::builtin::srgb(), craft_cms::Intent::RelativeColorimetric, true).ok()?;
     let rgb = plates.composite_to(&[], &output);
@@ -400,5 +407,20 @@ mod tests {
         assert!(matches!(got, Ok(Err(InkFallback::Busy))), "no slot is busy, not slow");
         assert!(start.elapsed() < DEADLINE / 2, "it doesn't wait out the deadline");
         assert!(lock(&memo.0).slow.is_empty(), "nothing is remembered against the page");
+    }
+
+    #[test]
+    fn a_page_marked_slow_stays_on_the_usual_raster_even_with_a_late_composite_kept() {
+        let memo = Memo::default();
+        let key = Key { page: 3, asked: 72 };
+        {
+            let mut state = lock(&memo.0);
+            state.kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+            state.slow.insert(3);
+        }
+        assert!(matches!(look(&memo, key), Look::Refused(InkFallback::TooSlow)));
+        let other = Key { page: 4, asked: 72 };
+        lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3] }));
+        assert!(matches!(look(&memo, other), Look::Done(_)), "pages that did not time out reuse their composite");
     }
 }
