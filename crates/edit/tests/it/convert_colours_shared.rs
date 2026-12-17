@@ -175,7 +175,8 @@ fn pictures_left_alone_are_counted() {
 
 /// #10328: a page whose form draws a form that draws a form, twenty thousand deep, is converted
 /// without running out of stack: the forms within the nesting bound are converted, and the first
-/// one past it is left as it is and counted.
+/// one past it is left as it is and counted once. A form past the bound that the page also draws
+/// directly is converted through that shorter path, and isn't counted.
 #[test]
 fn a_long_chain_of_nested_forms_is_converted_within_a_bound() {
     const FORMS: usize = 20_000;
@@ -183,8 +184,9 @@ fn a_long_chain_of_nested_forms_is_converted_within_a_bound() {
         let mut objs = vec![
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".to_string(),
-            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_string(),
-            "<< >>stream:/Fm Do".to_string(),
+            // /Fz draws the first form past the bound directly, so it is converted after all.
+            format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R /Fz {} 0 R >> >> >>", 5 + 32),
+            "<< >>stream:/Fm Do /Fz Do".to_string(),
         ];
         // Form k (object 5 + k) paints red and draws form k + 1.
         for k in 0..FORMS {
@@ -195,11 +197,12 @@ fn a_long_chain_of_nested_forms_is_converted_within_a_bound() {
         let mut doc = pdf(&refs);
         let settings = ConvertColours { target: ColourTarget::Gray, ..ConvertColours::default() };
         let done = convert_colours(&mut doc, &[0], &settings, &mut no_images).unwrap();
-        (done, stream_text(&doc, ObjRef::new(5, 0)), stream_text(&doc, ObjRef::new(5 + 40, 0)))
+        (done, stream_text(&doc, ObjRef::new(5, 0)), stream_text(&doc, ObjRef::new(5 + 32, 0)), stream_text(&doc, ObjRef::new(5 + 200, 0)))
     });
-    let (done, first, deep) = worker.unwrap().join().expect("no stack overflow");
-    assert_eq!(done.forms_left, 1, "the first form past the bound is left and counted");
-    assert!(done.colours >= 32, "the forms within the bound are converted: {done:?}");
+    let (done, first, reached, deep) = worker.unwrap().join().expect("no stack overflow");
+    assert_eq!(done.forms_left, 1, "one form is left, counted once: {done:?}");
+    assert!(done.colours >= 64, "the forms within the bound of either path are converted: {done:?}");
     assert!(!first.contains("rg"), "the outermost form is in gray: {first}");
-    assert!(deep.contains("1 0 0 rg"), "a form past the bound is as it was: {deep}");
+    assert!(!reached.contains("rg"), "a form past the bound that the page also draws directly is converted: {reached}");
+    assert!(deep.contains("1 0 0 rg"), "a form past the bound of both paths is as it was: {deep}");
 }

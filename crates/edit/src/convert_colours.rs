@@ -296,6 +296,9 @@ struct Run {
     shared: HashSet<ObjRef>,
     /// How many forms the XObjects being converted lie in (#10328).
     depth: usize,
+    /// Forms met past the nesting bound and not converted by a shorter path since: each counted
+    /// once, however many times it was met.
+    left: HashSet<ObjRef>,
 }
 
 /// The XObjects (forms and images, and those the forms draw), and appearance streams, that
@@ -397,10 +400,11 @@ fn convert_xobjects(
             Some(b"Form") if run.depth >= MAX_NESTED_FORMS => {
                 // Not marked done: a shallower path to the same form may still convert it.
                 run.done.remove(&r);
-                result.forms_left += 1;
+                run.left.insert(r);
                 None
             }
             Some(b"Form") => {
+                run.left.remove(&r);
                 let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
                 let cs = cs_resources(doc, res.as_ref());
                 let (new, n) = match s.decoded() {
@@ -463,7 +467,7 @@ pub fn convert_colours(
     let all = page_list(doc);
     check(pages, all.len())?;
     let mut result = Converted::default();
-    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages), depth: 0 };
+    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages), depth: 0, left: HashSet::new() };
     for &i in pages {
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
@@ -528,6 +532,7 @@ pub fn convert_colours(
             result.pages += 1;
         }
     }
+    result.forms_left = run.left.len();
     Ok(result)
 }
 
