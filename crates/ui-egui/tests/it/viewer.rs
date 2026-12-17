@@ -7,7 +7,7 @@ use egui_kittest::kittest::{By, Queryable};
 use std::sync::{Arc, Mutex};
 
 use craft::host::{Host, Picked, ScriptedFiles, Wake};
-use craft::platform::clipboard::{Clipboard, EventClipboard};
+use craft::platform::clipboard::{Clipboard, EventClipboard, RGBA8};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
 use craft::ui::dialog::dialog_id;
@@ -2460,15 +2460,21 @@ fn picture_harness() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
 
 /// [`picture_harness`] in a window of this size.
 fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
+    picture_harness_sized_with_clipboard(size, &Written::default())
+}
+
+/// [`picture_harness_sized`] whose clipboard writes are also returned to the test.
+fn picture_harness_sized_with_clipboard(size: egui::Vec2, written: &Written) -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     let mut px = image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 200, 30, 255]));
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let pdf = pdfcraft_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
+    let written = written.clone();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            let mut app = app_on(Arc::new(ScriptedFiles::new()), &written);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "pic.pdf", None, pdf.to_vec()).unwrap();
             app
@@ -2479,8 +2485,9 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
 }
 
 #[test]
-fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
-    let (px, mut h) = picture_harness();
+fn a_clicked_picture_is_selected_and_ctrl_c_copies_pixels_to_the_image_clipboard() {
+    let written = Written::default();
+    let (px, mut h) = picture_harness_sized_with_clipboard(egui::vec2(1400.0, 900.0), &written);
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     h.hover_at(at);
@@ -2491,10 +2498,18 @@ fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
-    let (name, bytes) = h.state().last_copied_file.clone().expect("the image was copied as a file");
-    assert_eq!(name, "pic p1 img1.png");
-    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().into_rgba8();
-    assert_eq!(decoded.into_raw(), px.into_raw(), "lossless, at full size");
+    let writes = written.0.lock().unwrap();
+    let flavor = writes
+        .last()
+        .expect("Ctrl+C writes to the system clipboard")
+        .iter()
+        .find(|(mime, _)| mime == RGBA8)
+        .expect("the clipboard receives image pixels");
+    assert_eq!(u32::from_le_bytes(flavor.1[0..4].try_into().unwrap()), 40);
+    assert_eq!(u32::from_le_bytes(flavor.1[4..8].try_into().unwrap()), 30);
+    assert_eq!(&flavor.1[8..], px.as_raw(), "the clipboard receives the original pixels at full size");
+    assert!(h.state().last_copied_file.is_none(), "Ctrl+C copies an image, not a file");
+    drop(writes);
     // Escape deselects.
     h.key_press(egui::Key::Escape);
     h.run_steps(1);
