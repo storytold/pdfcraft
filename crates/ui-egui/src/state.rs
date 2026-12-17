@@ -171,6 +171,17 @@ pub(crate) struct DocumentCopyJob {
     bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
+    /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
+    /// text taken so far, and the renderer the pages so far were read with.
+    next: usize,
+    out: String,
+    renderer: Option<pdfcraft_render::PageRenderer>,
+}
+
+/// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
+pub(crate) enum CopyStep {
+    Done(String),
+    More(Box<DocumentCopyJob>),
 }
 
 impl DocumentCopyJob {
@@ -183,7 +194,16 @@ impl DocumentCopyJob {
             })
             .collect();
         let bottoms = doc.info.pages.iter().map(|p| crate::canvas::selection_bottom(p.height, v.session.selection_footer_percent)).collect();
-        DocumentCopyJob { pages, span: None, bottoms, bytes: doc.bytes.clone(), password: doc.password.as_deref().map(std::sync::Arc::from) }
+        DocumentCopyJob {
+            pages,
+            span: None,
+            bottoms,
+            bytes: doc.bytes.clone(),
+            password: doc.password.as_deref().map(std::sync::Arc::from),
+            next: 0,
+            out: String::new(),
+            renderer: None,
+        }
     }
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
@@ -199,39 +219,30 @@ impl DocumentCopyJob {
         job
     }
 
-    /// The document's text in page order, a page per line run. Each page read here is let go
-    /// once its text is taken, so a large document never holds every page's text layer at once.
-    /// `None` when `cancel` was set.
-    pub(crate) fn text(self, cancel: &craft::host::queue::Cancel) -> Option<String> {
-        let mut renderer: Option<pdfcraft_render::PageRenderer> = None;
-        let mut out = String::new();
-        let mut push = |text: String| {
-            if !text.is_empty() {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(&text);
-            }
-        };
-        // The glyphs taken from `page`: all of them, or the part a selection covers.
-        let span = self.span;
-        let part = |page: usize, t: &pdfcraft_render::PageText| {
-            let range = match span {
-                Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
-                None => 0..t.glyphs.len(),
-            };
-            t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
-        };
-        for (page, p) in self.pages.into_iter().enumerate() {
+    /// The document's text in page order, a page per line run, taking the pages in order until
+    /// `reads` of them had to be read from the document: the text once every page is taken, else
+    /// the job to run again for the rest (the web runs a copy on the UI thread, a page read per
+    /// pass). Each page read here is let go once its text is taken, so a large document never
+    /// holds every page's text layer at once. `None` when `cancel` was set.
+    pub(crate) fn run(mut self, cancel: &craft::host::queue::Cancel, reads: usize) -> Option<CopyStep> {
+        let mut read = 0;
+        while self.next < self.pages.len() {
             if cancel.is_cancelled() {
                 return None;
             }
-            match p {
-                CopyPage::Read(t) => push(part(page, &t)),
+            if read == reads && matches!(self.pages[self.next], CopyPage::ToRead) {
+                return Some(CopyStep::More(Box::new(self)));
+            }
+            let page = self.next;
+            self.next += 1;
+            let text = match std::mem::replace(&mut self.pages[page], CopyPage::Skip) {
+                CopyPage::Read(t) => self.part(page, &t),
                 CopyPage::ToRead => {
-                    let r = renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: self.password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(self.bytes.clone(), config)
+                    read += 1;
+                    let (bytes, password) = (&self.bytes, &self.password);
+                    let r = self.renderer.get_or_insert_with(|| {
+                        let config = pdfcraft_render::RenderConfig { password: password.clone(), ..Default::default() };
+                        pdfcraft_render::PageRenderer::new(bytes.clone(), config)
                     });
                     let req = pdfcraft_render::RenderRequest {
                         page,
@@ -241,14 +252,27 @@ impl DocumentCopyJob {
                         tag: 0,
                         preview: false,
                     };
-                    if let Some(t) = r.render(req).text {
-                        push(part(page, &t));
-                    }
+                    r.render(req).text.map(|t| self.part(page, &t)).unwrap_or_default()
                 }
-                CopyPage::Skip => {}
+                CopyPage::Skip => String::new(),
+            };
+            if !text.is_empty() {
+                if !self.out.is_empty() {
+                    self.out.push('\n');
+                }
+                self.out.push_str(&text);
             }
         }
-        Some(out)
+        Some(CopyStep::Done(self.out))
+    }
+
+    /// The glyphs taken from `page`: all of them, or the part a selection covers.
+    fn part(&self, page: usize, t: &pdfcraft_render::PageText) -> String {
+        let range = match self.span {
+            Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
+            None => 0..t.glyphs.len(),
+        };
+        t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
     }
 }
 

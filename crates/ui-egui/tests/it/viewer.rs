@@ -1095,6 +1095,47 @@ trailer << /Root 1 0 R >>
     assert!(h.query_all_by_label("Repair log").next().is_some(), "the repair log shows");
 }
 
+/// A `/Perms` whose byte 8 disagrees with `/EncryptMetadata` is noted in the repair log, but
+/// nothing read changes, so the file is not said to have been repaired.
+#[test]
+fn a_perms_note_alone_does_not_say_the_file_was_repaired() {
+    use pdfcraft_cos::{Algorithm, NewEncryption, SaveOptions, write_full};
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf.to_vec())).unwrap();
+    let params = NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: false,
+        seed: [5; 32],
+    };
+    doc.set_encryption(&params).unwrap();
+    let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    // `/Perms` says F; the dictionary now says true, in as many bytes.
+    let at = saved.windows(21).position(|w| w == b"/EncryptMetadata fals").expect("/EncryptMetadata false");
+    let mut edited = saved.clone();
+    edited.splice(at..at + 22, b"/EncryptMetadata true ".iter().copied());
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "perms.pdf", None, edited.clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().repair_log().len(), 1, "the note is kept");
+    assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -1384,7 +1425,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let dir = Dir(std::env::temp_dir().join(format!("pdfcraft-title-dirty-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // The Save pick is answered with b.pdf's own name, so the title changes only by the mark.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
     assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
@@ -2204,9 +2245,13 @@ fn in_panel_view(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> bool {
 }
 
 /// Whether page `n`'s thumbnail is wholly in the Pages panel's view. The panel builds only the thumbnails near its
-/// view, so one it has not built is out of sight.
+/// view, so one it has not built is out of sight. The platform reports a node the view cuts off down to the view's
+/// edge (none at all for one scrolled wholly out), so a thumbnail shorter than the tallest one built is cut off.
 fn thumbnail_in_view(h: &Harness<'static, PdfCraftApp>, n: usize) -> bool {
-    h.query_all_by_label(&format!("Page {n}")).find(is_thumbnail).is_some_and(|node| in_panel_view(h, node.rect()))
+    let tallest = h.query_all_by_role(egui::accesskit::Role::ListItem).map(|node| node.rect().height()).fold(0.0, f32::max);
+    h.query_all_by_label(&format!("Page {n}"))
+        .find(is_thumbnail)
+        .is_some_and(|node| in_panel_view(h, node.rect()) && node.rect().height() >= tallest - 0.5)
 }
 
 #[test]

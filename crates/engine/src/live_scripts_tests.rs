@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::screen_config;
-use crate::{DocId, Session};
+use crate::{DocId, MAX_TIMER_RUNS, Session};
 
 /// A PDF of `objs` (object 1 the catalog), with its cross-reference table.
 fn pdf(objs: &[String]) -> Vec<u8> {
@@ -312,6 +312,27 @@ fn a_cap_of_no_timer_runs_only_moves_the_clock() {
     assert_eq!(run.ran, 0);
     assert_eq!((s.script_clock(id), s.next_timer(id)), (Some(100.0), Some(100.0)));
     assert_eq!(s.run_timers_at_most(id, 100.0, 1).ran, 1);
+}
+
+/// A caller that has used its time (the viewer's frame) stops between timer runs: the timers
+/// it didn't reach stay due and run at the next call, still earliest first (#7896).
+#[test]
+fn timers_a_caller_stops_before_stay_due_and_run_next_time_in_order() {
+    let open = "app.setTimeOut('console.println(\"t3\")', 30); app.setTimeOut('console.println(\"t1\")', 10); \
+                app.setTimeOut('console.println(\"t2\")', 20);";
+    let mut s = Session::new();
+    let id = s.open("t.pdf", None, Arc::new(timer_pdf(open)), None).unwrap();
+    assert!(s.show_page(id, 0, 0.0).output.errors.is_empty());
+    let printed = |run: &crate::live_scripts::ScriptRun| -> Vec<String> {
+        run.output.console.iter().map(|l| l.trim().to_string()).filter(|l| ["t1", "t2", "t3"].contains(&l.as_str())).collect()
+    };
+    let first = s.run_timers_while(id, 100.0, MAX_TIMER_RUNS, &mut || false);
+    assert_eq!(first.ran, 1, "{first:?}");
+    assert_eq!(printed(&first), ["t1"]);
+    assert!(s.next_timer(id).is_some_and(|at| at <= 100.0), "the others are still due");
+    let rest = s.run_timers_while(id, 100.0, MAX_TIMER_RUNS, &mut || true);
+    assert_eq!(printed(&rest), ["t2", "t3"]);
+    assert_eq!(s.next_timer(id), None);
 }
 
 /// A script refused before it runs (too long) leaves the page's timers running.
