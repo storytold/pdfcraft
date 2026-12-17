@@ -3281,6 +3281,57 @@ fn a_cell_padded_with_spaces_joins_the_next_cell_of_its_row() {
     assert!(!line_of_cells("Item    ", 160.0), "padded, but the next cell is too far");
 }
 
+/// Triple-click takes the whole visual line: a row of table cells set far apart (each its own
+/// line in `line_of`, as a table's cells are) is selected whole, whatever the script or size.
+#[test]
+fn a_triple_click_line_takes_every_cell_of_its_row() {
+    let mut v = Vec::new();
+    word(&mut v, "Total", 10.0, 10.0, 6.0);
+    word(&mut v, "1,234.56", 200.0, 10.0, 6.0);
+    word(&mut v, "USD", 400.0, 10.0, 6.0);
+    let t = layout(v);
+    let last = t.glyphs.len() - 1;
+    assert_ne!(t.line_of[0], t.line_of[last], "the cells are lines of their own, which triple-click must bridge");
+    assert_eq!(t.line_at(8), Some((0, last)), "a triple click on the amount takes the whole row");
+    assert_eq!(t.line_at(0), Some((0, last)), "and from its first cell");
+    assert_eq!(t.line_at(last), Some((0, last)), "and from its last");
+    assert_eq!(t.text_of(0..last + 1), "Total\n1,234.56\nUSD", "copy keeps one line per run");
+    // Nearest and row drags still see the cell's own line, not the bridged row.
+    let (x0, x1) = t.line_span(8).expect("the amount's line");
+    assert_eq!((x0, x1), (t.glyphs[5].rect[0], t.glyphs[12].rect[2]));
+
+    // A short label and a taller value on one baseline are one row too.
+    let t = layout(vec![em_box("A", 10.0, 100.0, 16.0, 109.0), em_box("B", 200.0, 96.0, 214.0, 110.0)]);
+    assert_ne!(t.line_of[0], t.line_of[1]);
+    assert_eq!(t.line_at(0), Some((0, 1)), "mixed sizes on one baseline bridge");
+
+    // Right-to-left words bridge the same way.
+    let mut v = Vec::new();
+    word(&mut v, "שלום", 10.0, 10.0, 6.0);
+    word(&mut v, "עולם", 300.0, 10.0, 6.0);
+    let t = layout(v);
+    assert_ne!(t.line_of[0], t.line_of[7]);
+    assert_eq!(t.line_at(0), Some((0, 7)), "a right-to-left row bridges too");
+
+    // Rows above and below stay out: a line that bridged everything would pass every case so far.
+    let mut v = Vec::new();
+    word(&mut v, "above", 10.0, 10.0, 6.0);
+    word(&mut v, "below", 10.0, 40.0, 6.0);
+    let t = layout(v);
+    assert_ne!(t.line_of[0], t.line_of[5]);
+    assert_eq!(t.line_at(0), Some((0, 4)), "the row above is not joined to the row below");
+    assert_eq!(t.line_at(5), Some((5, 9)), "and the row below stays its own");
+}
+
+/// A line whose boxes are all non-finite has no span to report, rather than an inverted one.
+#[test]
+fn a_line_of_non_finite_boxes_has_no_span() {
+    let mut v = Vec::new();
+    word(&mut v, "wild", f32::NAN, 10.0, 6.0);
+    let t = layout(v);
+    assert_eq!(t.line_span(0), None);
+}
+
 /// Past the end of a short row, the pointer stays on that row: a longer row just below,
 /// nearer by the old distance, used to take the drag's end into it.
 #[test]

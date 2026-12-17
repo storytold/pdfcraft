@@ -324,9 +324,9 @@ impl PageText {
         Some((first, last))
     }
 
-    /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
-    /// consecutive.
-    pub fn line_at(&self, i: usize) -> Option<(usize, usize)> {
+    /// The glyph range of the line `i` is on as `line_of` groups it: consecutive glyphs sharing a
+    /// line index.
+    fn line_range(&self, i: usize) -> Option<(usize, usize)> {
         self.glyphs.get(i)?;
         let line = self.line_of.get(i)?;
         let same = |k: usize| self.line_of.get(k) == Some(line);
@@ -337,6 +337,61 @@ impl PageText {
         let mut last = i;
         while same(last + 1) {
             last += 1;
+        }
+        Some((first, last))
+    }
+
+    /// The box of a line's glyphs and the span of its ink (blank padding left aside, as
+    /// [`Self::line_span`] has it). `None` when a box is not finite.
+    fn line_bounds(&self, (first, last): (usize, usize)) -> Option<([f32; 4], (f32, f32))> {
+        let line = self.glyphs.get(first..=last)?;
+        let mut bb = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for g in line {
+            union(&mut bb, &g.rect);
+        }
+        let span = |inked: bool| {
+            line.iter()
+                .filter(|g| !inked || !g.text.trim().is_empty())
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), g| (x0.min(g.rect[0]), x1.max(g.rect[2])))
+        };
+        let (ink0, ink1) = span(true);
+        let ink = if ink0 <= ink1 { (ink0, ink1) } else { span(false) };
+        (bb.iter().all(|v| v.is_finite()) && ink.0 <= ink.1).then_some((bb, ink))
+    }
+
+    /// Whether two lines' boxes sit on one visual row: each one's centre lies within the other.
+    fn same_row(a: [f32; 4], b: [f32; 4]) -> bool {
+        let (ca, cb) = ((a[1] + a[3]) / 2.0, (b[1] + b[3]) / 2.0);
+        (b[1]..=b[3]).contains(&ca) && (a[1]..=a[3]).contains(&cb)
+    }
+
+    /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
+    /// consecutive. Runs beside each other on its row, which a column gutter does not part (table
+    /// cells, a label and its value), are taken whole, so a triple click selects what reads as one
+    /// visual line.
+    pub fn line_at(&self, i: usize) -> Option<(usize, usize)> {
+        let seed = self.line_range(i)?;
+        let Some((row, _)) = self.line_bounds(seed) else { return Some(seed) };
+        let h = row[3] - row[1];
+        if h <= 0.0 {
+            return Some(seed);
+        }
+        let (mut first, mut last) = seed;
+        while last + 1 < self.glyphs.len() {
+            let Some(next) = self.line_range(last + 1) else { break };
+            let Some((next_row, _)) = self.line_bounds(next) else { break };
+            if !Self::same_row(row, next_row) {
+                break;
+            }
+            last = next.1;
+        }
+        while first > 0 {
+            let Some(prev) = self.line_range(first - 1) else { break };
+            let Some((prev_row, _)) = self.line_bounds(prev) else { break };
+            if !Self::same_row(row, prev_row) {
+                break;
+            }
+            first = prev.0;
         }
         Some((first, last))
     }
@@ -684,14 +739,7 @@ impl PageText {
     /// heading indented with spaces past a barcode beside it) are not where its text is. A line of
     /// spaces only spans its spaces.
     fn line_span(&self, i: usize) -> Option<(f32, f32)> {
-        let (first, last) = self.line_at(i)?;
-        let line = self.glyphs.get(first..=last)?;
-        let span = |inked: bool| {
-            line.iter()
-                .filter(|g| !inked || !g.text.trim().is_empty())
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), g| (x0.min(g.rect[0]), x1.max(g.rect[2])))
-        };
-        Some(Some(span(true)).filter(|(x0, x1)| x0 <= x1).unwrap_or_else(|| span(false)))
+        self.line_bounds(self.line_range(i)?).map(|(_, span)| span)
     }
 
     /// The glyphs whose centre lies inside `rect` (view space, corners in either order), in
