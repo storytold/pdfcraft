@@ -357,7 +357,7 @@ pub(crate) fn source_rect(doc: &Document, params: &Dict) -> Option<[f64; 4]> {
     let array = doc.resolve(params.get(b"SourceRect")?);
     let values: Vec<f64> = array.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<_>>()?;
     let r: [f64; 4] = values.try_into().ok()?;
-    r.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(r)
+    r.iter().all(|v| v.is_finite() && v.abs() <= crate::objects::MAX_COORDINATE).then_some(r)
 }
 
 /// Whether two boxes are the same up to rounding through a transform.
