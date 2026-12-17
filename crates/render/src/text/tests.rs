@@ -865,6 +865,19 @@ fn a_redraw_passes_over_a_repeat_that_also_fits_the_next_glyph() {
     assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
 }
 
+/// Many strokes of repeats that each also fit the next replaced glyph, before a redraw that can't
+/// end, don't use up the search's work: it tries each place once, and the true redraw after them
+/// still takes its replacement.
+#[test]
+fn many_fitting_repeat_strokes_leave_work_for_the_true_redraw() {
+    let a = |mode: u32| format!("1 0 0 1 30 200 Tm {mode} Tr (a) Tj");
+    let body = format!("{} 0 Tr 1 0 0 1 40 200 Tm (b) Tj", vec![a(0); 48].join(" "));
+    let pairs = vec![format!("{} {}", a(0), a(1)); 24].join(" ");
+    let pdf = marked_pages(&[&format!("BT /F1 10 Tf /Span <</ActualText (X)>> BDC {body} EMC {pairs} 0 Tr 1 0 0 1 60 200 Tm (c) Tj {body} ET")]);
+    let text = marked_text(&pdf, 0).plain_text();
+    assert!(!text.contains('b'), "{text:?}");
+    assert!(text.contains('X'), "{text:?}");
+}
 /// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
 #[test]
 fn stroked_text_that_repeats_no_fill_is_kept() {
