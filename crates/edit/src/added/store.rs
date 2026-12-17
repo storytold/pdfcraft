@@ -110,16 +110,6 @@ fn for_each_content_entry(doc: &Document, page: &pdfcraft_model::Page, mut visit
     });
 }
 
-/// The unit an item's `/PCAdded` coordinates were written in: the `/UserUnit` it records, or 1 for
-/// items written before display space followed `/UserUnit`.
-pub(crate) fn recorded_unit(doc: &Document, params: &Dict) -> f64 {
-    params
-        .get(b"UserUnit")
-        .and_then(|u| doc.resolve(u).as_f64())
-        .filter(|u| u.is_finite() && *u >= 1.0)
-        .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
-}
-
 /// Finds page marks and editable added content in one pass over the page content entries.
 pub fn scan_markers(doc: &Document) -> MarkerScan {
     let mut scan = MarkerScan::default();
@@ -156,7 +146,7 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                         // Display points depend on the page's /UserUnit. An item records the one it was
                         // written for; none means 1, as for items written before display space followed
                         // /UserUnit.
-                        let written = written_user_unit(params);
+                        let written = written_user_unit(doc, params);
                         let now = page.user_unit(doc);
                         let view = page.view_matrix(doc);
                         // Read the record in the frame it was drawn for, then show it in today's
@@ -236,7 +226,7 @@ pub(crate) fn record_basis(doc: &Document, params: &Dict, stream: Option<[f64; 6
     if let Some(m) = recorded_basis(doc, params) {
         return m;
     }
-    let factor = unit / recorded_unit(doc, params);
+    let factor = unit / written_user_unit(doc, params);
     let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
     if let Some(m) = stream.and_then(finite) {
         // A stream written with the record's own unit is already that frame's view. Only a
@@ -330,11 +320,18 @@ fn validate(c: &Content) -> Result<(), EditError> {
     Ok(())
 }
 
-/// The /UserUnit an item records it was written for, read as a page's own is: a number from 1 up,
-/// at most [`pdfcraft_model::MAX_USER_UNIT`]; none (or anything else) is 1. The list and a restyle
-/// both read it here, so they agree on whether the page's /UserUnit changed since.
-fn written_user_unit(params: &Dict) -> f64 {
-    params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
+/// The /UserUnit an item records it was written for: the `/UserUnit` it stores, or 1 for items
+/// written before display space followed `/UserUnit`. It is read as a page's own unit is: a number
+/// from 1 up, at most [`pdfcraft_model::MAX_USER_UNIT`]; none (or anything else) is 1. An indirect
+/// number is resolved like a direct one, so a reference to 2 and a direct 2 describe the same
+/// frame. The list, a basis fallback and a restyle all read it here, so they agree on whether the
+/// page's unit changed since the item was written.
+pub(crate) fn written_user_unit(doc: &Document, params: &Dict) -> f64 {
+    params
+        .get(b"UserUnit")
+        .and_then(|u| doc.resolve(u).as_f64())
+        .filter(|u| u.is_finite() && *u >= 1.0)
+        .map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
 }
 
 /// The item's own source box in its recorded view's coordinates, before `/PCPlacement` is applied.
@@ -450,7 +447,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     // view the box is converted back into it, and text points are brought to that frame's unit.
     let old_params =
         obj.and_then(|r| doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()));
-    let written = old_params.as_ref().map(written_user_unit).unwrap_or(user_unit);
+    let written = old_params.as_ref().map(|p| written_user_unit(doc, p)).unwrap_or(user_unit);
     let kept = match (obj, &old_params) {
         (Some(r), Some(params)) => Some(basis(doc, r, params, now, user_unit)),
         _ => None,
