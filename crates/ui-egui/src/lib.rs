@@ -60,8 +60,8 @@ mod panels;
 pub mod panes;
 pub mod tab_group;
 pub use print_ui::{
-    DefaultPaperSource, Handling as PrintHandling, OptionsSource, PrintDraft, PrinterPapersSource, PrinterSetup, PrinterSource, Spooler,
-    TwoSidedSource, Which as PrintWhich, system_printers, system_two_sided,
+    DefaultPaperSource, DriverDialog, Handling as PrintHandling, OptionsSource, PrintDraft, PrinterPapersSource, PrinterSetup, PrinterSource,
+    Spooler, TwoSidedSource, Which as PrintWhich, system_printers, system_two_sided,
 };
 pub use redact_ui::{HiddenDraft, RedactPrefs, SearchDraft as RedactSearchDraft, SearchMode as RedactSearchMode};
 pub use tab_group::{TabGroup, TabGroupColor, TabGroupId};
@@ -86,6 +86,7 @@ pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
 pub use recovery::AUTOSAVE_SECS;
 pub use workflows::js_dialogs::JsDialog;
+pub use workflows::js_ui::ScriptFailure;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
 pub mod agent_scope;
@@ -319,6 +320,16 @@ pub struct PdfCraftApp {
     /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
     /// left edge as the pane closes and opens.
     pub(crate) toolbar_tools_open: bool,
+    /// The page area's left edge and the floating toolbar's left edge as the last pass that showed the toolbar placed
+    /// them: the toolbar follows that edge as the rail and its panel move it. `None` until the toolbar has shown floating.
+    pub(crate) toolbar_margin: Option<(f32, f32)>,
+    /// The layout is the one the app started with or the settings restored, and no pass has measured the page edge a
+    /// document's panels set since: that pass puts a floating toolbar the layout left over those panels beside the edge
+    /// (`settle_a_restored_toolbar`).
+    pub(crate) toolbar_restored: bool,
+    /// The dock was reset and the floating toolbar still waits for its place beside the page area, which the dock knows
+    /// only once it has placed its columns with the toolbar shown.
+    pub(crate) place_toolbar: bool,
     /// The last automatic Tools width, for preserving a user-resized dock.
     pub(crate) default_tools_width: f32,
     /// The right panel that was open when the user switched to Read mode, which starts with the
@@ -434,6 +445,8 @@ pub struct PdfCraftApp {
     pub printer_papers_source: Option<PrinterPapersSource>,
     /// What print jobs go to: the system spooler unless a test stands in ([`Spooler`]).
     pub spooler: Option<Spooler>,
+    /// Driver dialog override for hosts and tests.
+    pub driver_dialog: Option<DriverDialog>,
     /// Reads the picked printer's two-sided support in the background (the desktop app sets it;
     /// see [`TwoSidedSource`]). Without one the dialog goes by the printer list alone.
     pub two_sided_source: Option<TwoSidedSource>,
@@ -490,6 +503,10 @@ pub struct PdfCraftApp {
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
+    /// Preferences: draw the validation outline and mark over signed signature widgets. Off
+    /// leaves the signer's own appearance uncovered; validation and the Signatures panel are
+    /// unchanged (#4221). Kept in the settings.
+    pub show_signature_badges: bool,
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
     pub text_links: bool,
@@ -552,6 +569,11 @@ pub struct PdfCraftApp {
     pub script_messages_dropped: u64,
     /// The form script message a notice shows now, drawn with its title and icon (#4293).
     pub(crate) script_shown: Option<js_ui::ScriptShown>,
+    /// The notice that a form script failed, waiting for the notice on screen: the latest action's first error,
+    /// clipped ([`Self::note_script_failure`]).
+    pub script_failure: Option<ScriptFailure>,
+    /// The error the failure notice on screen quotes: put back to wait if the card limit drops it before its time.
+    pub(crate) script_failure_shown: Option<ScriptFailure>,
     /// The notices posted since the last pass, which `notices::show` hands to the toast service.
     pub(crate) posted_notices: Vec<craft::ui::notices::PostedNotice>,
     /// The text of the last refused edit's notice, for a dialog that shows the refusal in place.
@@ -564,7 +586,10 @@ pub struct PdfCraftApp {
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
     pub password_prompt: Option<PasswordPrompt>,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
-    pub(crate) text_copies: Queue<DocId, String>,
+    pub(crate) text_copies: Queue<DocId, state::CopyStep>,
+    /// `text_copies` has no lanes (the web): the app runs its job itself, a page read per pass
+    /// ([`PdfCraftApp::drain_text_copies`]).
+    pub(crate) text_copies_inline: bool,
     /// Reveal-in-file-manager calls, which can block on a slow mount; their failures are shown by `drain_reveals`.
     pub(crate) reveal_jobs: Queue<std::path::PathBuf, Result<(), String>>,
     pub unlock_prompt: Option<UnlockPrompt>,

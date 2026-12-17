@@ -115,12 +115,16 @@ fn linked_pages(count: usize, password: Option<&str>) -> Vec<u8> {
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    harness_with(fixture())
+}
+
+fn harness_with(pdf: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "links.pdf", None, fixture()).unwrap();
+            app.open_bytes(&egui::Context::default(), "links.pdf", None, pdf).unwrap();
             app.set_option(&egui::Context::default(), "left", "closed").unwrap();
             app.set_option(&egui::Context::default(), "panel", "none").unwrap();
             app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
@@ -355,6 +359,44 @@ fn tab_reaches_a_link_and_enter_follows_it() {
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().pending_link, pending(LINK_URL, LinkOrigin::Link));
+}
+
+/// A link click puts the key focus on the link, and the arrows still scroll the page and turn its pages.
+#[test]
+fn the_arrows_still_move_the_page_after_a_link_click() {
+    let _gpu = gpu();
+    let mut h = harness_with(linked_pages(3, None));
+    click_link(&mut h);
+    assert_eq!(h.state().pending_link, pending(LINK_URL, LinkOrigin::Link));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert_eq!(h.state().pending_link, None);
+    let before = h.state().views[0].view.offset;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.state().views[0].view.offset.1 > before.1, "Down scrolls the page: {before:?} to {:?}", h.state().views[0].view.offset);
+    let page = h.state().views[0].current();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() > page, "Right turns to the next page");
+}
+
+/// A link that Tab put the focus on leaves the arrows to the page view too.
+#[test]
+fn the_arrows_still_move_the_page_from_a_tabbed_link() {
+    let _gpu = gpu();
+    let mut h = harness_with(linked_pages(3, None));
+    click_link_at(&mut h, 390.0);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    let before = h.state().views[0].view.offset;
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert!(h.state().views[0].view.offset.1 > before.1, "Down scrolls the page");
+    let page = h.state().views[0].current();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!(h.state().views[0].current() > page, "Right turns to the next page");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
