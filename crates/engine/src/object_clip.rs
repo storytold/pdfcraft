@@ -196,7 +196,13 @@ pub(crate) fn delete(
 }
 
 /// [`Edit::PasteObjects`]: the copy's resources as `doc` holds them, then the paste.
-pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &ObjectClip, offset: [f64; 2]) -> Result<(), EditError> {
+pub(crate) fn paste(
+    doc: &mut pdfcraft_cos::Document,
+    page: usize,
+    clip: &ObjectClip,
+    offset: [f64; 2],
+    layers: &[(pdfcraft_cos::ObjRef, bool)],
+) -> Result<(), EditError> {
     let resources = Object::Dict(clip.copied.resources.clone());
     let refused =
         |e: pdfcraft_organize::OrganizeError| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("the copied objects can't be pasted: {e}")));
@@ -212,7 +218,7 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &Object
         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("the copied objects' resources could not be copied".into())));
     };
     let copied = pdfcraft_edit::CopiedObjects { resources, ..clip.copied.clone() };
-    pdfcraft_edit::paste_objects(doc, page, &copied, offset)?;
+    pdfcraft_edit::paste_objects_with_layers(doc, page, &copied, offset, layers)?;
     Ok(())
 }
 

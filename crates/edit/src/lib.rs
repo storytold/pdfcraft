@@ -51,7 +51,7 @@ pub mod objects;
 pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, copy_objects, copy_objects_with_layers,
     editable_objects, editable_objects_with_layers, move_objects, move_objects_with_layers, object_inventory, object_inventory_with_layers,
-    paste_objects,
+    paste_objects, paste_objects_with_layers,
 };
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};

@@ -90,10 +90,12 @@ pub fn copy_objects_with_layers(
     // graphic is actually selected.
     let graphic_indexes = indexes(ObjectKind::Graphic);
     let graphics = if graphic_indexes.is_empty() { Vec::new() } else { crate::graphics::page_graphics_with_layers(doc, page, layers)? };
+    let mut graphic_ranges = Vec::new();
     for index in graphic_indexes {
         let graphic =
             graphics.get(index).ok_or_else(|| EditError::Invalid("a selected graphic no longer exists; select the objects again".into()))?;
         keep.extend(graphic.start..graphic.end);
+        graphic_ranges.push(graphic.start..graphic.end);
     }
     // Added content owns its stream: everything that stream paints is the item.
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
@@ -114,21 +116,11 @@ pub fn copy_objects_with_layers(
     let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
-    let mut drawn = replay(&ops, &keep, &shows)?;
     // A graphic cut by the page edge is copied clipped to the source page: the part the page hid
-    // must not appear when the copy is pasted on a wider page. The clip opens the content, inside
-    // the `q … Q` the paste draws it in: a second wrapper here would consume one more save, and a
-    // source nested close to the limit would no longer paste.
-    if !graphics.is_empty() {
-        let [x0, y0, x1, y1] = p.crop(doc);
-        let mut clip = vec![
-            Op::new("re", vec![Object::Real(x0), Object::Real(y0), Object::Real(x1 - x0), Object::Real(y1 - y0)]),
-            Op::new("W", Vec::new()),
-            Op::new("n", Vec::new()),
-        ];
-        clip.append(&mut drawn);
-        drawn = clip;
-    }
+    // must not appear when the copy is pasted on a wider page. The crop wraps only the copied
+    // graphics; images keep their own explicit source clips.
+    let crop = (!graphic_ranges.is_empty()).then(|| p.crop(doc));
+    let drawn = replay(&ops, &keep, &shows, crop, &graphic_ranges)?;
     let rect = objects.iter().map(|o| o.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
     Ok(CopiedObjects { resources: used_resources(doc, &res, &drawn), content: serialize_ops(&drawn), rect, objects })
 }
@@ -140,13 +132,35 @@ fn paints(op: &Op) -> bool {
 
 /// The page's operators up to the last of `keep`, painting only `keep` (see the module docs).
 /// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]).
-fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i64)>) -> Result<Vec<Op>, EditError> {
+fn replay(
+    ops: &[Op],
+    keep: &BTreeSet<usize>,
+    shows: &HashMap<usize, (Matrix, i64)>,
+    crop: Option<[f64; 4]>,
+    graphics: &[std::ops::Range<usize>],
+) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
+    let mut crop_starts = BTreeMap::new();
+    let mut crop_ends = BTreeSet::new();
+    if let Some(crop) = crop {
+        for range in graphics {
+            crop_starts.insert(range.start, crop);
+            crop_ends.insert(range.end);
+        }
+    }
     let mut out = Vec::new();
     let (mut depth, mut in_text) = (0usize, false);
     let (mut path, mut clips) = (Vec::new(), false);
     for (i, op) in ops.iter().enumerate().take(last.saturating_add(1)) {
         let kept = keep.contains(&i);
+        if let Some(&[x0, y0, x1, y1]) = crop_starts.get(&i) {
+            out.push(Op::new("q", Vec::new()));
+            out.extend([
+                Op::new("re", vec![Object::Real(x0), Object::Real(y0), Object::Real(x1 - x0), Object::Real(y1 - y0)]),
+                Op::new("W", Vec::new()),
+                Op::new("n", Vec::new()),
+            ]);
+        }
         match op.op.as_slice() {
             b"q" => {
                 if depth >= MAX_NESTING {
@@ -219,6 +233,9 @@ fn replay(ops: &[Op], keep: &BTreeSet<usize>, shows: &HashMap<usize, (Matrix, i6
             }
             _ => out.push(op.clone()),
         }
+        if crop_ends.contains(&(i + 1)) {
+            out.push(Op::new("Q", Vec::new()));
+        }
     }
     if in_text {
         out.push(Op::new("ET", Vec::new()));
@@ -257,6 +274,17 @@ fn used_resources(doc: &Document, res: &Dict, ops: &[Op]) -> Dict {
 /// Paste `copied` on top of `page`, moved by `offset` (user space), as one change: its content
 /// and the page's resources merged with its own. Its resources must be this document's.
 pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, offset: [f64; 2]) -> Result<(), EditError> {
+    paste_objects_with_layers(doc, page, copied, offset, &[])
+}
+
+/// [`paste_objects`] resolving graphics with the same layer visibility as the listing.
+pub fn paste_objects_with_layers(
+    doc: &mut Document,
+    page: usize,
+    copied: &CopiedObjects,
+    offset: [f64; 2],
+    layers: &[(ObjRef, bool)],
+) -> Result<(), EditError> {
     let r = copied.rect;
     if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)
         || !valid_rect([r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]])
@@ -266,7 +294,7 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
     crate::check_on_top(doc, &p)?;
     // Whether the page's graphics are listed now; a paste must not push them out of the inventory.
-    let listed = object_inventory(doc, page).is_ok_and(|inventory| !inventory.graphics_omitted);
+    let listed = object_inventory_with_layers(doc, page, layers).is_ok_and(|inventory| !inventory.graphics_omitted);
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut xobjects = res.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
     let name = (1..=xobjects.len().saturating_add(1))
@@ -313,7 +341,7 @@ pub fn paste_objects(doc: &mut Document, page: usize, copied: &CopiedObjects, of
     crate::place_tagged(&mut work, &p, "Pasted", serialize_ops(&ops), false)?;
     // Keep the page's objects selectable together, as a move does: a paste that would leave the
     // page's graphics out of the inventory is refused.
-    let after = object_inventory(&work, page)?;
+    let after = object_inventory_with_layers(&work, page, layers)?;
     if listed && after.graphics_omitted {
         return Err(EditError::Invalid("after this paste the page's graphics could no longer be listed as objects".into()));
     }

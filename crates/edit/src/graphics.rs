@@ -175,12 +175,15 @@ struct Scope {
     /// It contains a paint hidden by optional content; a scope mixing hidden and visible paint
     /// cannot be selected or deleted as a whole.
     hidden_paint: bool,
+    /// The app's own `Wrap` isolation stream: it keeps graphics state separate, not authored
+    /// artwork together.
+    wrap: bool,
     closed: bool,
 }
 
 impl Scope {
     fn pure(&self) -> bool {
-        self.real && self.closed && self.painted && !self.other && !self.impure_child
+        self.real && self.closed && self.painted && !self.other && !self.impure_child && !self.wrap
     }
 }
 
@@ -467,6 +470,63 @@ impl ClipShape {
         }
         if self.even_odd { crossings % 2 == 1 } else { winding != 0 }
     }
+}
+
+/// Whether the filled region of `polygons` has a positive-area part inside `rect`, under the
+/// fill rule. `None` when the sample budget cannot settle it.
+fn fill_has_area(polygons: &[Vec<P>], even_odd: bool, rect: [f64; 4]) -> Option<bool> {
+    let edges: Vec<[f64; 4]> =
+        polygons.iter().flat_map(|poly| (0..poly.len()).map(|i| (poly[i], poly[(i + 1) % poly.len()]))).map(|(a, b)| [a.0, a.1, b.0, b.1]).collect();
+    if edges.is_empty() {
+        return Some(false);
+    }
+    let shape = ClipShape { edges, even_odd, bbox: rect, parent: None };
+    let mut work = 0usize;
+    let mut inside = |p: P| -> Option<bool> {
+        if p.0 < rect[0] || p.0 > rect[2] || p.1 < rect[1] || p.1 > rect[3] {
+            return Some(false);
+        }
+        if work > MAX_CLIP_WORK {
+            return None;
+        }
+        let hit = shape.contains(p, &mut work);
+        if hit {
+            Some(true)
+        } else if work > MAX_CLIP_WORK {
+            None
+        } else {
+            Some(false)
+        }
+    };
+    // Grid samples find ordinary interiors; points just either side of each edge find thin
+    // shapes. Cancelled even-odd contours have no inside on either side of any edge.
+    for i in 1..=5 {
+        let x = rect[0] + (rect[2] - rect[0]) * i as f64 / 6.0;
+        for j in 1..=5 {
+            let y = rect[1] + (rect[3] - rect[1]) * j as f64 / 6.0;
+            if inside((x, y))? {
+                return Some(true);
+            }
+        }
+    }
+    let span = (rect[2] - rect[0]).max(rect[3] - rect[1]).max(1.0);
+    let eps = span * 1e-7;
+    for e in &shape.edges {
+        let [x0, y0, x1, y1] = *e;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let len = dx.hypot(dy);
+        if len == 0.0 || !len.is_finite() {
+            continue;
+        }
+        let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (nx, ny) = (-dy / len * eps, dx / len * eps);
+        for p in [(mx + nx, my + ny), (mx - nx, my - ny)] {
+            if inside(p)? {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 /// Liang-Barsky: whether the segment `e` touches the box `b`.
@@ -881,6 +941,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let crop = p.crop(doc);
     let streams = content_streams(doc, &p.dict)?;
     complete(&streams)?;
+    let wrap_streams: Vec<bool> = streams.iter().map(|s| crate::place::wrapper_role(doc, &s.entry) == Some(true)).collect();
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
     if ops.len() > MAX_OPERATIONS {
@@ -896,6 +957,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
         impure_child: false,
         painted: false,
         hidden_paint: false,
+        wrap: false,
         closed: false,
     }];
     let mut stack = vec![0usize];
@@ -935,6 +997,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
                 let parent = current(&stack);
+                let wrap = wrap_streams.get(pieces.pieces_of(op).0).copied().unwrap_or(false);
                 scopes.push(Scope {
                     start: index,
                     end: ops.len(),
@@ -945,6 +1008,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     impure_child: false,
                     painted: false,
                     hidden_paint: false,
+                    wrap,
                     closed: false,
                 });
                 let id = scopes.len() - 1;
@@ -1062,36 +1126,51 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     None
                 };
                 if let Some(rect) = visible {
-                    if runs.len() >= MAX_PAGE_GRAPHICS {
-                        return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
-                    }
-                    let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
-                    scopes[scope].painted = true;
                     let fills = matches!(keyword, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+                    let fill_only = painted && !stroking;
                     // A non-rectangular clip's bounding box spans more than the region it leaves
                     // visible, so only a rectangular clip can make a fill the page's background.
-                    let background = if fills && shape_head.is_none() && covers_page(clip, crop, rect) {
-                        // Only one filled rectangle is the shortcut: under either fill rule, an
-                        // outline with a cutout paints less than its box covers.
+                    let background_candidate = fills && shape_head.is_none() && covers_page(clip, crop, rect);
+                    let mut polygons = None;
+                    let mut listed_fill = true;
+                    if fill_only || background_candidate {
                         let polys = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
-                        polys.len() == 1 && axis_rect(&polys[0]).is_some_and(|r| covers_page(clip, crop, r))
-                    } else {
-                        false
-                    };
-                    runs.push(Run {
-                        start: path_start.unwrap_or(index),
-                        end: index + 1,
-                        rect,
-                        painted_rect: bounds,
-                        path_rect,
-                        scope,
-                        matrix: path_matrix,
-                        clip,
-                        background,
-                        outline: shape_head.is_some(),
-                    });
+                        if fill_only {
+                            listed_fill = fill_has_area(&polys, keyword == b"f*", rect).ok_or_else(|| {
+                                EditError::Invalid(
+                                    "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
+                                )
+                            })?;
+                        }
+                        polygons = Some(polys);
+                    }
+                    if listed_fill {
+                        if runs.len() >= MAX_PAGE_GRAPHICS {
+                            return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
+                        }
+                        let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
+                        scopes[scope].painted = true;
+                        // Only one filled rectangle is the shortcut: under either fill rule, an
+                        // outline with a cutout paints less than its box covers.
+                        let background = background_candidate
+                            && polygons
+                                .as_ref()
+                                .is_some_and(|polys| polys.len() == 1 && axis_rect(&polys[0]).is_some_and(|r| covers_page(clip, crop, r)));
+                        runs.push(Run {
+                            start: path_start.unwrap_or(index),
+                            end: index + 1,
+                            rect,
+                            painted_rect: bounds,
+                            path_rect,
+                            scope,
+                            matrix: path_matrix,
+                            clip,
+                            background,
+                            outline: shape_head.is_some(),
+                        });
+                    }
                 }
                 if work > MAX_CLIP_WORK {
                     return Err(EditError::Invalid(
@@ -1103,13 +1182,17 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     if path_bad || segments.bad {
                         return Err(EditError::Invalid("a clip on this page can't be read, so its graphics can't be listed".into()));
                     }
-                    clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
                     // Anything but one axis-aligned rectangle is also kept as an outline, so what
                     // it hides is not listed.
                     let polygons = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                         EditError::Invalid("a clip on this page is too detailed to tell what it hides, so its graphics can't be listed".into())
                     })?;
-                    if !(polygons.len() == 1 && axis_rect(&polygons[0]).is_some()) {
+                    if polygons.len() == 1
+                        && let Some(rect) = axis_rect(&polygons[0])
+                    {
+                        clip = intersection(clip, rect).unwrap_or([0.0; 4]);
+                    } else {
+                        clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
                         let edges: Vec<[f64; 4]> = polygons
                             .iter()
                             .flat_map(|poly| (0..poly.len()).map(|i| (poly[i], poly[(i + 1) % poly.len()])))
@@ -1725,6 +1808,21 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
         let inverse = local.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
         let open = local.then(&change).then(&inverse);
         let close = open.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
+        // Fold into a matching `cm` pair an earlier move put directly around this run, so
+        // repeated nudges reuse the pair instead of adding operators each time.
+        let old_open = start.checked_sub(1).and_then(|i| ops.get(i)).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>()).map(Matrix);
+        let old_close = ops.get(end).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>()).map(Matrix);
+        if let (Some(old_open), Some(old_close)) = (old_open, old_close)
+            && old_open.invert() == Some(old_close)
+            && !replaces.contains_key(&(start - 1))
+            && !replaces.contains_key(&end)
+            && let Some(folded_open) = Some(open.then(&old_open)).filter(|m| m.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE))
+            && let Some(folded_close) = folded_open.invert().filter(|m| m.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE))
+        {
+            replaces.insert(start - 1, vec![cm(folded_open)]);
+            replaces.insert(end, vec![cm(folded_close)]);
+            continue;
+        }
         prepared.push((start, end, open, close));
     }
     let mut opens: BTreeMap<usize, Vec<Matrix>> = BTreeMap::new();

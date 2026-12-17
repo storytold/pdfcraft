@@ -310,10 +310,11 @@ fn object_at(xf: &PageXform, info: &DocInfo, page: usize, objects: &[EditableObj
         .find_map(|kind| objects.iter().rev().find(|o| o.target.kind == kind && screen(xf, info, page, o).expand(2.0).contains(p)))
         .or_else(|| {
             selectable_graphics(info, page, objects)
-                .filter(|o| screen(xf, info, page, o).expand(2.0).contains(p))
-                .min_by(|a, b| user_area(a.rect).total_cmp(&user_area(b.rect)))
+                .enumerate()
+                .filter(|(_, o)| screen(xf, info, page, o).expand(2.0).contains(p))
+                .min_by(|(ia, a), (ib, b)| user_area(a.rect).total_cmp(&user_area(b.rect)).then_with(|| ib.cmp(ia)))
+                .map(|(_, o)| o.target)
         })
-        .map(|o| o.target)
 }
 
 /// The page's inline vector graphics a press may select. The engine's inventory already leaves out
@@ -548,6 +549,7 @@ pub(crate) fn object_controls(
             _ => None,
         };
         if offset == Vec2::ZERO
+            && !session.objects.input_blocked()
             && let Some(object) = single
             && let Some(edit) = graphic_box(ui, body, placed, &xf, info, &object)
         {

@@ -19,6 +19,9 @@ pub(super) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::
     let events = EventClipboard::new(
         move || pass.cumulative_pass_nr(),
         move |flavors: &[Flavor]| {
+            if flavors.is_empty() {
+                return Ok(0);
+            }
             let (index, text) = flavors.iter().enumerate().find(|(_, f)| f.mime == TEXT).ok_or(ClipboardError::NoFormat)?;
             out.copy_text(String::from_utf8_lossy(&text.data).into_owned());
             Ok(index)
@@ -377,6 +380,7 @@ impl PdfCraftApp {
         }
         let contains_graphic = clipboard.clip().objects().iter().any(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic);
         let before = doc.editable_objects(page).unwrap_or_default();
+        let backup = clipboard.clone();
         let edit = match clipboard.paste(doc, page) {
             Ok(edit) => edit,
             Err(e) => {
@@ -385,6 +389,7 @@ impl PdfCraftApp {
             }
         };
         if !self.apply_edit(ctx, edit) {
+            self.object_clipboard = Some(backup);
             return false;
         }
         let selectable = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);

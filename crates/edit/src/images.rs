@@ -2872,10 +2872,16 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
                 // An in-scope `cm` is applied before the local translation (as the editor-crop
                 // path folds it); `local.then(&cm)` would scale the translation too.
                 let folded = cm.then(&local);
-                if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                    return Err(EditError::Invalid("the image move is too large".into()));
+                if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+                    folds.insert(at, folded);
+                } else {
+                    // Keep the validated translation separate inside the saved scope, before the
+                    // existing `cm`, so a large scale that cancels later does not reject the move.
+                    if start == end {
+                        wrapped.insert(at);
+                    }
+                    inserts.entry(at).or_insert(local);
                 }
-                folds.insert(at, folded);
             }
             None => {
                 if start == end {
