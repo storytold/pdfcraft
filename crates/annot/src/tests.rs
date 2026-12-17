@@ -855,6 +855,23 @@ fn a_malformed_quad_is_left_as_it_was_while_the_valid_one_moves() {
 }
 
 #[test]
+fn a_geometry_outside_the_annotation_range_stops_the_whole_page() {
+    let mut doc =
+        annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] >>", "<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] >>"]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 9_999_990.0, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the first annotation would fit, but it did not move either");
+    assert!(!doc.is_modified(), "a refused placement writes nothing");
+    // The same placement of a page whose annotations fit moves all of them.
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    assert_eq!(rect(&all[0]), [10.0, 20.0, 15.0, 25.0]);
+    assert_eq!(rect(&all[1]), [30.0, 40.0, 70.0, 80.0]);
+}
+
+#[test]
 fn a_turned_line_and_drawing_keep_their_points() {
     let mut doc = annotations_page(&[
         "<< /Type /Annot /Subtype /Line /Rect [10 10 60 60] /L [10 10 60 60] /C [0 0 1] >>",

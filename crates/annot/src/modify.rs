@@ -667,7 +667,13 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
 /// Map one page's annotations through `m` (a PDF matrix `[a b c d e f]`), geometry only: a
 /// comment stays where the thing it marks now is. No `/M` is written: turning a page is not a
 /// comment edit.
-pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<(), AnnotError> {
+///
+/// Returns whether any geometry was moved: `Ok(false)` means the page holds no annotation geometry
+/// this function acts on. Every piece of geometry on the page is mapped before any dictionary is
+/// written. An annotation whose geometry cannot be read, or whose mapped coordinates cannot be
+/// represented, fails the whole call with `AnnotError::Invalid` and no object is changed: a
+/// comment left in place while the page moved would point at something else.
+pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<bool, AnnotError> {
     if !finite(&m) {
         return Err(AnnotError::Invalid("invalid transform".into()));
     }
@@ -678,23 +684,27 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
     // `/Popup` (`create::add_popup`); mapping each sighting would move the pop-up by the matrix
     // twice. A pop-up that is only named in `/Popup` still moves once, when it is first seen.
     let mut moved: HashSet<ObjRef> = HashSet::new();
+    // The writes wait until every entry has been mapped: a later entry that cannot be placed must
+    // not leave an earlier one moved while the page content stays where it was.
+    let mut pending: Vec<(ObjRef, Dict)> = Vec::new();
     for entry in &mut list {
-        let listed = Object::as_ref(entry);
-        if listed.is_some_and(|r| moved.contains(&r)) {
-            continue;
-        }
         let popup = match entry {
             Object::Ref(r) => {
-                let Some(mut d) = doc.get(*r).as_dict().cloned() else { continue };
-                if !map_geometry(doc, &mut d, m) {
+                let r = *r;
+                if moved.contains(&r) {
                     continue;
                 }
+                let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
+                if !map_geometry(doc, &mut d, m)? {
+                    continue;
+                }
+                moved.insert(r);
                 let popup = d.reference(b"Popup");
-                doc.set(*r, Object::Dict(d));
+                pending.push((r, d));
                 popup
             }
             Object::Dict(d) => {
-                if !map_geometry(doc, d, m) {
+                if !map_geometry(doc, d, m)? {
                     continue;
                 }
                 inline = true;
@@ -702,23 +712,25 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
             }
             _ => continue,
         };
-        if let Some(r) = listed {
-            moved.insert(r);
-        }
         if let Some(r) = popup
             && moved.insert(r)
             && let Some(mut d) = doc.get(r).as_dict().cloned()
-            && let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(doc, o, m))
+            && let Some(rect) = d.get(b"Rect").filter(|o| !resolved_null(doc, o))
         {
+            let rect = mapped_rect(doc, &rect, m)?;
             d.set(b"Rect".to_vec(), rect);
-            doc.set(r, Object::Dict(d));
+            pending.push((r, d));
         }
+    }
+    let changed = !pending.is_empty() || inline;
+    for (r, d) in pending {
+        doc.set(r, Object::Dict(d));
     }
     // An inline dictionary has no object of its own to change: its page's `/Annots` is written.
     if inline {
         change_annots(doc, p, list)?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 /// A point through the PDF matrix `m`.
@@ -733,11 +745,30 @@ fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
     a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
 }
 
+/// Whether `o` is the PDF null object, which the standard reads as an absent entry.
+fn resolved_null(doc: &Document, o: &Object) -> bool {
+    matches!(&*doc.resolve(o), Object::Null)
+}
+
+/// Geometry that is present but not in the form the readers take: it cannot be placed with the
+/// page, and leaving it behind would make the comment mark the wrong place.
+fn unreadable_geometry(what: &str) -> AnnotError {
+    AnnotError::Invalid(format!("an annotation's {what} could not be read, so it cannot be moved with the page"))
+}
+
+/// A mapped coordinate outside the range [`finite`] accepts (the same `< 1e7` limit every other
+/// annotation writer uses): the annotation cannot follow the page there, so the page placement
+/// stops rather than leaving it behind.
+fn outside_annotation_range() -> AnnotError {
+    AnnotError::Invalid("a mapped annotation coordinate is outside the supported range (each must be under 1e7)".into())
+}
+
 /// `o`'s four corners through `m`, as the axis-aligned box around them. A rotation or a shear
 /// turns the rectangle into a parallelogram, so the box around all four corners is the smallest
 /// one a reader can put it in: mapping only the two diagonal corners can make it vanish.
-fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
-    let [x0, y0, x1, y1] = <[f64; 4]>::try_from(numbers_of(doc, o)?).ok()?;
+fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotError> {
+    let values = numbers_of(doc, o).ok_or_else(|| unreadable_geometry("rectangle"))?;
+    let [x0, y0, x1, y1] = <[f64; 4]>::try_from(values).map_err(|_| unreadable_geometry("rectangle"))?;
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| placed(m, x, y));
     let xs = corners.map(|p| p.0);
     let ys = corners.map(|p| p.1);
@@ -747,18 +778,23 @@ fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
         xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     ];
-    finite(&r).then(|| num_array(&r))
+    if finite(&r) { Ok(num_array(&r)) } else { Err(outside_annotation_range()) }
 }
 
 /// `o`, an array of point coordinates, with every pair through `m`. A trailing unpaired number is
-/// kept as it is, and so is the whole array when a mapped point is not finite.
-fn mapped_points(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
+/// kept as it is. An entry that is not a number, or a mapped point outside the representable
+/// range, is an error: the array is geometry the comment is drawn from, so a silently unmoved
+/// point would show it somewhere other than what it annotates.
+fn mapped_points(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotError> {
     let a = doc.resolve(o);
-    let a = a.as_array()?;
+    let a = a.as_array().ok_or_else(|| unreadable_geometry("points"))?;
     let mut out = Vec::with_capacity(a.len());
     for pair in a.chunks(2) {
         let [x, y] = match pair {
-            [x, y] => [doc.resolve(x).as_f64()?, doc.resolve(y).as_f64()?],
+            [x, y] => match (doc.resolve(x).as_f64(), doc.resolve(y).as_f64()) {
+                (Some(x), Some(y)) => [x, y],
+                _ => return Err(unreadable_geometry("points")),
+            },
             _ => {
                 out.extend(pair.iter().cloned());
                 continue;
@@ -766,22 +802,22 @@ fn mapped_points(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
         };
         let (x, y) = placed(m, x, y);
         if !finite(&[x, y]) {
-            return None;
+            return Err(outside_annotation_range());
         }
         out.push(Object::Real(x));
         out.push(Object::Real(y));
     }
-    Some(Object::Array(out))
+    Ok(Object::Array(out))
 }
 
 /// `/QuadPoints` is a sequence of quadrilaterals, eight numbers each. A group with an entry that
 /// is not a number is not a quadrilateral any reader can use: `pdfcraft_geom::usable_quads` drops
 /// that group and keeps the others, so this maps the valid groups and leaves a malformed one as
 /// it was instead of abandoning the whole array. The second value says whether any group moved.
-/// `None` only when a readable group's mapped coordinates cannot be represented.
-fn mapped_quads(doc: &Document, o: &Object, m: [f64; 6]) -> Option<(Object, bool)> {
+/// A readable group whose mapped coordinates cannot be represented is an error for the whole call.
+fn mapped_quads(doc: &Document, o: &Object, m: [f64; 6]) -> Result<(Object, bool), AnnotError> {
     let a = doc.resolve(o);
-    let a = a.as_array()?;
+    let a = a.as_array().ok_or_else(|| unreadable_geometry("quadrilateral points"))?;
     let mut out = Vec::with_capacity(a.len());
     let mut moved = false;
     for group in a.chunks(8) {
@@ -809,57 +845,65 @@ fn mapped_quads(doc: &Document, o: &Object, m: [f64; 6]) -> Option<(Object, bool
         for pair in quad.chunks(2) {
             let (x, y) = placed(m, pair[0], pair[1]);
             if !finite(&[x, y]) {
-                return None;
+                return Err(outside_annotation_range());
             }
             out.push(Object::Real(x));
             out.push(Object::Real(y));
         }
         moved = true;
     }
-    Some((Object::Array(out), moved))
+    Ok((Object::Array(out), moved))
 }
 
-/// Map the geometry keys [`move_annotation`] moves; returns whether anything was written.
-fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> bool {
+/// Map the geometry keys [`move_annotation`] moves and [`PCMeasurePoints`]; returns whether
+/// anything was written. Geometry that is present must map completely: an error leaves the whole
+/// annotation, and the whole page transform, unchanged.
+fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> Result<bool, AnnotError> {
     let mut changed = false;
-    if let Some(rect) = d.get(b"Rect").and_then(|o| mapped_rect(doc, o, m)) {
+    if let Some(o) = d.get(b"Rect")
+        && !resolved_null(doc, o)
+    {
+        let rect = mapped_rect(doc, o, m)?;
         d.set(b"Rect".to_vec(), rect);
         changed = true;
     }
-    if let Some((points, any)) = d.get(b"QuadPoints").and_then(|o| mapped_quads(doc, o, m))
-        && any
+    if let Some(o) = d.get(b"QuadPoints")
+        && !resolved_null(doc, o)
     {
-        d.set(b"QuadPoints".to_vec(), points);
-        changed = true;
+        let (points, any) = mapped_quads(doc, o, m)?;
+        if any {
+            d.set(b"QuadPoints".to_vec(), points);
+            changed = true;
+        }
     }
     // `/PCMeasurePoints` holds the points a radius or diameter was fitted to: the measurement
     // reader fits the circle from them and only uses `/Rect` to place the caption, so leaving
     // them behind would measure a circle on the page the page no longer draws.
     for k in [&b"L"[..], b"CL", b"Vertices", b"PCMeasurePoints"] {
-        if let Some(points) = d.get(k).and_then(|o| mapped_points(doc, o, m)) {
+        if let Some(o) = d.get(k)
+            && !resolved_null(doc, o)
+        {
+            let points = mapped_points(doc, o, m)?;
             d.set(k.to_vec(), points);
             changed = true;
         }
     }
     let ink = d.get(b"InkList").map(|o| doc.resolve(o));
-    if let Some(strokes) = ink.as_ref().and_then(|o| o.as_array()) {
-        let mut any = false;
-        let mapped: Vec<Object> = strokes
-            .iter()
-            .map(|s| {
-                let points = mapped_points(doc, s, m);
-                any |= points.is_some();
-                points.unwrap_or_else(|| s.clone())
-            })
-            .collect();
-        if any {
+    if let Some(ink) = ink.as_deref()
+        && !matches!(ink, Object::Null)
+    {
+        let strokes = ink.as_array().ok_or_else(|| unreadable_geometry("ink list"))?;
+        let mut mapped = Vec::with_capacity(strokes.len());
+        for s in strokes {
+            mapped.push(mapped_points(doc, s, m)?);
+        }
+        if !mapped.is_empty() {
             d.set(b"InkList".to_vec(), Object::Array(mapped));
             changed = true;
         }
     }
-    changed
+    Ok(changed)
 }
-
 /// Resize a rectangle, oval, text box, stamp or drawing to `rect`. Stamps keep their appearance,
 /// which PDF viewers scale from its bounding box into the new rectangle; drawings scale their
 /// strokes and get a new one.
