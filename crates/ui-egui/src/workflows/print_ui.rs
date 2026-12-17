@@ -161,6 +161,13 @@ impl PrintTasks {
             Self { listed: Vec::new(), wake, web_job: None, web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), web_last: None }
         }
     }
+
+    /// Whether a print job is still being sent, or `printer`'s papers are still being read: both hold the
+    /// spooler's PrintTicket provider lock, so the driver's dialog must wait for them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds_spooler(&self, printer: &str) -> bool {
+        !self.running.is_empty() || self.papers.contains(&printer.to_owned())
+    }
 }
 
 /// The printers to offer when no [`PrinterSource`] is set: the spooler's, or in a browser its

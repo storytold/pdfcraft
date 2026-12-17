@@ -369,10 +369,10 @@ fn driver_properties_wait_while_a_job_is_still_being_sent() {
     h.pick(Some("Office"));
     h.settle();
     h.ok();
+    // Nothing from here runs the host's jobs (`settle` would), so the queued print still holds the spooler at the click.
     h.open();
-    h.settle();
     h.pick(Some("Office"));
-    h.settle();
+    assert!(h.jobs.waiting() > 0, "the print is still waiting to be sent");
     h.get_by_role_and_label(Role::Button, "Properties…").click();
     h.run_steps(3);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the job is sent");
@@ -389,6 +389,33 @@ fn driver_properties_wait_while_a_job_is_still_being_sent() {
     h.run_steps(3);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(h.state().print_draft.driver_settings_error.is_none());
+}
+
+#[test]
+fn driver_properties_wait_while_the_printer_papers_are_still_being_read() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Lab"]);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(false)
+    }));
+    h.open();
+    h.settle();
+    // Choosing another printer starts reading its papers, which holds the spooler until that read is run.
+    h.pick(Some("Lab"));
+    assert!(h.jobs.waiting() > 0, "the papers are still being read");
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the papers are read");
+    assert!(crate::support::shown_notice(&h).is_some());
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+    // Once the papers have arrived, Properties opens as usual.
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// A printer list of the named printers, the first the default, with no papers of their own.
