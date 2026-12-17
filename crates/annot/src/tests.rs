@@ -872,6 +872,47 @@ fn a_geometry_outside_the_annotation_range_stops_the_whole_page() {
 }
 
 #[test]
+fn a_shared_annotation_owned_by_the_first_page_is_not_moved_from_the_second() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>",
+    ]);
+    let first_before = rect(&list(&doc, 0)[0]);
+    // The reader lists the shared object on the first page, so the second page owns nothing to
+    // move and writes nothing.
+    assert!(!transform_annotations(&mut doc, 1, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    assert!(!doc.is_modified());
+    assert_eq!(rect(&list(&doc, 0)[0]), first_before, "the first page's listing did not move");
+    // The page that owns it still moves it.
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 70.0, 80.0]);
+}
+
+#[test]
+fn a_shared_annots_array_owned_by_the_first_page_is_not_moved_from_the_second() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>",
+        b"[6 0 R]",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>",
+    ]);
+    let first_before = rect(&list(&doc, 0)[0]);
+    // The inspector reads the shared `/Annots` array on its first page only; the second page's
+    // sighting owns none of the array's entries, so it writes neither the array nor the object.
+    assert!(!transform_annotations(&mut doc, 1, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    assert!(!doc.is_modified());
+    assert_eq!(rect(&list(&doc, 0)[0]), first_before, "the first page's listing did not move");
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 70.0, 80.0]);
+}
+#[test]
 fn a_turned_line_and_drawing_keep_their_points() {
     let mut doc = annotations_page(&[
         "<< /Type /Annot /Subtype /Line /Rect [10 10 60 60] /L [10 10 60 60] /C [0 0 1] >>",
