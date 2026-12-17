@@ -677,9 +677,10 @@ fn resolved_ref(doc: &Document, o: &Object) -> Option<ObjRef> {
     None
 }
 
-/// The first leaf page that owns each shared `/Annots` array object and each annotation object.
-/// Build it once with [`annotation_owners`] and pass it to [`transform_annotations_with_owners`]
-/// for every page in a batch, instead of walking the whole document again for each page.
+/// The first leaf page that owns each shared `/Annots` array object, each annotation object, and
+/// each pop-up that a listed comment validly links through `/Popup`. Build it once with
+/// [`annotation_owners`] and pass it to [`transform_annotations_with_owners`] for every page in a
+/// batch, instead of walking the whole document again for each page.
 #[derive(Clone, Debug)]
 pub struct AnnotationOwners {
     arrays: HashMap<ObjRef, usize>,
@@ -694,9 +695,14 @@ thread_local! {
 
 /// Which page owns each listed annotation, using the rule the annotation listing applies: a
 /// shared `/Annots` array object belongs to the first leaf page that names it, and an annotation
-/// object belongs to the first page whose array was read that lists it. This is what a reader
-/// reports on that page, so moving it from any later page would move a comment the reader shows
-/// on an earlier one.
+/// object belongs to the first page whose array was read that lists it. A pop-up named in a listed
+/// comment's `/Popup` follows the same reader rule as the comment listing (`own_popup`): when the
+/// subtype is `/Popup` and `/Parent` is absent or resolves to that comment, the first comment in
+/// document order that links it owns it. That owner may be a comment on an earlier page, and a
+/// pop-up no page lists can be linked by several comments on different pages; giving it one owner
+/// keeps a later page from moving a window the reader shows on an earlier one, and a batch from
+/// moving the same rectangle twice. This is what a reader reports on that page, so moving it from
+/// any later page would move a comment the reader shows on an earlier one.
 pub fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError> {
     #[cfg(test)]
     ANNOTATION_OWNERS_BUILT.with(|c| c.set(c.get() + 1));
@@ -714,8 +720,20 @@ pub fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError>
         }
         let Some(list) = doc.resolve(annots).as_array().cloned() else { continue };
         for entry in &list {
-            if let Some(id) = resolved_ref(doc, entry) {
-                objects.entry(id).or_insert(number);
+            let (own, annot) = match entry {
+                Object::Ref(_) => {
+                    let Some(id) = resolved_ref(doc, entry) else { continue };
+                    objects.entry(id).or_insert(number);
+                    let Some(d) = doc.get(id).as_dict().cloned() else { continue };
+                    (Some(id), d)
+                }
+                Object::Dict(d) => (None, d.clone()),
+                _ => continue,
+            };
+            // Only a link the reader accepts makes the pop-up this comment's: a stale `/Parent`
+            // naming another comment leaves it to that comment, and a non-pop-up stays unowned.
+            if let Some(popup) = own_popup(doc, own, &annot) {
+                objects.entry(popup).or_insert(number);
             }
         }
     }
@@ -758,9 +776,10 @@ pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f6
     {
         return Ok(false);
     }
-    // An annotation or pop-up object listed on an earlier page belongs there, not to this page's
-    // transform. One no page lists (a pop-up only a comment's `/Popup` names) is this comment's
-    // own and follows it.
+    // An annotation or pop-up object owned by an earlier page belongs there, not to this page's
+    // transform. A pop-up no page lists belongs to the first listed comment that validly links it
+    // (see `annotation_owners`), so only that comment's page moves it; another comment naming the
+    // same pop-up, on this page or a later one, leaves it alone.
     let belongs_elsewhere = |r: ObjRef| owners.objects.get(&r).is_some_and(|&owner| owner != page);
     let mut list = annots(doc, p);
     let mut inline = false;
