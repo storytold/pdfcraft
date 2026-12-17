@@ -18,6 +18,31 @@ fn arabic_chrome_is_right_to_left_after_the_language_changes() {
     crate::i18n::set_current(previous);
 }
 
+/// The ink a coverage curve puts down relative to coverage as it is, over evenly spread coverage.
+fn ink_gain(curve: egui::epaint::FontColorTransferFunction) -> f32 {
+    let samples = (1..100).map(|i| i as f32 / 100.0);
+    samples.clone().map(|c| curve.alpha_from_coverage(c)).sum::<f32>() / samples.sum::<f32>()
+}
+
+/// Interface text is no heavier than a browser draws the same face (Zotero's Firefox and Chrome,
+/// measured with Inter at 1× and 1.25×): dark text on light keeps its coverage, and light text on
+/// dark is boosted no more than Chrome boosts it (about a gamma of 0.8, a gain of 1.11 here). The
+/// curves before (a gamma of 0.75 in light themes, egui's `2c − c²` in dark ones) gained 1.14
+/// and 1.33: on real text at 1×, 11–14 % more ink than the browsers in light themes and 14–29 %
+/// more in dark ones.
+#[test]
+fn interface_text_is_as_heavy_as_a_browser_draws_it() {
+    for (kind, most) in [(ThemeKind::Light, 1.001), (ThemeKind::Dark, 1.11)] {
+        let ctx = egui::Context::default();
+        apply(&ctx, kind);
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let curve = ctx.style_of(theme).visuals.text_options.color_transfer_function;
+            let gain = ink_gain(curve);
+            assert!((0.999..=most).contains(&gain), "{kind:?} theme, egui {theme:?} style: {curve:?} gains {gain}");
+        }
+    }
+}
+
 /// #3193: a bookmark's own colour is kept where it reads on the panel, and moved towards the
 /// theme's text colour where it doesn't (dark blue on the dark panel), never past it.
 #[test]

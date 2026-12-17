@@ -635,14 +635,9 @@ pub fn apply_tokens(ctx: &egui::Context, t: Tokens) {
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.widgets.open.weak_bg_fill = t.hover;
     // Crisper text at 100–150 % scaling (#76): glyphs sit on whole pixels instead of being
-    // rendered at quarter-pixel offsets, which egui notes blurs them. In the light theme, a mild
-    // gamma darkens the antialiased edges of dark text (egui's default is linear, which reads thin
-    // and grey next to the system's text); the dark theme keeps egui's own curve. At 200 % both
-    // make little difference.
+    // rendered at quarter-pixel offsets, which egui notes blurs them.
     v.text_options.subpixel_binning = false;
-    if !t.dark() {
-        v.text_options.color_transfer_function = egui::epaint::FontColorTransferFunction::Gamma(0.75);
-    }
+    v.text_options.color_transfer_function = text_coverage_curve(t.dark());
     ctx.set_visuals(v);
     ctx.global_style_mut(|s| {
         // RTL languages mirror stock chrome (menus, combo boxes, scroll bars, headers).
@@ -667,6 +662,17 @@ pub fn apply_tokens(ctx: &egui::Context, t: Tokens) {
     ctx.set_style_of(egui::Theme::Light, style.clone());
     ctx.set_style_of(egui::Theme::Dark, style);
     ctx.data_mut(|d| d.insert_temp(direction_key(), rtl));
+}
+
+/// How glyph coverage becomes opacity in the interface text: how heavy the text looks. Both
+/// curves keep the interface's text as heavy as a browser draws the same face, size and colours
+/// (measured with Inter at 11–17 px, 1× and 1.25×, against Firefox, which Zotero uses, and Chrome):
+/// - light theme: coverage as it is, as both browsers draw dark text on white (within 5 %). The
+///   `Gamma(0.75)` used before made it about 11 % heavier.
+/// - dark theme: a slight boost, as browsers thicken light text on dark (Firefox not at all,
+///   Chrome by about 10 %); `Gamma(0.9)` adds about 4 %. egui's dark default, `2c − c²`, added 25 %.
+pub(crate) fn text_coverage_curve(dark: bool) -> egui::epaint::FontColorTransferFunction {
+    if dark { egui::epaint::FontColorTransferFunction::Gamma(0.9) } else { egui::epaint::FontColorTransferFunction::Off }
 }
 
 /// Return the stable egui id holding the current right-to-left style flag.
