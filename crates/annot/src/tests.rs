@@ -1078,6 +1078,122 @@ fn a_note_without_a_rect_still_moves_its_linked_unlisted_popup() {
     assert!(list(&doc, 0)[0].get(b"Popup").is_some(), "the note still links to its pop-up");
 }
 
+/// Two pages' notes both name the same parentless pop-up that no `/Annots` lists. The reader
+/// accepts the link for both notes, so ownership has to pick the first listed note (page 1's) as
+/// the only one that moves the pop-up. Page 1's transform moves it once, page 2 still reports the
+/// moved rectangle, and an independently linked pop-up on page 2 is not affected by page 1.
+#[test]
+fn a_shared_unlisted_parentless_popup_is_owned_by_the_first_listed_comment() {
+    let shared_popup_document = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [400 400 418 418] /Popup 9 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [426 396 606 496] /Parent 8 0 R >>",
+        ])
+    };
+    let popup_rect = |doc: &Document, page: usize, index: usize| {
+        summaries(doc).into_iter().find(|s| s.page == page && s.index == index).and_then(|s| s.popup).map(|p| p.rect)
+    };
+    let mut doc = shared_popup_document();
+    assert_eq!(popup_rect(&doc, 0, 0), Some([326.0, 296.0, 506.0, 396.0]));
+    assert_eq!(popup_rect(&doc, 1, 0), Some([326.0, 296.0, 506.0, 396.0]), "the reader links it from both notes");
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    assert!(transform_annotations(&mut doc, 0, m).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+    assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0], "page 1's note moved it exactly once");
+    assert_eq!(popup_rect(&doc, 1, 0), Some([336.0, 316.0, 516.0, 416.0]), "page 2 reports the same moved rectangle");
+    let independent = doc.get(ObjRef::new(9, 0)).as_dict().cloned().expect("page 2's own pop-up");
+    assert_eq!(rect(&independent), [426.0, 396.0, 606.0, 496.0], "page 1 did not move page 2's own pop-up");
+
+    let mut doc = doc;
+    assert!(transform_annotations(&mut doc, 1, m).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0]);
+    let shared = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+    assert_eq!(rect(&shared), [336.0, 316.0, 516.0, 416.0], "page 2's note did not move the same pop-up again");
+    assert_eq!(popup_rect(&doc, 1, 0), Some([336.0, 316.0, 516.0, 416.0]));
+    let independent = doc.get(ObjRef::new(9, 0)).as_dict().cloned().expect("page 2's own pop-up");
+    assert_eq!(rect(&independent), [436.0, 416.0, 616.0, 516.0], "an independently linked pop-up still moves");
+    assert_eq!(popup_rect(&doc, 1, 1), Some([436.0, 416.0, 616.0, 516.0]));
+}
+
+/// A batch prepares ownership once for both pages, so the shared parentless pop-up moves by the
+/// first page's matrix only and the batch ends in the same state as page-by-page transforms.
+#[test]
+fn a_batch_moves_a_shared_unlisted_parentless_popup_once_and_matches_single_pages() {
+    let doc_with_shared_popup = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+        ])
+    };
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    let mut batch = doc_with_shared_popup();
+    let owners = annotation_owners(&batch).unwrap();
+    transform_annotations_with_owners(&mut batch, 0, m, &owners).unwrap();
+    transform_annotations_with_owners(&mut batch, 1, m, &owners).unwrap();
+    let mut singly = doc_with_shared_popup();
+    transform_annotations(&mut singly, 0, m).unwrap();
+    transform_annotations(&mut singly, 1, m).unwrap();
+    let batch = reopen(&batch);
+    let singly = reopen(&singly);
+    for page in 0..2 {
+        assert_eq!(list(&batch, page), list(&singly, page), "page {page} matches the page-by-page transforms");
+    }
+    let popup = batch.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+    assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0], "the batch moved the pop-up by the first page's matrix once");
+    let popup_of = |page: usize| summaries(&batch).into_iter().find(|s| s.page == page).and_then(|s| s.popup).map(|p| p.rect);
+    assert_eq!(popup_of(1), Some([336.0, 316.0, 516.0, 416.0]), "the second page reports the same moved rectangle");
+    assert_eq!(rect(&list(&batch, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    assert_eq!(rect(&list(&batch, 1)[0]), [310.0, 320.0, 328.0, 338.0]);
+}
+
+/// Transforming only the second page must leave the shared pop-up alone: ownership belongs to
+/// the first listed note, on page 1, in both the single-page and prepared-owner paths.
+#[test]
+fn a_page_two_only_transform_leaves_a_shared_unlisted_parentless_popup_alone() {
+    let doc_with_shared_popup = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+        ])
+    };
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    for batch in [false, true] {
+        let mut doc = doc_with_shared_popup();
+        if batch {
+            let owners = annotation_owners(&doc).unwrap();
+            assert!(transform_annotations_with_owners(&mut doc, 1, m, &owners).unwrap());
+        } else {
+            assert!(transform_annotations(&mut doc, 1, m).unwrap());
+        }
+        let doc = reopen(&doc);
+        assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0], "page 2's own note moved");
+        let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+        assert_eq!(rect(&popup), [326.0, 296.0, 506.0, 396.0], "page 1 owns the pop-up, so page 2 leaves it (batch={batch})");
+        let report = summaries(&doc).into_iter().find(|s| s.page == 1).and_then(|s| s.popup).map(|p| p.rect);
+        assert_eq!(report, Some([326.0, 296.0, 506.0, 396.0]), "page 2 still reports the same rectangle (batch={batch})");
+    }
+}
+
 #[test]
 fn an_unreadable_linked_popup_leaves_the_whole_page_unchanged() {
     let mut doc = document_of(&[
