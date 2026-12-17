@@ -790,6 +790,10 @@ pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f6
     // The writes wait until every entry has been mapped: a later entry that cannot be placed must
     // not leave an earlier one moved while the page content stays where it was.
     let mut pending: Vec<(ObjRef, Dict)> = Vec::new();
+    // Every `/InkList` point this page transform expands is charged here: a shared stroke listed
+    // again and again becomes a new output array each time, so the total, not just one stroke's
+    // length, bounds the work done before anything is written.
+    let mut ink_points = 0usize;
     for entry in &mut list {
         let popup = match entry {
             Object::Ref(_) => {
@@ -803,7 +807,7 @@ pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f6
                 // (when present) resolves to this annotation. A stale link from one note must not
                 // move the pop-up of another note on a later page.
                 let popup = own_popup(doc, Some(r), &d);
-                if map_geometry(doc, &mut d, m)? {
+                if map_geometry(doc, &mut d, m, &mut ink_points)? {
                     moved.insert(r);
                     pending.push((r, d));
                 }
@@ -814,7 +818,7 @@ pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f6
                 // An inline annotation has no reference a pop-up's `/Parent` can name, so only a
                 // pop-up without `/Parent` is its own, as the reader reads it.
                 let popup = own_popup(doc, None, d);
-                if map_geometry(doc, d, m)? {
+                if map_geometry(doc, d, m, &mut ink_points)? {
                     inline = true;
                 }
                 popup
@@ -993,7 +997,7 @@ fn mapped_quads(doc: &Document, o: &Object, m: [f64; 6]) -> Result<(Object, bool
 /// Map the geometry keys [`move_annotation`] moves and [`PCMeasurePoints`]; returns whether
 /// anything was written. Geometry that is present must map completely: an error leaves the whole
 /// annotation, and the whole page transform, unchanged.
-fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> Result<bool, AnnotError> {
+fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6], ink_points: &mut usize) -> Result<bool, AnnotError> {
     let mut changed = false;
     if let Some(o) = d.get(b"Rect")
         && !resolved_null(doc, o)
@@ -1061,6 +1065,16 @@ fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> Result<bool, Annot
         && !matches!(ink, Object::Null)
     {
         let strokes = ink.as_array().ok_or_else(|| unreadable_geometry("ink list"))?;
+        // Charge every listed occurrence before mapping any of them: each reference to a shared
+        // stroke builds a new output array of the full stroke length, so the cumulative count
+        // must be checked before that expansion starts. Count each resolved stroke the way
+        // `ink_strokes` does (its numbers in pairs, `len / 2` points); a non-array stroke is
+        // left to `mapped_points` to reject as unreadable geometry.
+        for s in strokes {
+            let stroke = doc.resolve(s);
+            let Some(a) = stroke.as_array() else { continue };
+            charge_ink_points(ink_points, a.len())?;
+        }
         let mut mapped = Vec::with_capacity(strokes.len());
         for s in strokes {
             mapped.push(mapped_points(doc, s, m)?);
@@ -1383,13 +1397,23 @@ fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
 /// the line width and a little more) stays the same on each side, so the line isn't clipped.
 /// Most stroke points a stored drawing may have for resizing or erasing it. Counted as each
 /// stroke is resolved, so one stroke array referenced again and again can't expand past it.
-const MAX_STORED_INK_POINTS: usize = 1_000_000;
+pub(crate) const MAX_STORED_INK_POINTS: usize = 1_000_000;
 /// Most points the eraser densifies a drawing into before testing them against its path.
 const MAX_ERASE_SAMPLES: usize = 4_000_000;
 
+/// Charge one resolved `/InkList` stroke, whose array has `stroke_len` entries, against `points`:
+/// every two numbers are a point, as [`ink_strokes`] counts them. Every listing of a shared stroke
+/// is charged again. Past [`MAX_STORED_INK_POINTS`] the caller stops before expanding the stroke.
+pub(crate) fn charge_ink_points(points: &mut usize, stroke_len: usize) -> Result<(), AnnotError> {
+    *points = points.saturating_add(stroke_len / 2);
+    if *points > MAX_STORED_INK_POINTS {
+        return Err(AnnotError::Invalid(format!("the drawing has more than {MAX_STORED_INK_POINTS} points")));
+    }
+    Ok(())
+}
+
 /// The strokes of an ink annotation's `/InkList`, at most [`MAX_STORED_INK_POINTS`] points.
-fn ink_strokes(doc: &Document, d: &Dict) -> Result<Vec<Vec<[f64; 2]>>, AnnotError> {
-    let too_many = || AnnotError::Invalid(format!("the drawing has more than {MAX_STORED_INK_POINTS} points"));
+pub(crate) fn ink_strokes(doc: &Document, d: &Dict) -> Result<Vec<Vec<[f64; 2]>>, AnnotError> {
     let list = d.get(b"InkList").map(|l| doc.resolve(l));
     let mut points = 0usize;
     let mut strokes = Vec::new();
@@ -1400,10 +1424,7 @@ fn ink_strokes(doc: &Document, d: &Dict) -> Result<Vec<Vec<[f64; 2]>>, AnnotErro
             continue;
         };
         // Charged before the coordinates are read: a shared array costs each time it is listed.
-        points = points.saturating_add(a.len() / 2);
-        if points > MAX_STORED_INK_POINTS {
-            return Err(too_many());
-        }
+        charge_ink_points(&mut points, a.len())?;
         let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
         strokes.push(v.as_chunks::<2>().0.iter().map(|p| [p[0], p[1]]).collect());
     }

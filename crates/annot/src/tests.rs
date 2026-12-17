@@ -5823,6 +5823,86 @@ fn freehand_highlight_is_compatible_ink_with_marker_blending() {
     }
 }
 
+/// Mapping a page expands every `/InkList` entry into a new output array. A shared stroke listed
+/// over and over is charged for each listing, as `ink_strokes` counts it, and refused before the
+/// expansion passes the stored point limit; the whole page and document stay untouched.
+#[test]
+fn transforming_a_page_charges_every_listing_of_a_shared_ink_stroke() {
+    let numbers: String = (0..2000).map(|k| format!(" {}", k % 100)).collect();
+    let refs = " 5 0 R".repeat(1001);
+    let mut doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /InkList [{refs}] >>"),
+        format!("[{numbers}]"),
+    ]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    match &refused {
+        Err(AnnotError::Invalid(m)) => assert!(m.contains("more than 1000000 points"), "{m}"),
+        other => panic!("refused: {other:?}"),
+    }
+    assert_eq!(list(&doc, 0), before, "the ink annotation and the page are unchanged");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+}
+
+/// The point budget is for the whole page transform, not one annotation: two drawings each under
+/// the limit together exceed it, and the page is refused with nothing written.
+#[test]
+fn transforming_a_page_charges_ink_points_across_annotations() {
+    let numbers: String = (0..2000).map(|k| format!(" {}", k % 100)).collect();
+    let refs = " 5 0 R".repeat(501);
+    let mut doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /InkList [{refs}] >>"),
+        format!("[{numbers}]"),
+        format!("<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /InkList [{refs}] >>"),
+    ]);
+    let before = format!("{:?}", list(&doc, 0));
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    match &refused {
+        Err(AnnotError::Invalid(m)) => assert!(m.contains("more than 1000000 points"), "{m}"),
+        other => panic!("refused: {other:?}"),
+    }
+    assert_eq!(format!("{:?}", list(&doc, 0)), before, "neither drawing moved");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+}
+
+#[test]
+fn transforming_an_ordinary_ink_annotation_maps_every_point() {
+    let mut doc = annotations_page(&[
+        "<< /Type /Annot /Subtype /Ink /Rect [10 10 100 100] /InkList [[10 10 20 20 30 10] [40 40 50 60 70 80 90 10]] /C [1 0 0] >>",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    let strokes: Vec<Vec<f64>> =
+        d.get(b"InkList").unwrap().as_array().unwrap().iter().map(|s| s.as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect()).collect();
+    assert_eq!(
+        strokes,
+        vec![vec![20.0, 30.0, 30.0, 40.0, 40.0, 30.0], vec![50.0, 60.0, 60.0, 80.0, 80.0, 100.0, 100.0, 30.0]],
+        "every point of both strokes moved"
+    );
+    assert_eq!(rect(d), [20.0, 30.0, 110.0, 120.0]);
+}
+
+/// The transform charges a resolved stroke's numbers in pairs, exactly as `ink_strokes` does:
+/// the stored limit itself is accepted and one more point past it is refused.
+#[test]
+fn transforming_ink_charges_points_like_ink_strokes_at_the_limit() {
+    let doc = annotations_page(&["<< /Type /Annot /Subtype /Ink /Rect [0 0 10 10] /InkList [[0 0 10 10 20 20]] >>"]);
+    let d = list(&doc, 0)[0].clone();
+    let counted: usize = super::modify::ink_strokes(&doc, &d).unwrap().iter().map(Vec::len).sum();
+    assert_eq!(counted, 3, "three two-number points");
+    let mut total = super::modify::MAX_STORED_INK_POINTS - counted;
+    super::modify::charge_ink_points(&mut total, 6).unwrap();
+    assert_eq!(total, super::modify::MAX_STORED_INK_POINTS, "exactly the stored limit is accepted");
+    assert!(super::modify::charge_ink_points(&mut total, 2).is_err(), "one point past the limit is refused");
+}
+
 /// A drawing whose /InkList lists one stroke array over and over is refused once its points
 /// pass the cap, counted as each stroke is resolved, before they are collected or scaled.
 #[test]
