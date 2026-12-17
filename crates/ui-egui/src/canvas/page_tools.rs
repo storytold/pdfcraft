@@ -385,6 +385,7 @@ pub(crate) fn page_tool<'a>(
                 author: cx.author,
                 date_text: cx.date_text,
                 fill_text: &mut session.fill_text,
+                fill_placement: &mut session.fill_text_placement,
                 member: &mut view.member,
             };
             let place = FillSignTool::new(&cx, input, fill, *press);

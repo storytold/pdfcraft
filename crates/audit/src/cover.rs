@@ -8,14 +8,14 @@
 //! in the same path are not read and cut no holes. A single `m`/`l` segment along an axis,
 //! stroked (`S`) wide enough to blot the text out ("marker" style), counts as the rectangle the
 //! stroke paints (#2385). Operands are taken from the end of the operand list, as the renderer
-//! takes them. Graphics state tracked here is deliberately small: the CTM stack (`q`/`Q`/`cm`), the colors (`g`/`rg`/`k` and
-//! `G`/`RG`/`K`), the line width (`w`) and what ExtGState sets of them (`gs` reading `/ca`,
-//! `/CA` and `/LW`), rectangular and glyph clipping, form bounds, and default-off
-//! optional-content groups. Rotated rectangles are conservatively bounded in user space.
-//! If only the source of a glyph clip is known, the audit excludes fills of that text object
-//! from its own cover findings and retains potential covers on independently drawn text.
-//! Form XObjects are followed read-only with a depth and decode budget. Other filled paths,
-//! slanted or bent strokes, shadings and patterns remain out of scope.
+//! takes them. Graphics state tracked here is deliberately small: the CTM stack (`q`/`Q`/`cm`),
+//! the colors (`g`/`rg`/`k`/`cs`/`sc`/`scn` and `G`/`RG`/`K`), the line width (`w`) and what
+//! ExtGState sets of them (`gs` reading `/ca`, `/CA` and `/LW`), rectangular and glyph clipping,
+//! form bounds, and default-off optional-content groups. Rotated rectangles are conservatively
+//! bounded in user space. If only the source of a glyph clip is known, the audit excludes fills
+//! of that text object from its own cover findings and retains potential covers on independently
+//! drawn text. Form XObjects are followed read-only with a depth and decode budget. Other filled
+//! paths, slanted or bent strokes, shadings and patterns remain out of scope.
 //!
 //! Paint order: a page's content streams are one stream in pieces (ISO 32000-2 §7.8.2), so they
 //! are parsed joined and walked once with a single graphics state — state set in an earlier
@@ -24,8 +24,10 @@
 //! the joined stream)`; rectangles inside a form XObject carry the `Do` operator's position.
 //! Positions compare lexicographically in paint order.
 
-use std::collections::HashSet;
-use std::ops::Range;
+use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, Range};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use pdfcraft_content::{Matrix, Op, Pieces, ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
@@ -83,9 +85,34 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BaseSpace {
+    Gray,
+    Rgb,
+    Cmyk,
+}
+
+impl BaseSpace {
+    fn stride(self) -> usize {
+        match self {
+            Self::Gray => 1,
+            Self::Rgb => 3,
+            Self::Cmyk => 4,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum ColorSpace {
+    Base(BaseSpace),
+    Indexed { base: BaseSpace, hival: usize, table: Rc<[u8]> },
+    Unsupported,
+}
+
 #[derive(Clone)]
 struct Gs {
     ctm: Matrix,
+    cs: ColorSpace,
     fill: [f64; 3],
     alpha: f64,
     stroke: [f64; 3],
@@ -407,22 +434,34 @@ enum Rule {
     Union,
 }
 
+fn inside(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3]
+}
+
+/// A rectangle contained in another adds nothing to the union. Keep the first of equal ones.
+fn outer_rects(rects: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| !rects.iter().enumerate().any(|(j, o)| j != *i && inside(r, o) && (!inside(o, r) || j < *i)))
+        .map(|(_, r)| *r)
+        .collect()
+}
+
 /// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
 /// so rectangles of different heights side by side still cover a word together.
 pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
-    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
     // Past the subpaths whose region is worked out, the union is the rectangles themselves.
-    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
-        return Ok(own);
+    if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
+        return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
-    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
-    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
-    // added only where no rectangle holds it.
-    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-    let pieces = painted_by(rects, Rule::Union, work)?;
-    let mut out = own.clone();
-    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
-    Ok(out)
+    let mut own: Vec<_> = rects.iter().map(|(r, _)| *r).collect();
+    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole.
+    // Keep the original rectangles, including a contained one that can join a neighbour (#10034).
+    let mut pieces = painted_by(rects, Rule::Union, work)?;
+    pieces.retain(|p| !own.iter().any(|r| inside(p, r)));
+    own.extend(pieces);
+    Ok(own)
 }
 
 fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
@@ -431,14 +470,8 @@ fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Resul
         return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
     if rule == Rule::NonZero && same_winding {
-        // The union: a rectangle inside another (or the same one again) adds nothing to it, and
-        // would only report the same cover twice.
-        let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-        let kept = rects
-            .iter()
-            .enumerate()
-            .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)));
-        return Ok(kept.map(|(_, (r, _))| *r).collect());
+        let boxes: Vec<_> = rects.into_iter().map(|(r, _)| r).collect();
+        return Ok(outer_rects(&boxes));
     }
     let edges = |lo: usize, hi: usize| {
         let mut v: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[lo], r[hi]]).collect();
@@ -513,6 +546,7 @@ impl Default for Gs {
     fn default() -> Self {
         Gs {
             ctm: Matrix::IDENTITY,
+            cs: ColorSpace::Base(BaseSpace::Gray),
             fill: [0.0, 0.0, 0.0],
             alpha: 1.0,
             stroke: [0.0, 0.0, 0.0],
@@ -541,6 +575,40 @@ struct Walker<'a> {
     budget: DecodeBudget,
     off_layers: HashSet<ObjRef>,
     blank_clips: &'a HashSet<usize>,
+    /// Indexed lookup streams already decoded, by object: at most the bytes a table can use
+    /// ([`MAX_INDEXED_TABLE`]), or `None` when the stream cannot be decoded. A `cs` repeated
+    /// thousands of times must not decode or copy the same stream each time.
+    lookups: HashMap<ObjRef, Option<Rc<[u8]>>>,
+    /// Set when something opaque was painted that is not a rectangle this walk records: a filled
+    /// path of curves or other shapes, an image, a shading. Page audits do not read it; an
+    /// appearance check does, as such a shape may hide text all the same.
+    other_paint: bool,
+}
+
+/// Most bytes an Indexed lookup table uses: 256 entries of a four-component base.
+const MAX_INDEXED_TABLE: usize = 256 * 4;
+
+/// An object read through [`held`]: borrowed when it is direct, shared when it was a reference.
+enum Held<'a> {
+    Direct(&'a Object),
+    Shared(Arc<Object>),
+}
+
+impl Deref for Held<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match self {
+            Self::Direct(o) => o,
+            Self::Shared(o) => o,
+        }
+    }
+}
+
+/// `o` with a reference followed. [`Document::resolve`] copies a direct object, so a large direct
+/// string or array would be copied at every lookup; this borrows it instead.
+fn held<'a>(doc: &Document, o: &'a Object) -> Held<'a> {
+    if matches!(o, Object::Ref(_)) { Held::Shared(doc.resolve(o)) } else { Held::Direct(o) }
 }
 
 impl<'a> Walker<'a> {
@@ -566,13 +634,20 @@ impl<'a> Walker<'a> {
             self.push_cover(path.stroked_rect(gs), gs, true, pos);
         }
         if !matches!(operator, b"S" | b"s" | b"n") && gs.alpha >= 1.0 {
-            let even_odd = operator.ends_with(b"*");
+            let (even_odd, has_shape) = (operator.ends_with(b"*"), !path.is_empty());
             let (rects, whole) = path.finish()?;
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): the fill paints the union of its
             // rectangles, holes and all.
+            let exact_whole = whole && rects.len() <= MAX_EXACT_SUBPATHS;
             let painted = if whole { painted_whole(rects, &mut self.whole_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
-            let painted = join_touching(painted);
+            let mut painted = join_touching(painted);
+            // Only now is a contained cover redundant. The union may have added many bands,
+            // so bound the pairwise comparison on the joined result too.
+            if exact_whole && (2..=MAX_PAIRWISE).contains(&painted.len()) {
+                painted = outer_rects(&painted);
+            }
+            self.other_paint |= has_shape && painted.is_empty() && !matches!(gs.clip, Clip::Empty);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);
             }
@@ -634,29 +709,8 @@ impl<'a> Walker<'a> {
                         path.unreadable = true;
                     }
                 }
-                b"g" | b"G" => {
-                    // The renderer takes operands from the end and ignores any surplus before
-                    // them, so the gray level is the last operand, as for `rg` and `k`.
-                    if let Some([v]) = op.nums::<1>().filter(|v| v[0].is_finite()) {
-                        let v = v.clamp(0.0, 1.0);
-                        *gs.color(op.op[0] == b'G') = [v, v, v];
-                    }
-                }
-                b"rg" | b"RG" => {
-                    if let Some([r, g, b]) = op.nums::<3>()
-                        && [r, g, b].iter().all(|v| v.is_finite())
-                    {
-                        *gs.color(op.op[0] == b'R') = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
-                    }
-                }
-                b"k" | b"K" => {
-                    if let Some([c, m, y, k]) = op.nums::<4>()
-                        && [c, m, y, k].iter().all(|v| v.is_finite())
-                    {
-                        // Naive CMYK -> RGB; good enough to tell black from white.
-                        let (c, m, y, k) = (c.clamp(0.0, 1.0), m.clamp(0.0, 1.0), y.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
-                        *gs.color(op.op[0] == b'K') = [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)];
-                    }
+                b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" | b"cs" | b"sc" | b"scn" => {
+                    self.apply_color_op(op, gs, resources);
                 }
                 b"w" => {
                     if let Some(v) = op.num(0).filter(|v| v.is_finite() && *v >= 0.0) {
@@ -780,6 +834,8 @@ impl<'a> Walker<'a> {
                 }
                 b"BMC" if hidden_depth > 0 => hidden_depth += 1,
                 b"EMC" => hidden_depth = hidden_depth.saturating_sub(1),
+                // An image or a shading paints what no rectangle here stands for.
+                b"sh" | b"BI" => self.other_paint |= hidden_depth == 0 && gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty),
                 b"Do" => {
                     if let Some(name) = op.last_name().filter(|_| hidden_depth == 0) {
                         if depth >= MAX_DEPTH {
@@ -816,6 +872,7 @@ impl<'a> Walker<'a> {
         let Object::Stream(stream) = &*resolved else { return Ok(()) };
         let dict = &stream.dict;
         if crate::subtype(self.doc, dict)?.as_deref() != Some(b"Form") {
+            self.other_paint |= gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty);
             return Ok(());
         }
         if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
@@ -830,8 +887,8 @@ impl<'a> Walker<'a> {
                 (v.len() == 6 && v.iter().all(|x| x.is_finite())).then(|| Matrix([v[0], v[1], v[2], v[3], v[4], v[5]]))
             })
             .unwrap_or(Matrix::IDENTITY);
-        let (sub_resources, empty) = (dict.get(b"Resources").map(|o| self.doc.resolve(o)), Dict::new());
-        let sub_resources = sub_resources.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
+        let sub_resources = dict.get(b"Resources").map(|o| self.doc.resolve(o));
+        let sub_resources = sub_resources.as_deref().and_then(Object::as_dict).unwrap_or(resources);
         if !self.budget.enter_form() {
             return Err(AuditError::TooManyForms);
         }
@@ -855,6 +912,245 @@ impl<'a> Walker<'a> {
         }
         let mut sub_stack = Vec::new();
         self.walk_ops(ops(&data), &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))
+    }
+
+    /// Updates fill/stroke colour and active colour space for a single colour operator.
+    fn apply_color_op(&mut self, op: &Op, gs: &mut Gs, resources: &Dict) {
+        match op.op.as_slice() {
+            b"g" | b"G" => {
+                // The renderer takes operands from the end and ignores any surplus before
+                // them, so the gray level is the last operand, as for `rg` and `k`.
+                if let Some([v]) = op.nums::<1>().filter(|v| v[0].is_finite()) {
+                    let v = v.clamp(0.0, 1.0);
+                    if op.op[0] == b'g' {
+                        gs.cs = ColorSpace::Base(BaseSpace::Gray);
+                    }
+                    *gs.color(op.op[0] == b'G') = [v, v, v];
+                }
+            }
+            b"rg" | b"RG" => {
+                if let Some([r, g, b]) = op.nums::<3>()
+                    && [r, g, b].iter().all(|v| v.is_finite())
+                {
+                    if op.op[0] == b'r' {
+                        gs.cs = ColorSpace::Base(BaseSpace::Rgb);
+                    }
+                    *gs.color(op.op[0] == b'R') = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)];
+                }
+            }
+            b"k" | b"K" => {
+                if let Some([c, m, y, k]) = op.nums::<4>()
+                    && [c, m, y, k].iter().all(|v| v.is_finite())
+                {
+                    // Naive CMYK -> RGB; good enough to tell black from white.
+                    let (c, m, y, k) = (c.clamp(0.0, 1.0), m.clamp(0.0, 1.0), y.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
+                    if op.op[0] == b'k' {
+                        gs.cs = ColorSpace::Base(BaseSpace::Cmyk);
+                    }
+                    *gs.color(op.op[0] == b'K') = [(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)];
+                }
+            }
+            b"cs" => {
+                gs.cs = self.resolve_color_space(&op.operands, resources);
+                gs.fill = initial_rgb(&gs.cs);
+            }
+            // A colour that cannot be worked out is taken as black, never left as an earlier,
+            // perhaps light, fill: a dark cover painted that way must not go unreported.
+            b"sc" | b"scn" => gs.fill = sc_rgb(&gs.cs, op).unwrap_or([0.0; 3]),
+            _ => {}
+        }
+    }
+
+    /// Resolves a colour-space operand list (`cs`) against the page/form `/ColorSpace` resource dictionary.
+    fn resolve_color_space(&mut self, operands: &[Object], resources: &Dict) -> ColorSpace {
+        if let [Object::Name(name)] = operands
+            && let Some(b) = base_space(name)
+        {
+            return ColorSpace::Base(b);
+        }
+        let doc = self.doc;
+        let cs_obj = resources.get(b"ColorSpace").map(|o| held(doc, o));
+        let cs_dict = cs_obj.as_deref().and_then(Object::as_dict);
+        match operands {
+            [Object::Name(name)] => {
+                let Some(entry) = cs_dict.and_then(|d| d.get(name)) else {
+                    return ColorSpace::Unsupported;
+                };
+                let resolved = held(doc, entry);
+                match &*resolved {
+                    Object::Name(n) => base_space(n).map_or(ColorSpace::Unsupported, ColorSpace::Base),
+                    Object::Array(arr) => self.resolve_cs_array(arr, cs_dict),
+                    _ => ColorSpace::Unsupported,
+                }
+            }
+            [Object::Array(arr)] => self.resolve_cs_array(arr, cs_dict),
+            arr if arr.len() == 4 => self.resolve_cs_array(arr, cs_dict),
+            _ => ColorSpace::Unsupported,
+        }
+    }
+
+    /// Resolves a colour-space array: a device, ICC-based or CIE-based (`CalGray`, `CalRGB`) space
+    /// by its components, or `[/Indexed base hival lookup]`. Others (`Separation`, `DeviceN`,
+    /// `Lab`, `Pattern`) are not read.
+    fn resolve_cs_array(&mut self, arr: &[Object], cs_dict: Option<&Dict>) -> ColorSpace {
+        let doc = self.doc;
+        let Some(first) = arr.first().map(|o| held(doc, o)) else {
+            return ColorSpace::Unsupported;
+        };
+        if first.as_name() != Some(b"Indexed") {
+            return array_base(doc, arr).map_or(ColorSpace::Unsupported, ColorSpace::Base);
+        }
+        if arr.len() != 4 {
+            return ColorSpace::Unsupported;
+        }
+        let Some(base) = named_base(doc, &arr[1], cs_dict) else {
+            return ColorSpace::Unsupported;
+        };
+        let Some(hival) = held(doc, &arr[2]).as_int().filter(|&h| (0..=255).contains(&h)) else {
+            return ColorSpace::Unsupported;
+        };
+        let hival = hival as usize;
+        let need = (hival + 1) * base.stride();
+        let lookup = held(doc, &arr[3]);
+        let table: Rc<[u8]> = match &*lookup {
+            // Only the bytes the table uses are copied, however long the string is.
+            Object::String(s) => Rc::from(&s.bytes[..s.bytes.len().min(need)]),
+            Object::Stream(stream) => {
+                let cached = match &arr[3] {
+                    Object::Ref(id) => self.lookups.get(id).cloned(),
+                    _ => None,
+                };
+                let decoded = match cached {
+                    Some(decoded) => decoded,
+                    None => {
+                        let decoded =
+                            self.budget.decode_strict(doc, stream).ok().map(|bytes| Rc::<[u8]>::from(&bytes[..bytes.len().min(MAX_INDEXED_TABLE)]));
+                        if let Object::Ref(id) = &arr[3] {
+                            self.lookups.insert(*id, decoded.clone());
+                        }
+                        decoded
+                    }
+                };
+                match decoded {
+                    Some(bytes) if bytes.len() <= need => bytes,
+                    Some(bytes) => Rc::from(&bytes[..need]),
+                    None => return ColorSpace::Unsupported,
+                }
+            }
+            _ => return ColorSpace::Unsupported,
+        };
+        ColorSpace::Indexed { base, hival, table }
+    }
+}
+
+/// The device space `o` names, or, when `o` names an entry of the `/ColorSpace` resources, the
+/// space that entry is. An Indexed space's base may be either.
+fn named_base(doc: &Document, o: &Object, cs_dict: Option<&Dict>) -> Option<BaseSpace> {
+    let o = held(doc, o);
+    match &*o {
+        Object::Name(n) => base_space(n).or_else(|| {
+            let entry = held(doc, cs_dict?.get(n)?);
+            match &*entry {
+                Object::Name(bn) => base_space(bn),
+                Object::Array(ba) => array_base(doc, ba),
+                _ => None,
+            }
+        }),
+        Object::Array(ba) => array_base(doc, ba),
+        _ => None,
+    }
+}
+
+/// The components of a colour-space array that is not Indexed: `[/DeviceRGB]`, `[/CalGray ..]`
+/// and `[/CalRGB ..]` by their names, `[/ICCBased stream]` by the stream's `/N`, or, when that is
+/// not 1, 3 or 4, by its `/Alternate`.
+fn array_base(doc: &Document, arr: &[Object]) -> Option<BaseSpace> {
+    let first = held(doc, arr.first()?);
+    match (first.as_name()?, arr.len()) {
+        (b"CalGray", 2) => Some(BaseSpace::Gray),
+        (b"CalRGB", 2) => Some(BaseSpace::Rgb),
+        (b"ICCBased", 2) => {
+            let profile = held(doc, &arr[1]);
+            let Object::Stream(stream) = &*profile else { return None };
+            let by_n = stream.dict.get(b"N").and_then(|n| held(doc, n).as_int()).and_then(|n| match n {
+                1 => Some(BaseSpace::Gray),
+                3 => Some(BaseSpace::Rgb),
+                4 => Some(BaseSpace::Cmyk),
+                _ => None,
+            });
+            by_n.or_else(|| {
+                let alternate = held(doc, stream.dict.get(b"Alternate")?);
+                match &*alternate {
+                    Object::Name(n) => base_space(n),
+                    Object::Array(a) if a.len() == 1 => held(doc, &a[0]).as_name().and_then(base_space),
+                    _ => None,
+                }
+            })
+        }
+        (name, 1) => base_space(name),
+        _ => None,
+    }
+}
+
+/// Maps a device colour-space name to [`BaseSpace`].
+fn base_space(name: &[u8]) -> Option<BaseSpace> {
+    match name {
+        b"DeviceGray" => Some(BaseSpace::Gray),
+        b"DeviceRGB" => Some(BaseSpace::Rgb),
+        b"DeviceCMYK" => Some(BaseSpace::Cmyk),
+        _ => None,
+    }
+}
+
+/// Converts finite colour components in `base` into `[r, g, b]`.
+fn base_rgb(base: BaseSpace, values: &[f64]) -> Option<[f64; 3]> {
+    if !values.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    match (base, values) {
+        (BaseSpace::Gray, &[g]) => Some([g.clamp(0.0, 1.0); 3]),
+        (BaseSpace::Rgb, &[r, g, b]) => Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]),
+        (BaseSpace::Cmyk, &[c, m, y, k]) => {
+            let (c, m, y, k) = (c.clamp(0.0, 1.0), m.clamp(0.0, 1.0), y.clamp(0.0, 1.0), k.clamp(0.0, 1.0));
+            Some([(1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k)])
+        }
+        _ => None,
+    }
+}
+
+/// Evaluates an indexed lookup entry at `idx`.
+fn indexed_rgb(base: BaseSpace, hival: usize, table: &[u8], idx: f64) -> Option<[f64; 3]> {
+    let i = (idx.round().max(0.0) as usize).min(hival);
+    let stride = base.stride();
+    let start = i.checked_mul(stride)?;
+    let bytes = table.get(start..start.checked_add(stride)?)?;
+    let comps: Vec<f64> = bytes.iter().map(|&b| f64::from(b) / 255.0).collect();
+    base_rgb(base, &comps)
+}
+
+/// Initial fill colour installed by `cs` (ISO 32000-2 §8.6.3 / §8.6.5 / §8.6.6.3): black for a
+/// device space, entry 0 for an Indexed one. A space that is not read gets black, as an earlier
+/// light fill must not stand for a colour that is not known.
+fn initial_rgb(cs: &ColorSpace) -> [f64; 3] {
+    match cs {
+        ColorSpace::Indexed { base, hival, table } => indexed_rgb(*base, *hival, table, 0.0).unwrap_or([0.0; 3]),
+        ColorSpace::Base(_) | ColorSpace::Unsupported => [0.0; 3],
+    }
+}
+
+/// Evaluates `sc` or `scn` operands against the active non-stroking [`ColorSpace`].
+fn sc_rgb(cs: &ColorSpace, op: &Op) -> Option<[f64; 3]> {
+    let values: Vec<f64> = op.operands.iter().map(Object::as_f64).collect::<Option<_>>()?;
+    if !values.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    match cs {
+        ColorSpace::Base(base) => base_rgb(*base, &values),
+        ColorSpace::Indexed { base, hival, table } => {
+            let &[idx] = values.as_slice() else { return None };
+            indexed_rgb(*base, *hival, table, idx)
+        }
+        ColorSpace::Unsupported => None,
     }
 }
 
@@ -942,12 +1238,94 @@ pub fn filled_rects(doc: &Document, page: &Dict, blank_clips: &HashSet<usize>) -
         }
     }
     let pieces = Pieces::join(&streams);
-    let mut w =
-        Walker { doc, pieces: &pieces, out: Vec::new(), ops_seen: 0, path_work: 0, whole_work: 0, budget, off_layers: off_layers(doc), blank_clips };
+    let mut w = Walker {
+        doc,
+        pieces: &pieces,
+        out: Vec::new(),
+        ops_seen: 0,
+        path_work: 0,
+        whole_work: 0,
+        budget,
+        off_layers: off_layers(doc),
+        blank_clips,
+        lookups: HashMap::new(),
+        other_paint: false,
+    };
     let mut gs = Gs::default();
     let mut stack = Vec::new();
     // Read one operator at a time: the joined stream can hold millions of them within the
     // decode budget, and the walk only ever needs the current one.
     w.walk_ops(ops(pieces.data()), &mut gs, &mut stack, &resources, 0, None)?;
     Ok(w.out)
+}
+
+/// Reads what the appearance streams of annotations paint, with one decode allowance for the
+/// page they are on.
+pub(crate) struct AppearanceCheck {
+    budget: DecodeBudget,
+    off_layers: HashSet<ObjRef>,
+}
+
+impl AppearanceCheck {
+    pub(crate) fn new(doc: &Document) -> Self {
+        Self { budget: DecodeBudget::page(), off_layers: off_layers(doc) }
+    }
+
+    /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a
+    /// fill, or a stroke wide enough to be one) or any other opaque shape (a filled curve such as
+    /// a cloudy border, an image, a shading), with the opacity its own graphics state gives:
+    /// the annotation's `/ca` and `/CA` do not apply to what an appearance stream paints. An
+    /// appearance that cannot be read counts as opaque: it might be, and the audit says so.
+    pub(crate) fn paints_opaque(&mut self, doc: &Document, annot: &Dict) -> bool {
+        let Some(ap) = annot.get(b"AP").map(|o| held(doc, o)) else { return true };
+        let Some(normal) = ap.as_dict().and_then(|d| d.get(b"N")).map(|o| held(doc, o)) else { return true };
+        match &*normal {
+            Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
+            // A set of states: the one `/AS` names, or any of them when it names none.
+            Object::Dict(states) => {
+                let current = annot.get(b"AS").map(|o| held(doc, o));
+                match current.as_deref().and_then(Object::as_name) {
+                    Some(name) => match states.get(name).map(|o| held(doc, o)) {
+                        Some(state) => matches!(&*state, Object::Stream(stream) if self.stream_paints_opaque(doc, stream)),
+                        None => false,
+                    },
+                    None => states.iter().any(|(_, o)| match &*held(doc, o) {
+                        Object::Stream(stream) => self.stream_paints_opaque(doc, stream),
+                        _ => false,
+                    }),
+                }
+            }
+            _ => true,
+        }
+    }
+
+    fn stream_paints_opaque(&mut self, doc: &Document, stream: &pdfcraft_cos::Stream) -> bool {
+        let resources = stream.dict.get(b"Resources").map(|o| held(doc, o));
+        let empty = Dict::new();
+        let resources = resources.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
+        let streams: Vec<Vec<u8>> = Vec::new();
+        let pieces = Pieces::join(&streams);
+        let blank_clips = HashSet::new();
+        let mut w = Walker {
+            doc,
+            pieces: &pieces,
+            out: Vec::new(),
+            ops_seen: 0,
+            path_work: 0,
+            whole_work: 0,
+            budget: std::mem::replace(&mut self.budget, DecodeBudget::new(0, 0)),
+            off_layers: std::mem::take(&mut self.off_layers),
+            blank_clips: &blank_clips,
+            lookups: HashMap::new(),
+            other_paint: false,
+        };
+        let walked = w.budget.decode_strict(doc, stream).map_err(AuditError::from).and_then(|data| {
+            let mut gs = Gs::default();
+            w.walk_ops(ops(&data), &mut gs, &mut Vec::new(), resources, 1, Some((0, 0)))
+        });
+        let opaque = walked.is_err() || !w.out.is_empty() || w.other_paint;
+        self.budget = w.budget;
+        self.off_layers = w.off_layers;
+        opaque
+    }
 }
