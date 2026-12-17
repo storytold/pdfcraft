@@ -835,6 +835,9 @@ fn app_creator<'a>(
         app.build_commit = option_env!("PDFCRAFT_BUILD_SHA").map(str::to_owned);
         app.build_date = option_env!("PDFCRAFT_BUILD_DATE").map(str::to_owned);
         app.build_version = Some(built_version().to_owned());
+        // Old files that drags of pages out of the window offered, also from before the last quit.
+        #[cfg(target_os = "windows")]
+        pdfcraft_ui_egui::remove_old_drag_files();
         if let Some(state) = &cc.wgpu_render_state {
             let adapter = state.adapter.get_info();
             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;

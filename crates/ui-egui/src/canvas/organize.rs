@@ -85,6 +85,16 @@ impl DocView {
         PageThumbnails::cancel_press(ctx, organize_grid_id(self));
         PageThumbnails::cancel_press(ctx, pages_panel_grid_id(self));
     }
+
+    /// The pages a drag in the Organize grid or the Pages panel carries while it runs, or
+    /// `page_drag_override` in its place.
+    pub fn dragged_pages(&self, ctx: &egui::Context) -> Option<Vec<usize>> {
+        if let Some(pages) = &self.page_drag_override {
+            return Some(pages.clone());
+        }
+        let drag = craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<usize>>(ctx)?;
+        [organize_grid_id(self), pages_panel_grid_id(self)].contains(&drag.list).then(|| drag.keys.clone())
+    }
 }
 
 /// The gap in the full page order that a move of `pages` (sorted) to `to` (counted without them) drops at.

@@ -85,6 +85,8 @@ pub use dialogs::properties::PropsTab;
 pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
 pub use recovery::AUTOSAVE_SECS;
+#[cfg(windows)]
+pub use workflows::drag_out::remove_old_offers as remove_old_drag_files;
 pub use workflows::js_dialogs::JsDialog;
 pub use workflows::js_ui::ScriptFailure;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
@@ -232,6 +234,18 @@ struct OpeningNotice {
 }
 
 pub struct PdfCraftApp {
+    /// The file the last drag of pages out of the window offered.
+    pub dragged_out: Option<std::path::PathBuf>,
+    /// The folder drags of pages out of the window write their files under, in place of the
+    /// system's temporary folder (tests).
+    pub drag_root_override: Option<std::path::PathBuf>,
+    /// Whether the system's drag loop dropped the offered file, used in place of running it
+    /// (tests: the test harness has no window to drag from).
+    pub drag_result_override: Option<bool>,
+    /// Where the pointer was when the system's drag loop of a drag out began: that loop keeps
+    /// the button's release from egui, so the next input gets one here.
+    #[cfg(windows)]
+    release_after_drag_out: Option<egui::Pos2>,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,

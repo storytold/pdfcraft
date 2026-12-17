@@ -460,6 +460,11 @@ impl PdfCraftApp {
             #[cfg(target_arch = "wasm32")]
             ocr_web_waiting: None,
             ocr_verify: ocr_verify::OcrVerify::default(),
+            dragged_out: None,
+            drag_root_override: None,
+            drag_result_override: None,
+            #[cfg(windows)]
+            release_after_drag_out: None,
             panicking_frames: 0,
             frame_panicked: false,
             logic_without_ui: false,
@@ -784,6 +789,8 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(windows)]
+        crate::workflows::drag_out::release_after(&mut self.release_after_drag_out, raw);
         // The commands the keys and clicks an agent queued fire here, held to its folders.
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
@@ -831,6 +838,14 @@ impl eframe::App for PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
         self.begin_ui();
+        // A page drag that left the window offers its pages as a file. The system's drag loop
+        // runs inside, until the drop. Before the panels: a release outside the window in this
+        // frame is the end of the drag out, not a drop on the nearest gap.
+        #[cfg(windows)]
+        {
+            let ctx = ui.ctx().clone();
+            self.guarded_frame(&ctx, |app| app.drag_pages_out(&ctx, frame));
+        }
         // The native file panels the host's file service asked for, over this window.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(panels) = self.file_panels.as_mut() {

@@ -257,6 +257,9 @@ pub struct DocView {
     /// The page-grid gap under the pointer this frame (where dropped files go), when it can
     /// take pages.
     pub grid_gap: Option<usize>,
+    /// Pages a drag out of the window offers in place of a page grid's drag (tests: the harness
+    /// starts no drag session from the Pages panel).
+    pub page_drag_override: Option<Vec<usize>>,
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
     /// (cleared each frame before the panels draw).
     pub pages_panel: Option<Rect>,
@@ -691,6 +694,7 @@ impl DocView {
             pending_action: None,
             insert_at: None,
             grid_gap: None,
+            page_drag_override: None,
             pages_panel: None,
             panel_gap: None,
             dropped_files: None,
