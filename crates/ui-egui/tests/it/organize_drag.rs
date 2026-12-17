@@ -287,6 +287,25 @@ fn a_flick_out_of_the_window_in_one_frame_is_offered_and_moves_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A touch lifted inside the window comes as the release and then the pointer gone, in one
+/// frame's input; that ends the drag inside, so no file is offered.
+#[cfg(windows)]
+#[test]
+fn a_touch_lifted_inside_the_window_offers_nothing() {
+    let mut h = organize();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-organize-drag-out-touch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    h.state_mut().drag_root_override = Some(dir.clone());
+    h.state_mut().drag_result_override = Some(true);
+    let (to, modifiers) = start_drag(&mut h, false);
+    h.input_mut().events.push(egui::Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
+    h.input_mut().events.push(egui::Event::PointerGone);
+    h.run_steps(4);
+    assert!(h.state().dragged_out.is_none(), "a lift inside the window offers no file");
+    assert!(!dir.exists(), "nothing was written for an offer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A drag out that is cancelled, or that the system can't start (the test harness has no
 /// window), removes the file it offered at once rather than leaving it in the temporary folder.
 #[cfg(windows)]

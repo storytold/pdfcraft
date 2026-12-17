@@ -19,9 +19,13 @@ const MAX_PATH_UNITS: usize = 259;
 
 /// Whether a drag holding the primary button has left the window: the pointer is outside it
 /// with the button still down, or the button came up outside it in this frame's input (a fast
-/// flick to the desktop moves out and releases in one frame).
+/// flick to the desktop moves out and releases in one frame). A release is judged where it
+/// happened: a touch lifted inside the window also reports the pointer gone in the same frame.
 pub(crate) fn left_window(ctx: &egui::Context) -> bool {
-    ctx.input(|i| (i.pointer.primary_down() || i.pointer.primary_released()) && i.pointer.latest_pos().is_none_or(|p| !i.viewport_rect().contains(p)))
+    ctx.input(|i| {
+        let outside = |pos: Option<egui::Pos2>| pos.is_none_or(|p| !i.viewport_rect().contains(p));
+        if i.pointer.primary_released() { outside(i.pointer.interact_pos()) } else { i.pointer.primary_down() && outside(i.pointer.latest_pos()) }
+    })
 }
 
 /// The offered file's name: the document's, with the pages (sorted, 0-based) as Extract Pages
