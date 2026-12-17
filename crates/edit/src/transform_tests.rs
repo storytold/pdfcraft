@@ -1392,3 +1392,55 @@ fn a_null_contents_page_is_blank() {
     let refused = transform_page_content(&mut doc, 2, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
     assert!(matches!(refused, Err(EditError::Invalid(_))), "a non-null non-stream is still refused: {refused:?}");
 }
+
+/// Reviewer finding: a legacy item without `/SourceRect` under a shear cannot recover its source
+/// box by undoing the placement on the axis-aligned box. The inverse bounding box would be
+/// inflated, so no estimated source is saved: the box is mapped by the new step as before.
+#[test]
+fn an_older_sheared_item_without_a_source_box_does_not_save_an_inflated_source() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 1.0, 1.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let obj = crate::list_added(&doc)[0].obj;
+    let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    assert!(params.remove(b"SourceRect").is_some(), "the new record has a source box to drop");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(obj, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[45.0, 20.0, 105.0, 40.0], "the box mapped by this step");
+    assert!(params.get(b"SourceRect").is_none(), "no estimated source box is persisted");
+    let placement: [f64; 6] = numbers_in(&doc, &params, b"PCPlacement").try_into().expect("six numbers");
+    let cms = stream_cms(&added_stream(&doc, 0));
+    let effective = crate::transform::followed(*cms.last().expect("the image's cm"), placement);
+    let drawn = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
+    close_to(&drawn, &[45.0, 20.0, 105.0, 40.0], "the drawing the record now describes");
+}
+
+/// A reliable legacy placement (an axis-aligned scale) still recovers the exact source box, so a
+/// later translation keeps the record on the drawing.
+#[test]
+fn an_older_scaled_item_without_a_source_box_recovers_the_exact_source() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let obj = crate::list_added(&doc)[0].obj;
+    let Object::Stream(s) = &*doc.get(obj) else { panic!("a stream") };
+    let mut dict = s.dict.clone();
+    let mut params = dict.get(b"PCAdded").and_then(Object::as_dict).cloned().unwrap();
+    assert!(params.remove(b"SourceRect").is_some(), "the new record has a source box to drop");
+    dict.set(b"PCAdded".to_vec(), Object::Dict(params));
+    doc.set(obj, Object::Stream(pdfcraft_cos::Stream { dict, raw: s.raw.clone() }));
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[45.0, 40.0, 125.0, 80.0], "the box after a translation");
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the exact recovered source box");
+}

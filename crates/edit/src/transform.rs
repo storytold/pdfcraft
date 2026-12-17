@@ -309,13 +309,26 @@ fn placed_added_item(
     // The item's own box before any page placement. Deriving the stored box from it through the
     // whole composed placement keeps a shear and its undo exact: mapping the previous `/Rect`
     // instead would grow it to the axis-aligned bounds after each step and never shrink back.
-    // A record written before `/SourceRect` existed recovers its pre-placement box by undoing
-    // the placement it already records; one whose old placement cannot be inverted falls back to
-    // mapping its current box by this step alone rather than failing the page transform.
-    let source = match crate::added::source_rect(doc, &params) {
+    // A record written before `/SourceRect` existed can recover its pre-placement box by undoing
+    // the placement it already records, but the inverse affine's bounding box is the exact axis-
+    // aligned source only when the forward map sends that recovered box back to the recorded
+    // box. Algebraically `F(bbox(F⁻¹(R))) == R` means the linear part of `F` maps this axis-
+    // aligned box to an axis-aligned one without slack: true for quarter turns, axis-aligned
+    // scales and translations, false for a shear (whose inverse box's forward bounds are
+    // strictly larger). Saving an inflated inverse box as exact source geometry would make later
+    // transforms drift from the drawing, so when the check fails keep the old behaviour: map
+    // `/Rect` by this step's matrix and leave `/SourceRect` absent.
+    let existing = crate::added::source_rect(doc, &params);
+    let source = match existing {
         Some(source) => Some(source),
         None => match already {
-            Some(old) => inverted(followed(followed(basis, old), inverse)).map(|undo| Matrix(undo).bbox(old_rect)),
+            Some(old) => {
+                let previous = followed(followed(basis, old), inverse);
+                inverted(previous).map(|undo| Matrix(undo).bbox(old_rect)).filter(|source| {
+                    let mapped = Matrix(previous).bbox(*source);
+                    mapped.iter().zip(old_rect).all(|(x, y)| (x - y).abs() <= 1e-6 * (1.0 + x.abs().max(y.abs())))
+                })
+            }
             None => Some(old_rect),
         },
     };
