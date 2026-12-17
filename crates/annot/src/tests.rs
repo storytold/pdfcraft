@@ -1067,6 +1067,40 @@ fn an_unreadable_linked_popup_leaves_the_whole_page_unchanged() {
 }
 
 #[test]
+fn scaling_a_callout_maps_its_text_box_inset_with_its_outer_box() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [20.0, 20.0, 200.0, 160.0]);
+    assert_eq!(nums_of(d, b"RD"), [40.0, 20.0, 20.0, 20.0], "the inset follows both mapped boxes");
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([60.0, 40.0, 180.0, 140.0]), "the reader derives the mapped text box");
+}
+
+#[test]
+fn translating_a_callout_keeps_its_text_box_inset_exactly() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.5, 20.25]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [20.5, 30.25, 110.5, 100.25]);
+    assert_eq!(nums_of(d, b"RD"), [20.0, 10.0, 10.0, 10.0], "a translation does not change the inset");
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([40.5, 40.25, 100.5, 90.25]));
+}
+
+#[test]
+fn a_callout_without_an_inset_does_not_gain_one() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert!(!d.contains(b"RD"), "a callout without /RD stays without one");
+    assert_eq!(nums_of(d, b"Rect"), [20.0, 20.0, 200.0, 160.0]);
+    assert_eq!(nums_of(d, b"CL"), [20.0, 90.0, 300.0, 200.0], "its leader still maps with the page");
+    assert_eq!(super::modify::callout_text_box(&doc, d), None);
+}
+
+#[test]
 fn a_locked_comment_refuses_the_page_transform_and_its_popup_stays_too() {
     let mut doc = annotations_page(&[
         "<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /F 128 /Popup 5 0 R >>",

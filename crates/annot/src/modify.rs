@@ -864,7 +864,14 @@ fn outside_annotation_range() -> AnnotError {
 /// one a reader can put it in: mapping only the two diagonal corners can make it vanish.
 fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotError> {
     let values = numbers_of(doc, o).ok_or_else(|| unreadable_geometry("rectangle"))?;
-    let [x0, y0, x1, y1] = <[f64; 4]>::try_from(values).map_err(|_| unreadable_geometry("rectangle"))?;
+    let values = <[f64; 4]>::try_from(values).map_err(|_| unreadable_geometry("rectangle"))?;
+    Ok(num_array(&mapped_rect_values(values, m)?))
+}
+
+/// The axis-aligned box around the four corners of `values` through `m`; a mapped coordinate
+/// outside the range [`finite`] accepts is an error for the whole transform.
+fn mapped_rect_values(values: [f64; 4], m: [f64; 6]) -> Result<[f64; 4], AnnotError> {
+    let [x0, y0, x1, y1] = values;
     let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| placed(m, x, y));
     let xs = corners.map(|p| p.0);
     let ys = corners.map(|p| p.1);
@@ -874,7 +881,7 @@ fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotE
         xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
     ];
-    if finite(&r) { Ok(num_array(&r)) } else { Err(outside_annotation_range()) }
+    if finite(&r) { Ok(r) } else { Err(outside_annotation_range()) }
 }
 
 /// `o`, an array of point coordinates, with every pair through `m`. A trailing unpaired number is
@@ -959,8 +966,34 @@ fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> Result<bool, Annot
     if let Some(o) = d.get(b"Rect")
         && !resolved_null(doc, o)
     {
-        let rect = mapped_rect(doc, o, m)?;
-        d.set(b"Rect".to_vec(), rect);
+        let values = numbers_of(doc, o).ok_or_else(|| unreadable_geometry("rectangle"))?;
+        let values = <[f64; 4]>::try_from(values).map_err(|_| unreadable_geometry("rectangle"))?;
+        let rect = mapped_rect_values(values, m)?;
+        // A callout's editable text box is `/Rect` inset by `/RD`, and the leader's `/CL` points
+        // are already mapped. Map both boxes: the inner one's image gives the new inset from the
+        // mapped outer bounds, so the reader's `Rect - RD` recovers the placed text box. A
+        // translation keeps the stored inset exactly instead of recomputing it with rounding.
+        let is_callout = d.name(b"Subtype") == Some(b"FreeText".as_slice()) && callout_line(doc, d).is_some();
+        let is_translation = m[0] == 1.0 && m[1] == 0.0 && m[2] == 0.0 && m[3] == 1.0;
+        if is_callout && let Some(rd_o) = d.get(b"RD").filter(|o| !resolved_null(doc, o)) {
+            let rd_values = numbers_of(doc, rd_o).ok_or_else(|| unreadable_geometry("callout text box inset"))?;
+            let rd = <[f64; 4]>::try_from(rd_values).map_err(|_| unreadable_geometry("callout text box inset"))?;
+            if !rd.iter().all(|x| x.is_finite() && *x >= 0.0) {
+                return Err(unreadable_geometry("callout text box inset"));
+            }
+            let inner = callout_text_box(doc, d).ok_or_else(|| unreadable_geometry("callout text box"))?;
+            if !is_translation {
+                let inner = mapped_rect_values(inner, m)?;
+                let [ox0, oy0, ox1, oy1] = rect;
+                let [ix0, iy0, ix1, iy1] = inner;
+                let rd = [ix0 - ox0, iy0 - oy0, ox1 - ix1, oy1 - iy1].map(|v| v.max(0.0));
+                if !finite(&rd) {
+                    return Err(outside_annotation_range());
+                }
+                d.set(b"RD".to_vec(), num_array(&rd));
+            }
+        }
+        d.set(b"Rect".to_vec(), num_array(&rect));
         changed = true;
     }
     if let Some(o) = d.get(b"QuadPoints")
