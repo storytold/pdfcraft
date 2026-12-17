@@ -143,7 +143,7 @@ pub(super) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, shared: Shared<'_>) ->
         .shown(d.tab)
         .show_items(ui, &source, &mut |key, _| Tab::new(tabs.iter().find(|(tab, _)| tab == key).map_or("", |(_, label)| tl!(label))));
     for event in strip.response.events {
-        if let CollectionEvent::Selection(SelectionChange::Set(picked)) = event
+        if let CollectionEvent::Selection { change: SelectionChange::Set(picked), .. } = event
             && let Some(tab) = picked.last()
         {
             d.tab = *tab;

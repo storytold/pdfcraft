@@ -85,7 +85,7 @@ impl DigestCache {
         let modified = doc.modified_objects();
         // Reconstructed/unknown input and output-security changes take the original path.
         let eligible = slot.is_some()
-            && doc.repair_log().is_empty()
+            && !doc.structure_repaired()
             && !doc.revisions().is_empty()
             && !doc.encryption_changed()
             && modified.len() <= DISCOVERY_CACHE_LIMIT;
@@ -193,6 +193,9 @@ pub(crate) struct Field {
     /// or'ed with the own `/Ff` of its separate widgets. Every field dictionary is cloned by the
     /// walk.
     pub(super) read_only: bool,
+    /// True when the `/Kids` walk stopped early because the shared entry budget ran out before
+    /// reading all of this field's children.
+    pub(super) kids_truncated: bool,
 }
 
 impl Field {
@@ -383,8 +386,10 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
         let array = d.get(b"Kids").and_then(Object::as_ref);
         let kids = d.get(b"Kids").map(|k| doc.resolve(k));
         let mut sub = Vec::new();
+        let mut kids_truncated = false;
         for (i, k) in kids.as_deref().and_then(Object::as_array).into_iter().flatten().enumerate() {
             if !take(&mut entries_left) {
+                kids_truncated = true;
                 whole = false;
                 break;
             }
@@ -438,7 +443,7 @@ pub(crate) fn walk_sig_fields(doc: &Document) -> (Vec<Field>, bool) {
             names_left = left;
             // A field with a `/Rect` is its own widget and its kids are not read.
             let widget_ff = if d.contains(b"Rect") { 0 } else { widget_ff };
-            out.push(Field { name: name.to_string(), r: o.as_ref(), dict: d, widgets: ws, read_only: (ff | widget_ff) & 1 != 0 });
+            out.push(Field { name: name.to_string(), r: o.as_ref(), dict: d, widgets: ws, read_only: (ff | widget_ff) & 1 != 0, kids_truncated });
         }
     }
     (out, whole)
