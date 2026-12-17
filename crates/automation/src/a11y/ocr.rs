@@ -131,7 +131,7 @@ impl Automation {
         // names in the error.
         let mut collisions = std::collections::BTreeSet::new();
         for name in names {
-            if child(&folder, &name).exists() {
+            if name_taken(&folder, &name) {
                 collisions.insert(name);
             }
         }
@@ -568,6 +568,13 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
     groups.into_values().filter(|(count, _)| *count > 1).flat_map(|(_, spellings)| spellings).collect()
 }
 
+/// Whether `name` is taken in `folder`, by a file or by a link, one that leads nowhere included:
+/// the output is never written through a link, so the pre-flight counts it as the writer does
+/// and the batch stops up front, naming it.
+fn name_taken(folder: &std::path::Path, name: &str) -> bool {
+    child(folder, name).symlink_metadata().is_ok()
+}
+
 /// Write one output of a batch as a new file in `folder`. The pre-flight found no file of that
 /// name, but recognition can take minutes: one created meanwhile is refused, not replaced
 /// (#10331), as the editable output is. It has the permissions of any new file, not a staging
@@ -593,6 +600,15 @@ mod publish_output_tests {
         assert_eq!(std::fs::read(dir.path().join("other.pdf")).unwrap(), b"%PDF-recognized");
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left.len(), 2, "no staging file is left behind: {left:?}");
+        // A link that leads nowhere is a taken name for the pre-flight too, as for the writer.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("missing"), dir.path().join("dangling.pdf")).unwrap();
+            assert!(name_taken(dir.path(), "dangling.pdf"), "a dangling link is a taken name");
+            assert_eq!(publish_output(dir.path(), "dangling.pdf", b"%PDF").unwrap(), None);
+            std::fs::remove_file(dir.path().join("dangling.pdf")).unwrap();
+        }
+        assert!(!name_taken(dir.path(), "free.pdf"));
         // The output can be read by whoever can read a file made the usual way there.
         #[cfg(unix)]
         {
