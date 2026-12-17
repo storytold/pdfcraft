@@ -33,6 +33,18 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     if streams.data.is_empty() {
         return Ok(false);
     }
+    // A singular matrix merely flattens plain content and comments, which is what the caller
+    // asked the page to draw through, so it is still accepted on a page without added items. An
+    // added item is different: the matrix would give its recorded box zero area, and the
+    // `/PCPlacement` written for it could not be inverted when the item's stream is regenerated.
+    // Refuse it for the whole page before anything is written.
+    let has_added_items =
+        streams.refs().into_iter().any(|stream| doc.get(stream).as_dict().is_some_and(|d| d.name(b"PCMark") == Some(&b"Added"[..])));
+    if has_added_items && inverted(m).is_none() {
+        return Err(EditError::Invalid(
+            "the page has added items, which need an invertible placement; this matrix has a singular linear part".into(),
+        ));
+    }
     // The annotations first: the matrix has been checked above, so this cannot refuse the edit
     // after `/Contents` changed, and a page wrapped while its comments stay put would show them in
     // the old place.
