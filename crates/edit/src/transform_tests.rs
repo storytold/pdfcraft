@@ -712,6 +712,148 @@ fn close_to(got: &[f64], want: &[f64], what: &str) {
     }
 }
 
+/// CodeRabbit finding: a regenerated image under a quarter-turn page placement must keep the
+/// turn. Cancelling the whole placement drew it upright in the mapped box.
+#[test]
+fn replacing_an_image_under_a_quarter_turn_keeps_the_turn() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let original = stream_cms(&added_stream(&doc, 0));
+    let original_image = *original.last().expect("the image's own cm");
+    let turn = [0.0, 1.0, -1.0, 0.0, 200.0, 0.0];
+    transform_page_content(&mut doc, 0, turn).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    close_to(&old.rect, &[160.0, 20.0, 180.0, 60.0], "the mapped box");
+    let rotated = crate::Content::Image(crate::AddedImage { image: old.image, ..old.clone() });
+    // A same-kind edit through `update_content` is what ReplaceImage does with a new XObject.
+    crate::update_content(&mut doc, 0, 0, &rotated).unwrap();
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1);
+    let crate::Content::Image(ai) = &added[0].content else { panic!("an image item") };
+    assert_eq!(ai.rotation, 0, "the record still turns the picture through its placement");
+    close_to(&ai.rect, &[160.0, 20.0, 180.0, 60.0], "the record's box");
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[160.0, 20.0, 180.0, 60.0], "stored /Rect");
+    let placement: [f64; 6] = numbers_in(&doc, &params, b"PCPlacement").try_into().expect("six numbers");
+    assert_eq!(placement, turn, "the wrapper stays recorded");
+    let cms = stream_cms(&added_stream(&doc, 0));
+    let leading = cms[0];
+    let image = *cms.last().expect("the image's own cm");
+    // The stream keeps the item's display basis and the image's original box matrix; the page
+    // wrapper supplies the turn, so the effective linear part is the turn composed with the
+    // original image matrix.
+    assert_eq!(leading, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the stream stays in the item's display basis");
+    let effective = crate::transform::followed(image, placement);
+    let expected = crate::transform::followed(original_image, turn);
+    close_to(&effective, &expected, "the effective image matrix");
+    let corners = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
+    close_to(&corners, &ai.rect, "the drawn box");
+    let cell = crate::transform::followed(leading, placement);
+    assert_eq!([cell[0], cell[1], cell[2], cell[3]], [0.0, 1.0, -1.0, 0.0], "the effective linear part is the quarter turn");
+}
+
+/// A shear is not representable by the record's box either, but the regenerated picture keeps
+/// the sheared drawing through the retained basis and fills the recorded box.
+#[test]
+fn replacing_a_sheared_image_keeps_the_shear_and_its_box() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    let original_image = *stream_cms(&added_stream(&doc, 0)).last().expect("the image's own cm");
+    let shear = [1.0, 0.0, 0.5, 1.0, 0.0, 0.0];
+    transform_page_content(&mut doc, 0, shear).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    close_to(&old.rect, &[30.0, 20.0, 80.0, 40.0], "the sheared box");
+    crate::update_content(&mut doc, 0, 0, &crate::Content::Image(old.clone())).unwrap();
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    let crate::Content::Image(ai) = &added[0].content else { panic!("an image item") };
+    close_to(&ai.rect, &[30.0, 20.0, 80.0, 40.0], "the recorded box after regeneration");
+    let cms = stream_cms(&added_stream(&doc, 0));
+    let effective = crate::transform::followed(*cms.last().expect("the image's cm"), shear);
+    let expected = crate::transform::followed(original_image, shear);
+    close_to(&effective, &expected, "the effective sheared image matrix");
+    assert_ne!(effective[2], 0.0, "the picture is still sheared");
+    let drawn = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
+    close_to(&drawn, &[30.0, 20.0, 80.0, 40.0], "the drawn box fills the record");
+}
+
+/// CodeRabbit finding: a regenerated 12 pt text item under a scale of two must draw at 24 pt,
+/// not lose the scale with the cancelled placement.
+#[test]
+fn restyling_text_under_a_scale_draws_it_through_the_scale() {
+    let mut doc = added_page();
+    let text = crate::Content::Text(crate::AddedText { rect: [20.0, 200.0, 120.0, 230.0], text: "One".into(), size: 12.0, ..Default::default() });
+    crate::add_content(&mut doc, 0, &text).unwrap();
+    let before = crate::list_added(&doc)[0].content.rect();
+    let scaled = before.map(|v| v * 2.0);
+    let scale = [2.0, 0.0, 0.0, 2.0, 0.0, 0.0];
+    transform_page_content(&mut doc, 0, scale).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Text(old) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item") };
+    close_to(&old.rect, &scaled, "the scaled box");
+    assert_eq!(old.size, 12.0, "the record keeps the size the edit gave");
+    let restyled = crate::Content::Text(crate::AddedText { text: "Two".into(), ..old.clone() });
+    crate::update_content(&mut doc, 0, 0, &restyled).unwrap();
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    let crate::Content::Text(t) = &added[0].content else { panic!("a text item") };
+    assert_eq!(t.text, "Two", "the restyle was applied");
+    assert_eq!(t.size, 12.0, "the record still holds the size the edit gave");
+    close_to(&t.rect, &scaled, "the recorded box");
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &scaled, "stored /Rect");
+    let placement: [f64; 6] = numbers_in(&doc, &params, b"PCPlacement").try_into().expect("six numbers");
+    assert_eq!(placement, scale);
+    let cms = stream_cms(&added_stream(&doc, 0));
+    assert_eq!(cms[0], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the stream stays in the item's display basis");
+    let ops = pdfcraft_content::parse(added_stream(&doc, 0).as_bytes()).ops;
+    let size = ops.iter().find(|op| op.is("Tf")).and_then(|op| op.num(1)).expect("the text's Tf size");
+    let effective = crate::transform::followed(cms[0], placement);
+    let drawn_scale = (effective[0] * effective[3] - effective[1] * effective[2]).abs().sqrt();
+    assert!((size * drawn_scale - 24.0).abs() < 1e-6, "the drawn size is {size} * {drawn_scale}, not 24");
+    // The glyphs still lie inside the recorded box.
+    let line = line_box(&doc, 0, "Two");
+    assert!(
+        t.rect[0] <= line[0] + 1e-6 && t.rect[2] >= line[2] - 1e-6 && t.rect[1] <= line[1] + 1e-6 && t.rect[3] >= line[3] - 1e-6,
+        "the drawing {line:?} is not in the record {:?}",
+        t.rect
+    );
+}
+
+/// A placement whose affine part cannot be inverted cannot carry a fresh edit through its basis:
+/// refuse it and leave the document exactly as it was.
+#[test]
+fn a_regeneration_through_a_singular_placement_is_refused_without_changing_the_document() {
+    let body = "q 1 0 0 1 0 0 cm BT /F1 12 Tf 10 20 Td (Old) Tj ET Q";
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!(
+            "<< /PCMark /Added /PCAdded << /Kind /Text /Text (Old) /Size 12 /Rect [10 10 40 30] /DrawBasis [1 0 0 1 0 0] /PCPlacement [1 0 1 0 0 0] >> /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+        .into_bytes(),
+    ]);
+    let before_entries = content_entries(&doc, 0);
+    let before_params = added_parameters(&doc, 0);
+    let before_stream = added_stream(&doc, 0);
+    assert!(!doc.is_modified());
+    let fresh = crate::Content::Text(crate::AddedText { rect: [10.0, 10.0, 40.0, 30.0], text: "New".into(), size: 12.0, ..Default::default() });
+    let refused = crate::update_content(&mut doc, 0, 0, &fresh);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+    assert!(!doc.is_modified(), "a refused regeneration writes nothing");
+    assert_eq!(content_entries(&doc, 0), before_entries);
+    assert_eq!(added_parameters(&doc, 0), before_params);
+    assert_eq!(added_stream(&doc, 0), before_stream);
+}
+
 /// CodeRabbit finding: after a page is turned since its item was added, the record is in the
 /// item's recorded view, not the page's current view. A later page translation must move it in
 /// that view, so the stored and reported boxes stay on the drawing.
@@ -812,4 +954,30 @@ fn a_placed_item_from_a_recorded_basis_composes_another_transform() {
     close_to(&numbers_in(&doc, &params, b"Rect"), &[25.0, 23.0, 65.0, 43.0], "the twice moved box");
     close_to(&numbers_in(&doc, &params, b"PCPlacement"), &crate::transform::followed(first, second), "the wrapper placements composed in order");
     close_to(&added_object_box(&doc, 0), &[25.0, 23.0, 65.0, 43.0], "the reported user-space box");
+}
+
+/// A translation-only placement keeps cancelling in the stream exactly as before.
+#[test]
+fn a_translation_only_regeneration_keeps_the_cancelling_matrix() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("One", [20.0, 200.0, 120.0, 230.0])).unwrap();
+    transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Text(old) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item") };
+    let restyled = crate::Content::Text(crate::AddedText { text: "Two".into(), ..old });
+    crate::update_content(&mut doc, 0, 0, &restyled).unwrap();
+    let doc = reopen(&doc);
+    assert!(added_stream(&doc, 0).starts_with("q 1 0 0 1 -36 36 cm\n"), "the translation is cancelled in the stream");
+    assert_eq!(numbers_in(&doc, &added_parameters(&doc, 0), b"PCPlacement"), [1.0, 0.0, 0.0, 1.0, 36.0, -36.0]);
+    // Moving the regenerated item afterwards keeps its record in the same view: the stream's
+    // cancelled origin is `/MoveOrigin`, but the record is still in `/DrawBasis`'s view.
+    let record = crate::list_added(&doc)[0].content.rect();
+    let drawn = line_box(&doc, 0, "Two");
+    let target = added_target(&doc, 0);
+    let mut doc = doc;
+    crate::move_objects(&mut doc, 0, &[target], [5.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_moved(crate::list_added(&doc)[0].content.rect(), record, [5.0, 0.0], "the record after a move");
+    assert_moved(line_box(&doc, 0, "Two"), drawn, [5.0, 0.0], "the drawing after a move");
+    assert_moved(added_object_box(&doc, 0), record, [5.0, 0.0], "the reported box after a move");
 }

@@ -312,12 +312,53 @@ fn placement(doc: &Document, obj: ObjRef) -> Option<[f64; 6]> {
     m.iter().all(|v| v.is_finite()).then_some(m)
 }
 
+/// Whether `m` places points by a translation alone (its linear part is the identity).
+fn translation_only(m: [f64; 6]) -> bool {
+    m[0] == 1.0 && m[1] == 0.0 && m[2] == 0.0 && m[3] == 1.0
+}
+
+/// The axis-aligned box before `forward` whose mapped bounding box is `rect`: the inverse affine
+/// of a quadrant turn or scale gives an axis-aligned box directly, and a shear needs its half
+/// extents solved so the sheared drawing fills the recorded box rather than exceeding it. When
+/// the extents have no positive solution (a record reshaped to an aspect the shear cannot make),
+/// the inverse affine's bounding box is the closest axis-aligned preimage and keeps the affine
+/// appearance; only the box can then be larger than the record.
+fn preimage_rect(forward: [f64; 6], inverse: [f64; 6], rect: [f64; 4]) -> [f64; 4] {
+    let [x0, y0, x1, y1] = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (want_w, want_h) = ((x1 - x0) / 2.0, (y1 - y0) / 2.0);
+    let [a, b, c, d, _, _] = forward.map(f64::abs);
+    let det = a * d - b * c;
+    if det.abs() > 1e-12 {
+        let w = (want_w * d - want_h * c) / det;
+        let h = (a * want_h - b * want_w) / det;
+        if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+            let [ia, ib, ic, id, ie, if_] = inverse;
+            let (px, py) = (ia * cx + ic * cy + ie, ib * cx + id * cy + if_);
+            return [px - w, py - h, px + w, py + h];
+        }
+    }
+    Matrix(inverse).bbox([x0, y0, x1, y1])
+}
+
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
 ///
 /// A stream that replaces one the page transform wrapped stays inside that wrapper, so the
 /// wrapper's matrix would place the fresh content a second time. The item's `/PCPlacement` says
-/// how much the wrapper has already applied, and the stream's own `cm` cancels it; the record
-/// stays on the item, so a second edit and later page transforms keep working from the same rule.
+/// how much the wrapper has already applied; the record stays on the item, so a second edit and
+/// later page transforms keep working from the same rule.
+///
+/// A translation is safe to cancel outright: the recorded box has moved by the same translation,
+/// so drawing the fresh content at that box and cancelling the wrapper puts it where it was. A
+/// rotation, shear or scale is not in the box: the record only holds the axis-aligned box around
+/// the transformed drawing. Cancelling that placement too would draw the fresh content upright
+/// (and at its unscaled text size). Instead the wrapper stays in force and the edit is drawn
+/// through its affine basis in the item's display view, `B P B⁻¹` for the recorded view `B` and
+/// placement `P`: the fresh content's box is taken back through that basis before drawing, while
+/// its size and orientation stay the values the edit gave. Applying the wrapper then puts the
+/// drawing back in the recorded box with the affine part the page had already applied to it. An
+/// affine placement with no inverse cannot be carried this way and is refused before anything is
+/// written.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
     let all = page_list(doc);
@@ -349,12 +390,41 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         }
     };
     // A stream the page wrapper already placed is drawn through that wrapper again when it is
-    // regenerated, so the stream's leading `cm` cancels it: one placement, not two. The basis
-    // recorded below stays the page's own view, so a later edit cancels the same matrix once.
+    // regenerated. For a translation the stream's leading `cm` cancels it: one placement, not two.
+    // Otherwise the wrapper is kept and the edit is converted through the affine basis it gives in
+    // the recorded view (see the function comment); the inverse basis takes the fresh content
+    // back to where that basis expects it. The basis recorded below stays the item's display view,
+    // not the cancelled one, so a later edit keeps converting through the same affine basis.
     let basis_view = view;
-    let view = match already.and_then(crate::transform::inverted) {
-        Some(inverse) => crate::transform::followed(view, inverse),
-        None => view,
+    let affine = match already {
+        Some(placement) if !translation_only(placement) => {
+            let inverse_basis =
+                crate::transform::inverted(basis_view).ok_or_else(|| EditError::Invalid("the item's drawing view cannot be inverted".into()))?;
+            let forward = crate::transform::followed(crate::transform::followed(basis_view, placement), inverse_basis);
+            let inverse = crate::transform::inverted(forward)
+                .ok_or_else(|| EditError::Invalid("the item's affine placement cannot be inverted, so the edit cannot be drawn through it".into()))?;
+            Some((forward, inverse))
+        }
+        _ => None,
+    };
+    let view = match already {
+        Some(placement) if affine.is_none() => match crate::transform::inverted(placement) {
+            Some(inverse) => crate::transform::followed(basis_view, inverse),
+            None => basis_view,
+        },
+        _ => basis_view,
+    };
+    // The content the fresh stream draws: for an affine placement, the edit's box taken back
+    // through the placement's basis so applying the basis again lands it in the recorded box.
+    // Text size and orientation are the edit's, so the retained basis scales or turns them too.
+    let preimage;
+    let drawn_content = match affine {
+        Some((forward, inverse)) => {
+            preimage = c.with_rect(preimage_rect(forward, inverse, c.rect()));
+            validate(&preimage)?;
+            &preimage
+        }
+        None => c,
     };
     // The page gets its own copy of its resources with the item's fonts and images added, and
     // without the Arabic fonts of the version it replaces.
@@ -363,7 +433,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
         drop_fonts(doc, &mut pres, &own_fonts(doc, r));
     }
     let taken = pres.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let drawn = draw(doc, c, view, &taken, obj.is_some())?;
+    let drawn = draw(doc, drawn_content, view, &taken, obj.is_some())?;
     if obj.is_none() {
         crate::check_on_top(doc, p)?;
     }
@@ -378,8 +448,20 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     let mut sd = Dict::new();
     sd.set(b"PCMark".to_vec(), Object::name(TAG));
     let mut added = params(c);
-    if let Some(rect) = drawn.custom_rect {
-        let arr = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
+    let arr = |v: &[f64]| Object::Array(v.iter().map(|x| Object::Real(*x)).collect());
+    if let Some((forward, _)) = affine {
+        // The box the drawing actually used is in the preimage's coordinates for an affine
+        // placement. Record it mapped forward through the basis, so the record still holds the
+        // whole drawing (and not the unscaled line height of a text box the page has scaled).
+        if let Some(pre_rect) = drawn.custom_rect.or_else(|| {
+            let drawn_params = params(drawn_content);
+            let values: Vec<f64> = drawn_params.get(b"Rect")?.as_array()?.iter().map(Object::as_f64).collect::<Option<_>>()?;
+            values.try_into().ok()
+        }) {
+            let rect = Matrix(forward).bbox(pre_rect);
+            added.set(b"Rect".to_vec(), arr(&rect));
+        }
+    } else if let Some(rect) = drawn.custom_rect {
         added.set(b"Rect".to_vec(), arr(&rect));
     }
     if user_unit != 1.0 {
@@ -387,7 +469,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     }
     // The view it is drawn for, so a later list reads it here instead of inflating the stream.
     added.set(b"DrawBasis".to_vec(), Object::Array(basis_view.map(Object::Real).to_vec()));
-    // The wrapper is still there, so a later edit has to cancel the same matrix again.
+    // The wrapper is still there, so a later edit has to place through it again.
     if let Some(placement) = already {
         added.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
     }
