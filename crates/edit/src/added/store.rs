@@ -158,15 +158,19 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                         // /UserUnit.
                         let written = written_user_unit(params);
                         let now = page.user_unit(doc);
+                        let view = page.view_matrix(doc);
+                        // Read the record in the frame it was drawn for, then show it in today's
+                        // display space: a changed /UserUnit changes both the frame and the point
+                        // size, so convert the raw box through its recorded basis and scale the
+                        // text once.
+                        let basis = basis(doc, obj, params, view, now);
+                        let raw = content.rect();
+                        let shown = match Matrix(basis).then_into(&view, now) {
+                            Some(to_now) => to_now.bbox(raw),
+                            None => raw.map(|v| v * now / written),
+                        };
                         let mut content = content.scaled(now / written);
-                        // Drawn for a view the page has since left (rotated, cropped, #7248): its box
-                        // as the page shows it now.
-                        if written == now
-                            && let Some(basis) = basis(doc, obj, params)
-                            && let Some(to_now) = Matrix(basis).then_into(&page.view_matrix(doc), now)
-                        {
-                            content = content.with_rect(to_now.bbox(content.rect()));
-                        }
+                        content = content.with_rect(shown);
                         scan.added.push(Added { page: pi, obj, content });
                     }
                 });
@@ -195,18 +199,10 @@ pub(crate) fn recorded_basis(doc: &Document, params: &Dict) -> Option<[f64; 6]> 
     None
 }
 
-/// The view an existing item was drawn for: the one it records ([`recorded_basis`]), else, for an
-/// item written before that was recorded, the matrix its stream starts with (`q … cm`, as `draw`
-/// writes it). Reading the stream inflates it, so only older items pay for that. `None` when none
-/// of them reads as six finite numbers, or the stream can't be decoded.
-pub(crate) fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 6]> {
-    if let Some(m) = recorded_basis(doc, params) {
-        return Some(m);
-    }
+/// The matrix a stream starts with (`q … cm`, as `draw` writes it): the view that stream's own
+/// coordinates were drawn in. `None` when the bytes do not open with six finite numbers.
+pub(crate) fn stream_basis(data: &[u8]) -> Option<[f64; 6]> {
     let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
-    let Object::Stream(s) = &*doc.get(obj) else { return None };
-    let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
-    let data = s.decoded_within(limit).ok()?;
     let mut words = data.split(u8::is_ascii_whitespace).filter(|w| !w.is_empty());
     if words.next()? != b"q" {
         return None;
@@ -216,6 +212,47 @@ pub(crate) fn basis(doc: &Document, obj: ObjRef, params: &Dict) -> Option<[f64; 
         *v = std::str::from_utf8(words.next()?).ok()?.parse().ok()?;
     }
     (words.next()? == b"cm").then_some(m).and_then(finite)
+}
+
+/// Whether two view matrices show the same frame, within a thousandth of a displayed unit.
+fn same_view(a: [f64; 6], b: [f64; 6], unit: f64) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() * unit <= 1e-3)
+}
+
+/// `m` with its linear part scaled by `factor`, keeping its translation.
+fn in_unit(m: [f64; 6], factor: f64) -> [f64; 6] {
+    [m[0] * factor, m[1] * factor, m[2] * factor, m[3] * factor, m[4], m[5]]
+}
+
+/// The matrix from the coordinates an item's `/Rect` is recorded in to user space.
+///
+/// `/DrawBasis` and `/MoveOrigin` are the views the record was written in, and the matrix is
+/// authoritative even when the page's `/UserUnit`, `/Rotate` or crop has changed since. An item
+/// written before those keys existed keeps its view in its stream's leading `cm`; that view was
+/// written with the page's unit at the time. When the recorded unit is no longer the page's, a
+/// missing view falls back to the page's current view converted back to the recorded unit, so
+/// stored points are scaled to user space once.
+pub(crate) fn record_basis(doc: &Document, params: &Dict, stream: Option<[f64; 6]>, view: [f64; 6], unit: f64) -> [f64; 6] {
+    if let Some(m) = recorded_basis(doc, params) {
+        return m;
+    }
+    let factor = unit / recorded_unit(doc, params);
+    let finite = |m: [f64; 6]| m.iter().all(|v| v.is_finite() && v.abs() <= 1e12).then_some(m);
+    if let Some(m) = stream.and_then(finite) {
+        // A stream written with the record's own unit is already that frame's view. Only a
+        // leading `cm` equal to today's view is in today's unit and has to be rebased, so a unit
+        // change scales the record once and an older saved stream keeps its own frame.
+        return if factor != 1.0 && same_view(m, view, unit) { in_unit(m, factor) } else { m };
+    }
+    in_unit(view, factor)
+}
+
+/// Reads the stream's leading `cm` and chooses the matrix its record is in.
+pub(crate) fn basis(doc: &Document, obj: ObjRef, params: &Dict, view: [f64; 6], unit: f64) -> [f64; 6] {
+    let Object::Stream(s) = &*doc.get(obj) else { return record_basis(doc, params, None, view, unit) };
+    let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
+    let stream = s.decoded_within(limit).ok().as_deref().and_then(stream_basis);
+    record_basis(doc, params, stream, view, unit)
 }
 
 /// Matrix helpers for moving a box between two views (display space to user space).
@@ -232,8 +269,7 @@ impl Views for Matrix {
         // the page shows it: a view matrix holds /UserUnit's inverse, and a shift of its origin
         // in user space moves the item `unit` times as far on the page, so a crop moved by 0.0005
         // under a /UserUnit of 10000 is a 5-unit move, not the same view.
-        let same = self.0.iter().zip(to).all(|(a, b)| (a - b).abs() * unit <= 1e-3);
-        if same {
+        if same_view(self.0, *to, unit) {
             return None;
         }
         Some(self.then(&Matrix(*to).invert()?))
@@ -366,26 +402,32 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     let p = &all[page];
     let already = obj.and_then(|r| placement(doc, r));
     let user_unit = p.user_unit(doc);
-    // An item drawn for a view the page has since left (rotated or cropped after it was added) is
-    // drawn again for that view, its box (given as the page shows it now) taken back to it, so a
-    // restyle doesn't move it (#7248). A new item, and one whose /UserUnit changed, are drawn for
-    // the page's view.
     let now = p.view_matrix(doc);
-    let kept = obj.and_then(|r| {
-        let params = doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())?;
-        let written = written_user_unit(&params);
-        (written == user_unit).then(|| basis(doc, r, &params)).flatten()
+    // An item drawn for a view the page has since left (rotated, cropped or measured in another
+    // `/UserUnit` after it was added) is drawn again for that view, its box (given as the page
+    // shows it now) taken back to it, so a restyle doesn't move it (#7248). The
+    // recorded basis maps its stored coordinates to user space; when the page moved to another
+    // view the box is converted back into it, and text points are brought to that frame's unit.
+    let old_params = obj.and_then(|r| {
+        doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())
     });
+    let written = old_params.as_ref().map(written_user_unit).unwrap_or(user_unit);
+    let kept = match (obj, &old_params) {
+        (Some(r), Some(params)) => Some(basis(doc, r, params, now, user_unit)),
+        _ => None,
+    };
+    let frame = kept.unwrap_or(now);
     let back = kept.and_then(|b| Matrix(now).then_into(&b, user_unit));
+    let ratio = written / user_unit;
     let (view, moved);
-    let c = match (kept, back) {
-        (Some(b), Some(back)) => {
-            view = b;
-            moved = c.with_rect(back.bbox(c.rect()));
+    let c = match back {
+        Some(back) => {
+            view = frame;
+            moved = c.clone().scaled(ratio).with_rect(back.bbox(c.rect()));
             &moved
         }
         _ => {
-            view = now;
+            view = frame;
             c
         }
     };
@@ -464,8 +506,10 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     } else if let Some(rect) = drawn.custom_rect {
         added.set(b"Rect".to_vec(), arr(&rect));
     }
-    if user_unit != 1.0 {
-        added.set(b"UserUnit".to_vec(), Object::Real(user_unit));
+    // The frame recorded in `/DrawBasis` is the one the stored coordinates and text points are in.
+    let frame_unit = if obj.is_some() { written } else { user_unit };
+    if frame_unit != 1.0 {
+        added.set(b"UserUnit".to_vec(), Object::Real(frame_unit));
     }
     // The view it is drawn for, so a later list reads it here instead of inflating the stream.
     added.set(b"DrawBasis".to_vec(), Object::Array(basis_view.map(Object::Real).to_vec()));

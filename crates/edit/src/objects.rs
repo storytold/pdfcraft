@@ -139,6 +139,7 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
 struct AddedGeometry {
     rect: [f64; 4],
     local_rect: [f64; 4],
+    basis: [f64; 6],
     origin: Matrix,
     outside: Matrix,
     current: Matrix,
@@ -222,18 +223,16 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 // /DrawBasis, else the page's current view when the page has changed since it was
                 // written); an item no wrapper has placed still stores its own coordinates, and
                 // those are placed by the CTM as before.
-                let recorded = crate::added::recorded_unit(doc, &params);
+                // The matrix from the stored box's coordinates to user space: the recorded view
+                // when it has one, else the stream's leading `cm`, rebased if the page's unit
+                // changed. The unit is handled inside that matrix, once.
+                let basis = crate::added::record_basis(doc, &params, Some(current.0), view.0, unit);
                 let rect = if params.contains(b"PCPlacement") {
-                    let basis = if recorded == unit {
-                        object.and_then(|r| crate::added::basis(doc, r, &params)).unwrap_or(view.0)
-                    } else {
-                        view.0
-                    };
-                    Matrix(basis).bbox(local_rect.map(|v| v * unit / recorded))
+                    Matrix(basis).bbox(local_rect)
                 } else {
                     origin.then(&outside).bbox(local_rect)
                 };
-                geometry.insert(stream, AddedGeometry { rect, local_rect, origin, outside, current, stream, op: index, params });
+                geometry.insert(stream, AddedGeometry { rect, local_rect, basis, origin, outside, current, stream, op: index, params });
             }
         }
         match op.op.as_slice() {
@@ -272,13 +271,9 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         let [a, b, c, d, _, _] = inverse.0;
         [a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]
     };
-    // A record a page wrapper has placed is display points of the view it was drawn for, while
-    // the caller moves in user space, so that move has to reach the record as a display-space
-    // one. That view maps its display space to user space; read the move back through its inverse.
-    // It always has one (a rotation and a `/UserUnit` scale), but a page geometry the model
-    // refused is still reported instead of guessed at.
-    let view = p.view_matrix(doc);
-    let unit = p.user_unit(doc);
+    // A record a page wrapper has placed is in the display frame it was drawn for, while the caller
+    // moves in user space. That frame's matrix maps the record to user space, so read the move
+    // back through its inverse: the unit scale is already in it and is applied once.
     let mut replacements = BTreeMap::new();
     let mut parameters = Vec::new();
     for index in indexes {
@@ -294,19 +289,9 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         // reads it back. An item no wrapper has placed still stores its own coordinates, and the
         // local delta is what moves its record with the drawing.
         let delta = if g.params.contains(b"PCPlacement") {
-            let recorded = crate::added::recorded_unit(doc, &g.params);
-            let basis = if recorded == unit {
-                streams
-                    .get(g.stream)
-                    .and_then(|s| s.entry.as_ref())
-                    .and_then(|r| crate::added::basis(doc, r, &g.params))
-                    .unwrap_or(view)
-            } else {
-                view
-            };
-            let to_record_display = Matrix(basis).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
+            let to_record_display = Matrix(g.basis).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
             let display_delta = linear(to_record_display);
-            [display_delta[0] * recorded / unit, display_delta[1] * recorded / unit]
+            display_delta
         } else {
             local_delta
         };
