@@ -318,6 +318,9 @@ pub struct PdfCraftApp {
     /// Whether the Tools pane was in the dock when the floating toolbar was last placed: the toolbar follows the page area's
     /// left edge as the pane closes and opens.
     pub(crate) toolbar_tools_open: bool,
+    /// The dock was reset and the floating toolbar still waits for its place beside the page area, which the dock knows
+    /// only once it has placed its columns with the toolbar shown.
+    pub(crate) place_toolbar: bool,
     /// The last automatic Tools width, for preserving a user-resized dock.
     pub(crate) default_tools_width: f32,
     /// The right panel that was open when the user switched to Read mode, which starts with the
@@ -471,6 +474,8 @@ pub struct PdfCraftApp {
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
     /// asks only from Help ▸ Check for updates.
     pub update_check_at_start: bool,
+    /// Local calendar day on which an available update was last shown.
+    pub(crate) last_update_prompt_day: Option<(i64, u32, u32)>,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).
     pub at_exit: Option<Box<dyn FnOnce()>>,
     /// Preserve the normal Win32 placement if eframe saved a minimized window.
@@ -487,9 +492,14 @@ pub struct PdfCraftApp {
     /// Preferences: tell the user, above the pages, that a document is secured (its security
     /// settings restrict changes). Off only hides that notice (#4035); kept in the settings.
     pub show_secured_notice: bool,
+    /// Preferences: draw the validation outline and mark over signed signature widgets. Off
+    /// leaves the signer's own appearance uncovered; validation and the Signatures panel are
+    /// unchanged (#4221). Kept in the settings.
+    pub show_signature_badges: bool,
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
     pub text_links: bool,
+    pub(crate) selection_footer_percent: u8,
     /// Preferences: open every document at Default zoom and Default page display, whatever
     /// layout or zoom it asks for (#1618).
     pub always_default_view: bool,
