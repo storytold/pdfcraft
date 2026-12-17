@@ -570,9 +570,10 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
 
 /// Write one output of a batch as a new file in `folder`. The pre-flight found no file of that
 /// name, but recognition can take minutes: one created meanwhile is refused, not replaced
-/// (#10331), as the editable output is. `None` when it was refused.
+/// (#10331), as the editable output is. It has the permissions of any new file, not a staging
+/// file's owner-only ones. `None` when it was refused.
 fn publish_output(folder: &std::path::Path, name: &str, bytes: &[u8]) -> Result<Option<std::path::PathBuf>> {
-    crate::batch::publish_first(folder, [child(folder, name)], bytes)
+    crate::batch::write_new_first(folder, [child(folder, name)], bytes)
 }
 
 #[cfg(test)]
@@ -592,6 +593,13 @@ mod publish_output_tests {
         assert_eq!(std::fs::read(dir.path().join("other.pdf")).unwrap(), b"%PDF-recognized");
         let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(left.len(), 2, "no staging file is left behind: {left:?}");
+        // The output can be read by whoever can read a file made the usual way there.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&dir.path().join("other.pdf")), mode(&dir.path().join("scan.pdf")), "the permissions of a new file");
+        }
     }
 }
 
