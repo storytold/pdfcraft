@@ -3,8 +3,8 @@ use super::grouping::{across, break_gap, is_centred, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
-    needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family, source_program,
-    source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    needs_type3, no_fallback_font, no_glyph_for, page_dict, paragraph_separator, reveal_ops, rewritten_contents, row_break, source_encodes,
+    source_family, source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -1949,6 +1949,59 @@ fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> 
             }
         }
     }
+    // `block.text` trims each row's surrounding whitespace (including trailing NBSP) and joins
+    // rows with ASCII spaces (or drops a row-ending hyphen). Map that normalized draft back to
+    // the source characters directly; literal whitespace in `reflow_text` keeps the path below.
+    if draft == block.text && draft != block.reflow_text {
+        let rows: Vec<Vec<(usize, char)>> = block.editor_text.char_indices().fold(vec![Vec::new()], |mut rows, (b, ch)| {
+            if ch == '\n' {
+                rows.push(Vec::new());
+            } else {
+                if let Some(row) = rows.last_mut() {
+                    row.push((b, ch));
+                }
+            }
+            rows
+        });
+        let mut normalized = String::new();
+        let mut origin: Vec<usize> = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if index > 0 {
+                if normalized.ends_with('-') {
+                    normalized.pop();
+                    origin.pop();
+                } else {
+                    normalized.push(' ');
+                    origin.push(usize::MAX);
+                }
+            }
+            let start = row.iter().position(|(_, c)| !paragraph_separator(*c)).unwrap_or(row.len());
+            let end = row.iter().rposition(|(_, c)| !paragraph_separator(*c)).map_or(start, |i| i + 1);
+            for &(b, ch) in &row[start..end] {
+                normalized.push(ch);
+                origin.push(b);
+            }
+        }
+        if normalized == draft {
+            let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+            for ((db, ch), eb) in draft.char_indices().zip(origin) {
+                let source = if eb == usize::MAX {
+                    out.last().map(|(_, source)| *source)?
+                } else {
+                    match *at.get(eb)? {
+                        usize::MAX => out.last().map(|(_, source)| *source)?,
+                        source => source,
+                    }
+                };
+                let end = db + ch.len_utf8();
+                match out.last_mut() {
+                    Some((range, last)) if *last == source && range.end == db => range.end = end,
+                    _ => out.push((db..end, source)),
+                }
+            }
+            return Some(out);
+        }
+    }
     let editor: Vec<(usize, char)> = block.editor_text.char_indices().collect();
     let mut e = 0usize;
     let mut out: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
@@ -1958,10 +2011,7 @@ fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> 
     for (db, ch) in draft.char_indices() {
         // A soft wrap: the editor's row break is the draft's joining space, styled as the text
         // before it.
-        if ch == ' '
-            && editor.get(e).is_some_and(|(_, c)| *c == '\n')
-            && out.last().is_some_and(|(range, _)| range.end == db)
-        {
+        if ch == ' ' && editor.get(e).is_some_and(|(_, c)| *c == '\n') && out.last().is_some_and(|(range, _)| range.end == db) {
             let draft_run = draft[db..].chars().take_while(|c| *c == ' ').count();
             let literal = editor[e + 1..].iter().take_while(|(_, c)| *c == ' ').count();
             if draft_run > literal {
@@ -2106,19 +2156,13 @@ fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle, lines: &[Te
     if style.sources.is_empty() {
         // A width change with no text edit is a wrap normalization, not an edit: carry the source
         // runs character by character instead of diffing every joined boundary.
-        if style.width.is_some()
-            && (draft == block.reflow_text || draft == block.text)
-        {
+        if style.width.is_some() && (draft == block.reflow_text || draft == block.text) {
             let newlines: Vec<usize> = block.editor_text.char_indices().filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect();
             let mut deleted_hyphens = Vec::new();
             if newlines.len() + 1 == block.rows.len() {
                 for row in 1..block.rows.len() {
                     let newline = newlines[row - 1];
-                    let removed = if draft == block.reflow_text {
-                        break_gap(block, lines, row).is_some()
-                    } else {
-                        true
-                    };
+                    let removed = if draft == block.reflow_text { break_gap(block, lines, row).is_some() } else { true };
                     if removed && newline > 0 && block.editor_text.as_bytes().get(newline - 1) == Some(&b'-') {
                         deleted_hyphens.push(newline - 1);
                     }
@@ -2622,10 +2666,7 @@ mod tests {
         // A row ending in a space needs no wrap separator: the second row's leading space stays
         // in its own run.
         let trailing = block("aa \n bb", "aa  bb", vec![(0..3, 0), (4..7, 1)], 2);
-        assert_eq!(
-            reflow_sources(&trailing, &trailing.reflow_text, &[]).expect("a wrap after a trailing space reflows"),
-            vec![(0..3, 0), (3..6, 1)]
-        );
+        assert_eq!(reflow_sources(&trailing, &trailing.reflow_text, &[]).expect("a wrap after a trailing space reflows"), vec![(0..3, 0), (3..6, 1)]);
     }
 
     #[test]

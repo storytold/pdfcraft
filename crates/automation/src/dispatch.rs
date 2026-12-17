@@ -627,7 +627,7 @@ impl Automation {
                 let text = match a.opt_str("text")? {
                     Some(text) => text.to_owned(),
                     None if width.is_some() => source.reflow_text.clone(),
-                    None => source.text.clone(),
+                    None => source.editor_text.clone(),
                 };
                 let style = pdfcraft_engine::BlockStyle {
                     size: a.opt_num("size")?,
