@@ -64,6 +64,9 @@ pub struct PageGraphic {
     /// The painted paths it groups, as operator ranges (zero-based, end exclusive) and the
     /// transform that maps their local coordinates to page user space.
     runs: Vec<(usize, usize, Matrix)>,
+    /// Every painted path of a whole scope, including ones the crop or a clip hides: a stroked
+    /// resize rewrites all of them so no part of the geometry is left behind.
+    members: Vec<(usize, usize, Matrix)>,
     /// Each run's path box and stroke-expanded painted box, in the same order as `runs`: a
     /// resize fits every run's own reach, so the run that determines an outer edge can change.
     run_boxes: Vec<([f64; 4], [f64; 4])>,
@@ -746,6 +749,8 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
     let mut points = 0usize;
     let mut in_text = false;
     let mut runs: Vec<Run> = Vec::new();
+    // Every painted path with its scope, visible or not, for whole-scope resizes.
+    let mut all_paths: Vec<(usize, usize, Matrix, usize)> = Vec::new();
     let current = |stack: &[usize]| stack.last().copied().unwrap_or(0);
 
     for (index, op) in ops.iter().enumerate() {
@@ -832,6 +837,10 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
             let path_box = path.rect();
             let bounds = if stroking { path.stroked_rect(reach) } else { path_box };
             if let Some(bounds) = bounds {
+                let scope = current(&stack);
+                if painted {
+                    all_paths.push((path_start.unwrap_or(index), index + 1, path_matrix, scope));
+                }
                 // A path can paint and set a clip in the same operator (`re W f`): include it in
                 // the inventory when it paints, while still applying its clip. A stroked line has
                 // no area of its own, so its own box (possibly flat) comes from `path`.
@@ -843,7 +852,6 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
                         return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
                     }
                     let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
-                    let scope = current(&stack);
                     scopes[scope].painted = true;
                     let fills = matches!(keyword, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
                     // A non-rectangular clip's bounding box spans more than the region it leaves
@@ -933,7 +941,7 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
         }
     }
 
-    let mut out = collect_graphics(&runs, &scopes, crop);
+    let mut out = collect_graphics(&runs, &scopes, crop, &all_paths);
     out.sort_by_key(|g| (g.start, g.end));
     out.dedup_by(|a, b| (a.start, a.end) == (b.start, b.end));
     Ok(out)
@@ -942,7 +950,25 @@ pub fn page_graphics(doc: &Document, page: usize) -> Result<Vec<PageGraphic>, Ed
 /// One graphic per outermost pure scope, its runs merged; runs outside any pure scope stay
 /// separate. Page-spanning artwork is split back into its paths so the icons printed into it
 /// stay selectable, while its background path is skipped.
-fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageGraphic> {
+fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &[(usize, usize, Matrix, usize)]) -> Vec<PageGraphic> {
+    let scope_members = |scope: usize| -> Vec<(usize, usize, Matrix)> {
+        let mut paths: Vec<_> = all_paths
+            .iter()
+            .filter(|(_, _, _, id)| {
+                let mut at = Some(*id);
+                while let Some(id) = at {
+                    if id == scope {
+                        return true;
+                    }
+                    at = scopes.get(id).and_then(|s| s.parent);
+                }
+                false
+            })
+            .map(|(start, end, matrix, _)| (*start, *end, *matrix))
+            .collect();
+        paths.sort_by_key(|(start, ..)| *start);
+        paths
+    };
     // A run belongs to the outermost pure scope around it; its siblings then stay one icon or
     // logo rather than one object per filled bar. Runs outside any pure scope stay separate.
     let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -980,6 +1006,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                         clip: runs[i].clip,
                         whole_scope: false,
                         runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
+                        members: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                         run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                         matrix: runs[i].matrix,
                         outline: runs[i].outline,
@@ -1001,6 +1028,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 clip: runs[members[0]].clip,
                 whole_scope: true,
                 runs: paths,
+                members: scope_members(scope),
                 run_boxes,
                 matrix: s.matrix,
                 outline: members.iter().any(|i| runs[*i].outline),
@@ -1018,6 +1046,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4]) -> Vec<PageG
                 clip: runs[i].clip,
                 whole_scope: false,
                 runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
+                members: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                 run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                 matrix: runs[i].matrix,
                 outline: runs[i].outline,
@@ -1067,7 +1096,20 @@ fn fit_stroke_extent(
             return Err(too_small());
         }
         // Reaches are symmetric per run on an axis (a stroke's w/2, a hairline's, a fill's 0).
-        let eps = 1e-9 * base.max(origin.abs()).max(1.0);
+        // The tolerance follows the relative distances and reach the fit uses, not the origin's
+        // absolute magnitude, so a graphic far from the page origin fits the same way.
+        let relative = boxes
+            .iter()
+            .flat_map(|(p, q)| {
+                [
+                    (p[lo_axis] - origin).abs(),
+                    (p[hi_axis] - origin).abs(),
+                    (p[lo_axis] - q[lo_axis]).abs(),
+                    (q[hi_axis] - p[hi_axis]).abs(),
+                ]
+            })
+            .fold(base, f64::max);
+        let eps = 1e-9 * relative.max(1.0);
         let reach = |p: &[f64; 4], q: &[f64; 4]| (p[lo_axis] - q[lo_axis]).max(q[hi_axis] - p[hi_axis]);
         let r = boxes.iter().map(|(p, q)| reach(p, q)).fold(f64::NEG_INFINITY, f64::max);
         let widest: Vec<_> = boxes.iter().filter(|(p, q)| r - reach(p, q) <= eps).collect();
@@ -1660,7 +1702,7 @@ pub fn resize_graphic(doc: &mut Document, page: usize, index: usize, rect: [f64;
         if graphic.clip != crop && !inside(graphic.clip, expected) {
             return Err(EditError::Invalid("a stroked graphic inside a clip can't be resized without changing the clip".into()));
         }
-        targets.direct = graphic.runs.clone();
+        targets.direct = graphic.members.clone();
     } else if graphic.whole_scope {
         targets.scopes.push((graphic.start, graphic.end, graphic.matrix, graphic.rect));
     } else {

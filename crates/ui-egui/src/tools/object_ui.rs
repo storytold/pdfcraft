@@ -27,8 +27,9 @@ const MIN_OUTLINE_PAGE_WIDTH: f32 = 160.0;
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<u64>,
-    /// Per page: the document edit generation it was listed at, and its inventory.
-    cache: HashMap<usize, (u64, Result<Vec<EditableObject>, String>)>,
+    /// Per page: the document edit generation it was listed at, its inventory, and whether the
+    /// page's vector graphics were left out.
+    cache: HashMap<usize, (u64, Result<Vec<EditableObject>, String>, bool)>,
     /// The cached pages, least recently used first.
     recent: Vec<usize>,
     page: Option<usize>,
@@ -239,15 +240,23 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         self.recent.retain(|p| *p != page);
         self.recent.push(page);
-        if self.cache.get(&page).is_none_or(|(at, _)| *at != generation) {
+        if self.cache.get(&page).is_none_or(|(at, ..)| *at != generation) {
             // The page scrolled into view, or the document changed since it was listed.
             while self.recent.len() > CACHED_PAGES {
                 let oldest = self.recent.remove(0);
                 self.cache.remove(&oldest);
             }
-            self.cache.insert(page, (generation, doc.editable_objects(page)));
+            let inventory = doc.object_inventory(page);
+            let omitted = inventory.as_ref().is_ok_and(|inventory| inventory.graphics_omitted);
+            let objects = inventory.map(|inventory| inventory.objects).map_err(|e| e.to_string());
+            self.cache.insert(page, (generation, objects, omitted));
         }
-        self.cache.get(&page).map(|(_, inventory)| inventory.clone()).unwrap_or_else(|| Err("the page's objects can't be listed".into()))
+        self.cache.get(&page).map(|(_, inventory, _)| inventory.clone()).unwrap_or_else(|| Err("the page's objects can't be listed".into()))
+    }
+
+    /// Whether the page's vector graphics could not be listed with its text and images.
+    pub(crate) fn graphics_omitted(&self, page: usize) -> bool {
+        self.cache.get(&page).is_some_and(|(_, _, omitted)| *omitted)
     }
 }
 

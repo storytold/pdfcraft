@@ -145,6 +145,16 @@ pub(super) fn notices(
     if view.reports.warned_pages().iter().any(|(page, _)| !view.warn_notice_dismissed.contains(page)) {
         warned_pages_bar(view, ui);
     }
+    // Text and images stay selectable when a page's vector artwork is too complex to list, but
+    // a click on that artwork would otherwise find nothing and say nothing.
+    if view.session.objects.graphics_omitted(view.current()) {
+        bar(
+            Tone::Info,
+            IconId::new("triangle-alert"),
+            tl!("Some vector artwork on this page could not be listed, so only its text and images can be selected.").to_string(),
+        )
+        .show(ui);
+    }
     // A signature just placed with Fill & Sign is a comment others can move (#2149): offer to
     // lock it into the page now. `lock_offer` is false for a digitally signed document.
     if lock_offer && !view.lock_offer_dismissed {
