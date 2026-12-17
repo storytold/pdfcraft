@@ -12306,6 +12306,59 @@ fn transforming_a_page_needs_the_comment_permission_too() {
 }
 
 #[test]
+fn a_batch_of_page_transforms_prepares_annotation_ownership_once() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [6 0 R 7 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [6 0 R 8 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [8 0 R 9 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [100 100 150 150] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [200 200 250 250] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [300 300 350 350] >>")
+        .stream("", "0 0 100 100 re f")
+        .build();
+    let bytes = Arc::new(pdf);
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    let rects = |s: &Session, id: DocId| -> Vec<Vec<f64>> {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        (6..=9)
+            .map(|number| {
+                let obj = cos.get(pdfcraft_cos::ObjRef::new(number, 0));
+                let dict = obj.as_dict().expect("an annotation dictionary");
+                let array = dict.get(b"Rect").and_then(pdfcraft_cos::Object::as_array).expect("a /Rect");
+                array.iter().map(|v| v.as_f64().expect("a number")).collect()
+            })
+            .collect()
+    };
+    let mut batch = Session::new().with_clock(|| 1_700_000_000);
+    let id = batch.open("shared.pdf", None, bytes.clone(), None).unwrap();
+    crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(|c| c.set(0));
+    batch.transform_page_content(id, &[0, 1, 2], m).unwrap();
+    assert_eq!(
+        crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(std::cell::Cell::get),
+        1,
+        "the three-page batch prepared annotation ownership once"
+    );
+    assert_eq!(
+        rects(&batch, id),
+        vec![vec![20.0, 30.0, 70.0, 80.0], vec![110.0, 120.0, 160.0, 170.0], vec![210.0, 220.0, 260.0, 270.0], vec![310.0, 320.0, 360.0, 370.0],],
+        "each shared annotation moved once, on the first page that listed it"
+    );
+    // The same pages transformed one at a time give the same geometry. Each standalone edit has
+    // its own context, so it prepares ownership for itself.
+    let mut singly = Session::new().with_clock(|| 1_700_000_000);
+    let id2 = singly.open("shared.pdf", None, bytes, None).unwrap();
+    crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(|c| c.set(0));
+    for page in 0..3 {
+        singly.transform_page_content(id2, &[page], m).unwrap();
+    }
+    assert_eq!(crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(std::cell::Cell::get), 3);
+    assert_eq!(rects(&singly, id2), rects(&batch, id));
+}
+
+#[test]
 fn transform_page_content_with_no_pages_does_nothing() {
     let (mut s, id) = session_with(1);
     let pages = format!("{:?}", s.get(id).unwrap().info.pages);
