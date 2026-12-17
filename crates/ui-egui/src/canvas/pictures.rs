@@ -56,6 +56,16 @@ struct Reports {
     /// Pages with a render warning other than content truncation (#4340), by kind: the picture
     /// may be missing a colour or an image, or a Type 3 font's spacing may be approximate.
     warned: BTreeMap<usize, Vec<RenderWarning>>,
+    /// Pages whose overprint preview did not draw, with the render that said so (by its `serial`)
+    /// and why. A later render that drew the preview takes the earlier ones' notes away, and
+    /// they come back only if that render, or a newer one, falls back again.
+    preview_off: BTreeMap<usize, Vec<(u64, RenderWarning)>>,
+    /// Bumped by [`RenderReports::clear`]: a job that began before it writes nothing.
+    epoch: u64,
+    /// Bumped per page by [`RenderReports::forget`], the same way.
+    page_epochs: HashMap<usize, u64>,
+    /// The last serial given to a job.
+    serial: u64,
 }
 
 /// What render jobs found out about pages: why a page could not be drawn, and which pages were cut at the
@@ -87,9 +97,27 @@ impl RenderReports {
         }
     }
 
+    /// The writer for a render job of `page` that starts now. It writes only while the reports it
+    /// was made under stand: a render that began before a [`clear`](Self::clear) or a
+    /// [`forget`](Self::forget) of its page describes a picture that no longer applies.
+    pub fn at(&self, page: usize) -> PageReports {
+        let mut reports = self.lock();
+        reports.serial = reports.serial.wrapping_add(1);
+        PageReports {
+            reports: self.clone(),
+            page,
+            epoch: reports.epoch,
+            page_epoch: reports.page_epochs.get(&page).copied().unwrap_or(0),
+            serial: reports.serial,
+        }
+    }
+
     /// Forgets everything known about `page`: its content changed.
     pub fn forget(&self, page: usize) {
         let mut reports = self.lock();
+        let epoch = reports.page_epochs.entry(page).or_insert(0);
+        *epoch = epoch.wrapping_add(1);
+        reports.preview_off.remove(&page);
         reports.errors.remove(&page);
         reports.cut.remove(&page);
         reports.warned.remove(&page);
@@ -101,6 +129,8 @@ impl RenderReports {
         reports.errors.clear();
         reports.cut.clear();
         reports.warned.clear();
+        reports.preview_off.clear();
+        reports.epoch = reports.epoch.wrapping_add(1);
     }
 
     /// The pages that could not be rendered with the reason, in page order.
@@ -118,7 +148,78 @@ impl RenderReports {
     /// The pages with a render warning other than content truncation (#4340), each with its
     /// kinds, in page order.
     pub fn warned_pages(&self) -> Vec<(usize, Vec<RenderWarning>)> {
-        self.lock().warned.iter().map(|(page, kinds)| (*page, kinds.clone())).collect()
+        let reports = self.lock();
+        let mut all: BTreeMap<usize, Vec<RenderWarning>> = reports.warned.clone();
+        for (page, notes) in &reports.preview_off {
+            let listed = all.entry(*page).or_default();
+            for (_, warning) in notes {
+                if !listed.contains(warning) {
+                    listed.push(*warning);
+                }
+            }
+        }
+        all.retain(|_, kinds| !kinds.is_empty());
+        all.into_iter().collect()
+    }
+}
+
+/// What one render job reports about its page: [`RenderReports`] for a job that began at a given
+/// moment, which writes nothing once the reports it began under no longer stand.
+pub struct PageReports {
+    reports: RenderReports,
+    page: usize,
+    epoch: u64,
+    page_epoch: u64,
+    serial: u64,
+}
+
+impl PageReports {
+    /// Runs `write` on the reports unless they were cleared, or the page forgotten, since this job began.
+    fn write(&self, write: impl FnOnce(&mut Reports)) {
+        let mut reports = self.reports.lock();
+        if reports.epoch == self.epoch && reports.page_epochs.get(&self.page).copied().unwrap_or(0) == self.page_epoch {
+            write(&mut reports);
+        }
+    }
+
+    /// The page could not be rendered.
+    pub fn error(&self, message: String) {
+        self.write(|r| {
+            r.errors.insert(self.page, message);
+        });
+    }
+
+    /// The page's content was cut at the renderer's limits.
+    pub fn cut(&self) {
+        self.write(|r| {
+            r.cut.insert(self.page);
+        });
+    }
+
+    /// A render warning other than content truncation, once per kind.
+    pub fn warn(&self, warning: RenderWarning) {
+        self.write(|r| {
+            let listed = r.warned.entry(self.page).or_default();
+            if !listed.contains(&warning) {
+                listed.push(warning);
+            }
+        });
+    }
+
+    /// This render asked for the overprint preview: `off` is the warning that it was not drawn,
+    /// or `None` when it was. A drawn preview takes away the notes of renders that began before it.
+    pub fn preview(&self, off: Option<RenderWarning>) {
+        self.write(|r| {
+            let notes = r.preview_off.entry(self.page).or_default();
+            notes.retain(|(serial, _)| *serial > self.serial);
+            if let Some(warning) = off {
+                notes.retain(|(_, w)| *w != warning);
+                notes.push((self.serial, warning));
+            }
+            if notes.is_empty() {
+                r.preview_off.remove(&self.page);
+            }
+        });
     }
 }
 
@@ -194,7 +295,7 @@ impl<'a> DocPages<'a> {
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
     fn render_page(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> ThumbRender {
-        let reports = self.reports.clone();
+        let reports = self.reports.as_ref().map(|r| r.at(page));
         let Some(info) = self.info.and_then(|i| i.pages.get(page)) else {
             return ThumbRender::Later(Box::new(|_| Err(LoadFailure::Missing)));
         };
@@ -216,6 +317,7 @@ impl<'a> DocPages<'a> {
         // Installed faces draw on screen only: a print preview must match the printout.
         let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
         let config = RenderConfig { overprint_preview: self.overprint, ..config };
+        let preview_asked = self.overprint && print.is_none();
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
@@ -233,22 +335,26 @@ impl<'a> DocPages<'a> {
             }
             if let Some(reports) = &reports {
                 if out.warnings.contains(&RenderWarning::ContentTruncated) {
-                    reports.cut(page);
+                    reports.cut();
                 }
                 // Every other warning is named too (#4340): a colour painted in a fallback colour,
                 // a malformed indexed image, or a Type 3 font whose spacing came from its procedures.
-                // The whole-page raster speaks for the page; a tile's warnings are not the page's,
-                // except that a tile drawn without the overprint preview shows the page without it.
+                // The whole-page raster speaks for the page; a tile's warnings are not the page's.
                 for warning in out.warnings.iter().copied().filter(|w| *w != RenderWarning::ContentTruncated) {
-                    if whole_page || matches!(warning, RenderWarning::OverprintPreviewOff(_)) {
-                        reports.warn(page, warning);
+                    if whole_page && !matches!(warning, RenderWarning::OverprintPreviewOff(_)) {
+                        reports.warn(warning);
                     }
+                }
+                // A tile drawn without the overprint preview shows the page without it, and a later
+                // render that draws it takes that away.
+                if preview_asked && out.error.is_none() {
+                    reports.preview(out.warnings.iter().copied().find(|w| matches!(w, RenderWarning::OverprintPreviewOff(_))));
                 }
             }
             if let Some(error) = out.error {
                 log::warn!("page {}: {error}", page + 1);
                 if let Some(reports) = &reports {
-                    reports.error(page, error.clone());
+                    reports.error(error.clone());
                 }
                 return Err(LoadFailure::Message(error));
             }
@@ -352,6 +458,56 @@ mod tests {
         reports.clear();
         assert!(reports.warned_pages().is_empty());
     }
+
+    fn busy() -> RenderWarning {
+        RenderWarning::OverprintPreviewOff(pdfcraft_render::InkFallback::Busy)
+    }
+
+    /// A render that fell back because every slot was busy is retried: the picture that then
+    /// draws the preview takes the page's note away, and keeps the page's other warnings.
+    #[test]
+    fn a_preview_that_draws_later_takes_the_earlier_fallback_note_away() {
+        let reports = RenderReports::default();
+        reports.warn(0, RenderWarning::ColourFallback);
+        let (first, second) = (reports.at(0), reports.at(0));
+        first.preview(Some(busy()));
+        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::ColourFallback, busy()])]);
+        second.preview(None);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::ColourFallback])]);
+    }
+
+    /// A render that began after another one speaks for the page at least as late: an older
+    /// render that finishes drawing the preview does not erase a newer render's fallback.
+    #[test]
+    fn an_older_render_that_draws_does_not_erase_a_newer_fallback() {
+        let reports = RenderReports::default();
+        let (older, newer) = (reports.at(0), reports.at(0));
+        newer.preview(Some(busy()));
+        older.preview(None);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])]);
+    }
+
+    /// Turning the preview off clears the reports; a render that began before that and ends
+    /// after it writes nothing, so the bar never describes a setting that is no longer on.
+    #[test]
+    fn a_render_that_began_before_the_reports_were_cleared_writes_nothing() {
+        let reports = RenderReports::default();
+        let (cleared, forgotten) = (reports.at(0), reports.at(1));
+        reports.clear();
+        cleared.preview(Some(busy()));
+        cleared.warn(RenderWarning::ColourFallback);
+        cleared.cut();
+        cleared.error("late".into());
+        assert!(reports.warned_pages().is_empty() && reports.cut_pages().is_empty() && reports.errors().is_empty());
+        let current = reports.at(0);
+        let stale = reports.at(1);
+        reports.forget(1);
+        stale.preview(Some(busy()));
+        forgotten.warn(RenderWarning::ColourFallback);
+        current.preview(Some(busy()));
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "only the page that was not forgotten");
+    }
+
     /// A page with more spot inks than are separated, `n` columns of one ink each.
     fn spot_inks_pdf(n: usize) -> Arc<Vec<u8>> {
         let spaces: String = (0..n).map(|i| format!("/C{i} [/Separation /Ink{i} /DeviceCMYK 5 0 R] ")).collect();

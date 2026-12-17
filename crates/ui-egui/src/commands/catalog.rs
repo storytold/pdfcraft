@@ -33,8 +33,6 @@ pub(crate) const CATALOG_ONLY: &[(&str, &str, &str)] = &[
     ("view.rail.top", "Show navigation controls at the Top", "rows-3"),
     ("view.rail.in_rail", "Show navigation controls in the Rail", "panel-right"),
     ("view.fit_toggle", "Toggle fit", "scan"),
-    // Print production: the open document drawn ink by ink, as it prints.
-    (crate::panels::overprint::COMMAND, "Overprint preview", "layers"),
     ("bookmark.paste", "Paste bookmarks", "clipboard-paste"),
     ("bookmark.expand_all", "Expand all bookmarks", "chevrons-down"),
     ("bookmark.collapse_all", "Collapse all bookmarks", "chevrons-up"),
