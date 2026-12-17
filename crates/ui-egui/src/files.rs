@@ -584,8 +584,17 @@ impl PdfCraftApp {
             return;
         }
         let pending: Vec<_> = self.requests.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+        let mut deferred_drops = Vec::new();
         for FileRequest { purpose, target, files } in pending {
             if files.is_empty() {
+                continue;
+            }
+            // Drops must not edit or open a document behind a modal. Pickers opened by
+            // the modal itself (such as Redact Search's word list) still need to answer it.
+            if matches!(purpose, FilePurpose::AddImages { .. } | FilePurpose::OpenDropped)
+                && (!deferred_drops.is_empty() || self.modal_open() || self.image_import.is_some())
+            {
+                deferred_drops.push(FileRequest { purpose, target, files });
                 continue;
             }
             if !self.still_pick_target(target) {
@@ -595,6 +604,13 @@ impl PdfCraftApp {
             if let Err(m) = pdfcraft_engine::guard(|| self.use_files(purpose, files)) {
                 self.notify_fmt("That didn't work: an internal error stopped it ({m}).", &[("m", m.as_str())]);
             }
+        }
+        if !deferred_drops.is_empty()
+            && let Ok(mut q) = self.requests.lock()
+        {
+            // The older drop requests, including a mixed batch's PDF opens, keep their order.
+            deferred_drops.append(&mut q);
+            *q = deferred_drops;
         }
     }
 
@@ -1249,6 +1265,32 @@ mod browser_drop_tests {
             }
             assert_eq!(app.session.get(app.views.last().unwrap().id).unwrap().name, "other.pdf");
         }
+    }
+
+    /// A mixed drop waits behind another modal, without blocking that modal's own file picker.
+    #[test]
+    fn browser_drop_waits_for_an_open_dialog_without_blocking_its_picker() {
+        let (mut app, png) = fixture();
+        let original = app.views[0].id;
+        let pdf = app.session.create_blank(100.0, 200.0, 1).unwrap();
+        let image = app.file_request(FilePurpose::AddImages { page: 0 }, vec![("photo.png".into(), png)]);
+        let document = app.file_request(FilePurpose::OpenDropped, vec![("other.pdf".into(), pdf.to_vec())]);
+        app.dialog = Some(crate::Dialog::RedactSearch);
+        let words = app.file_request(FilePurpose::RedactWords, vec![("words.txt".into(), b"alpha\nbeta".to_vec())]);
+        app.requests.lock().unwrap().extend([image, document, words]);
+
+        app.process_file_requests();
+        assert_eq!(app.redact_search.words, "alpha\nbeta", "the dialog's own picker still answers");
+        assert!(app.session.get(original).unwrap().added().is_empty(), "nothing is inserted behind the dialog");
+        assert_eq!(app.views.len(), 1, "the PDF waits behind the image");
+        assert_eq!(app.requests.lock().unwrap().len(), 2);
+
+        app.dialog = None;
+        app.process_file_requests();
+        assert_eq!(app.session.get(original).unwrap().added().len(), 1);
+        assert_eq!(app.views.len(), 2);
+        assert_eq!(app.session.get(app.views.last().unwrap().id).unwrap().name, "other.pdf");
+        assert!(app.requests.lock().unwrap().is_empty());
     }
 
     /// A completed PDF read stays queued until the delayed image has been inserted or refused.
