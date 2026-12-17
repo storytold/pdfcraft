@@ -19,6 +19,29 @@ pub(super) struct Arguments {
     pub two_paged: bool,
     pub version: bool,
     pub help: bool,
+    /// Arguments that weren't UTF-8 and were left out, as far as their names can be shown.
+    pub skipped: Vec<String>,
+    /// A `--control`, `--control-token` or `--control-token-file` value that isn't UTF-8, with its
+    /// flag: the launch can't give the control channel what it was asked for.
+    pub control_unusable: Option<(&'static str, String)>,
+}
+
+/// A launch argument: text, or `Err` with the name of one that isn't UTF-8 (`text_arg`). The
+/// failed one keeps its place, so a flag's value never shifts onto the next argument.
+pub(super) trait Argument {
+    fn into_text(self) -> Result<String, String>;
+}
+
+impl Argument for String {
+    fn into_text(self) -> Result<String, String> {
+        Ok(self)
+    }
+}
+
+impl Argument for Result<String, String> {
+    fn into_text(self) -> Result<String, String> {
+        self
+    }
 }
 
 impl Arguments {
@@ -28,11 +51,37 @@ impl Arguments {
         !self.new_window && !self.files.is_empty() && self.options.is_empty() && self.control_port.is_none() && !self.create_images && !self.two_paged
     }
 
-    pub fn parse(args: impl IntoIterator<Item = String>) -> Self {
+    /// Launcher-provided filenames follow a delimiter, not the ordinary option parser. Direct
+    /// Nightly launches still accept the normal application options before a delimiter.
+    pub fn parse_for_profile(args: impl IntoIterator<Item = impl Argument>, nightly: bool) -> Self {
+        if nightly { Self::parse_impl(args, true) } else { Self::parse(args) }
+    }
+
+    pub fn parse(args: impl IntoIterator<Item = impl Argument>) -> Self {
+        Self::parse_impl(args, false)
+    }
+
+    fn parse_impl(args: impl IntoIterator<Item = impl Argument>, literal_separator: bool) -> Self {
         let mut parsed = Self::default();
-        let mut args = args.into_iter();
+        let mut args = args.into_iter().map(Argument::into_text);
         while let Some(a) = args.next() {
+            let a = match a {
+                Ok(a) => a,
+                Err(name) => {
+                    parsed.skipped.push(name);
+                    continue;
+                }
+            };
             match a.as_str() {
+                "--" if literal_separator => {
+                    for arg in args {
+                        match arg {
+                            Ok(arg) => parsed.files.push(craft::platform::default_app::path_from_arg(arg)),
+                            Err(name) => parsed.skipped.push(name),
+                        }
+                    }
+                    break;
+                }
                 "--version" => {
                     parsed.version = true;
                     break;
@@ -41,9 +90,9 @@ impl Arguments {
                     parsed.help = true;
                     break;
                 }
-                "--control" => parsed.control_port = args.next(),
-                "--control-token" => parsed.control_token = args.next(),
-                "--control-token-file" => parsed.control_token_file = args.next(),
+                "--control" => parsed.control_port = parsed.control_value("--control", args.next()),
+                "--control-token" => parsed.control_token = parsed.control_value("--control-token", args.next()),
+                "--control-token-file" => parsed.control_token_file = parsed.control_value("--control-token-file", args.next()),
                 "--create-images" => parsed.create_images = true,
                 // File Explorer's "Combine files in PdfCraft" (#585): the files go to the Combine
                 // files tab, of the running PdfCraft when there is one.
@@ -55,13 +104,33 @@ impl Arguments {
                     log::warn!("{flag}: use --two-paged without a value");
                 }
                 flag if flag.starts_with("--") => {
-                    let value = args.next().unwrap_or_default();
+                    let value = match args.next() {
+                        Some(Ok(value)) => value,
+                        Some(Err(name)) => {
+                            parsed.skipped.push(name);
+                            String::new()
+                        }
+                        None => String::new(),
+                    };
                     parsed.options.push((flag.trim_start_matches("--").to_string(), value));
                 }
                 _ => parsed.files.push(craft::platform::default_app::path_from_arg(a)),
             }
         }
         parsed
+    }
+
+    /// The value of a control flag. One that isn't UTF-8 is kept as `control_unusable`, to stop the
+    /// launch once `--version` and `--help` have had their say.
+    fn control_value(&mut self, flag: &'static str, value: Option<Result<String, String>>) -> Option<String> {
+        match value {
+            Some(Ok(value)) => Some(value),
+            Some(Err(name)) => {
+                self.control_unusable.get_or_insert((flag, name));
+                None
+            }
+            None => None,
+        }
     }
 }
 
@@ -124,6 +193,17 @@ mod tests {
 
     fn parse(args: &[&str]) -> Arguments {
         Arguments::parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn nightly_delimiter_keeps_launcher_file_names_literal() {
+        let parsed = Arguments::parse_for_profile(["--", "--two-paged", "document.pdf"].map(str::to_owned), true);
+        assert_eq!(parsed.files, ["--two-paged", "document.pdf"]);
+        assert!(!parsed.two_paged);
+        assert!(parsed.options.is_empty());
+        let direct = Arguments::parse_for_profile(["--two-paged", "document.pdf"].map(str::to_owned), true);
+        assert!(direct.two_paged);
+        assert_eq!(direct.files, ["document.pdf"]);
     }
 
     #[test]

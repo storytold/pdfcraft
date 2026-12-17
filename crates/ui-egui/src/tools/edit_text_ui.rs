@@ -456,8 +456,34 @@ impl LineEditor {
         self.size_chosen = true;
     }
 
-    /// After applying formatting: the paragraph now has it. Its old selection is cleared; the
-    /// rewritten paragraph may have different text or geometry.
+    /// The typing the page doesn't have yet, as a rewrite of the paragraph that changes nothing else: `None` when the box
+    /// holds the page's text. Applied before a format, it makes the typing and the format two undo steps (#9549). The
+    /// rows' alignments go with it, since the page doesn't record them: those from before this format, carried over to
+    /// the typed text, so a row alignment picked now stays in the format's step.
+    ///
+    /// Also `None` when the typing has to go in with the format, as one step: typing that empties the paragraph or
+    /// leaves an empty line in it can change which paragraphs the page has, so the format could no longer name this one;
+    /// and a font this format brings may be what the typed characters need.
+    pub(crate) fn typing_style(&self) -> Option<pdfcraft_engine::BlockStyle> {
+        // A blank row at the start counts too; a line break at the end leaves none.
+        let reflows = self.text.trim().is_empty() || self.text.trim_end().lines().any(|line| line.trim().is_empty());
+        (self.text != self.original && !reflows && self.font_resource.is_none())
+            .then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(), ..Default::default() })
+    }
+
+    fn typed_aligns(&self) -> Vec<Option<pdfcraft_engine::TextAlign>> {
+        pdfcraft_engine::paragraph_align::remap(&self.original, &self.text, &self.look0.aligns)
+    }
+
+    /// After [`Self::typing_style`]'s rewrite: the page has the typed text; the format is still to apply.
+    pub(crate) fn typing_applied(&mut self) {
+        self.look0.aligns = self.typed_aligns();
+        self.original = self.text.clone();
+    }
+
+    /// After applying formatting: the paragraph now has it. The selection stays, so the next
+    /// format or keystroke acts on the same characters; [`Self::refresh_source`] drops it when
+    /// the rewritten paragraph's text differs.
     pub fn applied(&mut self) {
         self.size_chosen = false;
         self.font_resource = None;
@@ -465,7 +491,6 @@ impl LineEditor {
         self.look0 = self.look.clone();
         self.extras0 = self.extras;
         self.original = self.text.clone();
-        self.selection = None;
         // The page now has this text: the box's history restarts, even when the format left the
         // text as it was, so a Redo from before can't put undone typing back on top of it.
         self.history.restart(self.typed());
@@ -628,9 +653,19 @@ const EDGE_REACH: f32 = 8.0;
 /// the frame's Move cursor shows, and a press there takes hold of the box (`object_ui`).
 pub(crate) const FRAME_REACH: f32 = 8.0;
 
-/// A paragraph's box on screen: its text rect (user space), with a little room around it.
-fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, rect: [f64; 4]) -> Rect {
-    xf.user_rect(info, page, rect.map(|v| v as f32)).expand(2.0)
+/// A paragraph's box on screen: its text rect (user space), with a little room around it. A
+/// paragraph drawn as a clipping path can't be rewritten or moved (#3447), so it gets no box: it
+/// is neither outlined, hit nor opened, rather than refused after the click (#4786).
+fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
+    if block.clips {
+        return Rect::NOTHING;
+    }
+    text_box(xf, info, page, block)
+}
+
+/// A paragraph's text rect on screen with a little room around it, whether or not it is offered.
+fn text_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
+    xf.user_rect(info, page, block.rect.map(|v| v as f32)).expand(2.0)
 }
 
 /// The width handles need the page upright (or upside down): on a quarter-turned page the
@@ -709,7 +744,7 @@ pub(crate) fn page_parts(
     let Some(xf) = session.page_xform(page, geo) else { return Vec::new() };
     let info = &doc.info;
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l.rect)).collect();
+    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
     boxes
@@ -778,7 +813,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     let xf = session.page_xform(page, geo)?;
     doc.info.pages.get(page)?;
     let blocks = blocks_of(session, doc, page);
-    let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?.rect);
+    let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?);
     // A paragraph index belongs to the document where the press began: after an edit it may name
     // another paragraph, which the press did not start on.
     if !b.expand(EDGE_REACH).contains(start.origin) {
@@ -812,13 +847,7 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
         if session.line_editor.as_ref().is_some_and(|open| open.page == page && open.block == block) {
             return finished;
         }
-        let applied = session.line_editor.take().and_then(|old| {
-            let style = old.style();
-            (old.text != old.original || style != pdfcraft_engine::BlockStyle::default()).then(|| {
-                session.applied_editor = Some(old.clone());
-                Edit::EditTextBlock { page: old.page, block: old.block, text: old.text, style }
-            })
-        });
+        let applied = take_paragraph_edit(session);
         // The clicked box opens next frame, from the document with that edit applied.
         session.pending_text_open = blocks.get(block).map(|l| (page, pdfcraft_engine::BlockKey::of(l)));
         return applied.or(finished);
@@ -836,7 +865,11 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     if doc.info.pages.get(page).is_none() {
         return;
     }
-    let b = paragraph_box(&xf, &doc.info, page, l.rect);
+    let b = paragraph_box(&xf, &doc.info, page, l);
+    // No box: a clipping-path paragraph, which isn't offered for editing (#4786).
+    if !b.is_positive() {
+        return;
+    }
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();
@@ -908,9 +941,12 @@ pub(crate) fn paragraph_controls(
         let page = placed.page;
         let xf = geo.xform_of(placed);
         let blocks = page_blocks(session, doc, page);
-        let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l.rect)).collect();
+        let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l)).collect();
         open_waiting(session, doc, page, &blocks, &boxes, geo);
-        outline_closed(ui, body, session, page, &boxes, xf.rect.intersect(geo.viewport));
+        let clip = xf.rect.intersect(geo.viewport);
+        outline_closed(ui, body, session, page, &boxes, clip);
+        let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
+        outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
         draw_move(ui, body, session, page, &boxes, press);
         let held = blocks
             .iter()
@@ -979,10 +1015,35 @@ fn open_waiting(
 /// The faint outline of every closed paragraph on `page`, one control with every path.
 fn outline_closed(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, page: usize, boxes: &[Rect], clip: Rect) {
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let paths: Vec<BezPath> =
-        boxes.iter().enumerate().filter(|(i, _)| Some(*i) != open).take(MAX_OUTLINES).map(|(_, b)| rect_path(doc_rect(&body.view, *b))).collect();
+    // A paragraph with no box (drawn as a clipping path, #4786) has nothing to outline.
+    let paths: Vec<BezPath> = boxes
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| Some(*i) != open && b.is_positive())
+        .take(MAX_OUTLINES)
+        .map(|(_, b)| rect_path(doc_rect(&body.view, *b)))
+        .collect();
     if !paths.is_empty() {
         let _ = SelectionOutline::faint(tl!("Edit text & images").to_string(), &paths).color(crate::object_ui::accent_ink(ui, 0.9)).show_at(ui, clip);
+    }
+}
+
+/// Paragraphs drawn as a clipping path get no box to click, but a grey outline and a tooltip say why
+/// they can't be edited, so a page of masks doesn't look as if it had no text (#4786). The tooltip
+/// is left to an editable paragraph under the pointer (`over_paragraph`).
+fn outline_masks(ui: &mut egui::Ui, body: &PageBody<'_>, page: usize, masks: &[Rect], clip: Rect, over_paragraph: bool) {
+    if masks.is_empty() {
+        return;
+    }
+    let paths: Vec<BezPath> = masks.iter().take(MAX_OUTLINES).map(|m| rect_path(doc_rect(&body.view, *m))).collect();
+    let _ = SelectionOutline::faint(tl!("Text drawn as a clipping mask").to_string(), &paths).show_at(ui, clip);
+    if over_paragraph {
+        return;
+    }
+    for (i, m) in masks.iter().enumerate() {
+        let id = ui.make_persistent_id(("clipping-mask", page, i));
+        let tip = ui.interact(m.intersect(clip), id, egui::Sense::hover());
+        tip.on_hover_text(tl!("This text is drawn as a clipping mask for the artwork behind it, so it can't be edited.").to_string());
     }
 }
 
@@ -1325,12 +1386,16 @@ fn editor_session(
             session.objects.select_paragraph_next(ed.page, ed.block);
             None
         }
-        Some(_) => {
-            let ed = session.line_editor.take()?;
-            session.applied_editor = Some(ed.clone());
-            finished_edit(ed)
-        }
+        Some(_) => take_paragraph_edit(session),
     }
+}
+
+/// Close the paragraph and keep its draft available for restoration if applying the edit fails.
+pub(super) fn take_paragraph_edit(session: &mut PageSession) -> Option<Edit> {
+    let ed = session.line_editor.take()?;
+    let edit = finished_edit(ed.clone())?;
+    session.applied_editor = Some(ed);
+    Some(edit)
 }
 
 /// The edit a closed paragraph editor applies, or `None` when nothing in it changed.

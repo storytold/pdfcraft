@@ -172,6 +172,9 @@ fn the_pdf_optimizer_dialog_saves_an_optimized_copy() {
     h.get_by_role_and_label(Role::Dialog, "PDF Optimizer");
     h.get_by_role_and_label(egui::accesskit::Role::Heading, "Color Images");
     h.get_by_role_and_label(Role::Heading, "Monochrome Images");
+    let compression = h.query_all_by_role_and_label(Role::ComboBox, "Compression").last().expect("monochrome compression").rect();
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+    assert!(compression.bottom() <= ok.top(), "all image groups fit above the footer at desktop size");
     // Monochrome Images ▸ Downsample to can be turned off.
     h.get_by_label("Downsample to").click();
     h.run_steps(2);

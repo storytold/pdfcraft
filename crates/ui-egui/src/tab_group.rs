@@ -16,7 +16,7 @@ use crate::PdfCraftApp;
 pub struct TabGroupId(pub u64);
 
 /// Microsoft Edge standard curated group colors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TabGroupColor {
     Grey,
     Blue,
