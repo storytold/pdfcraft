@@ -1941,6 +1941,10 @@ fn splice_with_marker(
 /// separators as insertions (the diff limit in [`TextBlock::edited_spans`] otherwise falls back to
 /// one run for a paragraph of many wrapped rows and loses interior styles).
 fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> Option<Vec<(std::ops::Range<usize>, usize)>> {
+    // Match the direct mapping limit so oversized sources use the bounded fallback first.
+    if block.editor_text.len() > 4_000_000 || draft.len() > 4_000_000 {
+        return None;
+    }
     let mut at = vec![usize::MAX; block.editor_text.len()];
     for (range, source) in &block.spans {
         for b in range.clone() {
