@@ -303,6 +303,12 @@ pub fn button_script(js: &str) -> ButtonAction {
         return ButtonAction::Named("Print".into());
     }
     if let Some(args) = call(t, "this.resetForm").or_else(|| call(t, "resetForm")) {
+        // `new Array(n)` names no field, so the script is left unrun rather than read as
+        // "reset every field", which an empty list means.
+        let holes = |a: &Arg| matches!(a, Arg::Holes);
+        if args.first().is_some_and(|a| holes(a) || matches!(a, Arg::List(l) if l.iter().any(holes))) {
+            return ButtonAction::Script(t.to_string());
+        }
         let fields = match args.first() {
             Some(Arg::List(l)) => l.iter().filter_map(Arg::string).collect(),
             Some(Arg::Str(s)) => vec![s.clone()],
@@ -342,6 +348,13 @@ mod button_tests {
         assert_eq!(button_script("this.pageNum++;"), ButtonAction::Named("NextPage".into()));
         assert_eq!(button_script("event.target.buttonImportIcon();"), ButtonAction::ImportIcon);
         assert!(matches!(button_script("var x = 1; doStuff(x);"), ButtonAction::Script(_)));
+    }
+
+    #[test]
+    fn a_reset_given_an_array_of_empty_slots_resets_nothing() {
+        for js in ["this.resetForm(new Array(3));", "this.resetForm([\"a\", new Array(3)]);"] {
+            assert!(matches!(button_script(js), ButtonAction::Script(_)), "{js}: {:?}", button_script(js));
+        }
     }
 }
 
