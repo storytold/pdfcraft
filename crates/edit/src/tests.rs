@@ -5844,6 +5844,46 @@ fn form_page_with(content: &str) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
+/// One page drawing `/X0`, a 2×2 grey image or a Form, with its `/Subtype` written in place or as
+/// a reference to the name (#10134).
+fn subtype_page(form: bool, by_reference: bool) -> Document {
+    let subtype = match (form, by_reference) {
+        (false, false) => "/Image",
+        (true, false) => "/Form",
+        (false, true) => "6 0 R",
+        (true, true) => "7 0 R",
+    };
+    let xobject = if form {
+        stream(&format!("/Type /XObject /Subtype {subtype} /BBox [0 0 1 1]"), "0 0 1 1 re f")
+    } else {
+        stream(&format!("/Type /XObject /Subtype {subtype} /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8"), "abcd")
+    };
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X0 5 0 R >> >> >>",
+        &stream("", "q 100 0 0 100 100 100 cm /X0 Do Q"),
+        &xobject,
+        "/Image",
+        "/Form",
+    ])
+}
+
+/// An image or Form whose `/Subtype` is a reference to the name is listed as when the name is
+/// written in place (#10134): by `page_images`, and for an image by `reading_images` too.
+#[test]
+fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
+    let listed = |images: Vec<images::PageImage>| images.into_iter().map(|i| (i.is_form, i.rect, i.width, i.height)).collect::<Vec<_>>();
+    for form in [false, true] {
+        let direct = listed(images::page_images(&subtype_page(form, false), 0).unwrap());
+        assert_eq!(direct.len(), 1, "form {form}");
+        assert_eq!(listed(images::page_images(&subtype_page(form, true), 0).unwrap()), direct, "form {form}");
+    }
+    let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
+    assert_eq!(direct.len(), 1);
+    assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
+}
+
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
 /// to call `BezPath`'s `line_to`/`curve_to`/`close_path` on an empty path, which panics by contract,
 /// taking `object_list`, `page_images` and the Office export's image walk down with it (#3581).
