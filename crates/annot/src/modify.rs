@@ -756,7 +756,10 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
                 }
                 let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
                 unlocked_geometry(doc, &d)?;
-                let popup = d.reference(b"Popup");
+                // Take the linked pop-up the reader accepts: a `/Popup` annotation whose `/Parent`
+                // (when present) resolves to this annotation. A stale link from one note must not
+                // move the pop-up of another note on a later page.
+                let popup = own_popup(doc, Some(r), &d);
                 if map_geometry(doc, &mut d, m)? {
                     moved.insert(r);
                     pending.push((r, d));
@@ -765,7 +768,9 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
             }
             Object::Dict(d) => {
                 unlocked_geometry(doc, d)?;
-                let popup = d.reference(b"Popup");
+                // An inline annotation has no reference a pop-up's `/Parent` can name, so only a
+                // pop-up without `/Parent` is its own, as the reader reads it.
+                let popup = own_popup(doc, None, d);
                 if map_geometry(doc, d, m)? {
                     inline = true;
                 }
