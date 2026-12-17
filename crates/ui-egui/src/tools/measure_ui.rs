@@ -601,6 +601,21 @@ fn page_unit_of_kind(kind: UnitKind) -> Option<PageUnit> {
     PageUnit::ALL.into_iter().find(|u| unit_kind(*u) == kind)
 }
 
+const RATIO_WIDTH: f32 = 56.0;
+
+/// Width the translated Drawing scale and Common scales rows need unwrapped, with the gap beside each label, the
+/// select's arrow and the scroll gutter, so the Tools pane never clips them.
+pub(crate) fn minimum_width(ui: &egui::Ui) -> f32 {
+    let text_width =
+        |text: &str, style| egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style).size().x;
+    let spacing = ui.spacing();
+    let drawing = text_width(tl!("Drawing scale"), egui::TextStyle::Body) + RATIO_WIDTH;
+    let widest = RATIOS.iter().map(|&n| text_width(&format_ratio(n), egui::TextStyle::Button)).fold(0.0, f32::max);
+    let common = text_width(tl!("Common scales"), egui::TextStyle::Body) + widest + 2.0 * spacing.button_padding.x + spacing.icon_width;
+    (drawing.max(common) + spacing.item_spacing.x + spacing.scroll.bar_width + spacing.scroll.bar_inner_margin + spacing.scroll.bar_outer_margin)
+        .ceil()
+}
+
 /// Draw the measurement panel: tool selection, scale calibration, snapping and the current reading.
 pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let Some((index, id)) = app.active_ids() else {

@@ -344,18 +344,28 @@ fn restore_toolbar_steps(app: &mut PdfCraftApp, ui: &Ui) {
 /// that share this dock, so switching tools keeps both the controls and the page in place.
 fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
     let list_width = super::tools::all_tools_width(ui, app.all_tools_expanded);
+    // Only Measure needs its translated scale rows to raise the pane's normal minimum (#5899).
+    let measure = (app.active.is_some() && app.left == LeftPanel::Tool("measure"))
+        .then(|| crate::measure_ui::minimum_width(ui) + 2.0 * craft::ui::runtime::env::Env::of(ui).tokens.space.pad.regular)
+        .map(f32::ceil);
     let width = if app.active.is_some() { list_width.max(TOOLS_WIDTH) } else { list_width };
+    let width = width.max(measure.unwrap_or(0.0));
     let previous = app.default_tools_width;
-    if (width - previous).abs() < 1.0 {
+    if (width - previous).abs() < 1.0 && measure.is_none() {
         return;
     }
     let Some(edge) = edge_of(&app.dock, PanelId::Tools) else { return };
     let column_width = dock_columns(&app.dock, edge).iter().find(|col| col.panels().any(|p| *p == PanelId::Tools)).and_then(|col| col.width);
+    // A saved narrow pane is widened to the Measure rows' minimum, though a width the user chose is otherwise kept.
+    let too_narrow = measure.is_some_and(|needed| column_width.is_some_and(|current| current + 1.0 < needed));
     if column_width.is_some_and(|current| (current - width).abs() < 1.0) {
         app.default_tools_width = width;
         return;
     }
-    if column_width.is_some_and(|current| (current - previous).abs() >= 1.0) {
+    if !too_narrow && (width - previous).abs() < 1.0 {
+        return;
+    }
+    if !too_narrow && column_width.is_some_and(|current| (current - previous).abs() >= 1.0) {
         return;
     }
     if Arc::make_mut(&mut app.dock).apply(Action::resize_column(PanelId::Tools, width), false, permissions).is_ok() {

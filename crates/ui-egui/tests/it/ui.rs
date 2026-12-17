@@ -3355,3 +3355,93 @@ fn shift_drops_the_snap_marker_when_it_moves_the_point_off_the_target() {
     h.run_steps(1);
     assert!(marked(&h, "Path"), "the point stays on its target");
 }
+
+#[test]
+fn measure_common_scales_fits_in_every_ui_language() {
+    use pdfcraft_ui_egui::i18n::{Lang, tr};
+    let shots = std::env::var_os("PDFCRAFT_MEASURE_SHOTS").is_some();
+    let _gpu = shots.then(crate::gpu);
+    let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "measure.pdf", None, FIXTURE.to_vec()).unwrap());
+    assert!(h.execute("measure.scale"));
+    // Optional craft-fonts checkouts may lack a script; this checks layout, not glyph coverage.
+    h.ctx.set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    let mut check = |lang: Lang, text_size: Option<f32>| {
+        checked += 1;
+        // Report the whole language matrix so an early Common scales failure cannot hide
+        // a Drawing scale or ratio-field regression in another language.
+        let mut require = |condition: bool, message: String| {
+            if !condition {
+                failures.push(message);
+            }
+        };
+        h.set_option("language", lang.code()).unwrap();
+        if let Some(size) = text_size {
+            h.set_size(egui::vec2(1400.0, 1600.0));
+            h.ctx.global_style_mut(|style| {
+                for kind in [egui::TextStyle::Body, egui::TextStyle::Button] {
+                    style.text_styles.get_mut(&kind).unwrap().size = size;
+                }
+            });
+        }
+        // A saved narrow pane must also respect the translated rows' minimum.
+        let narrow = craft::behavior::dock::Action::resize_column(pdfcraft_ui_egui::side_panels::PanelId::Tools, 200.0);
+        std::sync::Arc::make_mut(&mut h.state_mut().dock)
+            .apply(narrow, false, |_| craft::behavior::dock::Permissions::ALL)
+            .expect("the dock narrows");
+        h.run_steps(5);
+        // The Tools pane ends where the page area begins.
+        let pane_right =
+            h.query_all_by_role(egui::accesskit::Role::Canvas).map(|n| n.rect().left()).filter(|left| *left > 100.0).fold(f32::INFINITY, f32::min);
+        require(pane_right > 210.0, format!("{}: the saved narrow pane was not widened (ends at {pane_right})", lang.code()));
+        let painted = |h: &egui_kittest::Harness<'_, PdfCraftApp>, text: &str| {
+            h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some((s.clip_rect, t.visual_bounding_rect(), t.galley.elided)),
+                _ => None,
+            })
+        };
+        let drawing_label = tr(lang, "Drawing scale");
+        let drawing = painted(&h, drawing_label).expect("the Drawing scale label is painted");
+        require(!drawing.2, format!("{}: Drawing scale is elided", lang.code()));
+        require(
+            drawing.0.expand(1.0).contains_rect(drawing.1),
+            format!("{}: Drawing scale label {:?} extends past clip {:?}", lang.code(), drawing.1, drawing.0),
+        );
+        // The Field names its text input after the row's label, so the viewer zoom field's own
+        // "Scale" label (in some languages the same word) cannot be mistaken for it.
+        let ratio = h
+            .query_all_by_label(drawing_label)
+            .find(|n| n.accesskit_node().role() == egui::accesskit::Role::TextInput)
+            .expect("the ratio field is on the Drawing scale row")
+            .rect();
+        require(ratio.right() <= pane_right + 1.0, format!("{}: ratio field {ratio:?} extends past the pane's edge {pane_right}", lang.code()));
+        require(
+            drawing.1.right() <= ratio.left() + 1.0,
+            format!("{}: Drawing scale label {:?} overlaps its ratio field {ratio:?}", lang.code(), drawing.1),
+        );
+        let label = tr(lang, "Common scales");
+        let combo = h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some(label)).rect();
+        if shots && lang.code() == "de" && text_size.is_none() {
+            h.render().unwrap().save("/tmp/5899-measure-de.png").unwrap();
+        }
+        let text = painted(&h, label).expect("the Common scales label is painted");
+        require(!text.2, format!("{}: Common scales is elided", lang.code()));
+        require(combo.right() <= pane_right + 1.0, format!("{}: combo {combo:?} extends past the pane's edge {pane_right}", lang.code()));
+        require(text.0.expand(1.0).contains_rect(text.1), format!("{}: label {:?} extends past clip {:?}", lang.code(), text.1, text.0));
+        require(text.1.right() <= combo.left() + 1.0, format!("{}: label {:?} overlaps its button {combo:?}", lang.code(), text.1));
+    };
+    check(Lang::EN, None);
+    if !support::skip_without_catalogs("measure_common_scales_fits_in_every_ui_language (translated cases)") {
+        for lang in Lang::all().filter(|lang| lang.code() != "en") {
+            check(lang, None);
+        }
+    }
+    // Larger label text makes the ratio-field check sensitive to omitting the leading
+    // label/field sizing terms; at the normal size those two controls can still fit alone.
+    if let Some(german) = Lang::from_code("de") {
+        check(german, Some(32.0));
+    }
+    eprintln!("checked Measure row in {checked} language/font cases");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
