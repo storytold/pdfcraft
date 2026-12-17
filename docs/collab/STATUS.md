@@ -7632,3 +7632,27 @@ nextest 10548/10549 (33 skipped), doctests clean; known env reds only: upstream 
 clippy and wall-clock `pdfcraft-sign` test (passes isolated, 10549/10549 otherwise).
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the local page-room slice 1.37–1.41 is closed.
+
+## Drift `origin/main` `52ee875f6` merged (2026-12-17)
+
+`origin/main` `52ee875f6` (#8814: storytold craft-libs `9888a585`→`3d597d24`, Windows monitor/dock
+work areas, icons/attribution; +6 after `9744bd9ce`) merged `--no-ff` as `41d0b783e`
+(`feat/collab-adapter-projection`) and `6d33da187` (`collab/integration`). Truth also caught up the
+461 upstream commits since its previous merge base `047796b88` (294 files +13457/−1860) in the same
+merge; the `Cargo.toml` conflict resolved to upstream `3d597d24` for storytold crates with the
+`craft-live` pin `copoka/craft-libs@83724dbd` kept, `Cargo.lock` follows upstream and passes
+`metadata --locked`; `crates/ui-egui/src/app/files.rs` keeps `share_redaction_state` and the
+active-tab JS guard; `.github` stays the fork base. Both heads are 0 behind and their trees match.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022): fmt and `metadata --locked` clean; `cargo xtask ci` 9/11 —
+cli-no-default-features, layers 41, wasm, license-check, deny, parity green; nextest 10778 run,
+10776 passed, 33 skipped, the two bounded-time failures (`pdfcraft-sign`
+`shared_annotation_arrays_are_judged_in_bounded_time` and `pdfcraft-redact`
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget`) pass isolated (11.2 s and 38.6 s);
+`cargo clippy --workspace --all-targets --exclude pdfcraft-render --no-deps -- -D warnings` clean;
+the only red is the known host-env upstream `crates/render/src/text/layout.rs` clippy under stable
+1.99.x.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local page-room slice 1.37–1.43 is closed.
