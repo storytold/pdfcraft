@@ -765,7 +765,7 @@ impl PdfCraftApp {
             self.document_fonts = None;
         }
         if self.document_fonts.is_none() && !self.font_scan.contains(&()) {
-            self.submit_scan(|| text_fonts::discover(&text_fonts::installed_directories()));
+            self.submit_scan(text_fonts::discover_installed);
         }
         self.document_fonts.as_ref()
     }
