@@ -404,7 +404,6 @@ fn convert_xobjects(
                 None
             }
             Some(b"Form") => {
-                run.left.remove(&r);
                 let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
                 let cs = cs_resources(doc, res.as_ref());
                 let (new, n) = match s.decoded() {
@@ -414,7 +413,7 @@ fn convert_xobjects(
                 run.depth += 1;
                 let inner = convert_xobjects(doc, res.as_ref(), settings, recolour, run, result, true);
                 run.depth -= 1;
-                if new.is_none() && inner.is_none() {
+                let stored = if new.is_none() && inner.is_none() {
                     None
                 } else {
                     let mut form = s.clone();
@@ -432,7 +431,14 @@ fn convert_xobjects(
                         result.colours += n;
                     }
                     Some(put(doc, run, r, Object::Stream(form)))
+                };
+                // A form met past the bound earlier is done once it is converted where it is (or
+                // needed nothing). Converted as a copy, because a page not being converted draws
+                // it too, the deep reference still draws the original: it stays left (#10328).
+                if stored.is_none_or(|to| to == r) {
+                    run.left.remove(&r);
                 }
+                stored
             }
             Some(b"Image") if settings.images => match recolour(doc, &s, settings.target) {
                 Some(new) => {
