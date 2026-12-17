@@ -239,10 +239,24 @@ pub(crate) fn record_basis(doc: &Document, params: &Dict, stream: Option<[f64; 6
 
 /// Reads the stream's leading `cm` and chooses the matrix its record is in.
 pub(crate) fn basis(doc: &Document, obj: ObjRef, params: &Dict, view: [f64; 6], unit: f64) -> [f64; 6] {
+    // A saved basis is authoritative, so its stream need not be inflated at all: listing marks
+    // and items on a document whose records carry their view reads no stream bytes.
+    if let Some(m) = recorded_basis(doc, params) {
+        return m;
+    }
     let Object::Stream(s) = &*doc.get(obj) else { return record_basis(doc, params, None, view, unit) };
     let limit = pdfcraft_cos::MAX_PAGE_DECODED.max(s.raw.len().saturating_mul(16));
+    #[cfg(test)]
+    BASIS_STREAMS_DECODED.with(|n| n.set(n.get() + 1));
     let stream = s.decoded_within(limit).ok().as_deref().and_then(stream_basis);
     record_basis(doc, params, stream, view, unit)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Added-item streams decoded through [`basis`] to read their leading `cm`, so a test can
+    /// prove that a saved `/DrawBasis` avoids decoding.
+    pub(crate) static BASIS_STREAMS_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Matrix helpers for moving a box between two views (display space to user space).
