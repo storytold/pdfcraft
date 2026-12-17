@@ -73,7 +73,7 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
         for k in [&b"Length"[..], b"Filter", b"DecodeParms", b"DL"] {
             local.remove(k);
         }
-        local.set(b"PCAdded".to_vec(), Object::Dict(placed_added_item(doc, &params, view, m, unit)?));
+        local.set(b"PCAdded".to_vec(), Object::Dict(placed_added_item(doc, *stream, &params, view, m, unit)?));
         planned.push((*stream, local, data));
     }
     // The annotations map all their geometry before writing and refuse the page for geometry they
@@ -257,13 +257,17 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
 /// now applies recorded so regenerating its stream later keeps the item at that box. `Err` when
 /// the record cannot be read or moved, so the caller can leave the whole page as it was rather
 /// than write a placement that does not describe it.
-fn placed_added_item(doc: &Document, params: &Dict, view: [f64; 6], m: [f64; 6], unit: f64) -> Result<Dict, EditError> {
+fn placed_added_item(doc: &Document, stream: ObjRef, params: &Dict, view: [f64; 6], m: [f64; 6], unit: f64) -> Result<Dict, EditError> {
     let mut params = params.clone();
     let scale = unit / crate::added::recorded_unit(doc, &params);
     // The record is in the display space of its own view. A record written while the page had
     // another `/UserUnit` is still in that older unit, as before, so only a record already in
     // this unit can be moved in its recorded view; the rest fall back to the current view.
-    let basis = if scale == 1.0 { crate::added::recorded_basis(doc, &params).filter(|b| inverted(*b).is_some()).unwrap_or(view) } else { view };
+    let basis = if scale == 1.0 {
+        crate::added::basis(doc, stream, &params).filter(|b| inverted(*b).is_some()).unwrap_or(view)
+    } else {
+        view
+    };
     let Some(inverse) = inverted(basis) else {
         return Err(EditError::Invalid("an added item's recorded view cannot be inverted, so its box cannot be moved with the page".into()));
     };
