@@ -3,6 +3,7 @@ use super::{
     Affine, BezPath, BlendMode, ClipPath, Context, Device, Glyph, GlyphDrawMode, HashMap, Image, InterpreterCache, InterpreterSettings,
     InterpreterWarning, PageText, Paint, PathDrawMode, Pdf, Rect, Shape, SoftMask, TextFilter, TextGlyph, TransformExt, interpret_page,
 };
+use std::collections::HashSet;
 
 /// Largest sine of the angle between a glyph's writing direction and a flow's for the glyph to be
 /// laid out in that flow's frame. Turning an em box by θ moves its edges along the line by up to
@@ -569,6 +570,10 @@ impl TextDevice {
             if x1.saturating_sub(x0).saturating_add(1).saturating_mul(y1.saturating_sub(y0).saturating_add(1)) > MAX_CELLS {
                 continue;
             }
+            // Places that lead to no redraw: a glyph and how many replaced glyphs were found before
+            // it. Past the first glyph the way on from a place depends only on the glyphs still
+            // free, so each is tried once until a redraw takes some.
+            let mut dead: HashSet<(usize, usize)> = HashSet::new();
             for key in (x0..=x1).flat_map(|x| (y0..=y1).map(move |y| (x, y))) {
                 let Some(rest) = budget.checked_sub(1) else { break 'replacements };
                 budget = rest;
@@ -580,27 +585,38 @@ impl TextDevice {
                     // A stroke of a repeat that fits after the first glyph is passed over first,
                     // as it may also fit the glyph after; if that way ends, it is taken instead.
                     let mut run = Vec::new();
-                    let mut passed: Vec<(usize, usize)> = Vec::new();
+                    // The places walked, and for each stroke passed over, where it is among them.
+                    let mut trail: Vec<(usize, usize)> = Vec::new();
+                    let mut passed: Vec<(usize, usize, usize)> = Vec::new();
                     let mut j = i;
                     while let Some((text, o)) = r.originals.get(run.len()) {
                         let Some(rest) = budget.checked_sub(1) else { break 'replacements };
                         budget = rest;
+                        let place = (j, run.len());
                         let fits = self.glyphs.get(j).is_some_and(|g| {
                             let tol = redraw_tolerance(o);
                             let free = !taken.get(j).copied().unwrap_or(true);
                             free && g.2.text == *text && (g.2.rect[0] - o[0]).abs() < tol && (g.2.rect[1] - o[1]).abs() < tol
                         });
                         let is_repeat = repeat.get(j).copied().unwrap_or(false);
-                        if fits && is_repeat && j != i {
-                            passed.push((j, run.len()));
-                        } else if fits {
-                            run.push(j);
-                        } else if !is_repeat || j >= self.glyphs.len() {
+                        let known_dead = place.1 > 0 && dead.contains(&place);
+                        if !known_dead {
+                            trail.push(place);
+                        }
+                        if known_dead || !(fits || is_repeat) || j >= self.glyphs.len() {
                             // A dead end: back to the last stroke passed over, which is taken.
-                            let Some((back, len)) = passed.pop() else { break };
+                            // Every place walked since it leads nowhere.
+                            let back = passed.pop();
+                            let from = back.map_or(0, |(_, _, at)| at.saturating_add(1));
+                            dead.extend(trail.drain(from..).filter(|p| p.1 > 0));
+                            let Some((back, len, _)) = back else { break };
                             run.truncate(len);
                             run.push(back);
                             j = back;
+                        } else if fits && is_repeat && j != i {
+                            passed.push((j, run.len(), trail.len().saturating_sub(1)));
+                        } else if fits {
+                            run.push(j);
                         }
                         j = j.saturating_add(1);
                     }
@@ -612,6 +628,7 @@ impl TextDevice {
                             *t = true;
                         }
                     }
+                    dead.clear();
                     redraws.push((run, k));
                 }
             }
