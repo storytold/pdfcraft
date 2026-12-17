@@ -3323,6 +3323,51 @@ fn a_triple_click_line_takes_every_cell_of_its_row() {
     assert_eq!(t.line_at(5), Some((5, 9)), "and the row below stays its own");
 }
 
+/// Triple-click stops at a column gutter: two columns of prose whose lines share a baseline at
+/// the column boundary stay separate lines.
+#[test]
+fn a_triple_click_line_stops_at_a_column_gutter() {
+    let mut v = Vec::new();
+    let left = ["Left column line 1 here", "Left column line 2 here", "Left column line 3 here"];
+    let right = ["Right column line 1 here", "Right column line 2 here", "Right column line 3 here"];
+    for (k, s) in left.iter().enumerate() {
+        word(&mut v, s, 10.0, 10.0 + k as f32 * 14.0, 6.0);
+    }
+    for (k, s) in right.iter().enumerate() {
+        word(&mut v, s, 260.0, 38.0 + k as f32 * 14.0, 6.0);
+    }
+    let t = layout(v);
+    let n = left[0].chars().count();
+    let m = right[0].chars().count();
+    assert_ne!(t.line_of[2 * n], t.line_of[3 * n], "the columns are lines of their own");
+    assert_eq!(t.line_at(2 * n + 3), Some((2 * n, 3 * n - 1)), "the left column's last line is not joined to the right column");
+    assert_eq!(t.line_at(3 * n + 3), Some((3 * n, 3 * n + m - 1)), "the right column's first line is not joined to the left");
+}
+
+/// A row of a table with rows above and below it is bridged whole, and takes nothing from them.
+#[test]
+fn a_triple_click_line_of_a_multi_row_table_takes_only_its_row() {
+    let mut v = Vec::new();
+    let rows = [("Alpha cell one", "Alpha cell two"), ("Beta cell one", "Beta cell two"), ("Gamma cell one", "Gamma cell two")];
+    for (k, (left, right)) in rows.into_iter().enumerate() {
+        // Each row is shifted right of the one above, so reading order stays row by row:
+        // aligned columns read down instead (#3658), where a row is not one range.
+        let y = 10.0 + k as f32 * 24.0;
+        word(&mut v, left, 10.0 + k as f32 * 130.0, y, 6.0);
+        word(&mut v, right, 260.0 + k as f32 * 130.0, y, 6.0);
+    }
+    let t = layout(v);
+    let n = "Beta cell one".chars().count();
+    let first = "Alpha cell one".chars().count() + "Alpha cell two".chars().count();
+    assert_ne!(t.line_of[first], t.line_of[first + n], "the middle row's cells are lines of their own");
+    assert_eq!(t.line_at(first + 3), Some((first, first + 2 * n - 1)), "the middle row is bridged whole");
+    let middle = 34.0..=44.0;
+    assert!(
+        t.glyphs[first..=first + 2 * n - 1].iter().all(|g| middle.contains(&((g.rect[1] + g.rect[3]) / 2.0))),
+        "and takes nothing from the rows above or below"
+    );
+}
+
 /// A line whose boxes are all non-finite has no span to report, rather than an inverted one.
 #[test]
 fn a_line_of_non_finite_boxes_has_no_span() {

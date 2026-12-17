@@ -365,13 +365,27 @@ impl PageText {
         (b[1]..=b[3]).contains(&ca) && (a[1]..=a[3]).contains(&cb)
     }
 
+    /// Whether a column gutter lies between the row spanning `span` and `next`, with running text
+    /// on both sides: the next run is another column, not the next cell of the row. Table cells are
+    /// short or ragged beside a wide gap, or sit several to a row (see [`Self::running_text_beside`]).
+    fn parts_columns(&self, row: [f32; 4], span: (f32, f32), next: (f32, f32)) -> bool {
+        let h = row[3] - row[1];
+        let (lo, hi) = if span.0 <= next.0 { (span.1, next.0) } else { (next.1, span.0) };
+        if hi - lo < h {
+            return false;
+        }
+        let (top, bottom) = (row[1] - h * GUTTER_ROWS, row[3] + h * GUTTER_ROWS);
+        let Some(gutter) = self.gutter_strip(lo, hi, top, bottom, h) else { return false };
+        self.running_text_beside(gutter, lo, hi, top, bottom)
+    }
+
     /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
     /// consecutive. Runs beside each other on its row, which a column gutter does not part (table
     /// cells, a label and its value), are taken whole, so a triple click selects what reads as one
     /// visual line.
     pub fn line_at(&self, i: usize) -> Option<(usize, usize)> {
         let seed = self.line_range(i)?;
-        let Some((row, _)) = self.line_bounds(seed) else { return Some(seed) };
+        let Some((row, mut span)) = self.line_bounds(seed) else { return Some(seed) };
         let h = row[3] - row[1];
         if h <= 0.0 {
             return Some(seed);
@@ -379,18 +393,20 @@ impl PageText {
         let (mut first, mut last) = seed;
         while last + 1 < self.glyphs.len() {
             let Some(next) = self.line_range(last + 1) else { break };
-            let Some((next_row, _)) = self.line_bounds(next) else { break };
-            if !Self::same_row(row, next_row) {
+            let Some((next_row, next_span)) = self.line_bounds(next) else { break };
+            if !Self::same_row(row, next_row) || self.parts_columns(row, span, next_span) {
                 break;
             }
+            span = (span.0.min(next_span.0), span.1.max(next_span.1));
             last = next.1;
         }
         while first > 0 {
             let Some(prev) = self.line_range(first - 1) else { break };
-            let Some((prev_row, _)) = self.line_bounds(prev) else { break };
-            if !Self::same_row(row, prev_row) {
+            let Some((prev_row, prev_span)) = self.line_bounds(prev) else { break };
+            if !Self::same_row(row, prev_row) || self.parts_columns(row, span, prev_span) {
                 break;
             }
+            span = (span.0.min(prev_span.0), span.1.max(prev_span.1));
             first = prev.0;
         }
         Some((first, last))
