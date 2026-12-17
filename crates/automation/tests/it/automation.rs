@@ -17635,9 +17635,25 @@ fn objects_restack_through_tools_with_generation_undo_and_a_refusal() {
         assert!(a.call("object_restack", &json!({"doc":doc,"page":1,"objects":bad,"direction":"back"})).is_err(), "{bad}");
         assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), listed, "a refused group changes nothing");
     }
-    let grouped = ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"objects":pair,"direction":"back"}));
-    assert_eq!(grouped["direction"], "back");
-    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1}))["count"], 3, "the group is not duplicated");
+    let before_group = order(&listed);
+    let pair_texts: Vec<String> =
+        listed["objects"].as_array().unwrap().iter().take(2).filter_map(|o| o["text"].as_str().map(str::to_owned)).collect();
+    let expected_after: Vec<String> = before_group
+        .iter()
+        .filter(|t| !pair_texts.contains(t))
+        .cloned()
+        .chain(before_group.iter().filter(|t| pair_texts.contains(t)).cloned())
+        .collect();
+    let grouped = ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"objects":pair,"direction":"front"}));
+    assert_eq!(grouped["direction"], "front");
+    let after_group = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after_group["count"], 3, "the group is not duplicated");
+    assert_eq!(order(&after_group), expected_after, "the group moved as a block keeping its internal order");
+    assert_ne!(order(&after_group), before_group, "the group move changes the paint order");
+    assert_eq!(after_group["generation"].as_u64(), listed["generation"].as_u64().map(|g| g + 1), "the group move advances the generation");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(order(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), before_group, "one undo restores the original order");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
     ok(&mut a, "doc_save", json!({"doc":doc,"path":"out/restacked.pdf"}));
     let reopened = ok(&mut a, "doc_open", json!({"path":"out/restacked.pdf"}))["doc"].as_u64().unwrap();
     assert_eq!(ok(&mut a, "object_list", json!({"doc":reopened,"page":1}))["count"], 3);

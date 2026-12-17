@@ -520,7 +520,10 @@ fn level_targets(app: &mut PdfCraftApp, i: usize) -> Option<(usize, Vec<pdfcraft
     use pdfcraft_engine::{ObjectKind, ObjectTarget};
     let selected_image = {
         let session = &app.views.get(i)?.session;
-        if session.content.draft.is_some() || session.pending_edit.is_some() {
+        if session.content.draft.is_some()
+            || session.pending_edit.is_some()
+            || session.line_editor.as_ref().is_some_and(|editor| editor.has_changes())
+        {
             return None;
         }
         if let Some(targets) = session.objects.selection() {

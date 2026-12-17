@@ -29,7 +29,7 @@ use pdfcraft_cos::{Dict, Document, Object, Stream};
 
 use crate::EditError;
 use crate::objects::{ObjectKind, ObjectTarget};
-use crate::text::{Read, content_streams, drawn_before_damage, selectable_block_ops, selectable_blocks};
+use crate::text::{Read, content_streams, drawn_before_damage, selectable_paragraphs};
 
 /// The most operators a page may have for restacking.
 const MAX_OPERATIONS: usize = 100_000;
@@ -732,12 +732,27 @@ impl Sheet {
         depth == 0 && scopes > 0
     }
 
-    /// Whether `range` holds one end of an optional-content sequence but not the other.
-    fn splits_optional_content(&self, range: &Range<usize>) -> bool {
+    /// Whether `range` holds one end of a marked-content sequence but not the other.
+    fn splits_marked_content(&self, range: &Range<usize>) -> bool {
         (range.start..range.end.min(self.ops.len())).any(|i| {
             let Some(m) = self.scopes.marked_of.get(i).copied().flatten().map(|id| &self.scopes.marked[id]) else { return false };
             let own = self.ops[i].is("BDC") || self.ops[i].is("EMC");
-            own && m.oc && (m.start < range.start || m.end > range.end || !m.closed)
+            own && (m.start < range.start || m.end > range.end || !m.closed)
+        })
+    }
+
+    /// Whether operators in `range` inherit an optional-content layer opened or closed outside it.
+    fn inherits_optional_content(&self, range: &Range<usize>) -> bool {
+        (range.start..range.end.min(self.ops.len())).any(|i| {
+            let mut at = self.scopes.marked_of.get(i).copied().flatten();
+            while let Some(id) = at {
+                let m = &self.scopes.marked[id];
+                if m.oc && (m.start < range.start || m.end > range.end || !m.closed) {
+                    return true;
+                }
+                at = m.parent;
+            }
+            false
         })
     }
 
@@ -1043,8 +1058,8 @@ impl Sheet {
             return Err(EditError::Invalid("an object has too many separate parts to restack".into()));
         }
         let ranges = self.widened(ranges, owned)?;
-        if ranges.iter().any(|r| self.splits_optional_content(r)) {
-            return Err(EditError::Invalid("the object holds only part of an optional-content layer, which can't be restacked".into()));
+        if ranges.iter().any(|r| self.splits_marked_content(r)) {
+            return Err(EditError::Invalid("the object holds only part of a marked-content sequence shared with other content, which can't be restacked".into()));
         }
         let first = ranges.first().map_or(0, |r| r.start);
         let end = ranges.last().map_or(0, |r| r.end);
@@ -1174,25 +1189,25 @@ impl Sheet {
             claimed.insert(entry);
             let first = self.entry_ops[entry];
             let end = self.entry_ops.get(entry + 1).copied().unwrap_or(self.ops.len());
-            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Added, index: i }, first, end, unit: Unit::Entry(entry) });
+            let unit = if self.inherits_optional_content(&(first..end)) {
+                Unit::Blocked("the added item is drawn in an optional-content layer shared with other content".into())
+            } else {
+                Unit::Entry(entry)
+            };
+            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Added, index: i }, first, end, unit });
         }
-        let blocks = selectable_blocks(doc, index, &excluded)?;
-        let block_ops = selectable_block_ops(doc, index, &excluded)?;
-        if blocks.len() != block_ops.len() {
-            return Err(EditError::Invalid("the page's paragraphs changed while reading them".into()));
-        }
-        for ((real, _), show_ops) in blocks.iter().zip(&block_ops) {
+        for (real, _, show_ops) in selectable_paragraphs(doc, index, &excluded)? {
             let owned: BTreeSet<usize> = show_ops.iter().copied().collect();
             let own_bounds = (owned.iter().next().copied().unwrap_or(0), owned.iter().next_back().map_or(0, |m| m + 1));
             let found = match self.isolate(&owned) {
                 Some(Ok(unit)) => self.isolated(unit, own_bounds, &owned),
-                Some(Err(())) => self.text_ranges(&owned, show_ops).and_then(|ranges| self.ops_level(ranges, &owned)),
+                Some(Err(())) => self.text_ranges(&owned, &show_ops).and_then(|ranges| self.ops_level(ranges, &owned)),
                 None => Err(EditError::Invalid("the paragraph has no text to restack".into())),
             };
             // A paragraph that can't be moved stays a level of its own: the page's other objects
             // are still restacked around it.
             let (first, end, unit) = found.unwrap_or_else(|e| (own_bounds.0, own_bounds.1, Unit::Blocked(e.to_string())));
-            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Text, index: *real }, first, end, unit });
+            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Text, index: real }, first, end, unit });
         }
         for (real, image) in crate::images::selectable_images(doc, index, &excluded)? {
             let op = image.paint_op();
