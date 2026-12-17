@@ -155,6 +155,8 @@ pub struct Span {
     pub baseline: f64,
     pub text: String,
     pub face: Face,
+    /// A hollow circle or square list marker, drawn as a path in the standard-font output.
+    pub(crate) bullet_shape: bool,
     /// Where the text links to (its run's `<a href>`), as the template writes it, shared with the
     /// link's other spans.
     pub link: Option<std::sync::Arc<str>>,
@@ -243,6 +245,39 @@ fn words(runs: &[Run], base: &Face, embed: &dyn Fn(&str, usize) -> String, embed
     out
 }
 
+/// The marker can contain both a number and a bullet in a compound list. Preserve
+/// text spans for the numbers. The two bullets outside WinAnsi have vector shapes.
+fn push_marker(spans: &mut Vec<Span>, marker: &str, right: f64, baseline: f64, face: &Face) {
+    let shape = |c: char| matches!(c, '○' | '▪');
+    let advance = |part: &str| if part.starts_with(shape) { face.size * 0.5 * face.h_scale } else { face.width(part) };
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (i, c) in marker.char_indices().filter(|(_, c)| shape(*c)) {
+        if i > start {
+            parts.push(&marker[start..i]);
+        }
+        start = i + c.len_utf8();
+        parts.push(&marker[i..start]);
+    }
+    if start < marker.len() {
+        parts.push(&marker[start..]);
+    }
+    let mut x = right - parts.iter().map(|p| advance(p)).sum::<f64>();
+    for part in parts {
+        spans.push(Span {
+            x,
+            baseline,
+            text: part.into(),
+            face: Face { underline: false, ..face.clone() },
+            link: None,
+            bullet_shape: part.starts_with(shape),
+        });
+        x += advance(part);
+    }
+}
+
+const LIST_INDENT: f64 = 36.0;
+
 /// Lay `rich` out inside `rect` with `para` and `base` face. `embed` resolves embedded fields to
 /// their text. Returns the spans (absolute coordinates) and the height the text takes.
 pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn Fn(&str, usize) -> String) -> Block {
@@ -263,10 +298,14 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     let widest = paragraphs.iter().flatten().map(widest_glyph).fold(1.0, f64::max);
     let hang = (-para.text_indent).min((rect.w - para.margin_right - widest).max(0.0));
     let (margin_left, first_indent) = indents(para, hang);
-    let avail = (rect.w - margin_left - para.margin_right).max(1.0);
-    let mut lines: Vec<(Line, Option<HAlign>)> = Vec::new();
+    let column = |depth: usize| {
+        let (left, first) = if depth == 0 { (margin_left, first_indent) } else { (para.margin_left + LIST_INDENT * depth as f64, 0.0) };
+        (left, first, (rect.w - left - para.margin_right).max(1.0))
+    };
+    let mut lines = Vec::new();
     let mut total = 0.0;
     for (pi, (p, ws)) in rich.paragraphs.iter().zip(paragraphs).enumerate() {
+        let (_, first_indent, avail) = column(p.list_depth);
         let mut line = Line { words: Vec::new(), width: 0.0, size: base.size, first: true };
         let mut first_in_para = true;
         let indent = |first: bool| if first { first_indent } else { 0.0 };
@@ -279,7 +318,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             let fits = blank || line.width + ink <= avail - indent(line.first) || line.words.is_empty() && ink <= avail - indent(line.first);
             if !fits && !line.words.is_empty() {
                 let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
-                lines.push((done, p.h_align));
+                lines.push((done, p));
             }
             if ink > avail - indent(line.first) && line.words.is_empty() {
                 // A word longer than a line: break it by character. The piece's advance grows by
@@ -298,7 +337,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         line.width += width;
                         line.size = line.size.max(w.face.size);
                         let done = std::mem::replace(&mut line, Line { words: Vec::new(), width: 0.0, size: base.size, first: false });
-                        lines.push((done, p.h_align));
+                        lines.push((done, p));
                         piece.push(ch);
                         advance = ch_width;
                     }
@@ -317,8 +356,8 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
             line.words.push(w);
             first_in_para = false;
         }
-        if !line.words.is_empty() || first_in_para && pi + 1 < rich.paragraphs.len() {
-            lines.push((line, p.h_align));
+        if !line.words.is_empty() || !p.marker.is_empty() || first_in_para && pi + 1 < rich.paragraphs.len() {
+            lines.push((line, p));
         }
         total += para.space_above + para.space_below;
     }
@@ -331,7 +370,8 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
     };
     let mut spans = Vec::new();
     let mut y = start_y + para.space_above;
-    for ((line, align), lh) in lines.into_iter().zip(heights) {
+    for ((line, p), lh) in lines.into_iter().zip(heights) {
+        let (margin_left, first_indent, avail) = column(p.list_depth);
         let indent = if line.first { first_indent } else { 0.0 };
         // Trailing spaces don't count for alignment: those of the last word with ink, and any
         // words of spaces alone after it.
@@ -345,13 +385,16 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
         }
         let used = (line.width - trailing).max(0.0);
         let mut x = rect.x + margin_left + indent;
-        x += match align.unwrap_or(para.h_align) {
+        x += match p.h_align.unwrap_or(para.h_align) {
             HAlign::Left | HAlign::Justify => 0.0,
             HAlign::Center => ((avail - indent - used) / 2.0).max(0.0),
             HAlign::Right => (avail - indent - used).max(0.0),
         };
         // Baseline: ascent sits about 0.8 of the size below the line top for these faces.
         let baseline = y + lh - (lh - line.size * 0.8).max(0.0) / 2.0 - line.size * 0.08;
+        if line.first && !p.marker.is_empty() {
+            push_marker(&mut spans, &p.marker, rect.x + margin_left - 6.0, baseline, line.words.first().map_or(base, |w| &w.face));
+        }
         // Words of one face and one link make one span, so a link's text is a span of its own.
         let mut run: Option<Span> = None;
         for w in line.words {
@@ -362,7 +405,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         x += s.face.width(&s.text);
                         spans.push(s);
                     }
-                    run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link });
+                    run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link, bullet_shape: false });
                 }
             }
         }
@@ -381,9 +424,16 @@ pub fn natural_width(rich: &RichText, para: &Para, base: &Face, embed: &dyn Fn(&
     // box will be as wide as this.
     let (margin_left, first_indent) = indents(para, -para.text_indent);
     let mut embed_left = MAX_EMBEDDED;
-    let widest =
-        rich.paragraphs.iter().map(|p| words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()).fold(0.0, f64::max);
-    (margin_left + first_indent + widest + para.margin_right).max(0.0)
+    let widest = rich
+        .paragraphs
+        .iter()
+        .map(|p| {
+            let start = if p.list_depth == 0 { margin_left + first_indent } else { para.margin_left + LIST_INDENT * p.list_depth as f64 };
+            start + words(&p.runs, base, embed, &mut embed_left).iter().map(|w| w.width).sum::<f64>()
+        })
+        .reduce(f64::max)
+        .unwrap_or(margin_left + first_indent);
+    (widest + para.margin_right).max(0.0)
 }
 
 /// The width of the widest glyph `w` draws (spaces draw nothing).
@@ -426,7 +476,7 @@ pub fn plain(text: &str) -> RichText {
         paragraphs: text
             .replace("\r\n", "\n")
             .split(['\n', '\r', '\u{2028}', '\u{2029}'])
-            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], h_align: None })
+            .map(|l| crate::model::Paragraph { runs: vec![Run { text: l.to_string(), ..Run::default() }], ..Default::default() })
             .collect(),
     }
 }
