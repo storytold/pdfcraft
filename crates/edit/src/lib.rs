@@ -82,7 +82,7 @@ pub mod rename_ink;
 pub use rename_ink::{InkRenamed, MAX_INK_NAME, ink_name_bytes, ink_rename_refusal, rename_ink};
 pub use spots_to_process::{SpotRefusal, SpotsConverted, convert_spots_to_process, spot_selection_refusal};
 mod transform;
-pub use transform::transform_page_content;
+pub use transform::{transform_page_content, transform_page_content_prepared};
 pub mod added;
 pub use added::{
     Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, delete_content, first_undrawable, isolate_content,

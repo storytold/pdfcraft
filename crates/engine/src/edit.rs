@@ -14,6 +14,8 @@ mod labels;
 mod run;
 
 pub use labels::{BATCH_LABELS, EDIT_LABELS};
+#[cfg(test)]
+pub(crate) use run::ANNOTATION_OWNERSHIP_PREPARATIONS;
 pub(crate) use run::{EditCtx, check_permission, comments_without_permission, keep_comments, run_edit};
 
 /// Edits that can be applied to a document. Page indices are 0-based.

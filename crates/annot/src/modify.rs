@@ -696,9 +696,18 @@ fn resolved_ref(doc: &Document, o: &Object) -> Option<ObjRef> {
 }
 
 /// The first leaf page that owns each shared `/Annots` array object and each annotation object.
-struct AnnotationOwners {
+/// Build it once with [`annotation_owners`] and pass it to [`transform_annotations_with_owners`]
+/// for every page in a batch, instead of walking the whole document again for each page.
+#[derive(Clone, Debug)]
+pub struct AnnotationOwners {
     arrays: HashMap<ObjRef, usize>,
     objects: HashMap<ObjRef, usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a page transform walked the document to work out annotation ownership.
+    pub(crate) static ANNOTATION_OWNERS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Which page owns each listed annotation, using the rule the annotation listing applies: a
@@ -706,7 +715,9 @@ struct AnnotationOwners {
 /// object belongs to the first page whose array was read that lists it. This is what a reader
 /// reports on that page, so moving it from any later page would move a comment the reader shows
 /// on an earlier one.
-fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError> {
+pub fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError> {
+    #[cfg(test)]
+    ANNOTATION_OWNERS_BUILT.with(|c| c.set(c.get() + 1));
     let mut arrays: HashMap<ObjRef, usize> = HashMap::new();
     let mut objects: HashMap<ObjRef, usize> = HashMap::new();
     for (number, page) in page_refs(doc)?.into_iter().enumerate() {
@@ -738,12 +749,25 @@ fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError> {
 /// written. An annotation whose geometry cannot be read, or whose mapped coordinates cannot be
 /// represented, fails the whole call with `AnnotError::Invalid` and no object is changed: a
 /// comment left in place while the page moved would point at something else.
+///
+/// This single-page entry point builds ownership for its one call. A batch that places several
+/// pages builds [`AnnotationOwners`] once with [`annotation_owners`] and calls
+/// [`transform_annotations_with_owners`] for each page, so the document is not walked once per
+/// page.
 pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<bool, AnnotError> {
+    let owners = annotation_owners(doc)?;
+    transform_annotations_with_owners(doc, page, m, &owners)
+}
+
+/// [`transform_annotations`] with ownership prepared once for a batch by [`annotation_owners`].
+/// The prepared maps hold object identities, not copies of the `/Annots` lists, so a page's own
+/// inline-list rewrite during the batch does not invalidate them, and a shared annotation still
+/// belongs to the first page that listed it.
+pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f64; 6], owners: &AnnotationOwners) -> Result<bool, AnnotError> {
     if !finite(&m) {
         return Err(AnnotError::Invalid("invalid transform".into()));
     }
     let p = page_ref(doc, page)?;
-    let owners = annotation_owners(doc)?;
     // A shared `/Annots` array object is listed on its first page only; a later page listing it
     // owns none of its entries, so there is nothing here the reader places on this page to move.
     if let Some(annots) = doc.get(p).as_dict().and_then(|d| d.get(b"Annots"))
