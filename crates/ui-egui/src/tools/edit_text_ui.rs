@@ -14,9 +14,11 @@ use craft::behavior::hit::HitShape;
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _};
 use craft::behavior::value::{EditEvent, GestureId, Mixed};
 use craft::behavior::{CanvasView, CursorIcon, PressPhase};
-use craft::draw::ui::transform::TransformBox;
+use craft::draw::ui::transform::{BoxLook, TransformBox};
 use craft::pages::ui::{PageBody, PlacedPage};
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::fonts::FontRef;
@@ -26,6 +28,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::{Edit, ObjectKind, ObjectTarget};
 use pdfcraft_render::DocInfo;
 
+use super::caret_rows;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePartsOutput, PagePress};
 use crate::canvas::{PageGeometry, PageSession, PageXform};
 
@@ -456,6 +459,31 @@ impl LineEditor {
         self.size_chosen = true;
     }
 
+    /// The typing the page doesn't have yet, as a rewrite of the paragraph that changes nothing else: `None` when the box
+    /// holds the page's text. Applied before a format, it makes the typing and the format two undo steps (#9549). The
+    /// rows' alignments go with it, since the page doesn't record them: those from before this format, carried over to
+    /// the typed text, so a row alignment picked now stays in the format's step.
+    ///
+    /// Also `None` when the typing has to go in with the format, as one step: typing that empties the paragraph or
+    /// leaves an empty line in it can change which paragraphs the page has, so the format could no longer name this one;
+    /// and a font this format brings may be what the typed characters need.
+    pub(crate) fn typing_style(&self) -> Option<pdfcraft_engine::BlockStyle> {
+        // A blank row at the start counts too; a line break at the end leaves none.
+        let reflows = self.text.trim().is_empty() || self.text.trim_end().lines().any(|line| line.trim().is_empty());
+        (self.text != self.original && !reflows && self.font_resource.is_none())
+            .then(|| pdfcraft_engine::BlockStyle { aligns: self.typed_aligns(), ..Default::default() })
+    }
+
+    fn typed_aligns(&self) -> Vec<Option<pdfcraft_engine::TextAlign>> {
+        pdfcraft_engine::paragraph_align::remap(&self.original, &self.text, &self.look0.aligns)
+    }
+
+    /// After [`Self::typing_style`]'s rewrite: the page has the typed text; the format is still to apply.
+    pub(crate) fn typing_applied(&mut self) {
+        self.look0.aligns = self.typed_aligns();
+        self.original = self.text.clone();
+    }
+
     /// After applying formatting: the paragraph now has it. The selection stays, so the next
     /// format or keystroke acts on the same characters; [`Self::refresh_source`] drops it when
     /// the rewritten paragraph's text differs.
@@ -628,9 +656,19 @@ const EDGE_REACH: f32 = 8.0;
 /// the frame's Move cursor shows, and a press there takes hold of the box (`object_ui`).
 pub(crate) const FRAME_REACH: f32 = 8.0;
 
-/// A paragraph's box on screen: its text rect (user space), with a little room around it.
-fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, rect: [f64; 4]) -> Rect {
-    xf.user_rect(info, page, rect.map(|v| v as f32)).expand(2.0)
+/// A paragraph's box on screen: its text rect (user space), with a little room around it. A
+/// paragraph drawn as a clipping path can't be rewritten or moved (#3447), so it gets no box: it
+/// is neither outlined, hit nor opened, rather than refused after the click (#4786).
+fn paragraph_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
+    if block.clips {
+        return Rect::NOTHING;
+    }
+    text_box(xf, info, page, block)
+}
+
+/// A paragraph's text rect on screen with a little room around it, whether or not it is offered.
+fn text_box(xf: &PageXform, info: &DocInfo, page: usize, block: &pdfcraft_engine::TextBlock) -> Rect {
+    xf.user_rect(info, page, block.rect.map(|v| v as f32)).expand(2.0)
 }
 
 /// The width handles need the page upright (or upside down): on a quarter-turned page the
@@ -709,7 +747,7 @@ pub(crate) fn page_parts(
     let Some(xf) = session.page_xform(page, geo) else { return Vec::new() };
     let info = &doc.info;
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l.rect)).collect();
+    let boxes: Vec<Rect> = blocks_of(session, doc, page).iter().map(|l| paragraph_box(&xf, info, page, l)).collect();
     let upright = has_edges(info, page);
     let cursor = if open.is_some() { CursorIcon::Text } else { CursorIcon::Move };
     boxes
@@ -778,7 +816,7 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     let xf = session.page_xform(page, geo)?;
     doc.info.pages.get(page)?;
     let blocks = blocks_of(session, doc, page);
-    let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?.rect);
+    let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?);
     // A paragraph index belongs to the document where the press began: after an edit it may name
     // another paragraph, which the press did not start on.
     if !b.expand(EDGE_REACH).contains(start.origin) {
@@ -830,7 +868,11 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     if doc.info.pages.get(page).is_none() {
         return;
     }
-    let b = paragraph_box(&xf, &doc.info, page, l.rect);
+    let b = paragraph_box(&xf, &doc.info, page, l);
+    // No box: a clipping-path paragraph, which isn't offered for editing (#4786).
+    if !b.is_positive() {
+        return;
+    }
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();
@@ -902,9 +944,12 @@ pub(crate) fn paragraph_controls(
         let page = placed.page;
         let xf = geo.xform_of(placed);
         let blocks = page_blocks(session, doc, page);
-        let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l.rect)).collect();
+        let boxes: Vec<Rect> = blocks.iter().map(|l| paragraph_box(&xf, &doc.info, page, l)).collect();
         open_waiting(session, doc, page, &blocks, &boxes, geo);
-        outline_closed(ui, body, session, page, &boxes, xf.rect.intersect(geo.viewport));
+        let clip = xf.rect.intersect(geo.viewport);
+        outline_closed(ui, body, session, page, &boxes, clip);
+        let masks: Vec<Rect> = blocks.iter().filter(|l| l.clips).map(|l| text_box(&xf, &doc.info, page, l)).filter(|m| m.is_positive()).collect();
+        outline_masks(ui, body, page, &masks, clip, hovered.is_some_and(|(p, _)| p == page));
         draw_move(ui, body, session, page, &boxes, press);
         let held = blocks
             .iter()
@@ -973,10 +1018,35 @@ fn open_waiting(
 /// The faint outline of every closed paragraph on `page`, one control with every path.
 fn outline_closed(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, page: usize, boxes: &[Rect], clip: Rect) {
     let open = session.line_editor.as_ref().filter(|e| e.page == page).map(|e| e.block);
-    let paths: Vec<BezPath> =
-        boxes.iter().enumerate().filter(|(i, _)| Some(*i) != open).take(MAX_OUTLINES).map(|(_, b)| rect_path(doc_rect(&body.view, *b))).collect();
+    // A paragraph with no box (drawn as a clipping path, #4786) has nothing to outline.
+    let paths: Vec<BezPath> = boxes
+        .iter()
+        .enumerate()
+        .filter(|(i, b)| Some(*i) != open && b.is_positive())
+        .take(MAX_OUTLINES)
+        .map(|(_, b)| rect_path(doc_rect(&body.view, *b)))
+        .collect();
     if !paths.is_empty() {
         let _ = SelectionOutline::faint(tl!("Edit text & images").to_string(), &paths).color(crate::object_ui::accent_ink(ui, 0.9)).show_at(ui, clip);
+    }
+}
+
+/// Paragraphs drawn as a clipping path get no box to click, but a grey outline and a tooltip say why
+/// they can't be edited, so a page of masks doesn't look as if it had no text (#4786). The tooltip
+/// is left to an editable paragraph under the pointer (`over_paragraph`).
+fn outline_masks(ui: &mut egui::Ui, body: &PageBody<'_>, page: usize, masks: &[Rect], clip: Rect, over_paragraph: bool) {
+    if masks.is_empty() {
+        return;
+    }
+    let paths: Vec<BezPath> = masks.iter().take(MAX_OUTLINES).map(|m| rect_path(doc_rect(&body.view, *m))).collect();
+    let _ = SelectionOutline::faint(tl!("Text drawn as a clipping mask").to_string(), &paths).show_at(ui, clip);
+    if over_paragraph {
+        return;
+    }
+    for (i, m) in masks.iter().enumerate() {
+        let id = ui.make_persistent_id(("clipping-mask", page, i));
+        let tip = ui.interact(m.intersect(clip), id, egui::Sense::hover());
+        tip.on_hover_text(tl!("This text is drawn as a clipping mask for the artwork behind it, so it can't be edited.").to_string());
     }
 }
 
@@ -1034,7 +1104,7 @@ fn width_frame(
     let output = TransformBox::text_frame(tl!("Width").to_string(), Bind::given(state), start)
         .id(width_frame_id(ui, page, block))
         .rules(rules)
-        .round_handles(true)
+        .look(BoxLook::Document)
         .show_at(ui, body.rect);
     if output.clicked.is_some_and(|(_, point)| b.contains(body.view.to_screen(point))) {
         *clicked = Some(block);
@@ -1123,12 +1193,10 @@ impl ParagraphHost<'_> {
 
     /// The cursor at char `offset` on laid-out line `line`: at a soft wrap the offset ends one line
     /// and starts the next.
-    fn cursor(&mut self, offset: usize, line: Option<usize>) -> egui::text::CCursor {
+    fn cursor(&mut self, offset: usize, line: usize) -> egui::text::CCursor {
         let galley = self.galley();
         let mut cursor = cursor_at(offset);
-        if let Some(line) = line
-            && galley.layout_from_cursor(cursor).row != line
-        {
+        if galley.layout_from_cursor(cursor).row != line {
             cursor.prefer_next_row = true;
         }
         cursor
@@ -1156,7 +1224,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         &self.ed.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         let before = self.ed.text.clone();
         let bytes = byte_of(&before, range.start)..byte_of(&before, range.end);
         self.ed.text.replace_range(bytes, text);
@@ -1171,7 +1239,7 @@ impl TextEditorHost for ParagraphHost<'_> {
         let now = self.ed.typed();
         self.ed.history.record(kind, now);
         self.galley = None;
-        Some(text.chars().count())
+        Some(TextReplacement::new(range.start..caret, TextSelection::caret_at(caret)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -1180,7 +1248,8 @@ impl TextEditorHost for ParagraphHost<'_> {
         (cursor.index.0, galley.layout_from_cursor(cursor).row)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
+        let line = caret_rows::row_at(&row_ranges(&self.galley()), offset, affinity);
         let cursor = self.cursor(offset, line);
         let rect = self.galley().pos_from_cursor(cursor);
         Some(CaretLine::new(self.to_doc(rect.left_top().to_vec2()), self.to_doc(rect.left_bottom().to_vec2())))
@@ -1220,21 +1289,23 @@ impl TextEditorHost for ParagraphHost<'_> {
         row_ranges(&galley).get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let galley = self.galley();
         let ranges = row_ranges(&galley);
-        let row = galley.layout_from_cursor(cursor_at(offset)).row;
+        let row = caret_rows::row_at(&ranges, offset, affinity);
         let target = (row as i64 + i64::from(lines)).clamp(0, ranges.len().saturating_sub(1) as i64) as usize;
-        let (Some(placed), Some(range)) = (galley.rows.get(target), ranges.get(target)) else { return offset };
-        let x = galley.pos_from_cursor(cursor_at(offset)).min.x;
+        let (Some(placed), Some(range)) = (galley.rows.get(target), ranges.get(target)) else { return (offset, affinity) };
+        let x = galley.pos_from_cursor(self.cursor(offset, row)).min.x;
         let at = galley.cursor_from_pos(vec2(x, placed.pos.y + placed.row.size.y / 2.0)).index.0;
-        at.clamp(range.start, range.end)
+        let at = at.clamp(range.start, range.end);
+        (at, caret_rows::affinity_on(&ranges, at, target))
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        let galley = self.galley();
-        let row = galley.layout_from_cursor(cursor_at(offset)).row;
-        row_ranges(&galley).get(row).map_or(offset, |range| if end { range.end } else { range.start })
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let ranges = row_ranges(&self.galley());
+        let row = caret_rows::row_at(&ranges, offset, affinity);
+        let at = ranges.get(row).map_or(offset, |range| if end { range.end } else { range.start });
+        (at, caret_rows::affinity_on(&ranges, at, row))
     }
 }
 

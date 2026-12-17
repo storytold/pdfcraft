@@ -50,7 +50,7 @@ pub(super) fn is_doc_timestamp(d: &Dict) -> bool {
 
 /// The DocMDP permission level (`/P`, 1 to 3) that signature value `v` asks for in its `/Reference`,
 /// or `None` when it asks for none.
-fn docmdp_reference(doc: &Document, v: &Dict) -> Option<u8> {
+pub(super) fn docmdp_reference(doc: &Document, v: &Dict) -> Option<u8> {
     v.get(b"Reference")
         .map(|r| doc.resolve(r))
         .and_then(|r| r.as_array().cloned())
@@ -383,7 +383,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
 fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
     let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
     let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
-    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(Time::from_pdf));
+    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
     let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
@@ -505,6 +505,15 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         }
         problems = true;
     }
+    // A `/M` that is there but unreadable, with no other time to go by, leaves the signer's
+    // certificate unchecked against any time (expiry, revocation, issuers): not Valid.
+    if info.timestamp_time.is_none() && info.signing_time.is_none() && info.date.is_some() {
+        info.details.push(Detail::plain("The signing time could not be read, so the signer's certificate could not be checked against it."));
+        if !problems && !revoked {
+            info.status = Status::Unknown;
+        }
+        problems = true;
+    }
     if let Some(why) = cert.signing_problem() {
         info.details.push(why);
         if !problems && !revoked {
@@ -566,12 +575,24 @@ pub(crate) struct DssEvidence<'a> {
     left: usize,
     /// A cap stopped the array being read in full.
     pub(crate) cut: bool,
+    /// A stream was passed over because it could not be decoded within the evidence size cap.
+    /// Not a cap on the array, so it leaves `cut` alone, but the evidence is not all read.
+    pub(crate) skipped: bool,
 }
 
 impl<'a> DssEvidence<'a> {
     pub(crate) fn new(doc: &'a Document, dss: &Dict, key: &[u8]) -> Self {
         let items = dss.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default();
-        DssEvidence { doc, items: items.into_iter(), seen: HashSet::new(), tried: HashSet::new(), taken: 0, left: MAX_DSS_BYTES, cut: false }
+        DssEvidence {
+            doc,
+            items: items.into_iter(),
+            seen: HashSet::new(),
+            tried: HashSet::new(),
+            taken: 0,
+            left: MAX_DSS_BYTES,
+            cut: false,
+            skipped: false,
+        }
     }
 }
 
@@ -606,7 +627,10 @@ impl Iterator for DssEvidence<'_> {
             }
             self.taken += 1;
             // A stream past the evidence cap would not parse as evidence either.
-            let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else { continue };
+            let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else {
+                self.skipped = true;
+                continue;
+            };
             let Some(left) = self.left.checked_sub(bytes.len()) else {
                 self.cut = true;
                 return None;
@@ -634,7 +658,7 @@ enum DssRevocation {
 /// certificate is revoked (which invalidates the signature), or whether a cap kept the check from
 /// reading all of the evidence.
 fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Option<Time>, info: &mut SignatureInfo) -> DssRevocation {
-    use crate::revocation::{CertificateList, OcspResponse, RevocationStatus};
+    use crate::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
     let (Some(signer), Some(at)) = (signer, *at) else { return DssRevocation::NotRevoked };
     let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
     let Some(dss) = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()).map(|d| doc.resolve(&d)).and_then(|d| d.as_dict().cloned()) else {
@@ -646,6 +670,9 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
     let mut revoked = None;
     let mut covered = false;
     let mut sources = Vec::new();
+    // The revoked serials of the issuer's CRLs, so that a delegated OCSP responder can be checked
+    // against them; each list is dropped before the next one is decoded.
+    let mut responder_crls = ResponderCrls::none();
     let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
     for r in crls.by_ref() {
         let Ok(list) = CertificateList::parse(&r) else { continue };
@@ -658,14 +685,19 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, at: &Optio
             RevocationStatus::Good => covered = true,
             RevocationStatus::Unknown => {}
         }
+        responder_crls.add(&list, issuer);
     }
     let mut cut = crls.cut;
     if revoked.is_none() {
+        // A cap on the CRLs, or a CRL too large to read, leaves a delegate unproven.
+        if crls.cut || crls.skipped {
+            responder_crls.mark_incomplete();
+        }
         let mut ocsps = DssEvidence::new(doc, &dss, b"OCSPs");
         for r in ocsps.by_ref() {
             let Ok(resp) = OcspResponse::parse(&r) else { continue };
             sources.push("OCSP");
-            match resp.check(signer, issuer, at) {
+            match resp.check_with_crls(signer, issuer, at, &responder_crls) {
                 RevocationStatus::Revoked { at } => {
                     revoked = Some(at);
                     break;
