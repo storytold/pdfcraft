@@ -16,15 +16,50 @@ fn n(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// `s` with an indirect `/Filter` (or one in a filter array) made direct, so the decoder sees
+/// the filter chain instead of an empty one. `/DecodeParms` stays to `decoding_view`, which the
+/// decoder goes through and which resolves them too.
+fn direct_filter<'a>(doc: &Document, s: &'a Stream) -> std::borrow::Cow<'a, Stream> {
+    let needs = match s.dict.get(b"Filter") {
+        Some(Object::Ref(_)) => true,
+        Some(Object::Array(items)) => items.iter().any(|i| matches!(i, Object::Ref(_))),
+        _ => false,
+    };
+    if !needs {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let Some(filter) = s.dict.get(b"Filter") else { return std::borrow::Cow::Borrowed(s) };
+    let resolved = doc.resolve(filter);
+    let filter = match &*resolved {
+        Object::Array(items) => Object::Array(items.iter().map(|i| doc.resolve(i).as_ref().clone()).collect()),
+        other => other.clone(),
+    };
+    let mut made = s.clone();
+    made.dict.set(b"Filter".to_vec(), filter);
+    std::borrow::Cow::Owned(made)
+}
+
 /// The page's content streams decoded against `budget` and joined with a space as the renderer
 /// joins them; streams that don't decode are left out. `None` when the budget ran out, so part of
 /// the content is missing.
 pub(crate) fn decoded_contents(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     let Some(contents) = page.get(b"Contents") else { return Some(Vec::new()) };
+    let resolved = doc.resolve(contents);
+    let streams: Vec<Stream> = match &*resolved {
+        Object::Stream(s) => vec![s.clone()],
+        Object::Array(list) => list
+            .iter()
+            .filter_map(|entry| match &*doc.resolve(entry) {
+                Object::Stream(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut out = Vec::new();
-    for data in budget.decode_contents(doc, contents) {
-        match data {
-            Ok(data) => {
+    for stream in &streams {
+        match budget.decode_with_damage(doc, &direct_filter(doc, stream), usize::MAX) {
+            Ok((data, _)) => {
                 out.extend_from_slice(&data);
                 out.push(b' ');
             }
