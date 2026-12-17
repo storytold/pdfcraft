@@ -178,8 +178,12 @@ impl Automation {
                         out.push(json!({ "path": p, "skipped": r.file_skipped, "skipped_pages": skipped_pages }));
                         continue;
                     }
-                    let target = child(&folder, &name);
-                    write_atomic(&target, &r.bytes)?;
+                    let Some(target) = publish_output(&folder, &name, &r.bytes)? else {
+                        out.push(json!({ "path": p, "error": format!(
+                            "a file named {name} appeared in the output folder while the batch ran: it was left as it is, and this copy was not written"
+                        ) }));
+                        continue;
+                    };
                     ok += 1;
                     words += r.words();
                     let mut entry = json!({ "path": p, "output": target.to_string_lossy(), "words": r.words(), "skipped_pages": skipped_pages });
@@ -562,6 +566,33 @@ fn shared_file_names(targets: &[std::path::PathBuf]) -> Vec<String> {
         }
     }
     groups.into_values().filter(|(count, _)| *count > 1).flat_map(|(_, spellings)| spellings).collect()
+}
+
+/// Write one output of a batch as a new file in `folder`. The pre-flight found no file of that
+/// name, but recognition can take minutes: one created meanwhile is refused, not replaced
+/// (#10331), as the editable output is. `None` when it was refused.
+fn publish_output(folder: &std::path::Path, name: &str, bytes: &[u8]) -> Result<Option<std::path::PathBuf>> {
+    crate::batch::publish_first(folder, [child(folder, name)], bytes)
+}
+
+#[cfg(test)]
+mod publish_output_tests {
+    use super::*;
+
+    /// #10331: a file that appears in the output folder after the pre-flight is left as it is,
+    /// and the batch says so; a free name is written.
+    #[test]
+    fn an_output_never_replaces_a_file_created_during_the_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("scan.pdf"), b"made meanwhile").unwrap();
+        assert_eq!(publish_output(dir.path(), "scan.pdf", b"%PDF-recognized").unwrap(), None);
+        assert_eq!(std::fs::read(dir.path().join("scan.pdf")).unwrap(), b"made meanwhile");
+        let written = publish_output(dir.path(), "other.pdf", b"%PDF-recognized").unwrap();
+        assert_eq!(written, Some(dir.path().join("other.pdf")));
+        assert_eq!(std::fs::read(dir.path().join("other.pdf")).unwrap(), b"%PDF-recognized");
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "no staging file is left behind: {left:?}");
+    }
 }
 
 #[cfg(test)]
