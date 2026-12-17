@@ -1444,3 +1444,29 @@ fn an_older_scaled_item_without_a_source_box_recovers_the_exact_source() {
     close_to(&numbers_in(&doc, &params, b"Rect"), &[45.0, 40.0, 125.0, 80.0], "the box after a translation");
     close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 20.0, 60.0, 40.0], "the exact recovered source box");
 }
+
+/// Reviewer finding: a page transform may shrink an item's displayed box below one point while
+/// its source box stays valid. Regeneration validates the source box it draws in, so a later
+/// same-box text edit still succeeds and the item stays listed at the same tiny box.
+#[test]
+fn a_text_item_scaled_below_one_point_stays_editable() {
+    let mut doc = added_page();
+    let text = crate::Content::Text(crate::AddedText { rect: [20.0, 200.0, 120.0, 230.0], text: "One".into(), size: 12.0, ..Default::default() });
+    crate::add_content(&mut doc, 0, &text).unwrap();
+    transform_page_content(&mut doc, 0, [0.005, 0.0, 0.0, 0.005, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let crate::Content::Text(old) = crate::list_added(&doc)[0].content.clone() else { panic!("a text item") };
+    assert!(old.rect[2] - old.rect[0] < 1.0, "the displayed box is under one point wide: {:?}", old.rect);
+    let restyled = crate::Content::Text(crate::AddedText { text: "Two".into(), ..old.clone() });
+    crate::update_content(&mut doc, 0, 0, &restyled).unwrap_or_else(|e| panic!("a tiny displayed box with a valid source stays editable: {e}"));
+    let doc = reopen(&doc);
+    let added = crate::list_added(&doc);
+    assert_eq!(added.len(), 1, "the item stays listed");
+    let crate::Content::Text(t) = &added[0].content else { panic!("a text item") };
+    assert_eq!(t.text, "Two", "the edit was applied");
+    close_to(&t.rect, &old.rect, "the item stays listed at the same displayed box");
+    let params = added_parameters(&doc, 0);
+    close_to(&numbers_in(&doc, &params, b"Rect"), &old.rect, "the stored box is unchanged");
+    // A text item's source box is one line high: 1.2 × the 12 pt size, anchored at the box top.
+    close_to(&numbers_in(&doc, &params, b"SourceRect"), &[20.0, 215.6, 120.0, 230.0], "the source box is kept");
+}
