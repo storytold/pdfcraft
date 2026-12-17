@@ -460,7 +460,7 @@ const ROW_HEIGHT_RATIO: f32 = 2.0;
 /// or short run of words a block of its own, so [`parse_tsv_bounded`] returns a row of separated
 /// words (a table header, a form's fields) as one [`Line`] per word, in block order. Here those
 /// lines are regrouped by geometry, each kept whole as one [`Piece`]: a piece joins the row whose
-/// end ([`row_end`]) has its vertical centre within [`ROW_CENTRE_TOLERANCE`] of its own, its gap
+/// end ([`Row::end`]) has its vertical centre within [`ROW_CENTRE_TOLERANCE`] of its own, its gap
 /// under [`ROW_GAP_LIMIT`] and its height within [`ROW_HEIGHT_RATIO`] of its own ([`row_fit`]),
 /// left to right; rows come back top to bottom, and rows on one baseline (too far apart to join)
 /// left to right. A line Tesseract assembled is never split: measured on a corpus, the height
@@ -474,8 +474,8 @@ const ROW_HEIGHT_RATIO: f32 = 2.0;
 fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
     let mut pieces: Vec<Piece> = lines.into_iter().filter(|l| !l.words.is_empty()).map(Piece::new).collect();
     // Left to right, so a row grows at its right end and only its end piece need be compared.
-    pieces.sort_by(|a, b| a.left().total_cmp(&b.left()).then(a.start.total_cmp(&b.start)));
-    let mut rows: Vec<Vec<Piece>> = Vec::new();
+    pieces.sort_by(|a, b| a.left.total_cmp(&b.left).then(a.start.total_cmp(&b.start)));
+    let mut rows: Vec<Row> = Vec::new();
     // The rows that can still take a piece: one whose rightmost piece ends more than the gap limit
     // before this piece's left edge can take no later piece either (they come in order of left
     // edge), so it closes for good, and the comparisons stay near linear in the piece count. The
@@ -485,7 +485,7 @@ fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
     let mut open: Vec<usize> = Vec::new();
     for piece in pieces {
         open.retain(|&i| {
-            rows.get(i).and_then(|row| row_end(row)).is_some_and(|end| end.is_mark || piece.left() - end.right <= ROW_GAP_LIMIT * end.anchor.height)
+            rows.get(i).and_then(Row::end).is_some_and(|end| end.is_mark || piece.left - end.right <= ROW_GAP_LIMIT * end.anchor.height)
         });
         let best = open
             .iter()
@@ -495,12 +495,12 @@ fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
         match best.and_then(|i| rows.get_mut(i)) {
             Some(row) => row.push(piece),
             None => {
-                rows.push(vec![piece]);
+                rows.push(Row::new(piece));
                 open.push(rows.len() - 1);
             }
         }
     }
-    rows.sort_by(|a, b| row_centre(a).total_cmp(&row_centre(b)));
+    rows.sort_by(|a, b| a.centre().total_cmp(&b.centre()));
     // Rows on one baseline read left to right: a run of rows each within the tolerance of every
     // row already in the run. Being within tolerance is not transitive (three rows each a little
     // lower than the last; a short row between two tall ones), so neither the neighbour nor the
@@ -514,16 +514,17 @@ fn group_into_rows(lines: Vec<Line>) -> Vec<Line> {
         };
         if !same_baseline {
             if let Some(run) = rows.get_mut(start..i) {
-                run.sort_by(|a, b| row_left(a).total_cmp(&row_left(b)));
+                run.sort_by(|a, b| a.left().total_cmp(&b.left()));
             }
             start = i;
         }
     }
-    rows.into_iter().map(|row| Line { words: row.into_iter().flat_map(|piece| piece.words).collect() }).collect()
+    rows.into_iter().map(|row| Line { words: row.pieces.into_iter().flat_map(|piece| piece.words).collect() }).collect()
 }
 
 /// One of Tesseract's lines, the unit the regrouping moves: its words stay together and in
-/// Tesseract's order. Under `--psm 11` most pieces are one word.
+/// Tesseract's order. Under `--psm 11` most pieces are one word. Its measures are taken once,
+/// here, since every open row is measured against every piece that follows.
 struct Piece {
     /// Never empty.
     words: Vec<Word>,
@@ -539,6 +540,12 @@ struct Piece {
     start: f32,
     /// The vertical centre at the piece's end, of its last such word.
     end: f32,
+    /// The piece's left edge: its leftmost word's.
+    left: f32,
+    /// The piece's right edge: its rightmost word's.
+    right: f32,
+    /// Whether the piece is all marks (see [`is_mark`]): nothing in it says how tall its text is.
+    is_mark: bool,
 }
 
 /// A height and a vertical centre, the two measures the row tests use.
@@ -559,22 +566,9 @@ impl Piece {
         let mut ends = words.iter().filter(|w| (!text || !is_mark(w)) && height(w) <= ROW_HEIGHT_RATIO * median);
         let start = ends.next().map_or(0.0, centre);
         let end = ends.next_back().map_or(start, centre);
-        Piece { words, height: median, start, end }
-    }
-
-    /// The piece's left edge: its leftmost word's.
-    fn left(&self) -> f32 {
-        self.words.iter().map(|w| w.rect[0]).fold(f32::INFINITY, f32::min)
-    }
-
-    /// The piece's right edge: its rightmost word's.
-    fn right(&self) -> f32 {
-        self.words.iter().map(|w| w.rect[2]).fold(f32::NEG_INFINITY, f32::max)
-    }
-
-    /// Whether the piece is all marks (see [`is_mark`]): nothing in it says how tall its text is.
-    fn is_mark(&self) -> bool {
-        self.words.iter().all(is_mark)
+        let left = words.iter().map(|w| w.rect[0]).fold(f32::INFINITY, f32::min);
+        let right = words.iter().map(|w| w.rect[2]).fold(f32::NEG_INFINITY, f32::max);
+        Piece { words, height: median, start, end, left, right, is_mark: !text }
     }
 }
 
@@ -589,6 +583,20 @@ fn is_mark(w: &Word) -> bool {
     !w.text.chars().any(char::is_alphanumeric)
 }
 
+/// A row as it is built: its pieces in the order they joined, and the two its end is measured
+/// by, kept as pieces join. A row's end is read for every piece that follows while the row is
+/// open, so it must not cost a scan of the row: a sparse page can bring thousands of single-word
+/// pieces, with a row open for each line of text across the page.
+struct Row {
+    /// Never empty.
+    pieces: Vec<Piece>,
+    /// The piece reaching furthest right (an index into `pieces`); the earlier one when two reach
+    /// equally far, since only a piece that extends the row moves its end.
+    rightmost: usize,
+    /// The text piece (not a mark) reaching furthest right, when the row has text.
+    rightmost_text: Option<usize>,
+}
+
 /// The end of a row, as [`row_fit`] measures it.
 struct RowEnd {
     /// The row's right edge, its rightmost piece's: the next piece's gap is measured from it.
@@ -600,34 +608,67 @@ struct RowEnd {
     is_mark: bool,
 }
 
-/// A row's end: its rightmost piece, not the one that joined last, since a piece can join inside
-/// the row's span (a word read apart under a line Tesseract had assembled) and must not move the
-/// end, or the centre the next piece is measured against. A mark there shorter than the rightmost
-/// text (the dash ending `A -`) stands in for that text, so the row is measured by the text's
-/// height and centre and the end is treated as text; a mark taller than that text, or one in a row
-/// with no text (a leader fragment before its dimension), keeps its own box and stays a mark, to be
-/// measured by whatever follows. `None` for an empty row, which never occurs.
-fn row_end(row: &[Piece]) -> Option<RowEnd> {
-    let end = rightmost(row.iter())?;
-    let right = end.right();
-    let end_of = |p: &Piece| Measure { height: p.height, centre: p.end };
-    if !end.is_mark() {
-        return Some(RowEnd { right, anchor: end_of(end), is_mark: false });
+impl Row {
+    fn new(piece: Piece) -> Row {
+        let rightmost_text = (!piece.is_mark).then_some(0);
+        Row { pieces: vec![piece], rightmost: 0, rightmost_text }
     }
-    match rightmost(row.iter().filter(|p| !p.is_mark())) {
-        Some(text) if end.height < text.height => Some(RowEnd { right, anchor: end_of(text), is_mark: false }),
-        _ => Some(RowEnd { right, anchor: end_of(end), is_mark: true }),
-    }
-}
 
-/// The piece reaching furthest right; the earlier one when two reach equally far, since only a
-/// piece that extends the row moves its end.
-fn rightmost<'a>(pieces: impl Iterator<Item = &'a Piece>) -> Option<&'a Piece> {
-    pieces.reduce(|a, b| if b.right() > a.right() { b } else { a })
+    /// Add a piece. It is the row's new end only when it reaches further right than the end so
+    /// far: a piece can join inside the row's span (a word read apart under a line Tesseract had
+    /// assembled) and must not move the end, or the centre the next piece is measured against.
+    fn push(&mut self, piece: Piece) {
+        let right_of = |i: usize| self.pieces.get(i).map_or(f32::NEG_INFINITY, |p| p.right);
+        let extends = piece.right > right_of(self.rightmost);
+        let extends_text = !piece.is_mark && self.rightmost_text.is_none_or(|i| piece.right > right_of(i));
+        let i = self.pieces.len();
+        if extends {
+            self.rightmost = i;
+        }
+        if extends_text {
+            self.rightmost_text = Some(i);
+        }
+        self.pieces.push(piece);
+    }
+
+    /// The row's end: its rightmost piece, not the one that joined last. A mark there shorter
+    /// than the rightmost text (the dash ending `A -`) stands in for that text, so the row is
+    /// measured by the text's height and centre and the end is treated as text; a mark taller
+    /// than that text, or one in a row with no text (a leader fragment before its dimension),
+    /// keeps its own box and stays a mark, to be measured by whatever follows. `None` for an
+    /// empty row, which never occurs.
+    fn end(&self) -> Option<RowEnd> {
+        let end = self.pieces.get(self.rightmost)?;
+        let right = end.right;
+        let end_of = |p: &Piece| Measure { height: p.height, centre: p.end };
+        if !end.is_mark {
+            return Some(RowEnd { right, anchor: end_of(end), is_mark: false });
+        }
+        match self.rightmost_text.and_then(|i| self.pieces.get(i)) {
+            Some(text) if end.height < text.height => Some(RowEnd { right, anchor: end_of(text), is_mark: false }),
+            _ => Some(RowEnd { right, anchor: end_of(end), is_mark: true }),
+        }
+    }
+
+    /// The mean vertical centre of the row's pieces, each at the middle of its [`Piece::start`]
+    /// and [`Piece::end`] (0 for an empty row, which never occurs).
+    fn centre(&self) -> f32 {
+        self.pieces.iter().map(|p| (p.start + p.end) / 2.0).sum::<f32>() / self.pieces.len().max(1) as f32
+    }
+
+    /// The mean [`Piece::height`] of the row's pieces (0 for an empty row, which never occurs).
+    fn height(&self) -> f32 {
+        self.pieces.iter().map(|p| p.height).sum::<f32>() / self.pieces.len().max(1) as f32
+    }
+
+    /// Where the row starts: its first (leftmost) piece's left edge.
+    fn left(&self) -> f32 {
+        self.pieces.first().map_or(0.0, |p| p.left)
+    }
 }
 
 /// Whether `next` can follow `row` (`None` when not), and how far its vertical centre drifts from
-/// the row's end ([`row_end`]) when it can, so the closest row wins. A piece is measured by its
+/// the row's end ([`Row::end`]) when it can, so the closest row wins. A piece is measured by its
 /// text height and its centre where the two meet ([`Piece::height`], [`Piece::start`]). The height
 /// that scales the tolerance and the gap is the smaller of the two, except for a mark shorter than
 /// its neighbour, which has no text height of its own and is measured by the neighbour's; a mark
@@ -635,39 +676,23 @@ fn rightmost<'a>(pieces: impl Iterator<Item = &'a Piece>) -> Option<&'a Piece> {
 /// overlap the row (a box read twice, boxes straddling a rule, a word inside a wider line's span):
 /// a piece is never refused for starting too far left, so a row cannot split into two interleaved
 /// rows.
-fn row_fit(row: &[Piece], next: &Piece) -> Option<f32> {
-    let end = row_end(row)?;
+fn row_fit(row: &Row, next: &Piece) -> Option<f32> {
+    let end = row.end()?;
     let (last_height, next_height) = (end.anchor.height, next.height);
-    let short_mark = (end.is_mark && last_height < next_height) || (next.is_mark() && next_height < last_height);
+    let short_mark = (end.is_mark && last_height < next_height) || (next.is_mark && next_height < last_height);
     let unit = if short_mark { last_height.max(next_height) } else { last_height.min(next_height) };
     if !short_mark && last_height.max(next_height) > ROW_HEIGHT_RATIO * unit {
         return None; // not the same size of text
     }
     let drift = (next.start - end.anchor.centre).abs();
-    let gap = next.left() - end.right;
+    let gap = next.left - end.right;
     (drift <= ROW_CENTRE_TOLERANCE * unit && gap <= ROW_GAP_LIMIT * unit).then_some(drift)
 }
 
 /// Whether two rows sit on one baseline: their centres within [`ROW_CENTRE_TOLERANCE`] of each
 /// other, in heights of the shorter row.
-fn on_one_baseline(p: &[Piece], q: &[Piece]) -> bool {
-    (row_centre(q) - row_centre(p)).abs() <= ROW_CENTRE_TOLERANCE * row_height(p).min(row_height(q))
-}
-
-/// The mean vertical centre of a row's pieces, each at the middle of its [`Piece::start`] and
-/// [`Piece::end`] (0 for an empty row, which never occurs).
-fn row_centre(row: &[Piece]) -> f32 {
-    row.iter().map(|p| (p.start + p.end) / 2.0).sum::<f32>() / row.len().max(1) as f32
-}
-
-/// The mean [`Piece::height`] of a row's pieces (0 for an empty row, which never occurs).
-fn row_height(row: &[Piece]) -> f32 {
-    row.iter().map(|p| p.height).sum::<f32>() / row.len().max(1) as f32
-}
-
-/// Where a row starts: its first (leftmost) piece's left edge.
-fn row_left(row: &[Piece]) -> f32 {
-    row.first().map_or(0.0, Piece::left)
+fn on_one_baseline(p: &Row, q: &Row) -> bool {
+    (q.centre() - p.centre()).abs() <= ROW_CENTRE_TOLERANCE * p.height().min(q.height())
 }
 
 /// Parse `tesseract --list-langs` output: the header line ("List of available languages…"),
@@ -1526,6 +1551,54 @@ mod tests {
         // The same C past B's right edge extends the row and is its end: D is 14 px from it.
         let beyond = row(2, 1, 185, 3, 20, 20, "C");
         assert_eq!(texts(&[ab, beyond, row(3, 1, 215, 17, 40, 20, "D")].concat()), ["A B C", "D"]);
+    }
+
+    /// The end a row keeps as pieces join is the end a scan of its pieces finds, after every
+    /// join: the piece reaching furthest right, the earlier one on a tie, and the furthest-right
+    /// text piece for a mark at the end. The sequence covers a tie, a piece inside the span, a
+    /// short mark past the text (measured by the text), a taller mark (a mark still) and a text
+    /// piece past both; a second row is marks only.
+    #[test]
+    fn a_row_s_kept_end_is_the_end_a_scan_of_its_pieces_finds() {
+        let piece = |text: &str, rect: [f32; 4]| Piece::new(Line { words: vec![Word::new(text, rect, "tesseract")] });
+        fn furthest<'a>(it: impl Iterator<Item = (usize, &'a Piece)>) -> Option<usize> {
+            it.reduce(|a, b| if b.1.right > a.1.right { b } else { a }).map(|(i, _)| i)
+        }
+        let scan = |pieces: &[Piece]| {
+            let end = furthest(pieces.iter().enumerate()).unwrap();
+            let text = furthest(pieces.iter().enumerate().filter(|(_, p)| !p.is_mark));
+            let end_of = |p: &Piece| (p.height, p.end);
+            let (anchor, is_mark) = match (pieces[end].is_mark, text.map(|i| &pieces[i])) {
+                (false, _) => (end_of(&pieces[end]), false),
+                (true, Some(t)) if pieces[end].height < t.height => (end_of(t), false),
+                _ => (end_of(&pieces[end]), true),
+            };
+            (end, text, pieces[end].right, anchor, is_mark)
+        };
+        let check = |row: &Row| {
+            let (end, text, right, (height, centre), is_mark) = scan(&row.pieces);
+            assert_eq!((row.rightmost, row.rightmost_text), (end, text), "{} pieces", row.pieces.len());
+            let kept = row.end().unwrap();
+            assert_eq!((kept.right, kept.anchor.height, kept.anchor.centre, kept.is_mark), (right, height, centre, is_mark));
+        };
+        let mut row = Row::new(piece("A", [0.0, 0.0, 80.0, 20.0]));
+        check(&row);
+        for p in [
+            piece("B", [40.0, 0.0, 80.0, 20.0]),   // ties with A: A stays the end
+            piece("C", [50.0, 2.0, 70.0, 22.0]),   // inside the span
+            piece("-", [90.0, 8.0, 100.0, 12.0]),  // a short mark past the text: measured by A
+            piece(".", [95.0, 0.0, 130.0, 40.0]),  // a mark taller than the text: a mark still
+            piece("D", [140.0, 1.0, 180.0, 21.0]), // text past both
+            piece("E", [150.0, 1.0, 180.0, 21.0]), // ties with D
+        ] {
+            row.push(p);
+            check(&row);
+        }
+        let mut marks = Row::new(piece("-", [0.0, 8.0, 10.0, 12.0]));
+        check(&marks);
+        marks.push(piece("-", [12.0, 8.0, 22.0, 12.0]));
+        check(&marks);
+        assert!(marks.end().unwrap().is_mark, "a row of marks ends in a mark");
     }
 
     /// A reading longer than the word cap is truncated at [`MAX_WORDS`] (a known limit, not an
