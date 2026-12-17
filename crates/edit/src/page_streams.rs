@@ -23,6 +23,9 @@ impl PageStreams {
             None => Vec::new(),
             Some(c) => match &*doc.resolve(c) {
                 Object::Array(a) => a.clone(),
+                // A missing or null /Contents is a blank page. A literal null and an indirect
+                // reference to null must take the same path, not fail the single-stream check.
+                Object::Null => Vec::new(),
                 _ => vec![c.clone()],
             },
         };
@@ -58,6 +61,7 @@ impl PageStreams {
             None => Vec::new(),
             Some(c) => match &*doc.resolve(c) {
                 Object::Array(a) => a.clone(),
+                Object::Null => Vec::new(),
                 _ => vec![c.clone()],
             },
         };
