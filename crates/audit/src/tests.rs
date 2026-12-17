@@ -2365,3 +2365,82 @@ fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
     let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
     assert_eq!(findings.len(), 1, "{findings:?}");
 }
+
+#[test]
+fn view_override_matches_renderer_for_explicitly_off_groups() {
+    fn state(event: &str, category: &str) -> (std::collections::HashSet<pdfcraft_cos::ObjRef>, Option<String>) {
+        let mut b = Builder::new();
+        b.add(&format!(
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R 6 0 R] /D << /OFF [4 0 R 5 0 R 6 0 R] /AS [<< /Event /{event} /Category [{category}] /OCGs [4 0 R 5 0 R] >>] >> >> >>",
+        ));
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R >>");
+        b.add("<< /Type /OCG /Name (On) /Usage << /View << /ViewState /ON >> >> >>");
+        b.add("<< /Type /OCG /Name (Off) /Usage << /View << /ViewState /OFF >> >> >>");
+        b.add("<< /Type /OCG /Name (Unmanaged) >>");
+        b.add("/View");
+        crate::cover::off_layers(&open(b.build()))
+    }
+
+    let off = |event, category| {
+        let (groups, error) = state(event, category);
+        assert!(error.is_none(), "{error:?}");
+        let mut numbers = groups.iter().map(|group| group.num).collect::<Vec<_>>();
+        numbers.sort_unstable();
+        numbers
+    };
+    assert_eq!(off("View", "/Zoom /View"), [5, 6]);
+    assert_eq!(off("Print", "/View"), [4, 5, 6]);
+    assert_eq!(off("View", "/Zoom"), [4, 5, 6]);
+    assert_eq!(off("View", "7 0 R"), [4, 5, 6], "the renderer takes raw category names");
+}
+
+#[test]
+fn image_copy_policy_keeps_findings_without_revealing_restricted_text() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    let mut doc = open(gray_image(&content, 0));
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .expect("encrypt");
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).expect("save"));
+    let user = Document::open_with_password(bytes.clone(), None).expect("open as user");
+    let owner = Document::open_with_password(bytes, Some("owner")).expect("open as owner");
+    let user = audit_redactions(&user).expect("audit as user");
+    let owner = audit_redactions(&owner).expect("audit as owner");
+    assert_eq!(user.len(), 1);
+    assert_eq!(owner.len(), 1);
+    assert_eq!(user[0].rect, owner[0].rect);
+    assert!(user[0].covered_text.is_empty());
+    assert!(!owner[0].covered_text.is_empty());
+}
+
+#[test]
+fn image_line_box_fallback_copies_only_earlier_runs() {
+    let doc = open(one_page(b"BT /F1 14 Tf 100 700 Td (First) Tj ( later) Tj ET", ""));
+    let pages = pdfcraft_model::pages(&doc);
+    let mut lines = pdfcraft_edit::glyph_text_lines(&doc, &pages[0]).expect("read text");
+    assert_eq!(lines.len(), 1);
+    let line = &mut lines[0];
+    let image_pos = line.painted_runs().nth(1).expect("later run").0;
+    line.ink.clear();
+    let mut collected = String::new();
+    crate::covered_image_words(line, image_pos, |_| false, &mut collected);
+    assert_eq!(collected, "First");
+}
+
+#[test]
+fn incomplete_parse_keeps_only_established_prefix_paint() {
+    // A graphics-only page. The stray delimiter makes the operator reader incomplete.
+    let doc = open(one_page(b"0 g 30 30 20 20 re f ] 100 100 20 20 re f", ""));
+    let pages = pdfcraft_model::pages(&doc);
+    let (covers, error) = crate::cover::filled_rects(&doc, &pages[0].dict, &Default::default(), pages[0].crop(&doc)).expect("walk prefix");
+    assert!(error.as_deref().is_some_and(|error| error.contains("incomplete page content parse")));
+    assert_eq!(covers.len(), 1);
+    assert_eq!(covers[0].rect, [30.0, 30.0, 50.0, 50.0]);
+}

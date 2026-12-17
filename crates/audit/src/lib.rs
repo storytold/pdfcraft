@@ -290,21 +290,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 |line| hides(&r, line),
                 |line, out| {
                     if let Some(image) = &r.image {
-                        if line.painted_runs().next().is_none() {
-                            out.push_str(line.text.trim());
-                        } else {
-                            let selected = append_covered_runs(
-                                line.painted_runs().map(|(pos, text, ink, spaced)| {
-                                    (text, spaced, pos < r.pos && ink.iter().any(|&word| image.hidden_area(word, line.color) > 0.0))
-                                }),
-                                out,
-                            );
-                            if !selected && line.ink.is_empty() {
-                                // Line-box coverage can be valid without word boxes. Never
-                                // report text painted after the image in this fallback.
-                                append_covered_runs(line.painted_runs().map(|(pos, text, _, spaced)| (text, spaced, pos < r.pos)), out);
-                            }
-                        }
+                        covered_image_words(line, r.pos, |word| image.hidden_area(word, line.color) > 0.0, out);
                     } else {
                         covered_words(areas, line, out);
                     }
@@ -443,6 +429,21 @@ fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
     let overlaps = |w: &[f64; 4]| areas.iter().any(|c| area(&[c[0].max(w[0]), c[1].max(w[1]), c[2].min(w[2]), c[3].min(w[3])]) > 0.0);
     if line.runs().nth(1).is_none() || !append_covered_runs(line.runs().map(|(text, ink, spaced)| (text, spaced, ink.iter().any(overlaps))), out) {
         out.push_str(line.text.trim());
+    }
+}
+
+fn covered_image_words(line: &TextLine, image_pos: (usize, usize), overlaps: impl Fn([f64; 4]) -> bool, out: &mut String) {
+    if line.painted_runs().next().is_none() {
+        out.push_str(line.text.trim());
+        return;
+    }
+    let selected = append_covered_runs(
+        line.painted_runs().map(|(pos, text, ink, spaced)| (text, spaced, pos < image_pos && ink.iter().copied().any(&overlaps))),
+        out,
+    );
+    if !selected && line.ink.is_empty() {
+        // Line-box coverage can be valid without word boxes. Never include later paint.
+        append_covered_runs(line.painted_runs().map(|(pos, text, _, spaced)| (text, spaced, pos < image_pos)), out);
     }
 }
 

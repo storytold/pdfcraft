@@ -1324,7 +1324,7 @@ fn shows_glyphs(op: &Op) -> bool {
 
 /// Only explicit groups in `/D /OFF` that cannot be enabled by View auto state
 /// suppress covers. Other optional-content cases remain conservative.
-fn off_layers(doc: &Document) -> (HashSet<ObjRef>, Option<String>) {
+pub(super) fn off_layers(doc: &Document) -> (HashSet<ObjRef>, Option<String>) {
     let Some(root) = doc.trailer().get(b"Root").map(|value| held(doc, value)) else { return (HashSet::new(), None) };
     let props = root.as_dict().and_then(|dict| dict.get(b"OCProperties")).map(|value| held(doc, value));
     let configuration = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"D")).map(|value| held(doc, value));
@@ -1346,13 +1346,19 @@ fn off_layers(doc: &Document) -> (HashSet<ObjRef>, Option<String>) {
 }
 
 fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashSet<ObjRef>) -> Result<(), &'static str> {
-    const MAX_VIEW_ENTRIES: usize = 4096;
+    // Use the display renderer's View limits (Hayro patch 103). Unlike the renderer,
+    // the audit reports that it cannot establish visibility past those limits.
+    const MAX_APPLICATIONS: usize = 256;
+    const MAX_CATEGORIES: usize = 16;
+    const MAX_GROUPS: usize = 4096;
     const BOUND: &str = "optional-content View analysis exceeded the work bound";
     let applications = applications.as_array().ok_or("unreadable optional-content View applications")?;
-    let mut remaining = MAX_VIEW_ENTRIES;
+    if applications.len() > MAX_APPLICATIONS {
+        return Err(BOUND);
+    }
+    let mut groups_left = MAX_GROUPS;
     let mut view_state: HashMap<ObjRef, bool> = HashMap::new();
     for application in applications {
-        remaining = remaining.checked_sub(1).ok_or(BOUND)?;
         let application = held(doc, application);
         let Some(application) = application.as_dict() else {
             continue;
@@ -1364,15 +1370,17 @@ fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashS
         let Some(categories) = category.as_deref().and_then(Object::as_array) else {
             continue;
         };
-        remaining = remaining.checked_sub(categories.len()).ok_or(BOUND)?;
-        if !categories.iter().any(|value| held(doc, value).as_name() == Some(b"View")) {
+        if categories.len() > MAX_CATEGORIES {
+            return Err(BOUND);
+        }
+        if !categories.iter().any(|category| matches!(category, Object::Name(name) if name.as_slice() == b"View")) {
             continue;
         }
         let groups = application.get(b"OCGs").map(|value| held(doc, value));
         let Some(groups) = groups.as_deref().and_then(Object::as_array) else {
             continue;
         };
-        remaining = remaining.checked_sub(groups.len()).ok_or(BOUND)?;
+        groups_left = groups_left.checked_sub(groups.len()).ok_or(BOUND)?;
         for group in groups {
             let Object::Ref(id) = group else { continue };
             if !off.contains(id) || view_state.contains_key(id) {
