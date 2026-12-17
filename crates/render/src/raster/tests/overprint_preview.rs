@@ -78,6 +78,24 @@ fn a_zoomed_tile_shows_the_same_mix_as_the_whole_page() {
 }
 
 #[test]
+fn a_tile_past_the_page_edge_is_background_there() {
+    // Columns and rows 200..219 lie past the 200 px page.
+    let edge = Tile { x: 190, y: 190, w: 30, h: 30 };
+    for config in [RenderConfig::default(), preview()] {
+        let page = render(config, request(0, Some(edge), 1.0));
+        assert_eq!(rgb_at(&page.rgba, 30, 25, 5), [255; 3], "past the right edge");
+        assert_eq!(rgb_at(&page.rgba, 30, 5, 25), [255; 3], "past the bottom edge");
+        let inside = rgb_at(&page.rgba, 30, 5, 5);
+        assert!(inside[0] < 100 && inside[1] > 120, "the page's cyan: {inside:?}");
+    }
+    // At 1.0025× the page is 200.5 px wide: column 200 is partly on it and keeps the ink.
+    let partial = render(preview(), request(0, Some(edge), 1.0025));
+    let last = rgb_at(&partial.rgba, 30, 10, 5);
+    assert!(last[0] < 200, "the partial last column is drawn: {last:?}");
+    assert_eq!(rgb_at(&partial.rgba, 30, 11, 5), [255; 3]);
+}
+
+#[test]
 fn print_previews_are_drawn_the_usual_way() {
     let page = render(preview(), request(PRINT_TAG, None, 1.0));
     assert!(knocked_out(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
