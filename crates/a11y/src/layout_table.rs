@@ -101,7 +101,7 @@ impl Retag<'_> {
             return Err(LayoutTableError::TooLarge);
         }
         Ok(match k {
-            Object::Array(items) => Object::Array(items.iter().map(|i| self.convert_kids(i, depth)).collect::<Result<_, _>>()?),
+            Object::Array(items) => Object::Array(items.iter().map(|i| self.convert_kids(i, depth + 1)).collect::<Result<_, _>>()?),
             Object::Ref(r) => match &*self.doc.get(*r) {
                 Object::Dict(d) if d.contains(b"S") => {
                     self.queue.push(*r);
@@ -359,5 +359,19 @@ mod tests {
             doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K [5 0 R 5 0 R] >>", "<< /S /TR /K [6 0 R] >>", "<< /S /TD /K [5 0 R] >>"]);
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
         assert_eq!((ty(&d, 5), ty(&d, 6)), (b"Div".to_vec(), b"Div".to_vec()));
+    }
+
+    #[test]
+    fn deeply_nested_direct_k_arrays_hit_the_depth_limit() {
+        let d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K 0 >>"]);
+        let mut nested = Object::Int(0);
+        for _ in 0..=MAX_DEPTH {
+            nested = Object::Array(vec![nested]);
+        }
+        let mut table = Dict::new();
+        table.set(b"S".to_vec(), Object::name("Table"));
+        table.set(b"K".to_vec(), nested);
+        let mut retag = Retag { doc: &d, role_map: Dict::new(), queue: Vec::new(), changed: 0 };
+        assert_eq!(retag.convert(&table, true, 0), Err(LayoutTableError::TooLarge));
     }
 }
