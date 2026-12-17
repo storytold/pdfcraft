@@ -1078,7 +1078,7 @@ mod tests {
             dict.set(b"FT".to_vec(), Object::name("Sig"));
             dict.set(b"V".to_vec(), v.map_or_else(|| Object::Dict(now.clone()), |v| Object::Ref(at(v))));
             // No `/Ff`, `/Parent` or widgets, so the listing would read this field as writable.
-            let now_field = Field { name: name.to_string(), r: field.map(at), dict, widgets: Vec::new(), read_only: false };
+            let now_field = Field { name: name.to_string(), r: field.map(at), dict, ..Default::default() };
             held_in(&old, &now_field, now, covered)
         };
         assert!(matches!(held("A", Some(4), Some(5), &value, 1000), Held::By(f, _) if f.r == Some(at(4))));

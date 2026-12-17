@@ -179,6 +179,7 @@ pub(crate) fn text(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
 }
 
 /// A signature field [`walk_sig_fields`] found.
+#[derive(Default)]
 pub(crate) struct Field {
     /// Fully qualified: the `/T` parts down the tree joined with dots, at most
     /// [`MAX_FIELD_NAME_BYTES`].
