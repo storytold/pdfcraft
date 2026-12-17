@@ -1369,3 +1369,26 @@ fn a_move_that_cannot_update_the_source_box_is_refused() {
     close_to(&numbers_in(&doc, &params, b"Rect"), &[2.2, 0.2, 2.6, 0.4], "the moved displayed box");
     close_to(&numbers_in(&doc, &params, b"SourceRect"), &[220.0, 20.0, 260.0, 40.0], "the moved source box");
 }
+
+/// A resolved `/Contents null`, direct or indirect, is a blank page like a missing key: the
+/// transform reports that it wrapped nothing and leaves the document alone. A non-null value that
+/// is not a stream or array is still refused.
+#[test]
+fn a_null_contents_page_is_blank() {
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents null >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".to_vec(),
+        b"null".to_vec(),
+        b"42".to_vec(),
+    ]);
+    for page in [0, 1] {
+        let changed = transform_page_content(&mut doc, page, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+        assert!(matches!(changed, Ok(false)), "page {page}: {changed:?}");
+        assert!(!doc.is_modified(), "a blank page transform writes nothing");
+    }
+    let refused = transform_page_content(&mut doc, 2, [1.0, 0.0, 0.0, 1.0, 5.0, 0.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "a non-null non-stream is still refused: {refused:?}");
+}
