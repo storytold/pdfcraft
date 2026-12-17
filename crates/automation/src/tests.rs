@@ -541,6 +541,16 @@ fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
 }
 
 #[test]
+fn a_match_text_is_clipped_at_a_character_boundary() {
+    use crate::pages::{FIND_MAX_MATCH_TEXT_BYTES, clip_match_text};
+    assert_eq!(clip_match_text("short".into()), ("short".into(), false));
+    // A multi-byte character straddling the limit is dropped whole.
+    let long = format!("{}é", "a".repeat(FIND_MAX_MATCH_TEXT_BYTES - 1));
+    let (clipped, cut) = clip_match_text(long);
+    assert!(cut && clipped.len() == FIND_MAX_MATCH_TEXT_BYTES - 1);
+}
+
+#[test]
 fn text_extract_html_has_one_budget_across_pages() {
     let mut a = Automation::new();
     let id = search_document(&mut a, 3);
@@ -594,4 +604,48 @@ fn replace_all_reports_a_page_whose_text_cannot_be_read() {
         a.text_replace_with(&Args(&json!({ "doc": id.0, "find": "Page", "replace": "Sheet", "all": false, "pages": [2, 3] })), &mut extract).unwrap();
     assert_eq!((r["replaced"].clone(), r["changed"].clone(), r["skipped_by"]["refused"].clone()), (json!(0), json!(false), json!(1)), "{r}");
     assert!(r["refusals"][0].as_str().unwrap().starts_with("page 2:"), "{r}");
+}
+
+/// A stronger `target_bytes` step whose smaller copy does not reopen ends the attempts, and the
+/// smallest copy that did reopen is kept, not dropped with it.
+#[test]
+fn a_target_step_that_does_not_reopen_keeps_the_copy_that_did() {
+    use crate::documents::climb;
+    let copy = |n: usize| std::sync::Arc::new(vec![0u8; n]);
+    let settings = pdfcraft_engine::optimize::Settings::default();
+    let mut sizes = [800, 600, 400].into_iter();
+    let mut checked = Vec::new();
+    let climbed = climb(
+        100,
+        &settings,
+        (copy(1000), ()),
+        |_| Ok((copy(sizes.next().unwrap()), ())),
+        // The second step's copy (600 bytes) does not reopen.
+        |b| {
+            checked.push(b.len());
+            b.len() != 600
+        },
+    )
+    .unwrap();
+    assert_eq!(climbed.bytes.len(), 800, "the first step's copy, which reopened, is kept");
+    assert_eq!(climbed.step, 1);
+    assert_eq!(climbed.attempts, 3, "the attempts stop at the copy that did not reopen");
+    assert_eq!(checked, [800, 600], "no step runs after it");
+
+    // A step whose copy isn't smaller is not kept, so it needs no check and ends nothing.
+    let mut sizes = [1200, 900].into_iter();
+    let mut checked = Vec::new();
+    let climbed = climb(
+        100,
+        &settings,
+        (copy(1000), ()),
+        |_| Ok((copy(sizes.next().unwrap_or(950)), ())),
+        |b| {
+            checked.push(b.len());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(checked.first(), Some(&900), "the larger copy was not checked: {checked:?}");
+    assert_eq!(climbed.bytes.len(), 900);
 }

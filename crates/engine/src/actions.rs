@@ -163,7 +163,9 @@ fn apply_step(s: &mut Session, id: DocId, step: &Step, log: &mut Vec<String>) ->
             return Ok(None);
         }
         Step::ReduceFileSize => {
-            let (bytes, report) = s.optimized_bytes(id, &crate::optimize::Settings::default(), &[])?;
+            // The step always goes on with the copy, so it is always checked.
+            let (bytes, report, check) = s.optimized_candidate(id, &crate::optimize::Settings::default(), &[])?;
+            check.check(&bytes, crate::CopyOf::Reduce)?;
             let before = s.get(id).map_or(0, |d| d.bytes.len());
             log.push(format!("Reduce file size: {} → {} bytes", before, bytes.len()));
             log.extend(images_refused_note(report.optimize.images_refused));

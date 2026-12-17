@@ -153,7 +153,8 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     }
     let whole = percent("opacity").unwrap_or(original.opacity);
     match original.text_opacity {
-        Some(_) if parts_shown(original).1 => {
+        // Which parts show is the dialog's own, as its rows' state is: a border or fill set here counts.
+        Some(_) if parts_shown(&e).1 => {
             e.text_opacity = percent("text_opacity").or(original.text_opacity);
             e.opacity = whole;
         }
@@ -265,12 +266,14 @@ fn comment_props_dialog<'b>(
             Param::number("font_size", tl!("Font size"), 12.0, 0.5, 1).bounds(Some(1.0), Some(400.0)).unit(UnitKind::Points),
         ));
     }
-    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled.
-    let (fill, text) = parts_shown(o);
+    // One opacity for the whole comment, or each part's of its own; a part not drawn is disabled. What is drawn is
+    // the dialog's, so a fill chosen here takes its opacity here too, before OK (#9480).
+    let shown = edited(o, fields);
+    let (fill, text) = parts_shown(&shown);
     match (o.text_opacity.is_some(), o.fill_opacity.is_some()) {
         (true, _) => {
             rows.push(PropertyRow::field(opacity_row("text_opacity", tl!("Text opacity"), true)));
-            rows.push(PropertyRow::field(opacity_row("opacity", tl!("Border opacity"), text && has_border(o))));
+            rows.push(PropertyRow::field(opacity_row("opacity", tl!("Border opacity"), text && has_border(&shown))));
         }
         (false, true) => rows.push(PropertyRow::field(opacity_row("opacity", tl!("Line opacity"), true))),
         (false, false) => rows.push(PropertyRow::field(opacity_row("opacity", tl!("Opacity"), true))),
