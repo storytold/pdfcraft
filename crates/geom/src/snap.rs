@@ -506,9 +506,9 @@ mod tests {
         };
         assert!(at(left + tolerance, 1.0));
         assert!(!at(left + tolerance + 0.001, 1.0));
-        // At 200 % the reach is half as many points, so three quarters of the 100 % reach is past it.
+        // At 200 % the reach is half as many points, and still inclusive.
         assert!(at(left + tolerance / 2.0, 2.0));
-        assert!(!at(left + tolerance * 0.75, 2.0));
+        assert!(!at(left + tolerance / 2.0 + 0.001, 2.0));
     }
 
     /// At equal distance two edges win over an edge and a centre.
