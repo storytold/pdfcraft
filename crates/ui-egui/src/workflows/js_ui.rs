@@ -516,8 +516,8 @@ impl PdfCraftApp {
                     alerts: o.alerts,
                     console: o.console,
                     requests: o.requests,
-                    errors: o.error.into_iter().collect(),
-                    doc_errors: Vec::new(),
+                    errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
+                    doc_errors: o.doc_errors,
                 };
                 self.append_set_off_output(id, &mut out);
                 self.handle_js(ctx, id, out);
@@ -578,8 +578,8 @@ impl PdfCraftApp {
                     alerts: o.alerts,
                     console: o.console,
                     requests: o.requests,
-                    errors: o.error.into_iter().collect(),
-                    doc_errors: Vec::new(),
+                    errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
+                    doc_errors: o.doc_errors,
                 };
                 self.handle_js(ctx, id, out);
             }
