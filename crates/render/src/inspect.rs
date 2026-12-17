@@ -35,7 +35,7 @@ use core::{inspect_structure, spend};
 pub use model::{
     Annot3d, Annotation, Attachment, AttachmentSource, DestView, Dimension3d, Field, FieldKind, FontInfo, Format3d, Layer, LayerItem, LayerOp,
     LayerRow, Link, LinkTarget, MAX_GROUP_DEPTH, OutlineItem, PageInfo, PageTransition, Popup, Portfolio, PortfolioView, Projection3d,
-    RemoteDestination, ReviewStates, TransitionStyle, View3d, Xfa, fill_group_text, group_primaries, link_replies, thread_tops,
+    RemoteDestination, ReviewStates, TransitionStyle, View3d, Xfa, fill_group_text, group_primaries, link_replies, thread_tops, upright_rect,
 };
 pub use navigation::named_destination;
 #[cfg(test)]

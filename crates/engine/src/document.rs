@@ -35,6 +35,8 @@ pub struct Document {
     /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload), not
     /// by a save or a change of how the pages are shown.
     pub(crate) content_generation: u64,
+    /// Changes when reload replaces this document while retaining its id.
+    pub(crate) reload_generation: u64,
     /// Why the document cannot be edited (e.g. encryption), if so.
     pub read_only_reason: Option<String>,
     /// Interactive form fields of the current state (empty without a form).
@@ -451,6 +453,16 @@ impl Document {
     /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
     pub fn content_generation(&self) -> u64 {
         self.content_generation
+    }
+
+    /// Identities of redaction edits present in the working state, restored by undo and redo.
+    pub fn redaction_lineage(&self) -> Arc<Vec<u64>> {
+        self.editor.as_ref().map_or_else(|| Arc::new(Vec::new()), |editor| editor.redaction_lineage.clone())
+    }
+
+    /// Identifies the current loaded incarnation of this document id.
+    pub fn reload_generation(&self) -> u64 {
+        self.reload_generation
     }
 
     /// The styles the document's text is set in, the largest first, for bookmarks from text
@@ -892,6 +904,14 @@ impl Document {
     /// to. This stays that file when undo has restored an older snapshot.
     pub fn saved_bytes(&self) -> Arc<Vec<u8>> {
         self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.saved.clone())
+    }
+
+    /// The file where the document belongs as it is on disk: as opened, then as last saved.
+    /// Unlike [`Self::saved_bytes`], it never holds a revision that opening appended in memory
+    /// (an XFA form's layout, a page tree recovered by scanning), so a save that keeps it as
+    /// its first bytes is the one that is incremental.
+    pub fn file_bytes(&self) -> Arc<Vec<u8>> {
+        self.editor.as_ref().map_or_else(|| self.bytes.clone(), |e| e.file.clone())
     }
 
     /// Notes about damage repaired while opening (Document Properties ▸ Advanced, notices).
