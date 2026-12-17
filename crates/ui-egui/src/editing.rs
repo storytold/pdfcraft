@@ -182,6 +182,7 @@ struct PictureSelection {
     object: Option<pdfcraft_cos::ObjRef>,
     rect: [f64; 4],
     matrix: [f64; 6],
+    added: Option<usize>,
 }
 
 fn restack_selection(
@@ -219,8 +220,12 @@ fn restack_selection(
             out.push(found);
         } else if let Some(image) = doc.page_images(page).get(selection.index) {
             // An added picture is not listed as an Image: follow it by its own identity, never by
-            // the Added index read as an Image index.
-            picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix });
+            // the Added index read as an Image index. Its Added target follows the restack mapping.
+            let added = doc
+                .added_image_indexes(page)
+                .ok()
+                .and_then(|pairs| pairs.into_iter().find(|(image_index, _)| *image_index == selection.index).map(|(_, added)| added));
+            picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix, added });
         }
     }
     if let Some((_, index)) = session.content.selected.filter(|(at, _)| *at == page)
@@ -255,21 +260,41 @@ fn after_restack(
         if let Some(pic) = picture
             && session.image_selection.as_ref().is_some_and(|s| s.page == pic.page)
         {
-            let images = doc.page_images(pic.page);
-            let mut matches = images.iter().enumerate().filter(|(_, image)| {
-                image.object == pic.object
-                    && image.rect.iter().zip(pic.rect).all(|(a, b)| (a - b).abs() < 0.01)
-                    && image.matrix.iter().zip(pic.matrix).all(|(a, b)| (a - b).abs() < 1e-6)
-            });
-            let found = matches.next().filter(|_| matches.clone().next().is_none());
-            match found {
-                Some((index, _)) => {
-                    if let Some(selection) = session.image_selection.as_mut() {
-                        selection.index = index;
-                    }
+            // Prefer the stream-ownership identity the restack mapping carried to the new Added
+            // target; fall back to matching geometry only when no valid identity mapping exists.
+            let mapped = pic.added.and_then(|added| {
+                let target = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Added, index: added };
+                let new_added = moved.iter().find(|(old, _)| *old == target).map(|(_, new)| new)?;
+                if new_added.kind != pdfcraft_engine::ObjectKind::Added {
+                    return None;
                 }
-                // Several look-alikes: as for any other picture, don't pick the first.
-                None => session.image_selection = None,
+                doc.added_image_indexes(pic.page)
+                    .ok()?
+                    .into_iter()
+                    .find(|(_, added_index)| *added_index == new_added.index)
+                    .map(|(image_index, _)| image_index)
+            });
+            if let Some(index) = mapped {
+                if let Some(selection) = session.image_selection.as_mut() {
+                    selection.index = index;
+                }
+            } else {
+                let images = doc.page_images(pic.page);
+                let mut matches = images.iter().enumerate().filter(|(_, image)| {
+                    image.object == pic.object
+                        && image.rect.iter().zip(pic.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                        && image.matrix.iter().zip(pic.matrix).all(|(a, b)| (a - b).abs() < 1e-6)
+                });
+                let found = matches.next().filter(|_| matches.clone().next().is_none());
+                match found {
+                    Some((index, _)) => {
+                        if let Some(selection) = session.image_selection.as_mut() {
+                            selection.index = index;
+                        }
+                    }
+                    // Several look-alikes: as for any other picture, don't pick the first.
+                    None => session.image_selection = None,
+                }
             }
         }
     }

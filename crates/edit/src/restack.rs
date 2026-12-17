@@ -260,7 +260,7 @@ struct Clip {
 }
 
 fn same_clip(a: &Clip, b: &Clip) -> bool {
-    a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path == b.path
+    a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path.len() == b.path.len() && a.path.iter().zip(&b.path).all(|(x, y)| same_op(x, y))
 }
 
 /// Whether two operators are the same setter (their source positions do not matter).
@@ -554,6 +554,7 @@ struct Sheet {
     op_entry: Vec<usize>,
     /// The first operator of each entry, and `ops.len()` past the last.
     entry_ops: Vec<usize>,
+    paint_ops: usize,
     scopes: Scopes,
 }
 
@@ -641,8 +642,9 @@ impl Sheet {
                 entry_ops[e] = entry_ops[e + 1];
             }
         }
+        let paint_ops = ops.iter().filter(|op| is_paint(op)).count();
         let scopes = Scopes::new(&ops)?;
-        Ok(Self { page, xobjects, masked_gs, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, scopes })
+        Ok(Self { page, xobjects, masked_gs, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, paint_ops, scopes })
     }
 
     fn data(&self) -> &[u8] {
@@ -1059,7 +1061,9 @@ impl Sheet {
         }
         let ranges = self.widened(ranges, owned)?;
         if ranges.iter().any(|r| self.splits_marked_content(r)) {
-            return Err(EditError::Invalid("the object holds only part of a marked-content sequence shared with other content, which can't be restacked".into()));
+            return Err(EditError::Invalid(
+                "the object holds only part of a marked-content sequence shared with other content, which can't be restacked".into(),
+            ));
         }
         let first = ranges.first().map_or(0, |r| r.start);
         let end = ranges.last().map_or(0, |r| r.end);
@@ -1067,7 +1071,8 @@ impl Sheet {
     }
 
     fn only_paint(&self, owned: &BTreeSet<usize>) -> bool {
-        self.ops.iter().enumerate().all(|(i, op)| !is_paint(op) || owned.contains(&i))
+        let owned_paint = owned.iter().filter(|i| self.ops.get(**i).is_some_and(is_paint)).count();
+        owned_paint == self.paint_ops
     }
 
     /// The page-space transform a unit must see at the insertion point `pos`, chosen so that no
@@ -1230,6 +1235,9 @@ impl Sheet {
     fn text_ranges(&self, owned: &BTreeSet<usize>, show_ops: &[usize]) -> Result<Vec<Range<usize>>, EditError> {
         let mut scopes = BTreeSet::new();
         for op in show_ops {
+            if !self.ops.get(*op).is_some_and(|o| o.is("Tj") || o.is("TJ") || o.is("'") || o.is("\"")) {
+                continue;
+            }
             let scope = self
                 .scopes
                 .text_scope(&self.ops, *op)
@@ -1390,9 +1398,15 @@ impl Sheet {
             match &level.unit {
                 Unit::Entry(e) => {
                     let first = self.entry_ops[*e];
+                    let end = self.entry_ops.get(e + 1).copied().unwrap_or(self.ops.len());
                     let frame =
                         frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
-                    let parts = vec![Part::Bytes(self.opening(frame, insert.ctm)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())];
+                    let bare = frame.same_as(insert) && self.self_contained(&(first..end));
+                    let parts = if bare {
+                        vec![Part::Entry(*e)]
+                    } else {
+                        vec![Part::Bytes(self.opening(frame, insert.ctm)?), Part::Entry(*e), Part::Bytes(b"\nQ\n".to_vec())]
+                    };
                     order.push((first, parts));
                 }
                 Unit::Ops(ranges) => {
@@ -1640,9 +1654,10 @@ fn restack_inner(
     let paint_before = |start: usize| sheet.ops.iter().enumerate().take(start).skip(back_floor).any(|(_, op)| is_paint(op));
     // Unselectable paint between two members is crossed by moving the group as one.
     let paint_between = (min_start..max_end).any(|i| !selected_op(i) && sheet.ops.get(i).is_some_and(is_paint));
+    let above_back_floor = levels[..first].iter().all(|level| level.end <= back_floor);
     let nothing_to_do = match direction {
         Restack::Front => contiguous && last + 1 >= levels.len() && !paint_between && !paint_after(max_end),
-        Restack::Back => contiguous && first == 0 && !paint_between && !paint_before(min_start),
+        Restack::Back => contiguous && above_back_floor && !paint_between && !paint_before(min_start),
         // A group with an unselected level between its members is not at an end: the member on the
         // edge still has to cross that level.
         Restack::Forward => contiguous && last + 1 >= levels.len(),
@@ -1748,19 +1763,11 @@ fn restack_inner(
     // operators are removed before the moved block is inserted, so their transforms must not
     // shift the block when it lands.
     let kept_cut = (0..cut).filter(|i| !selected_op(*i)).count();
-    let remaining: Vec<Op> = sheet
-        .ops
-        .iter()
-        .enumerate()
-        .take(cut)
-        .filter(|(i, _)| !selected_op(*i))
-        .map(|(_, op)| op.clone())
-        .collect();
+    let remaining: Vec<Op> = sheet.ops.iter().enumerate().take(cut).filter(|(i, _)| !selected_op(*i)).map(|(_, op)| op.clone()).collect();
     let destination_positions = BTreeSet::from([kept_cut]);
     let destination = frames_at(&remaining, &destination_positions, &sheet.masked_gs)?;
-    let insert_frame = destination
-        .get(&kept_cut)
-        .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+    let insert_frame =
+        destination.get(&kept_cut).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
     // A path left open where the object lands is consumed by the clip or paint the moved block
     // brings. Only a range that travels bare (same frame at its start as at the destination) and
     // has no path operator leaves the open path alone.
@@ -1833,9 +1840,8 @@ fn restack_inner(
             };
             let mut used = vec![false; landed.len()];
             for old in &selected {
-                let found = landed.iter().enumerate().position(|(i, new)| {
-                    !used[i] && new.target.kind == old.target.kind && alike(old.target, new.target)
-                });
+                let found =
+                    landed.iter().enumerate().position(|(i, new)| !used[i] && new.target.kind == old.target.kind && alike(old.target, new.target));
                 if let Some(pos) = found {
                     used[pos] = true;
                     mapping.push((old.target, landed[pos].target));
