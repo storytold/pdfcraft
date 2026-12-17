@@ -2539,6 +2539,7 @@ mod tests {
             reflow_text: reflow_text.into(),
             spans,
             invisible: false,
+            clips: false,
         }
     }
 
@@ -2559,6 +2560,7 @@ mod tests {
             reflow_text: "aa bb cc".into(),
             spans: vec![(0..2, 0), (3..5, 1), (6..8, 2)],
             invisible: false,
+            clips: false,
         };
         let sources = reflow_sources(&block, &block.reflow_text, &[]).expect("soft wraps reflow without a diff");
         assert_eq!(sources, vec![(0..3, 0), (3..6, 1), (6..8, 2)]);
