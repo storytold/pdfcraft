@@ -831,9 +831,11 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         let Some(old) = cache.revision(doc, bytes, covered) else {
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
         };
-        // Not the timestamp that was applied here: a copy, or one a later field names.
+        // Not the timestamp that was applied here: a copy, or one a later field names. A
+        // standalone one whose own object the revision can't read says that instead.
         let Some(old_v) = find_sig_in_revision(&old, field, stamp_ref).filter(|old_v| nums(&old, old_v, b"ByteRange").as_ref() == Some(&br)) else {
-            info.modification = Modification::Disallowed(vec![kind::OTHER]);
+            let unreadable = field.is_none() && stamp_ref.is_some_and(|r| old.try_get(r.num).is_err());
+            info.modification = Modification::Disallowed(vec![if unreadable { kind::UNREADABLE } else { kind::OTHER }]);
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
         };
         info.date = text(&old, &old_v, b"M");
@@ -874,14 +876,16 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
     } else {
         let old = cache.revision(doc, bytes, covered);
         let held = old.as_ref().map(|old| match (field, stamp_ref) {
-            (Some(f), _) => matches!(held_in(old, f, v, covered), Held::By(..)),
+            (Some(f), _) => Ok(matches!(held_in(old, f, v, covered), Held::By(..))),
             // The dictionary itself was in the revision it timestamps, as it was then.
-            (None, Some(r)) => old.try_get(r.num).ok().is_some_and(|was| old.generation(r.num) == r.generation && same_object(&was, &doc.get(r))),
-            (None, None) => false,
+            (None, Some(r)) => old.try_get(r.num).map(|was| old.generation(r.num) == r.generation && same_object(&was, &doc.get(r))),
+            (None, None) => Ok(false),
         });
         match held {
+            // Its own object, unreadable in the revision it timestamps.
+            Some(Err(_)) => Modification::Disallowed(vec![kind::UNREADABLE]),
             // Not the timestamp that was applied: a copy, or one named by a later field.
-            Some(false) => Modification::Disallowed(vec![kind::OTHER]),
+            Some(Ok(false)) => Modification::Disallowed(vec![kind::OTHER]),
             _ => judge_changes(doc, old, None, &LockScope::none()),
         }
     };

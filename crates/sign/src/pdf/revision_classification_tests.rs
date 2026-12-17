@@ -996,3 +996,44 @@ fn a_document_timestamp_cannot_fill_a_signed_reference() {
         assert!(matches!(verdict, Modification::Allowed(_)), "{what}, a new number: {verdict:?}");
     }
 }
+
+/// From review of #7041: signing may drop the form's `/NeedAppearances`, as the first signature
+/// of a form does. Written as null, or as a reference to null, the flag reads as absent, so that
+/// is dropping it too.
+#[test]
+fn need_appearances_written_as_null_by_a_signing_is_dropped() {
+    let signed = File::new().revision(&[
+        (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /NeedAppearances true >> >>")),
+        (2, Row::Obj(0, 0, PAGES)),
+        (3, Row::Obj(0, 0, &page("/Annots [5 0 R]"))),
+        (4, Row::Obj(0, 0, &page("/Annots []"))),
+        (5, Row::Obj(0, 0, TEXT_FIELD)),
+    ]);
+    let sig = "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Sig) /V 7 0 R /Rect [0 0 0 0] /P 4 0 R >>";
+    let signing = |flag: &str| {
+        let with_range = |a: usize, b: usize, c: usize| {
+            let value = format!(
+                "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 {a:010} {b:010} {c:010}] /Contents <00> >>"
+            );
+            let catalog = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /SigFlags 3 {flag} >> >>");
+            signed.clone().revision(&[
+                (1, Row::Obj(0, 0, &catalog)),
+                (4, Row::Obj(0, 0, &page("/Annots [6 0 R]"))),
+                (6, Row::Obj(0, 0, sig)),
+                (7, Row::Obj(0, 0, &value)),
+                (8, Row::Obj(0, 0, "null")),
+            ])
+        };
+        let end = with_range(0, 0, 0).bytes.len();
+        with_range(1, 2, end - 2)
+    };
+    for (what, flag) in [
+        ("removed", ""),
+        ("written as null", "/NeedAppearances null"),
+        ("naming a new null object", "/NeedAppearances 8 0 R"),
+        ("naming no object", "/NeedAppearances 99 0 R"),
+    ] {
+        let verdict = verdict(&signing(flag).open(), signed.open(), Some(2));
+        assert_eq!(verdict, Modification::Allowed(vec![super::kind::SIGNATURE]), "the flag {what}");
+    }
+}

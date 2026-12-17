@@ -336,13 +336,18 @@ fn field_tree(old: &Document, placed: &HashSet<u32>) -> (HashSet<u32>, usize) {
         read += more.len();
         stack.extend(more);
     }
+    // Each `/Parent` chain is climbed to its top, through fields `/Fields` lists as well (one may
+    // have a parent `/Fields` leaves out); a node climbed from once is not climbed from again
+    // (review of #7041).
+    let mut climbed = HashSet::new();
     for num in placed {
         let mut cur =
             old.get(ObjRef { num: *num, generation: old.generation(*num) }).as_dict().and_then(|d| d.get(b"Parent").and_then(Object::as_ref));
         let mut depth = 0;
         while let Some(r) = cur.filter(|_| depth < MAX_FIELD_DEPTH && fields.len() < MAX_FIELDS) {
             depth += 1;
-            if !fields.insert(r.num) {
+            fields.insert(r.num);
+            if !climbed.insert(r.num) {
                 break;
             }
             cur = old.get(r).as_dict().and_then(|d| d.get(b"Parent").and_then(Object::as_ref));
@@ -1671,12 +1676,9 @@ fn change_kind(doc: &Document, old: &Document, memo: &Memo, snapshot: &Snapshot,
         // signature, and nothing but its value and appearance changed (a renamed field or new
         // actions are no part of signing). The appearance includes `/DA`, which sets the new
         // appearance's text and which some signers rewrite with it. A restyled empty one signs
-        // nothing (#6755).
-        Some(b"Widget") if is_signature_field(old, b) => {
-            let signs =
-                is_signature_field(doc, d) && same_entries(d, b, &[b"V", b"AS", b"AP", b"DA"]) && gains_signature(doc, old, memo, num, d, Some(b));
-            return if signs { kind::SIGNATURE } else { kind::COMMENTS };
-        }
+        // nothing (#6755): it is still a change to a signature field, no comment, and no
+        // operation claims it.
+        Some(b"Widget") if is_signature_field(old, b) => return kind::SIGNATURE,
         Some(b"Widget") => return widget_change(doc, old, memo, d, b),
         Some(b"Link") => return kind::LINKS,
         // A field is shown by widgets only: one that is also another kind of annotation is not

@@ -280,8 +280,15 @@ fn set_form_font(doc: &mut Document, name: &str, font: Object) {
 /// Under a P=2 certification of the form with its resources kept as `dr` says, "Name" filled by a
 /// filler that sets `/NeedAppearances` and adds ZapfDingbats to the form's fonts.
 fn fill_adding_a_font(dr: Dr) -> Vec<u8> {
+    adding_a_font(dr, true)
+}
+
+/// As [`fill_adding_a_font`], with "Name" filled only when `fill` says.
+fn adding_a_font(dr: Dr, fill: bool) -> Vec<u8> {
     edit_after(&sign(&form_with(dr), Some(2), None), |doc| {
-        fill_name(doc, "Bob");
+        if fill {
+            fill_name(doc, "Bob");
+        }
         let font = new_font(doc, "ZapfDingbats");
         set_form_font(doc, "ZaDb", font);
         edit_form(doc, |form| form.set(b"NeedAppearances".to_vec(), Object::Bool(true)));
@@ -352,6 +359,38 @@ fn store_is_a_field_node(doc: &mut Document, entries: &[(&[u8], Object)], parent
     doc.update_dict(root, |c| c.set(b"DSS".to_vec(), Object::Ref(k))).unwrap();
 }
 
+/// Field "Total" (7) split under a new field "Part" (K), which holds Total's two widgets and
+/// which the form's `/Fields` lists in Total's place: Total is reached only as K's `/Parent`.
+fn list_a_child_field(doc: &mut Document) {
+    let mut d = Dict::new();
+    d.set(b"T".to_vec(), PdfString::text("Part"));
+    d.set(b"Parent".to_vec(), Object::Ref(r(TOTAL)));
+    d.set(b"Kids".to_vec(), Object::Array(TOTAL_WIDGETS.iter().map(|n| Object::Ref(r(*n))).collect()));
+    let k = doc.add(Object::Dict(d));
+    for w in TOTAL_WIDGETS {
+        doc.update_dict(r(w), |w| w.set(b"Parent".to_vec(), Object::Ref(k))).unwrap();
+    }
+    doc.update_dict(r(TOTAL), |t| t.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(k)]))).unwrap();
+    edit_form(doc, |form| {
+        if let Some(Object::Array(fields)) = form.get_mut(b"Fields") {
+            for f in fields.iter_mut() {
+                if f.as_ref() == Some(r(TOTAL)) {
+                    *f = Object::Ref(k);
+                }
+            }
+        }
+    });
+}
+
+/// Field "Total" given the value `text`, and each of its widgets the appearance that shows it.
+fn fill_total(doc: &mut Document, text: &str) {
+    doc.update_dict(r(TOTAL), |f| f.set(b"V".to_vec(), PdfString::text(text))).unwrap();
+    for w in TOTAL_WIDGETS {
+        let ap = appearance(doc, text);
+        doc.update_dict(r(w), |d| d.set(b"AP".to_vec(), ap)).unwrap();
+    }
+}
+
 /// The store refreshed by PdfCraft with the signer's certificate.
 fn refresh_store(bytes: &[u8]) -> Vec<u8> {
     dss::embed(&open(bytes), &dss::Evidence { certs: vec![id().certificate.raw.clone()], ..dss::Evidence::default() }).unwrap()
@@ -408,15 +447,12 @@ const LEGITIMATE: &[Case] = &[
     },
     Case {
         name: "a P=2 certification, then a field with two widgets filled",
-        file: || {
-            edit_after(&sign(&form(), Some(2), None), |doc| {
-                doc.update_dict(r(TOTAL), |f| f.set(b"V".to_vec(), PdfString::text("2"))).unwrap();
-                for w in TOTAL_WIDGETS {
-                    let ap = appearance(doc, "2");
-                    doc.update_dict(r(w), |d| d.set(b"AP".to_vec(), ap)).unwrap();
-                }
-            })
-        },
+        file: || edit_after(&sign(&form(), Some(2), None), |doc| fill_total(doc, "2")),
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
+        name: "a P=2 certification of a form whose /Fields lists a child field, then the value its parent holds filled",
+        file: || edit_after(&sign_edited(&form(), Some(2), None, list_a_child_field), |doc| fill_total(doc, "2")),
         rows: &[("Signature1", Valid)],
     },
     Case {
@@ -432,6 +468,16 @@ const LEGITIMATE: &[Case] = &[
     Case {
         name: "a P=2 certification, then the same fill adding the font to a /DR /Font of its own",
         file: || fill_adding_a_font(Dr::OwnFonts),
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
+        name: "a P=2 certification, then a font added to /DR with /NeedAppearances set, nothing filled",
+        file: || adding_a_font(Dr::Inline, false),
+        rows: &[("Signature1", Valid)],
+    },
+    Case {
+        name: "a P=2 certification, then a font added to a /DR of its own with /NeedAppearances set, nothing filled",
+        file: || adding_a_font(Dr::Own, false),
         rows: &[("Signature1", Valid)],
     },
     Case {

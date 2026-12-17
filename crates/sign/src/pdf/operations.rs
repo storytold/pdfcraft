@@ -144,8 +144,10 @@ pub(super) fn judge_changes(doc: &Document, old: Option<Document>, p: Option<u8>
     r.sign_and_stamp();
     r.field_parents();
     r.fill();
-    r.form();
+    // Before the form: a `/DR` of its own that only gained entries is a fill, which explains
+    // `/NeedAppearances` there.
     r.form_resources();
+    r.form();
     r.pages();
     r.comments();
     r.validation_data();
@@ -425,16 +427,9 @@ impl Recogniser<'_> {
                 None => explained = false,
             }
         }
-        if !same_entry(n.get(b"NeedAppearances"), b.get(b"NeedAppearances")) {
-            // The flag makes a viewer redraw the fields instead of showing their appearances: only
-            // a fill [`Self::fill`] found in this revision explains it (review of #7041).
-            let dropped = n.get(b"NeedAppearances").is_none_or(|v| matches!(&*doc.resolve(v), Object::Bool(false)));
-            let filled = self.claims.values().any(|ops| ops.contains(&Op::Fill));
-            match signing.filter(|_| dropped).or(filled.then_some(Op::Fill)) {
-                Some(op) => ops.push(op),
-                None => explained = false,
-            }
-        }
+        // `/DR` entries only added, in the form: a fill, as in a resource dictionary of its own
+        // ([`Self::form_resources`]).
+        let mut resources_filled = false;
         if !same_entry(n.get(b"DR"), b.get(b"DR")) {
             let grew = match (b.get(b"DR"), n.get(b"DR")) {
                 (None, Some(_)) => true,
@@ -443,8 +438,22 @@ impl Recogniser<'_> {
             };
             if grew {
                 ops.push(Op::Fill);
+                resources_filled = true;
             } else {
                 explained = false;
+            }
+        }
+        if !same_entry(n.get(b"NeedAppearances"), b.get(b"NeedAppearances")) {
+            // The flag makes a viewer redraw the fields instead of showing their appearances: only
+            // a fill found in this revision explains it (review of #7041), a value filled
+            // ([`Self::fill`]) or a font added to the form's resources, here or in a resource
+            // dictionary of its own. Dropped (absent, false or null, which reads as absent), it is
+            // explained by signing too.
+            let dropped = n.get(b"NeedAppearances").is_none_or(|v| matches!(&*doc.resolve(v), Object::Bool(false) | Object::Null));
+            let filled = resources_filled || self.claims.values().any(|ops| ops.contains(&Op::Fill));
+            match signing.filter(|_| dropped).or(filled.then_some(Op::Fill)) {
+                Some(op) => ops.push(op),
+                None => explained = false,
             }
         }
         self.form = if explained { FormChange::By(ops) } else { FormChange::Unexplained };

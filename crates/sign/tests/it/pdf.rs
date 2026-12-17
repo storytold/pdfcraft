@@ -901,9 +901,11 @@ fn an_empty_signature_widget_added_or_restyled_after_certification_is_not_signin
         ] {
             let s = check(&edited);
             assert_ne!(s.status, Status::Valid, "P={p}, {what}: {:?}", s.modification);
-            // Said as the comment change it looks like where comments are not permitted, and as
-            // another change where they are.
-            let said = if p == 2 { kind::COMMENTS } else { kind::OTHER };
+            // A new widget is said as the comment it looks like where comments are not
+            // permitted, and as another change where they are. The signed field's own widget is
+            // no comment: restyled, it is a signature change that signs nothing, another change
+            // at either level (review of #7041).
+            let said = if p == 2 && !what.contains("restyled") { kind::COMMENTS } else { kind::OTHER };
             assert_eq!(s.modification, Modification::Disallowed(vec![said]), "P={p}, {what}");
         }
         // Signing the empty field is signing.
@@ -916,7 +918,7 @@ fn an_empty_signature_widget_added_or_restyled_after_certification_is_not_signin
 
 /// Signing an empty signature field writes its value and the appearance that shows it, nothing
 /// else. Under a P=2 certification, the same revision renaming the field or giving its widget new
-/// actions is a change to the annotation, not signing, and breaks the certification.
+/// actions is a change to the signature field that is not signing, and breaks the certification.
 #[test]
 fn signing_an_empty_field_with_other_widget_changes_is_not_only_signing() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
@@ -934,7 +936,9 @@ fn signing_an_empty_field_with_other_widget_changes_is_not_only_signing() {
         let signed = pdfcraft_sign::sign(&doc, &id, &SignOptions { field: Some(name.into()), ..opts() }).unwrap();
         let s = check(&signed);
         assert_ne!(s.status, Status::Valid, "the field signed and {what}: {:?}", s.modification);
-        assert!(matches!(&s.modification, Modification::Disallowed(k) if k.contains(&kind::COMMENTS)), "{what}: {:?}", s.modification);
+        // A change to the signature field that signs nothing, where signing is permitted: another
+        // change, and no comment (review of #7041).
+        assert_eq!(s.modification, Modification::Disallowed(vec![kind::OTHER]), "{what}");
     }
 }
 
@@ -4868,9 +4872,9 @@ fn certify_level_one_forbids_adding_signature_fields_or_counter_signing() {
     });
     let first_p1 = signatures(&open(&counter_p1), &counter_p1, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
     assert_eq!(first_p1.status, Status::Invalid, "{:?}", first_p1.modification);
-    // The placeholder signs no revision, so the empty field's widget gaining it is an annotation
-    // change (#6755), and the new signature dictionary is a signature change.
-    assert_eq!(first_p1.modification, Modification::Disallowed(vec![kind::COMMENTS, kind::SIGNATURE]));
+    // The placeholder signs no revision, so the empty field's widget gaining it signs nothing
+    // (#6755): it and the new signature dictionary are signature changes.
+    assert_eq!(first_p1.modification, Modification::Disallowed(vec![kind::SIGNATURE]));
 
     // Adding an RFC 3161 document timestamp to a P = 1 certified document is permitted for
     // long-term validation and keeps the certifying signature valid.
@@ -5214,4 +5218,38 @@ fn a_dictionary_labelled_a_widget_off_the_pages_and_form_is_not_a_form_fill() {
         })
         .unwrap();
     });
+}
+
+/// From review of #7041: a standalone document timestamp whose own object can't be read in the
+/// revision it timestamps is judged as that revision unreadable, not as a copy of another one.
+#[test]
+fn a_standalone_timestamp_unreadable_in_its_signed_revision_says_so() {
+    let base = fixture();
+    let at = ObjRef { num: 7, generation: 0 };
+    // The timestamp (7) in a revision of its own, its range written ten digits wide, then fixed.
+    let placeholder = || Object::Int(9_999_999_999);
+    let mut stamped = edit_after(&base, |doc| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("DocTimeStamp"));
+        d.set(b"SubFilter".to_vec(), Object::name("ETSI.RFC3161"));
+        d.set(b"ByteRange".to_vec(), Object::Array(vec![Object::Int(0), placeholder(), placeholder(), placeholder()]));
+        d.set(b"Contents".to_vec(), Object::String(PdfString { bytes: vec![0], hex: true }));
+        doc.set(at, Object::Dict(d));
+    });
+    let gap = base.len() + stamped[base.len()..].windows(4).position(|w| w == b"<00>").unwrap();
+    let covered = stamped.len();
+    let range = format!("[0 {gap:010} {:010} {:010}]", gap + 4, covered - gap - 4);
+    let held = base.len() + stamped[base.len()..].windows(3).position(|w| w == b"[0 ").unwrap();
+    stamped[held..held + range.len()].copy_from_slice(range.as_bytes());
+    // Written again unchanged in a later revision; then its body in the timestamped revision is
+    // damaged, so only the later copy reads.
+    let mut later = edit_after(&stamped, |doc| {
+        let d = doc.get(at).as_dict().cloned().unwrap();
+        doc.set(at, Object::Dict(d));
+    });
+    let body = base.len() + later[base.len()..covered].windows(7).position(|w| w == b"7 0 obj").unwrap();
+    later[body + 6] = b'X';
+    let s = signatures(&open(&later), &later, &TrustStore::default()).into_iter().find(|s| s.doc_timestamp).expect("the timestamp is listed");
+    assert_ne!(s.status, Status::Valid);
+    assert_eq!(s.modification, Modification::Disallowed(vec![kind::UNREADABLE]), "{:?}", s.details);
 }
