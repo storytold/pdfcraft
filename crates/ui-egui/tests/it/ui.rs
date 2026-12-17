@@ -128,16 +128,23 @@ fn home_shows_welcome_and_tools() {
     let h = harness(|_| {});
     h.get_by_label_contains("Welcome to PdfCraft");
     assert!(h.query_all_by_label("Organize pages").count() >= 2, "tool list + home card");
-    // Home has no Open button of its own (the title bar's stays), as production's.
-    assert!(h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open…").count() >= 1, "Open stays reachable");
+    // Home has no Open button of its own; the Documents strip's stays, inside the strip.
+    let strip = h.get_by_label("Documents").rect();
+    let on_strip = h.query_all_by_role_and_label(egui::accesskit::Role::Button, "Open").any(|b| {
+        let r = b.rect();
+        strip.left() <= r.left() && r.right() <= strip.right() && strip.top() <= r.center().y && r.center().y <= strip.bottom()
+    });
+    assert!(on_strip, "Open stays reachable on the Documents strip");
 }
 
 #[test]
 fn open_lines_up_with_the_document_tab_strip() {
     let h = harness(|_| {});
-    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").rect();
     let strip = h.get_by_label("Documents").rect();
     assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
+    // #9220: the strip's button reads "Open", not the menu item's "Open…".
+    assert!(h.query_by_label("Open…").is_none(), "no ellipsis on the strip's button");
 }
 
 #[test]
@@ -145,7 +152,7 @@ fn open_lines_up_with_the_document_tab_when_a_file_is_open() {
     let h = harness(|app| {
         app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
     });
-    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open…").rect();
+    let open = h.get_by_role_and_label(egui::accesskit::Role::Button, "Open").rect();
     let strip = h.get_by_label("Documents").rect();
     let tab = h.get_by_role_and_label(egui::accesskit::Role::Tab, "fixture.pdf").rect();
     assert!((open.center().y - strip.center().y).abs() <= 1.0, "Open {open:?} is off the strip {strip:?}");
@@ -171,6 +178,7 @@ fn open_stays_next_to_the_last_document_tab_in_each_reading_direction() {
         h.run_steps(5);
         let last = h.get_by_role_and_label(Role::Tab, "last.pdf").rect();
         let label = i18n::tr_id(lang, "file.open", "Open…");
+        let label = label.strip_suffix('…').map_or(label, str::trim_end);
         let open = h.get_by_role_and_label(Role::Button, label).rect();
         let gap = if lang.rtl() { last.left() - open.right() } else { open.left() - last.right() };
         assert!(gap >= 0.0 && gap < open.width(), "{}: Open {open:?} must follow the last tab {last:?}", lang.code());
@@ -1375,7 +1383,7 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
             app.open_bytes(&egui::Context::default(), &name(i), None, FIXTURE.to_vec()).unwrap();
         }
     });
-    let open = h.get_by_label("Open…").rect();
+    let open = h.get_by_label("Open").rect();
     let discord = h.get_by_label("Discord").rect();
     assert!(open.right() <= discord.left(), "Open {open:?} must not run under Discord {discord:?}");
     let mut previous_right = f32::MIN;
@@ -1391,14 +1399,14 @@ fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
         h.state_mut().open_bytes(&ctx_h, &name(i), None, FIXTURE.to_vec()).unwrap();
     }
     h.run_steps(6);
-    let (open, discord) = (h.get_by_label("Open…").rect(), h.get_by_label("Discord").rect());
+    let (open, discord) = (h.get_by_label("Open").rect(), h.get_by_label("Discord").rect());
     assert!(open.right() <= discord.left(), "Open {open:?} stays left of Discord {discord:?} with seven tabs");
     for i in 0..13 {
         let ctx_h = h.ctx.clone();
         h.state_mut().open_bytes(&ctx_h, &format!("more-{i:02}.pdf"), None, FIXTURE.to_vec()).unwrap();
     }
     h.run_steps(4);
-    let open = h.get_by_label("Open…").rect();
+    let open = h.get_by_label("Open").rect();
     let discord = h.get_by_label("Discord").rect();
     assert!(open.left() > 0.0 && open.right() <= discord.left(), "Open {open:?} stays in sight left of Discord {discord:?}");
 }
@@ -3073,11 +3081,23 @@ fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::polic
         let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
         craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
         set_os(&cc.egui_ctx, os);
-        crate::control::new_app()
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app
     });
     h.run_steps(6);
+    if os == policy::Os::Windows {
+        for label in ["Home", "Open", "Discord", "Minimize", "Maximize", "Close"] {
+            let title = h.get_by_role_and_label(egui::accesskit::Role::Group, "Title Bar");
+            let button = title.get_by_role_and_label(egui::accesskit::Role::Button, label).rect();
+            h.hover_at(button.center());
+            h.run_steps(2);
+            assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "{label} shows the arrow on hover");
+        }
+    }
+
     let strip = h.get_by_label("Documents").rect();
-    let open = h.get_by_label("Open…").rect();
+    let open = h.get_by_label("Open").rect();
     let empty = egui::pos2((open.right() + strip.right()) / 2.0, strip.center().y);
     assert!(strip.contains(empty) && !open.contains(empty));
     let button = |pressed| egui::Event::PointerButton { pos: empty, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
