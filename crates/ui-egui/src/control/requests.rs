@@ -1,5 +1,4 @@
 use craft::automation::Reply;
-use craft::automation::files::pick_method;
 use craft::automation::screenshot::CaptureGeometry;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::automation::window::window_method;
@@ -23,9 +22,6 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             Ok(_) => Reply::AfterInput,
             Err(e) => Reply::from_result(Err(e)),
         };
-    }
-    if let Some(result) = pick_method(app.host.files(), method, p) {
-        return Reply::from_result(result);
     }
     let str_param = |k: &str| p.get(k).and_then(Value::as_str).ok_or_else(|| format!("{method}: missing string parameter {k}"));
     let r: Result<Value, String> = (|| match method {

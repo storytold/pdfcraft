@@ -1,9 +1,8 @@
 //! The window's file service, held to the agent folders in force ([`crate::agent_scope`]).
 //!
-//! The window saves through the host's file service (Save, Save As, exports) and answers file
-//! picks there (`ui.pick`). [`ConfinedFiles`] checks every such path while an agent's request or
-//! the input it queued is handled, so an agent in the open window reaches only the agent folders.
-//! Outside those nothing changes.
+//! The window saves through the host's file service (Save, Save As, exports).
+//! [`ConfinedFiles`] checks file paths while handling an agent's request or its queued input.
+//! The underlying picker supplies user answers for its own tickets.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,18 +86,6 @@ impl Files for ConfinedFiles {
     fn browser_saves(&self) -> bool {
         self.inner.browser_saves()
     }
-
-    fn answer_next(&self, picked: Picked) -> Result<(), FileError> {
-        // The pick may be one to open or one the service saves to itself, past `write`: an
-        // agent's answer must be a path it may both read and write.
-        if agent_scope::confined() {
-            for path in picked.paths() {
-                check(&path, FileUse::Read)?;
-                check(&path, FileUse::Write)?;
-            }
-        }
-        self.inner.answer_next(picked)
-    }
 }
 
 #[cfg(test)]
@@ -115,10 +102,9 @@ mod tests {
         dir
     }
 
-    // The window's own reads, saves and pick answers reach only the agent folders while they are
-    // in force, and everything as before outside them.
+    // The window's reads and saves respect the agent folders while they are in force.
     #[test]
-    fn reads_saves_and_picks_follow_the_folders_in_force() {
+    fn reads_and_saves_follow_the_folders_in_force() {
         let base = temp("rw");
         let (inside, outside) = (base.join("agents"), base.join("elsewhere"));
         std::fs::create_dir_all(&inside).unwrap();
@@ -136,7 +122,6 @@ mod tests {
             assert!(!files.exists(&outside.join("secret.pdf")), "nor is it there for the request");
             assert!(files.write(&inside.join("out.pdf"), b"pdf", WriteIntent::SaveAs).is_ok());
             assert!(files.write(&outside.join("out.pdf"), b"pdf", WriteIntent::Save).is_err(), "a save outside is refused");
-            assert!(files.answer_next(Picked::Paths(vec![outside.join("secret.pdf")])).is_err(), "so is a pick answer");
         });
         assert!(!outside.join("out.pdf").exists());
         // The person at the keyboard: nothing in force.

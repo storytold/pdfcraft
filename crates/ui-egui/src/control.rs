@@ -22,7 +22,7 @@
 //! - `ui.move {x, y}`, `ui.release`, `ui.wheel`, `ui.key`, `ui.type`: pointer and keyboard input. A drag is
 //!   `ui.click {hold: true}`, `ui.move`, `ui.release`; `ui.state` reports `pages_on_screen` to aim at.
 //! - `ui.dialog.*`: read and answer the open dialogs.
-//! - `ui.pick {files | folder | save | cancel}`: answer the next file pick.
+//!   A file chooser shown in the window can be driven as a live dialog.
 //! - `ui.window {maximized}`: maximize or restore the window.
 //! - `ui.dock.apply {action}`: apply one dock action; `ui.dock.reset` and `ui.panel` drive the side panels.
 //! - `ui.resize {width, height}`: request a native window size (320–8192 logical points per dimension).
@@ -142,6 +142,9 @@ impl PdfCraftApp {
                 Err(e) => Reply::from_result(Err(e)),
             };
         }
+        if method == "ui.pick" {
+            return Reply::from_result(Err("ui.pick: picker answers cannot be queued. Use the live dialog or document tools.".into()));
+        }
         let host = WindowHost::of(ctx);
         if let Some(queued) = input_method(method, params, &host, ViewportId::ROOT, &|_, _| None) {
             return match queued {
@@ -183,5 +186,72 @@ impl PdfCraftApp {
             },
             _ => requests::handle(self, ctx, method, params),
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod live_file_dialog_tests {
+    use super::*;
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::host::{Files, PickRequest, Picked, Wake};
+    use craft::ui::dialog::StackDialog;
+    use serde_json::json;
+    use std::path::Path;
+    use std::sync::Arc;
+
+    fn call(app: &mut PdfCraftApp, ctx: &egui::Context, root: &Path, method: &str, params: Value) {
+        let (req, _) = ControlRequest::new(method.to_owned(), params);
+        let root = root.to_path_buf();
+        let guard: crate::agent_scope::Guard =
+            Arc::new(move |path, _| path.starts_with(&root).then_some(()).ok_or_else(|| "outside the test folder".into()));
+        let Reply::Done(reply) = crate::agent_scope::confine(Some(&guard), || app.answer(ctx, &req)) else {
+            panic!("expected a completed reply");
+        };
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    #[test]
+    fn live_control_can_finish_the_open_fallback_chooser() {
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let path = dir.path().join("live.pdf");
+        let (files, mut panels) = FileService::scripted(Wake::none(), []);
+        let request = PickRequest::save("document").directory(dir.path()).suggested_extension("pdf").fallback(true);
+        let ticket = files.save(request, b"test document".to_vec());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        crate::PdfCraftApp::install_runtime(&ctx);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        let dialog = app.dialogs.get::<FileChooser>().expect("fallback opened").id().value().to_string();
+        call(&mut app, &ctx, dir.path(), "ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "live.pdf"}));
+        // A chooser accepts its destination once the file listing is ready. Let the
+        // real dialog finish that listing before confirming the current ticket.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !app.dialogs.get::<FileChooser>().and_then(StackDialog::json_fields).is_some_and(|fields| fields["listed"] == true) {
+            assert!(std::time::Instant::now() < deadline, "the scratch folder listing should finish");
+            ctx.run_ui(egui::RawInput::default(), |ui| app.dialogs.run(ui)).textures_delta.clear();
+            std::thread::yield_now();
+        }
+        call(&mut app, &ctx, dir.path(), "ui.dialog.confirm", json!({"dialog": dialog}));
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        assert!(matches!(files.take_answer(ticket), Some(Picked::Saved { path: saved, .. }) if saved == path));
+        assert_eq!(std::fs::read(path).expect("chosen output"), b"test document");
+    }
+
+    #[test]
+    fn live_control_can_answer_the_open_file_service_replace_prompt() {
+        let dir = tempfile::tempdir().expect("scratch folder");
+        let path = dir.path().join("existing.pdf");
+        std::fs::write(&path, b"old contents").expect("fixture");
+        let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: dir.path().join("existing"), filter: None }]);
+        let ticket = files.save(PickRequest::save("document").suggested_extension("pdf"), b"new contents".to_vec());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        let dialog = panels.open_questions().next().expect("replace prompt opened").value().to_string();
+        assert!(files.take_answer(ticket).is_none());
+        call(&mut app, &ctx, dir.path(), "ui.dialog.confirm", json!({"dialog": dialog, "choice": "proceed"}));
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        assert!(matches!(files.take_answer(ticket), Some(Picked::Saved { path: saved, .. }) if saved == path));
+        assert_eq!(std::fs::read(path).expect("chosen output"), b"new contents");
     }
 }
