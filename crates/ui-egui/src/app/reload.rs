@@ -238,6 +238,24 @@ mod tests {
         }
     }
 
+    /// Reload from disk drops the unsaved Apply redactions step in every view of the document.
+    #[test]
+    fn reloading_clears_the_apply_redactions_count_in_every_view() {
+        let (_dir, path) = TempDir::new("redactions-reload", &fixture(2));
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        let app = r.app();
+        let twin = {
+            let doc = app.session.get(app.views[0].id).unwrap();
+            app.views[0].twin(&doc.info)
+        };
+        app.views.push(twin);
+        app.views[0].redactions_applied = 1;
+        app.views[1].redactions_applied = 1;
+        app.replace_document(&ctx, 0, Arc::new(fixture(2)));
+        assert_eq!(app.views[1].redactions_applied, 0);
+    }
+
     /// #2348 review (CodeRabbit): a reload from disk replaces the document, so a signature
     /// placed since the last save is gone and the next save doesn't ask to lock it. A new
     /// version that can't be opened keeps the document, and the mark with it.

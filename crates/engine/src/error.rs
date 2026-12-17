@@ -15,6 +15,17 @@ pub enum SourceProblem {
     Unreadable(String),
 }
 
+/// Which tool made a copy that [`EditError::UnusableCopy`] refuses, to name it in the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CopyOf {
+    /// Optimize PDF (the PDF Optimizer, `doc_optimize`, a batch optimize step).
+    #[error("optimized copy")]
+    Optimize,
+    /// Reduce File Size.
+    #[error("reduced copy")]
+    Reduce,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum EditError {
     #[error("no such document")]
@@ -63,6 +74,10 @@ pub enum EditError {
     Sign(String),
     #[error("{0}")]
     Optimize(String),
+    /// A copy that Optimize PDF or Reduce File Size made would not open again, so it was not
+    /// written.
+    #[error("the {0} could not be reopened, so nothing was written: {1}")]
+    UnusableCopy(CopyOf, String),
     #[error("cancelled")]
     Cancelled,
     #[error("{0} isn't possible in a signed document: it would rewrite the file and invalidate the signatures")]

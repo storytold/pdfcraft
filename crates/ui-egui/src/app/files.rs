@@ -123,6 +123,7 @@ impl PdfCraftApp {
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
+                self.share_redaction_state(i);
                 // What the form's scripts said while it opened, as on opening. A tab in the background keeps it until
                 // it is shown, as its other script output waits (the frame hands on only the active document's):
                 // its messages and a failure's notice aren't said over another document.

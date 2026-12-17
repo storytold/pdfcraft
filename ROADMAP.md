@@ -272,6 +272,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 ## Progress log
 - **2026-12-16 (M3, #9227, #9220):** File > Exit no longer shows or binds Ctrl+Q on Windows, matching v0.22.0; macOS keeps Cmd+Q and Linux keeps Ctrl+Q. The tab strip's button reads "Open" (the translated File > Open label without its ellipsis); the File menu item keeps "Open…". Unit and UI regressions cover each platform's quit shortcut and the strip label; estimates unchanged.
+
+- **2026-12-04 (M8, #3123):** Redacting the last clipping glyph preserves an empty clip. Synthetic regressions cover clipping modes and saved-page rendering. Estimates unchanged.
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
 - **2026-11-25 (M7, #7190):** Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker. The synthetic tool and Edit double-click regressions cover the same two rows. Estimates unchanged.
