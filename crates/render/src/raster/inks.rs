@@ -109,6 +109,27 @@ impl Default for Memo {
     }
 }
 
+/// A pool's overprint-preview memory, for renderers outside it that draw the same document.
+///
+/// Renderers given it through [`crate::PageRenderer::share_inks`] separate a page once per zoom
+/// between them and the pool, and a page marked too slow stays on the usual raster for all of
+/// them. Get one from [`crate::RenderPool::ink_memo`] each time it is needed: a held memo keeps
+/// its marks and up to six composites after its pool is rebuilt or dropped. A renderer for other
+/// bytes ignores it.
+#[derive(Clone)]
+pub struct InkMemo {
+    pub(super) memo: Memo,
+    pub(super) bytes: std::sync::Weak<Vec<u8>>,
+}
+
+impl Memo {
+    /// Composites kept now.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> usize {
+        lock(&self.0).kept.len()
+    }
+}
+
 /// A running separation: it files its result and leaves [`MemoState::running`] when it ends,
 /// however it ends, so a request that stopped waiting for it doesn't waste it. It holds one of
 /// the [`MAX_LIVE`] slots until then.

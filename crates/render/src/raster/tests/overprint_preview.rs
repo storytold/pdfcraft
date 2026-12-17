@@ -135,3 +135,33 @@ fn a_page_within_the_spot_ink_limit_keeps_the_preview() {
     let page = spot_inks_page(32);
     assert!(page.warnings.is_empty(), "{:?}", page.warnings);
 }
+
+#[test]
+fn renderers_sharing_the_pools_memory_separate_a_zoomed_page_once() {
+    let bytes = pdf();
+    let pool = RenderPool::new(bytes.clone(), 1, preview());
+    let memo = pool.ink_memo();
+    // Two tiles of one zoom over the overlap, each from a renderer of its own, as a view draws them.
+    for x in [300, 400] {
+        let tile = Tile { x, y: 300, w: 100, h: 100 };
+        let page = PageRenderer::new(bytes.clone(), preview()).share_inks(&memo).render(request(0, Some(tile), 4.0));
+        assert!(page.error.is_none() && page.warnings.is_empty(), "{:?} {:?}", page.error, page.warnings);
+        assert!(mixed(rgb_at(&page.rgba, 100, 50, 50)), "{:?}", rgb_at(&page.rgba, 100, 50, 50));
+    }
+    assert_eq!(memo.memo.kept(), 1, "both tiles came from the composite the pool keeps");
+}
+
+#[test]
+fn a_renderer_for_other_bytes_keeps_its_own_memory() {
+    let pool = RenderPool::new(pdf(), 1, preview());
+    let memo = pool.ink_memo();
+    let page = PageRenderer::new(pdf(), preview()).share_inks(&memo).render(request(0, None, 1.0));
+    assert!(mixed(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
+    assert_eq!(memo.memo.kept(), 0, "another document's composite would be shown for this one");
+}
+
+#[test]
+fn a_cancelled_render_stops_waiting_for_its_inks() {
+    let page = PageRenderer::new(pdf(), preview()).render_cancellable(request(0, None, 1.0), &|| true);
+    assert!(page.error.as_deref().is_some_and(|e| e.contains("cancelled")), "{:?}", page.error);
+}

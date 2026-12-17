@@ -38,7 +38,7 @@ use crate::{Pixels, ReadingColors};
 mod inks;
 mod pool;
 
-pub use inks::InkFallback;
+pub use inks::{InkFallback, InkMemo};
 use pool::lock;
 #[cfg(test)]
 use pool::{BusyPublishGate, ParseGate, ParserState, PoolParser, RenderGate, Shared, same_request, worker, worker_settings};
@@ -593,8 +593,24 @@ impl PageRenderer {
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
     }
 
+    /// Share `memo`'s overprint-preview memory when it was made for this renderer's bytes;
+    /// otherwise keep this renderer's own.
+    pub fn share_inks(mut self, memo: &InkMemo) -> Self {
+        if std::sync::Weak::ptr_eq(&memo.bytes, &Arc::downgrade(&self.bytes)) {
+            self.inks = memo.memo.clone();
+        }
+        self
+    }
+
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
+        self.render_cancellable(req, &|| false)
+    }
+
+    /// [`Self::render`], ending a wait for the page's overprint-preview separation as soon as
+    /// `cancelled` returns true: the page then fails as cancelled. A render that isn't drawn ink by
+    /// ink doesn't look at `cancelled`. Never panics.
+    pub fn render_cancellable(&mut self, req: RenderRequest, cancelled: &dyn Fn() -> bool) -> RenderedPage {
         let start = Stopwatch::start();
         if self.pdf.is_ok() {
             self.stats.render_requests += 1;
@@ -616,7 +632,7 @@ impl PageRenderer {
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
         let settings = warning_settings(&self.settings, warnings.clone());
-        let route = inks::Route { memo: &self.inks, cancelled: &|| false };
+        let route = inks::Route { memo: &self.inks, cancelled };
         let (r, ink) = inks::render_page(&self.bytes, pdf, &cache, &settings, &self.config, req, route);
         let mut warnings = take_warnings(&warnings);
         warnings.extend(ink);

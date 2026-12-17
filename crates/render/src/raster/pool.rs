@@ -281,7 +281,8 @@ impl RenderPool {
             pool.spawn_worker();
         }
         if lock(&pool._workers).is_empty() {
-            pool.inline = Some(std::cell::RefCell::new(PageRenderer::new(bytes, config)));
+            let inks = pool.ink_memo();
+            pool.inline = Some(std::cell::RefCell::new(PageRenderer::new(bytes, config).share_inks(&inks)));
         }
         pool
     }
@@ -318,6 +319,11 @@ impl RenderPool {
     /// A pool without worker threads: renders inside `try_recv` (the web path; also used in tests).
     pub fn new_inline(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
         Self::with_mode(bytes, 0, config, true)
+    }
+
+    /// This pool's overprint-preview memory, for [`PageRenderer::share_inks`].
+    pub fn ink_memo(&self) -> super::InkMemo {
+        super::InkMemo { memo: self.shared.inks.clone(), bytes: Arc::downgrade(&self.bytes) }
     }
 
     /// `true` when rendering happens on the caller's thread (no worker threads available).
