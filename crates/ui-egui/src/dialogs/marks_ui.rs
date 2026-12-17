@@ -12,7 +12,7 @@ use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer};
-use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, StackDialog, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{
@@ -23,6 +23,7 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::primitives::textures::{TextureState, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::requests::PathKind;
+use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::DataColor;
 use craft::ui::text::TextField;
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
@@ -1523,9 +1524,9 @@ impl PdfCraftApp {
                 .ok_enabled(notes.ready)
                 .extra_buttons(if kind == MarkKind::HeaderFooter {
                     vec![
-                        ("insert.page".to_string(), tl!("Insert Page Number").into()),
-                        ("insert.date".to_string(), tl!("Insert Date").into()),
-                        ("insert.bates".to_string(), tl!("Insert Bates Number").into()),
+                        ("insert.page".to_string(), FooterButton::new(tl!("Insert Page Number"), DialogRole::Other)),
+                        ("insert.date".to_string(), FooterButton::new(tl!("Insert Date"), DialogRole::Other)),
+                        ("insert.bates".to_string(), FooterButton::new(tl!("Insert Bates Number"), DialogRole::Other)),
                     ]
                 } else {
                     Vec::new()
@@ -1556,7 +1557,15 @@ impl PdfCraftApp {
             dialog
         });
         // The pager row is there from the first pass, so the dialog is sized with its row.
-        dialog.set_preview_pager(Some(PanePager { shown: current + 1, count, shown_label: None, back: false, next: false, unit: PagerUnit::Page }));
+        dialog.set_preview_pager(Some(PanePager {
+            shown: current + 1,
+            count,
+            shown_label: None,
+            back: false,
+            next: false,
+            unit: PagerUnit::Page,
+            keys: None,
+        }));
         self.dialogs.open(dialog);
         self.marks_preview = Some(MarksPreview::new(kind, self.host.jobs_shared().clone(), self.wake.clone()));
     }
@@ -1591,13 +1600,20 @@ impl PdfCraftApp {
             let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) else {
                 return;
             };
-            (dialog.fields().clone(), dialog.take_edited(), dialog.pick_color(), dialog.pick_path(), dialog.take_action(), dialog.take_preview_step())
+            (
+                dialog.fields().clone(),
+                dialog.take_edited(),
+                dialog.take_color_request(),
+                dialog.pick_path(),
+                dialog.take_action(),
+                dialog.take_preview_step(),
+            )
         };
         if let Some(request) = colour {
             let key = request.key.clone();
             self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
                 if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id(dialog_key(kind))) {
-                    dialog.answer_color(key, colour);
+                    dialog.answer_color(&key, colour);
                 }
             });
         }
@@ -1693,7 +1709,8 @@ impl PdfCraftApp {
         let tint =
             (kind == MarkKind::Background && !d.use_file).then(|| DataColor::new(background_tint(d, d.backdrops.found(doc, target).flatten())));
 
-        let pager = PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page };
+        let pager =
+            PanePager { shown: target + 1, count, shown_label: None, back: back.is_some(), next: next.is_some(), unit: PagerUnit::Page, keys: None };
         // A background, or a watermark that appears behind the page, shows where the page paints
         // nothing, unless the page's own backdrop will hide it; a watermark on top covers the page.
         let behind = if kind == MarkKind::Background { !backdrop_hides(d, d.backdrops.found(doc, target).flatten()) } else { d.wm.behind };

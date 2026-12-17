@@ -46,7 +46,7 @@ fn harness_on_file(path: String, files: Arc<ScriptedFiles>) -> Harness<'static, 
 
 /// Answers the next pick with `path`.
 fn pick(files: &ScriptedFiles, path: &std::path::Path) {
-    files.queue(Picked::Paths(vec![path.to_owned()]));
+    files.queue(Picked::Saved { path: path.to_owned(), file_type: None });
 }
 
 /// The text of the newest notice card the main window shows.
@@ -298,6 +298,19 @@ fn undoing_delivered_redactions_asks_where() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An Apply redactions run through `apply_edit` counts the step, as the Apply dialog's does.
+#[test]
+fn apply_edit_counts_an_apply_redactions_step() {
+    let mut h = harness();
+    h.execute("redact.pages");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::ApplyRedactions { pages: None }));
+    assert_eq!(h.state().views[0].redactions_applied, 1);
+}
+
 /// Once every Apply redactions step is delivered, Save writes in place again even though the web
 /// build keeps the steps counted for the `_Redacted` name.
 #[test]
@@ -384,10 +397,10 @@ fn undoing_saved_redactions_while_the_save_dialog_is_open_asks_again() {
     }
     assert_eq!(h.state().views[0].redactions_undone_after_save, 1);
     let elsewhere = dir.join("contract_restored.pdf");
-    assert!(files.answer(Picked::Paths(vec![copy.clone()])).is_some(), "first Save dialog is open");
+    assert!(files.answer(Picked::Saved { path: copy.clone(), file_type: None }).is_some(), "first Save dialog is open");
     h.run_steps(3);
     assert_eq!(files.file(&copy).unwrap(), saved, "the first answer was discarded when redactions changed");
-    assert!(files.answer(Picked::Paths(vec![elsewhere.clone()])).is_some(), "Save asked again and waits for the user");
+    assert!(files.answer(Picked::Saved { path: elsewhere.clone(), file_type: None }).is_some(), "Save asked again and waits for the user");
     // The write runs on a worker: step until it has landed.
     crate::support::wait_until(&mut h, "the save to land", |_| files.file(&elsewhere).is_some());
     assert_eq!(files.file(&copy).unwrap(), saved, "the redacted copy is left as it was");
@@ -422,10 +435,10 @@ fn undoing_apply_redactions_while_the_save_dialog_is_open_asks_again() {
     h.execute("edit.undo");
     assert_eq!(h.state().views[0].redactions_applied, 0);
     let elsewhere = dir.join("contract_copy.pdf");
-    assert!(files.answer(Picked::Paths(vec![copy.clone()])).is_some(), "first Save dialog is open");
+    assert!(files.answer(Picked::Saved { path: copy.clone(), file_type: None }).is_some(), "first Save dialog is open");
     h.run_steps(3);
     assert!(files.file(&copy).is_none(), "the first answer was discarded when redactions were undone");
-    assert!(files.answer(Picked::Paths(vec![elsewhere.clone()])).is_some(), "Save asked again and waits for the user");
+    assert!(files.answer(Picked::Saved { path: elsewhere.clone(), file_type: None }).is_some(), "Save asked again and waits for the user");
     // The write runs on a worker: step until it has landed.
     crate::support::wait_until(&mut h, "the save to land", |_| files.file(&elsewhere).is_some());
     assert!(files.file(&copy).is_none(), "the unredacted content is not saved under the _Redacted name");
