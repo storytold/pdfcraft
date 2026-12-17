@@ -352,6 +352,45 @@ fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission()
     assert!(h.state().print_draft.driver_settings_error.is_none());
 }
 
+#[test]
+fn driver_properties_wait_while_a_job_is_still_being_sent() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(false)
+    }));
+    // The job is queued but not run, so it is still holding the spooler while it is being sent.
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.ok();
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the job is sent");
+    assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("still being sent")));
+    assert!(h.state().print_draft.driver_settings_error.is_none(), "waiting must not stop the next print");
+    // Once the job has been sent, Properties opens as usual.
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1);
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+}
+
 /// A printer list of the named printers, the first the default, with no papers of their own.
 fn list_printers(h: &mut Rig, names: &[&str]) {
     let listed: Vec<spool::Printer> = names.iter().enumerate().map(|(i, n)| printer(n, i == 0)).collect();

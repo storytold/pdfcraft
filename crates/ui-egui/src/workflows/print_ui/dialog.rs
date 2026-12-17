@@ -406,6 +406,14 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {
+            // The driver's dialog runs on the GUI thread, and a job holds the spooler's provider lock
+            // until the spooler has taken every sheet (`spool::submit_with_progress`): opening it now
+            // would freeze the window for the length of the job. Say so instead.
+            // A notice, not `driver_settings_error`: that one stops Print until Properties… opens again.
+            if !self.print_tasks.running.is_empty() {
+                self.notify_tr("Printer properties can't open while a print job is still being sent. Try again when it finishes.");
+                return;
+            }
             #[cfg(windows)]
             let parent = winsafe::HWND::GetActiveWindow().map(|h| h.ptr() as isize);
             #[cfg(not(windows))]
