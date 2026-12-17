@@ -695,12 +695,18 @@ fn resolved_ref(doc: &Document, o: &Object) -> Option<ObjRef> {
     None
 }
 
+/// The first leaf page that owns each shared `/Annots` array object and each annotation object.
+struct AnnotationOwners {
+    arrays: HashMap<ObjRef, usize>,
+    objects: HashMap<ObjRef, usize>,
+}
+
 /// Which page owns each listed annotation, using the rule the annotation listing applies: a
 /// shared `/Annots` array object belongs to the first leaf page that names it, and an annotation
 /// object belongs to the first page whose array was read that lists it. This is what a reader
 /// reports on that page, so moving it from any later page would move a comment the reader shows
 /// on an earlier one.
-fn annotation_owners(doc: &Document) -> Result<(HashMap<ObjRef, usize>, HashMap<ObjRef, usize>), AnnotError> {
+fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError> {
     let mut arrays: HashMap<ObjRef, usize> = HashMap::new();
     let mut objects: HashMap<ObjRef, usize> = HashMap::new();
     for (number, page) in page_refs(doc)?.into_iter().enumerate() {
@@ -720,7 +726,7 @@ fn annotation_owners(doc: &Document) -> Result<(HashMap<ObjRef, usize>, HashMap<
             }
         }
     }
-    Ok((arrays, objects))
+    Ok(AnnotationOwners { arrays, objects })
 }
 
 /// Map one page's annotations through `m` (a PDF matrix `[a b c d e f]`), geometry only: a
@@ -737,19 +743,19 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
         return Err(AnnotError::Invalid("invalid transform".into()));
     }
     let p = page_ref(doc, page)?;
-    let (owned_arrays, owners) = annotation_owners(doc)?;
+    let owners = annotation_owners(doc)?;
     // A shared `/Annots` array object is listed on its first page only; a later page listing it
     // owns none of its entries, so there is nothing here the reader places on this page to move.
     if let Some(annots) = doc.get(p).as_dict().and_then(|d| d.get(b"Annots"))
         && let Some(id) = resolved_ref(doc, annots)
-        && owned_arrays.get(&id).is_some_and(|&owner| owner != page)
+        && owners.arrays.get(&id).is_some_and(|&owner| owner != page)
     {
         return Ok(false);
     }
     // An annotation or pop-up object listed on an earlier page belongs there, not to this page's
     // transform. One no page lists (a pop-up only a comment's `/Popup` names) is this comment's
     // own and follows it.
-    let belongs_elsewhere = |r: ObjRef| owners.get(&r).is_some_and(|&owner| owner != page);
+    let belongs_elsewhere = |r: ObjRef| owners.objects.get(&r).is_some_and(|&owner| owner != page);
     let mut list = annots(doc, p);
     let mut inline = false;
     // A note PdfCraft makes lists its pop-up among the page's annotations and also names it in
@@ -790,7 +796,7 @@ pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Re
             && let Some(mut d) = doc.get(r).as_dict().cloned()
             && let Some(rect) = d.get(b"Rect").filter(|o| !resolved_null(doc, o))
         {
-            let rect = mapped_rect(doc, &rect, m)?;
+            let rect = mapped_rect(doc, rect, m)?;
             d.set(b"Rect".to_vec(), rect);
             pending.push((r, d));
         }

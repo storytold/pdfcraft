@@ -1,6 +1,6 @@
 //! Placing what a page draws with a matrix, without re-encoding it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
 
@@ -17,7 +17,8 @@ const MAX_COMPONENT: f64 = 1e7;
 
 /// Wrap the page's content streams in `m`: what the page draws is placed by the matrix, with the
 /// page's size, boxes and everything else in the file left as it is. Returns whether the page had
-/// content to wrap.
+/// content to wrap. Either the page content, its annotations and its added items' records all
+/// move together, or nothing is written and an error says what could not follow.
 pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<bool, EditError> {
     let [a, b, c, d, e, f] = m;
     if !m.iter().all(|x| x.is_finite()) || [a, b, c, d].iter().all(|x| *x == 0.0) {
@@ -27,10 +28,14 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
         return Err(EditError::Invalid("the page transform must keep every component under 1e7".into()));
     }
     let p = page_dict(doc, page)?;
-    let Some(streams) = PageStreams::read(doc, &p.dict) else {
+    // Read only the stream references and dictionaries here. Wrapping passes every plain stream
+    // through unchanged, so its bytes are never needed: decoding (and keeping) them would cost
+    // their full inflated size and could refuse a page whose filter this build cannot decode but
+    // the reader that displayed it did. Only marked added-item streams are decoded below.
+    let Some(entries) = PageStreams::dictionaries(doc, &p.dict) else {
         return Err(EditError::Invalid(format!("the content of page {} could not be read", page.saturating_add(1))));
     };
-    if streams.data.is_empty() {
+    if entries.is_empty() {
         return Ok(false);
     }
     // A singular matrix merely flattens plain content and comments, which is what the caller
@@ -38,16 +43,41 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     // added item is different: the matrix would give its recorded box zero area, and the
     // `/PCPlacement` written for it could not be inverted when the item's stream is regenerated.
     // Refuse it for the whole page before anything is written.
-    let has_added_items =
-        streams.refs().into_iter().any(|stream| doc.get(stream).as_dict().is_some_and(|d| d.name(b"PCMark") == Some(&b"Added"[..])));
+    let has_added_items = entries.iter().any(|(_, d)| d.name(b"PCMark") == Some(&b"Added"[..]));
     if has_added_items && inverted(m).is_none() {
         return Err(EditError::Invalid(
             "the page has added items, which need an invertible placement; this matrix has a singular linear part".into(),
         ));
     }
-    // The annotations first: the matrix has been checked above, so this cannot refuse the edit
-    // after `/Contents` changed, and a page wrapped while its comments stay put would show them in
-    // the old place.
+    let existing: Vec<ObjRef> = entries.iter().map(|(r, _)| *r).collect();
+    // Plan the added items' new records before writing anything. A box that cannot be read or
+    // placed, or a recorded view that cannot be inverted, would otherwise leave the page wrapped
+    // while the item's record still described its old place. Each stream is handled once, even
+    // when `/Contents` lists it twice, and its box is moved in the unit it was recorded in.
+    let view = p.view_matrix(doc);
+    let unit = p.user_unit(doc);
+    let mut seen: HashSet<ObjRef> = HashSet::new();
+    let mut planned: Vec<(ObjRef, Dict, Vec<u8>)> = Vec::new();
+    for (stream, dict) in &entries {
+        if !seen.insert(*stream) || !is_added_dict(dict) {
+            continue;
+        }
+        let data = PageStreams::decode_stream(doc, *stream)
+            .ok_or_else(|| EditError::Invalid(format!("an added item's stream on page {} could not be decoded", page.saturating_add(1))))?;
+        let params = dict
+            .get(b"PCAdded")
+            .map(|o| doc.resolve(o))
+            .and_then(|o| o.as_dict().cloned())
+            .ok_or_else(|| EditError::Invalid("an added item's parameters could not be read, so its placement cannot be recorded".into()))?;
+        let mut local = dict.clone();
+        for k in [&b"Length"[..], b"Filter", b"DecodeParms", b"DL"] {
+            local.remove(k);
+        }
+        local.set(b"PCAdded".to_vec(), Object::Dict(placed_added_item(doc, &params, view, m, unit)?));
+        planned.push((*stream, local, data));
+    }
+    // The annotations map all their geometry before writing and refuse the page for geometry they
+    // cannot represent, so a refusal here leaves no wrapper behind and no annotation changed.
     pdfcraft_annot::transform_annotations(doc, page, m)
         .map_err(|e| EditError::Invalid(format!("the annotations of page {} could not be placed with it: {e}", page.saturating_add(1))))?;
     // The wrapper gets two streams of its own. An added-content item's stream can be the page's
@@ -67,22 +97,13 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     // A newline first: the stream before it need not end with one, and `Q` may not run into its
     // last token.
     let closer = doc.add(Object::Stream(Stream::flate(Dict::new(), b"\nQ\n")));
-    let existing = streams.refs();
     // A marked stream may be shared with another page (import keeps the reference shared), so
     // writing `/PCAdded` or `/PCPlacement` on it would move that page's item too. Each one the
     // page lists becomes a page-local copy first: the same dictionary and bytes, reached only
     // from this page's `/Contents`.
     let mut local: BTreeMap<ObjRef, ObjRef> = BTreeMap::new();
-    for &stream in &existing {
-        if local.contains_key(&stream) || !is_added(doc, stream) {
-            continue;
-        }
-        let Some((dict, data)) = streams.entry(stream) else { continue };
-        let mut dict = dict.clone();
-        for k in [&b"Length"[..], b"Filter", b"DecodeParms", b"DL"] {
-            dict.remove(k);
-        }
-        local.insert(stream, doc.add(Object::Stream(Stream::flate(dict, data))));
+    for (stream, dict, data) in planned {
+        local.insert(stream, doc.add(Object::Stream(Stream::flate(dict, &data))));
     }
     let mut contents: Vec<Object> = Vec::with_capacity(existing.len() + 2);
     contents.push(Object::Ref(opener));
@@ -90,10 +111,6 @@ pub fn transform_page_content(doc: &mut Document, page: usize, m: [f64; 6]) -> R
     contents.push(Object::Ref(closer));
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents)))?;
     transform_patterns(doc, &p, m)?;
-    let copies: Vec<ObjRef> = local.values().copied().collect();
-    let view = p.view_matrix(doc);
-    let unit = p.user_unit(doc);
-    transform_added_items(doc, &copies, view, m, unit)?;
     Ok(true)
 }
 
@@ -124,10 +141,10 @@ fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
     a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
 }
 
-/// Whether `stream` is an added item's stream: the only kind whose metadata a transform changes.
-fn is_added(doc: &Document, stream: ObjRef) -> bool {
-    let obj = doc.get(stream);
-    obj.as_dict().is_some_and(|d| d.name(b"PCMark") == Some(&b"Added"[..]) && d.get(b"PCAdded").is_some())
+/// Whether `dict` is an added item's stream dictionary: the marked kind whose metadata a
+/// transform changes and whose decoded bytes it therefore has to read.
+fn is_added_dict(dict: &Dict) -> bool {
+    dict.name(b"PCMark") == Some(&b"Added"[..]) && dict.get(b"PCAdded").is_some()
 }
 
 /// The matrix under `key` in `d`, or `None` when it is not six finite numbers.
@@ -234,34 +251,34 @@ fn transform_patterns(doc: &mut Document, page: &pdfcraft_model::Page, m: [f64; 
 /// draws the fresh content through that affine basis, so the recorded box and the appearance the
 /// page gave the item both survive.
 ///
-/// Each stream is handled once, even when `/Contents` lists it twice, and its box is moved in the
-/// unit it was recorded in: an item written while the page had a different `/UserUnit` stores its
-/// coordinates in that unit, and the display-space move has to be converted to and from it.
-fn transform_added_items(doc: &mut Document, streams: &[ObjRef], view: [f64; 6], m: [f64; 6], unit: f64) -> Result<(), EditError> {
-    for &stream in streams {
-        let obj = doc.get(stream);
-        let Some(dict) = obj.as_dict() else { continue };
-        if dict.name(b"PCMark") != Some(&b"Added"[..]) {
-            continue;
-        }
-        let Some(params) = dict.get(b"PCAdded").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()) else { continue };
-        let mut params = params;
-        let scale = unit / crate::added::recorded_unit(doc, &params);
-        // The record is in the display space of its own view. A record written while the page had
-        // another `/UserUnit` is still in that older unit, as before, so only a record already in
-        // this unit can be moved in its recorded view; the rest fall back to the current view.
-        let basis = if scale == 1.0 { crate::added::recorded_basis(doc, &params).filter(|b| inverted(*b).is_some()).unwrap_or(view) } else { view };
-        let Some(inverse) = inverted(basis) else { continue };
-        let box_matrix = followed(followed(basis, m), inverse);
-        if let Some(rect) = params.get(b"Rect").and_then(|o| mapped_box(doc, o, box_matrix, scale)) {
-            params.set(b"Rect".to_vec(), rect);
-        }
-        // Record the view this record is now in, so a later list reads the same frame the box was
-        // just moved in. An item that recorded one already keeps it.
-        params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
-        let placement = stored_matrix(doc, &params, b"PCPlacement").map_or(m, |already| followed(already, m));
-        params.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
-        doc.update_dict(stream, |d| d.set(b"PCAdded".to_vec(), Object::Dict(params)))?;
+/// The `/PCAdded` of an added item after `m`: its box moved in the unit it was recorded in (an
+/// item written while the page had a different `/UserUnit` stores its coordinates in that unit,
+/// and the display-space move has to be converted to and from it), and the placement the wrapper
+/// now applies recorded so regenerating its stream later keeps the item at that box. `Err` when
+/// the record cannot be read or moved, so the caller can leave the whole page as it was rather
+/// than write a placement that does not describe it.
+fn placed_added_item(doc: &Document, params: &Dict, view: [f64; 6], m: [f64; 6], unit: f64) -> Result<Dict, EditError> {
+    let mut params = params.clone();
+    let scale = unit / crate::added::recorded_unit(doc, &params);
+    // The record is in the display space of its own view. A record written while the page had
+    // another `/UserUnit` is still in that older unit, as before, so only a record already in
+    // this unit can be moved in its recorded view; the rest fall back to the current view.
+    let basis = if scale == 1.0 { crate::added::recorded_basis(doc, &params).filter(|b| inverted(*b).is_some()).unwrap_or(view) } else { view };
+    let Some(inverse) = inverted(basis) else {
+        return Err(EditError::Invalid("an added item's recorded view cannot be inverted, so its box cannot be moved with the page".into()));
+    };
+    let box_matrix = followed(followed(basis, m), inverse);
+    let rect = params.get(b"Rect").ok_or_else(|| EditError::Invalid("an added item has no recorded box to move with the page".into()))?;
+    let rect = mapped_box(doc, rect, box_matrix, scale)
+        .ok_or_else(|| EditError::Invalid("an added item's recorded box could not be read or placed with the page".into()))?;
+    params.set(b"Rect".to_vec(), rect);
+    // Record the view this record is now in, so a later list reads the same frame the box was
+    // just moved in. An item that recorded one already keeps it.
+    params.set(b"DrawBasis".to_vec(), Object::Array(basis.iter().map(|v| Object::Real(*v)).collect()));
+    let placement = stored_matrix(doc, &params, b"PCPlacement").map_or(m, |already| followed(already, m));
+    if !placement.iter().all(|v| v.is_finite()) {
+        return Err(EditError::Invalid("an added item's placement cannot be represented".into()));
     }
-    Ok(())
+    params.set(b"PCPlacement".to_vec(), Object::Array(placement.iter().map(|v| Object::Real(*v)).collect()));
+    Ok(params)
 }

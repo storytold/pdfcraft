@@ -681,6 +681,15 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+/// Place one page and remember whether its content was wrapped, so a batch of only placements
+/// that changed nothing can skip the history step.
+fn place_page_content(doc: &mut pdfcraft_cos::Document, page: usize, transform: [f64; 6], cx: &mut EditCtx) -> Result<(), EditError> {
+    if pdfcraft_edit::transform_page_content(doc, page, transform)? {
+        cx.page_content_changed = true;
+    }
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -714,9 +723,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
         Edit::TransformPageContent { page, transform } => {
-            if pdfcraft_edit::transform_page_content(doc, *page, *transform)? {
-                cx.page_content_changed = true;
-            }
+            place_page_content(doc, *page, *transform, cx)?;
         }
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
