@@ -572,6 +572,9 @@ struct Walk {
     /// save and restore them too (ISO 32000-2 §9.4.1 as corrected by the PDF Association's
     /// errata, issue 368), as the renderer does.
     stack: Vec<(Gs, Matrix, Matrix)>,
+    /// A `q` went past [`MAX_GS_STACK`](crate::verify::limits::MAX_GS_STACK) (#10335): what the
+    /// content draws after it can't be followed, and it is said once.
+    too_deep: bool,
     tm: Matrix,
     tlm: Matrix,
     fonts_res: Dict,
@@ -602,6 +605,7 @@ impl Walk {
         Self {
             gs,
             stack: Vec::new(),
+            too_deep: false,
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
             fonts_res: res_dict(doc, resources, b"Font"),
@@ -800,9 +804,32 @@ impl Walk {
         // behind clipping (F-008). Refuse partial clip retention and remove the path.
     }
 
+    /// Content that saves the graphics state deeper than the stack is kept: Apply refuses the
+    /// page, and the scans count it, as for a form whose `/Matrix` can't be read.
+    fn stack_too_deep(&mut self, scope: &mut Scope<'_>) {
+        if std::mem::replace(&mut self.too_deep, true) {
+            return;
+        }
+        if scope.mode == Mode::Apply {
+            self.out.error.get_or_insert_with(|| {
+                RedactError::Refused(format!(
+                    "the content saves the graphics state more than {} levels deep, so what it draws can't be followed",
+                    crate::verify::limits::MAX_GS_STACK
+                ))
+            });
+        } else if scope.everywhere() {
+            scope.layer_blocks += 1;
+        } else {
+            self.out.residue += 1;
+        }
+    }
+
     fn graphics_state(&mut self, doc: &Document, scope: &mut Scope<'_>, op: &Op) {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
+            // Each saved state is a copy of the whole state: the stack is bounded, as the proof's
+            // and the renderer's are, and content that goes deeper fails closed (#10335).
+            b"q" if self.stack.len() >= crate::verify::limits::MAX_GS_STACK => self.stack_too_deep(scope),
             b"q" => self.stack.push((self.gs.clone(), self.tm, self.tlm)),
             b"Q" => {
                 if let Some((g, m, lm)) = self.stack.pop() {
