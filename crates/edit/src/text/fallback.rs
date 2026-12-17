@@ -353,13 +353,14 @@ fn mark_faces(family: crate::added::Family) -> Vec<&'static EmbeddedFace> {
 /// Whether the mark fallback faces can draw every CJK character in `text`, using the same face
 /// selection as [`mark_type3_font`]. A build without craft-fonts has no such face.
 pub(crate) fn cjk_drawable(text: &str, family: crate::added::Family) -> bool {
-    let chars: Vec<char> = text.chars().filter(|ch| needs_japanese(*ch) && !is_variation_selector(*ch)).collect();
+    let mut chars: Vec<char> = text.chars().filter(|ch| needs_japanese(*ch) && !is_variation_selector(*ch)).collect();
     if chars.is_empty() {
         return !text.chars().any(is_variation_selector);
     }
+    chars.sort_unstable();
+    chars.dedup();
     let faces = mark_faces(family);
-    fallback_face(&faces, &chars, |face, ch| japanese_glyph_from(face, ch).is_ok())
-        .is_some_and(|face| chars.iter().all(|ch| japanese_glyph_from(face, *ch).is_ok()))
+    faces.iter().any(|face| chars.iter().all(|ch| pdfcraft_fonts::face_has(face.bytes, *ch)))
 }
 
 /// The Type 3 fallback for a header or footer's CJK, using the Hans face first so Simplified

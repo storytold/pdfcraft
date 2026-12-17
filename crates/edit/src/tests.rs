@@ -431,6 +431,35 @@ fn removing_one_headers_bates_leaves_a_shared_stream_of_another_header_alone() {
 }
 
 #[test]
+fn bates_removal_refuses_when_a_bates_mark_records_settings_it_cannot_read() {
+    let mut doc = fixture();
+    add_header_footer(&mut doc, &[0], &shrinking("CONFIDENTIAL", "<<Bates Number#6#1#X-#>>"), false, &cx()).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut changed = 0;
+    for o in crate::place::content_list(&doc, &page) {
+        let Some(r) = o.as_ref() else { continue };
+        if !crate::apply::is_bates(&doc, &o) {
+            continue;
+        }
+        let settings = match &*doc.resolve(&o) {
+            Object::Stream(s) => s.dict.get(crate::marks::SETTINGS_KEY).cloned(),
+            _ => None,
+        }
+        .expect("a live Bates stream records its settings");
+        let mut broken = HeaderFooter::from_object(&doc, &settings).unwrap();
+        broken.text[1] = "\u{1F600}".into();
+        let broken = broken.to_object();
+        doc.update_dict(r, |d| d.set(crate::marks::SETTINGS_KEY.to_vec(), broken.clone())).unwrap();
+        changed += 1;
+    }
+    assert!(changed >= 1);
+    let before = streams(&doc, 0);
+    let err = remove_bates(&mut doc, &[0]).unwrap_err().to_string();
+    assert!(err.contains("can't read"), "{err}");
+    assert_eq!(streams(&doc, 0), before, "nothing is removed when the settings can't be read");
+}
+
+#[test]
 fn headers_without_the_bates_key_survive_remove_bates() {
     let mut doc = fixture();
     let page = pdfcraft_model::pages(&doc)[0].clone();

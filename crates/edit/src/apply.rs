@@ -561,11 +561,19 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
     let mut had: Vec<(usize, HeaderFooter)> = Vec::new();
     for &i in pages {
         for o in all.get(i).map(|p| content_list(doc, p)).unwrap_or_default() {
-            if is_bates(doc, &o)
-                && let Some(s) = recorded_settings(doc, &o)
-                && !had.iter().any(|(p, h)| *p == i && *h == s)
-            {
-                had.push((i, s));
+            if is_bates(doc, &o) {
+                // Removing the Bates stream also has to strip its slots from the settings the
+                // remaining streams of this mark record. In a build that can't read them (for
+                // example a CJK template without the fallback font), leaving the old template
+                // would let a later Update draw the removed numbers again.
+                let Some(s) = recorded_settings(doc, &o) else {
+                    return Err(EditError::Invalid(
+                        "this header and footer records settings this build can't read, so its Bates numbers can't be removed safely".into(),
+                    ));
+                };
+                if !had.iter().any(|(p, h)| *p == i && *h == s) {
+                    had.push((i, s));
+                }
             }
         }
     }
