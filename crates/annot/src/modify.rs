@@ -799,7 +799,10 @@ fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> bool {
         d.set(b"Rect".to_vec(), rect);
         changed = true;
     }
-    for k in [&b"QuadPoints"[..], b"L", b"CL", b"Vertices"] {
+    // `/PCMeasurePoints` holds the points a radius or diameter was fitted to: the measurement
+    // reader fits the circle from them and only uses `/Rect` to place the caption, so leaving
+    // them behind would measure a circle on the page the page no longer draws.
+    for k in [&b"QuadPoints"[..], b"L", b"CL", b"Vertices", b"PCMeasurePoints"] {
         if let Some(points) = d.get(k).and_then(|o| mapped_points(doc, o, m)) {
             d.set(k.to_vec(), points);
             changed = true;
