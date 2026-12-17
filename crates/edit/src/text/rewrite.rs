@@ -4,7 +4,7 @@ use super::fallback::{
     source_character_advance, source_encodes, source_fallback_runs, source_family, source_program_completes, source_runs, source_show, source_space,
     source_width, type3_encode, type3_font,
 };
-use super::interp::{Carry, Origin, TextState, interpret};
+use super::interp::{Carry, Origin, TextState, interpret, to_frame};
 use super::lines::{
     content_streams, dropped_advances, dropped_side_effects, first_op_after_damage, joined, page_dict, reopen_text_object, rewritten_contents,
     show_side_effects, splice, text_lines,
@@ -468,15 +468,24 @@ fn paragraph_gaps(
 /// The tolerance is a few points — enough for two edges that were meant to match to differ by
 /// rounding, and no more. It is deliberately not the text size, which the document chooses: a
 /// font stated at a hundred points would swallow every row on the page.
-fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64) -> bool {
-    // A turned row's edges are not horizontal, so its right edge is not where it was put. The
-    // angle comes out of `atan2`, so an upright row carries a residue rather than a plain zero.
-    if b.lines.len() != 1 || b.rotation.abs() > 0.01 {
+///
+/// Edges are measured along the row's baseline, with `crop` (the page's crop box) and the other
+/// text taken into the same axes. For an upright row those are the page's own. A row drawn turned
+/// on a page that `rotate` turns back (an AutoCAD sheet plotted landscape on portrait paper) reads
+/// upright on screen, and there its baseline runs along the displayed page (#10025).
+fn right_anchored_row(b: &TextBlock, lines: &[TextLine], crop: [f64; 4], rotate: i64) -> bool {
+    // Any other turned row's edges are not horizontal on screen, so its right edge is not where it
+    // was put. The angle comes out of `atan2`, so an upright row carries a residue rather than a
+    // plain zero.
+    let on_screen = (b.rotation - rotate as f64).rem_euclid(360.0);
+    if b.lines.len() != 1 || (b.rotation.abs() > 0.01 && on_screen.min(360.0 - on_screen) > 0.01) {
         return false;
     }
     let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
+    let dir = row.direction();
     let tol = row.size.abs().clamp(0.5, 4.0);
-    let (left, right) = (b.rect[0], b.rect[2]);
+    let [left, _, right, _] = along(dir, b.rect);
+    let right_margin = along(dir, crop)[2] - 36.0;
     if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() {
         return false;
     }
@@ -489,14 +498,33 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64) -> b
         if b.lines.contains(&i) {
             continue;
         }
-        if (other.rect[2] - right).abs() <= tol {
+        let [other_left, _, other_right, _] = along(dir, other.rect);
+        if (other_right - right).abs() <= tol {
             right_aligned = true;
         }
-        if (other.rect[0] - left).abs() <= tol {
+        if (other_left - left).abs() <= tol {
             left_aligned = true;
         }
     }
     right_aligned && !left_aligned
+}
+
+/// The box covering `rect` (in user space) in the axes of a baseline running along `dir`:
+/// `[along0, across0, along1, across1]`. For upright text that is `rect` itself.
+fn along(dir: (f64, f64), rect: [f64; 4]) -> [f64; 4] {
+    let corners = [(rect[0], rect[1]), (rect[2], rect[1]), (rect[0], rect[3]), (rect[2], rect[3])].map(|c| to_frame(dir, c));
+    corners
+        .iter()
+        .fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, &(a, c)| [b[0].min(a), b[1].min(c), b[2].max(a), b[3].max(c)])
+}
+
+/// How long a turned row anchored at its right edge may grow, back along its baseline to the
+/// displayed page's left margin, as an upright one grows to the page's (#10025). `frame` is the
+/// row's box in its own axes and `offset` the move asked for, in user space.
+fn turned_anchored_width(frame: [f64; 4], crop: [f64; 4], dir: (f64, f64), offset: [f64; 2], width: f64) -> f64 {
+    let left_margin = along(dir, crop)[0] + 36.0;
+    let right = frame[2] + to_frame(dir, (offset[0], offset[1])).0;
+    width.max(right - left_margin).min(14_400.0)
 }
 
 /// Where a paragraph sits on its page, for choosing the width it is laid out in.
@@ -1201,17 +1229,22 @@ pub(crate) fn rewrite_block_from(
     // A detected left-to-right right-aligned row keeps its right edge only when no other alignment
     // is asked for: centre, left and justify measure from the left edge, so they would run off
     // the page from a box that reaches back to the left margin.
-    let anchored_right = (rtl
-        || (!centred && matches!(style.align, None | Some(crate::added::Align::Right)) && right_anchored_row(&b, &lines, crop[2] - 36.0)))
-        && upright
+    let anchored_right = ((rtl && upright)
+        || (!rtl
+            && !centred
+            && matches!(style.align, None | Some(crate::added::Align::Right))
+            && right_anchored_row(&b, &lines, crop, p.rotation(doc))))
         && style.width.is_none()
         && members.len() == 1;
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
     let align =
         if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };
-    // Where a right-aligned line ends, from the paragraph's left edge (user space).
-    let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
+    // Where a right-aligned line ends, from the paragraph's left edge (user space): the row's
+    // advance, which is its box less the slant across its height. The new text's box overhangs its
+    // advance as far, so it ends where the old box did (review on #10059).
+    let overhang = first.slant().abs() * (frame[3] - frame[1]);
+    let right_edge = if anchored_right { ((frame[2] - frame[0]) - overhang).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
     let type3 = if !reuse && needs_type3(&flat) {
@@ -1236,10 +1269,16 @@ pub(crate) fn rewrite_block_from(
         k,
     };
     let width = if !upright && style.width.is_none() && members.len() == 1 {
-        turned_line_width(first, crop, [dx, dy], width, &text, &advance)
+        if anchored_right {
+            turned_anchored_width(frame, crop, first.direction(), [dx, dy], width)
+        } else {
+            turned_line_width(first, crop, [dx, dy], width, &text, &advance)
+        }
     } else {
         width
     };
+    // The rows it wraps into overhang their advance as far, so they have that much less room.
+    let width = if anchored_right { (width - overhang).max(0.0) } else { width };
     let right_edge = if anchored_right { right_edge } else { width };
     // Every paragraph wrapped on its own; `starts` marks a paragraph's first line (but the first's).
     let (wrapped, starts) = wrap_paragraphs(&text, width + 0.5, |s| advance.of(s));

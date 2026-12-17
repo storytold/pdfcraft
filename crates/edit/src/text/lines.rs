@@ -68,6 +68,16 @@ impl TextLine {
         direction(&Matrix(self.origin.tm).then(&Matrix(self.origin.ctm)))
     }
 
+    /// How far its glyph boxes lean along its baseline per unit across it: 0 unless its text
+    /// space is sheared (oblique text). Its box is then wider than its advance by this times
+    /// its height.
+    pub(crate) fn slant(&self) -> f64 {
+        let m = Matrix(self.origin.tm).then(&Matrix(self.origin.ctm)).0;
+        let (x, y) = self.direction();
+        let (along, across) = (m[2] * x + m[3] * y, m[3] * x - m[2] * y);
+        if across.abs() > 1e-9 && (along / across).is_finite() { along / across } else { 0.0 }
+    }
+
     /// Whether it reads left to right along the page's x axis (most text; a page drawn
     /// turned a quarter, as landscape pages often are, isn't).
     pub(crate) fn upright(&self) -> bool {
