@@ -1267,6 +1267,44 @@ fn scaling_a_callout_maps_its_text_box_inset_with_its_outer_box() {
 }
 
 #[test]
+fn a_callout_scaled_below_one_point_is_refused_without_changing_the_document() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [0.01, 0.0, 0.0, 0.01, 0.0, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the callout kept its original rectangle and inset");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [10.0, 10.0, 100.0, 80.0]);
+    assert_eq!(nums_of(d, b"RD"), [20.0, 10.0, 10.0, 10.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([30.0, 20.0, 90.0, 70.0]), "the reader still gets the original text box");
+    // The refusal left a box the reader accepts, so a later large scale still maps from the
+    // original geometry instead of being stuck on a tiny stored text box.
+    let mut doc = doc;
+    transform_annotations(&mut doc, 0, [100.0, 0.0, 0.0, 100.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [1000.0, 1000.0, 10000.0, 8000.0]);
+    assert_eq!(nums_of(d, b"RD"), [2000.0, 1000.0, 1000.0, 1000.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([3000.0, 2000.0, 9000.0, 7000.0]));
+}
+
+#[test]
+fn scaling_a_normal_callout_by_a_hundred_maps_its_text_box() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [100.0, 0.0, 0.0, 100.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [1000.0, 1000.0, 10000.0, 8000.0]);
+    assert_eq!(nums_of(d, b"RD"), [2000.0, 1000.0, 1000.0, 1000.0]);
+    assert_eq!(nums_of(d, b"CL"), [1000.0, 4500.0, 15000.0, 10000.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([3000.0, 2000.0, 9000.0, 7000.0]));
+    let summary = summaries(&doc).into_iter().find(|s| s.subtype == "FreeText").expect("the callout");
+    assert_eq!(summary.text_box, Some([3000.0, 2000.0, 9000.0, 7000.0]), "the annotation summary reads the mapped text box");
+}
+
+#[test]
 fn translating_a_callout_keeps_its_text_box_inset_exactly() {
     let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
     transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.5, 20.25]).unwrap();
