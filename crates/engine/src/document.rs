@@ -510,7 +510,7 @@ impl Document {
         crate::xfa::som_after_removals(som, recent.iter().skip(start).flatten())
     }
 
-    /// Generated XFA fields indexed by the template's stable SOM paths.
+    /// Generated XFA fields indexed by their current SOM paths. Instance removals can renumber the paths.
     pub fn xfa_field_objects(&self) -> std::collections::HashMap<String, (String, pdfcraft_cos::ObjRef)> {
         self.editor.as_ref().filter(|_| self.xfa.is_some()).map(|editor| pdfcraft_xfa::field_objects_by_som(&editor.cos)).unwrap_or_default()
     }

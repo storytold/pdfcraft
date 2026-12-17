@@ -72,8 +72,8 @@ pub struct FormView {
     /// validate action rejects is dropped, and the field keeps its value.
     pub(crate) committed: Option<Focus>,
     /// The typing of a field whose page scrolled out of view, committed in a slot of its own: the edit with the
-    /// draft it came from. Nothing else writes it, so no other edit of the pass replaces it; the app applies it
-    /// before the pass's `pending_edit`, as its own undo step.
+    /// draft it came from. It has its own undo step. Position-dependent edits run first so the field's
+    /// scripts cannot shift their targets before the pass uses them.
     pub(crate) scroll_commit: Option<(Edit, Focus)>,
     /// The draft (field name, object, widget, text) whose commit was refused after its page scrolled out of view. It
     /// stays open and is not committed again (each try would say the refusal again) until its text changes or the
@@ -110,7 +110,7 @@ pub struct FormView {
 }
 
 impl FormView {
-    /// Throw the typing away on purpose (Form ▸ Clear, a reset button, a new field tool): the open draft, and the
+    /// Throw the typing away on purpose (Form ▸ Clear or a reset button): the open draft, and the
     /// scroll-out commit and refusal hold that belong to it, so nothing queued is written back over the reset.
     pub(crate) fn discard_typing(&mut self, covers: impl Fn(&str) -> bool) {
         let _ = self.focus.take_if(|f| covers(&f.name));

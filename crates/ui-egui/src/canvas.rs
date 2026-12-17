@@ -1338,8 +1338,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
     // what was typed is committed, as clicking elsewhere would, never discarded. The edit has its own slot
-    // (`forms.scroll_commit`), applied first, as a step of its own, and then the pass's own edit, which it does not
-    // replace. A draft the field's format refused comes back as the focus, and its widget is shown once; it is not
+    // (`forms.scroll_commit`) and undo step. A position-dependent edit in the same pass can run first. A draft the field's format refused comes back as the focus, and its widget is shown once; it is not
     // committed again (each try would say the refusal again) until its text changes or the focus moves elsewhere,
     // however the user scrolls meanwhile.
     if let Some((name, obj, widget, text)) = &session.forms.refused_off_screen
