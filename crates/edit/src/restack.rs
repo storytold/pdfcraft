@@ -269,10 +269,16 @@ struct Clip {
     ctm: Matrix,
     path: Vec<Op>,
     even_odd: bool,
+    /// The path was built under more than one CTM, so one transform cannot replay it verbatim.
+    bad: bool,
 }
 
 fn same_clip(a: &Clip, b: &Clip) -> bool {
-    a.even_odd == b.even_odd && a.ctm.0 == b.ctm.0 && a.path.len() == b.path.len() && a.path.iter().zip(&b.path).all(|(x, y)| same_op(x, y))
+    a.even_odd == b.even_odd
+        && a.ctm.0 == b.ctm.0
+        && a.bad == b.bad
+        && a.path.len() == b.path.len()
+        && a.path.iter().zip(&b.path).all(|(x, y)| same_op(x, y))
 }
 
 /// Whether two operators are the same setter (their source positions do not matter).
@@ -418,6 +424,8 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
     let mut now = Frame { ctm: Matrix::IDENTITY, paint: PaintState::default(), clips: Vec::new(), unsupported: None };
     let mut bad_matrix = false;
     let mut path: Vec<Op> = Vec::new();
+    let mut path_ctm: Option<Matrix> = None;
+    let mut path_bad = false;
     let mut path_overflow = false;
     let mut in_text = false;
     for i in 0..=last.min(ops.len()) {
@@ -427,6 +435,9 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
             }
             if now.paint.too_many {
                 return Err(EditError::Invalid("the object is drawn under too many graphics states to restack".into()));
+            }
+            if now.clips.iter().any(|c| c.bad) {
+                return Err(EditError::Invalid("the object is drawn under a clip path that can't be restacked".into()));
             }
             if let Some(why) = now.unsupported {
                 return Err(EditError::Invalid(why.into()));
@@ -445,6 +456,11 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
                 _ => bad_matrix = true,
             },
             b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
+                match path_ctm {
+                    Some(ctm) if ctm.0 != now.ctm.0 => path_bad = true,
+                    Some(_) => {}
+                    None => path_ctm = Some(now.ctm),
+                }
                 if path.len() < MAX_CLIP_OPS {
                     path.push(op.clone());
                 } else {
@@ -458,11 +474,16 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
                 if path_overflow || now.clips.len() >= MAX_CLIPS || total > MAX_CLIP_OPS {
                     now.unsupported = Some("the object is drawn under too many clip paths to restack");
                 } else {
-                    now.clips.push(Rc::new(Clip { ctm: now.ctm, path: path.clone(), even_odd: op.is("W*") }));
+                    // The clip is the path as it was constructed, before any later `Q` restored
+                    // another CTM: replay it with the CTM that built its points.
+                    let ctm = path_ctm.unwrap_or(now.ctm);
+                    now.clips.push(Rc::new(Clip { ctm, path: path.clone(), even_odd: op.is("W*"), bad: path_bad }));
                 }
             }
             b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                 path.clear();
+                path_ctm = None;
+                path_bad = false;
                 path_overflow = false;
             }
             b"BT" => in_text = true,
@@ -1834,12 +1855,15 @@ fn restack_inner(
                     op
                 }
                 None => {
-                    // No following level starts after the selection, but an earlier level that
-                    // spans past it cannot be crossed as a single level.
+                    // No neighbour above: a contiguous group already at the top stays put; an
+                    // interleaved selection cannot move exactly one level.
+                    if !contiguous {
+                        return Err(too_far());
+                    }
                     if levels.iter().enumerate().any(|(i, l)| !indexes.contains(&i) && l.end > max_end) {
                         return Err(too_far());
                     }
-                    sheet.ops.len()
+                    return Ok((false, Vec::new()));
                 }
             };
             (op, op)
@@ -1853,7 +1877,14 @@ fn restack_inner(
                     }
                     op
                 }
-                None => sheet.place_before(back_floor, &keep)?,
+                None => {
+                    // No neighbour below: a contiguous group already at the back stays put; an
+                    // interleaved selection cannot move exactly one level.
+                    if !contiguous {
+                        return Err(too_far());
+                    }
+                    return Ok((false, Vec::new()));
+                }
             };
             (op, op)
         }
@@ -1957,38 +1988,40 @@ fn restack_inner(
     // one block where they were inserted: the levels starting in that block are the moved objects,
     // in their own order, however the page's paragraphs group afterwards.
     let mut mapping = Vec::new();
-    if want_mapping {
-        let after = Sheet::open(&work, page)?;
-        let now = after.levels(&work, page)?;
-        let old_inventory = crate::objects::editable_objects(doc, page).unwrap_or_default();
-        let new_inventory = crate::objects::editable_objects(&work, page)?;
-        let kept_before = (0..cut).filter(|i| !selected_op(*i)).count();
-        let kept = (0..sheet.ops.len()).filter(|i| !selected_op(*i)).count();
-        if let Some(len) = after.ops.len().checked_sub(kept) {
-            let block = kept_before..kept_before + len;
-            // A level fully inside the moved block is one object that stayed distinct; a
-            // paragraph merged with an unselected one spans beyond it and is left unmapped.
-            let landed: Vec<&Level> = now.iter().filter(|l| l.first >= block.start && l.end <= block.end).collect();
-            let alike = |old: ObjectTarget, new: ObjectTarget| {
-                let Some(old) = old_inventory.iter().find(|o| o.target == old) else { return false };
-                let Some(new) = new_inventory.iter().find(|o| o.target == new) else { return false };
-                old.target.kind == new.target.kind
-                    && old.content_type == new.content_type
-                    && old.text == new.text
-                    && old.rect.iter().zip(new.rect).all(|(a, b)| (a - b).abs() < 0.01)
-            };
-            let mut used = vec![false; landed.len()];
-            for old in &selected {
-                let found =
-                    landed.iter().enumerate().position(|(i, new)| !used[i] && new.target.kind == old.target.kind && alike(old.target, new.target));
-                if let Some(pos) = found {
-                    used[pos] = true;
-                    mapping.push((old.target, landed[pos].target));
-                }
+    let after = Sheet::open(&work, page)?;
+    let now = after.levels(&work, page)?;
+    let old_inventory = crate::objects::editable_objects(doc, page).unwrap_or_default();
+    let new_inventory = crate::objects::editable_objects(&work, page)?;
+    let kept_before = (0..cut).filter(|i| !selected_op(*i)).count();
+    let kept = (0..sheet.ops.len()).filter(|i| !selected_op(*i)).count();
+    if let Some(len) = after.ops.len().checked_sub(kept) {
+        let block = kept_before..kept_before + len;
+        // A level fully inside the moved block is one object that stayed distinct; a
+        // paragraph merged with an unselected one spans beyond it and is left unmapped.
+        let landed: Vec<&Level> = now.iter().filter(|l| l.first >= block.start && l.end <= block.end).collect();
+        let alike = |old: ObjectTarget, new: ObjectTarget| {
+            let Some(old) = old_inventory.iter().find(|o| o.target == old) else { return false };
+            let Some(new) = new_inventory.iter().find(|o| o.target == new) else { return false };
+            old.target.kind == new.target.kind
+                && old.content_type == new.content_type
+                && old.text == new.text
+                && old.rect.iter().zip(new.rect).all(|(a, b)| (a - b).abs() < 0.01)
+        };
+        let mut used = vec![false; landed.len()];
+        let mut matched = Vec::new();
+        for old in &selected {
+            let found =
+                landed.iter().enumerate().position(|(i, new)| !used[i] && new.target.kind == old.target.kind && alike(old.target, new.target));
+            if let Some(pos) = found {
+                used[pos] = true;
+                matched.push((old.target, landed[pos].target));
             }
-            if selected.iter().any(|old| old.target.kind == ObjectKind::Text && !mapping.iter().any(|(from, _)| *from == old.target)) {
-                return Err(EditError::Invalid("moving this paragraph would merge it with other text; it can't be restacked alone".into()));
-            }
+        }
+        if selected.iter().any(|old| old.target.kind == ObjectKind::Text && !matched.iter().any(|(from, _)| *from == old.target)) {
+            return Err(EditError::Invalid("moving this paragraph would merge it with other text; it can't be restacked alone".into()));
+        }
+        if want_mapping {
+            mapping = matched;
         }
     }
     *doc = work;

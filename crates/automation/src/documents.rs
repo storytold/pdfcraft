@@ -211,7 +211,15 @@ impl Automation {
             self.listed.clear();
         }
         let generation = self.session.get(doc).map_or(0, |d| d.edit_generation());
-        self.listed.insert((doc, page), (generation, blocks.iter().map(BlockKey::of).collect()));
+        let keys = blocks.iter().map(BlockKey::of).collect::<Vec<_>>();
+        let listed = keys
+            .into_iter()
+            .map(|key| {
+                let ambiguous = blocks.iter().filter(|b| key.matches(b)).count() > 1;
+                (key, ambiguous)
+            })
+            .collect();
+        self.listed.insert((doc, page), (generation, listed));
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -223,24 +231,26 @@ impl Automation {
     /// dropped at the cap, until the page is listed again.
     pub(crate) fn paragraph_index(&self, doc: DocId, page: usize, k: i64, blocks: &[TextBlock]) -> Result<usize> {
         let listing = self.listed.get(&(doc, page));
-        let keys = listing.map(|(_, keys)| keys);
+        let keys = listing.map(|(_, keys)| keys.as_slice());
         if keys.is_none() && self.evicted.contains(&doc) {
             return Err(ToolError::InvalidArgs(format!(
                 "page {} has no paragraph listing any more: too many pages were listed and the oldest listings were dropped. List the page again with text_paragraphs",
                 page + 1
             )));
         }
-        let n = keys.map_or(blocks.len(), Vec::len);
+        let n = keys.map_or(blocks.len(), |keys| keys.len());
         let i = usize::try_from(k)
             .ok()
             .and_then(|k| k.checked_sub(1))
             .filter(|i| *i < n)
             .ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range: page {} has {n} paragraphs", page + 1)))?;
         let Some(keys) = keys else { return Ok(i) };
-        // After an edit, a key that more than one paragraph matches is told apart only by order,
-        // which the edit may have changed: refuse it rather than resolve to the other copy.
+        // After an edit, a key that was ambiguous when listed, or that more than one paragraph
+        // matches now, is told apart only by order, which the edit may have changed: refuse it
+        // rather than resolve to the other copy.
         let edited = listing.is_some_and(|(generation, _)| self.session.get(doc).is_some_and(|d| d.edit_generation() != *generation));
-        let found = keys.get(i).filter(|key| !edited || blocks.iter().filter(|b| key.matches(b)).count() <= 1);
+        let (key, ambiguous_at_listing) = &keys[i];
+        let found = (!edited || (!*ambiguous_at_listing && blocks.iter().filter(|b| key.matches(b)).count() <= 1)).then_some(key);
         found.and_then(|key| key.find(blocks, i)).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
                 "paragraph {k} of page {} is no longer a paragraph of its own: the document changed since it was listed, or how the page is grouped. List the page again with text_paragraphs",
@@ -253,10 +263,16 @@ impl Automation {
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
         let Some((_, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
-        if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
+        if let (Some(edited), Some((key, ambiguous))) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i)))
+        {
             *key = BlockKey::of(edited);
+            *ambiguous = after.iter().filter(|b| key.matches(b)).count() > 1;
         }
-        keys.iter().enumerate().filter(|(i, key)| key.find(after, *i).is_none()).map(|(i, _)| i + 1).collect()
+        keys.iter()
+            .enumerate()
+            .filter(|(i, (key, ambiguous))| *ambiguous || after.iter().filter(|b| key.matches(b)).count() > 1 || key.find(after, *i).is_none())
+            .map(|(i, _)| i + 1)
+            .collect()
     }
 
     /// The document, if its security allows copying text and images out of it (Table 22, bit 5).
