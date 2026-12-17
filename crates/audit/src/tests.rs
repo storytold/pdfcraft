@@ -2044,7 +2044,7 @@ fn image_alpha_retains_unspecified_extgstate_entries() {
 #[test]
 fn image_form_matrix_bbox_and_paint_order() {
     let draw = b"q 72 0 0 28 130 692 cm /Im Do Q";
-    for (bbox, expected) in [("[0 0 10 10]", 0), ("[130 692 202 720]", 1)] {
+    for (bbox, expected) in [("[0 0 0 0]", 0), ("[0 0 10 10]", 0), ("[130 692 202 720]", 1)] {
         // Forms must have their own resources; Im references the page's image object.
         let form = format!("/Subtype /Form /BBox {bbox} /Resources << /XObject << /Im 6 0 R >> >>");
         let content = joined(&[IMAGE_TEXT, b"/Fm Do"]);

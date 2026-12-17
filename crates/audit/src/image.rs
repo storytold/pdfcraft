@@ -343,7 +343,10 @@ impl Samples {
             raw = (raw << 1) | u32::from((self.data.get(bit / 8).copied().unwrap_or(0) >> (7 - bit % 8)) & 1);
         }
         let [lo, hi] = self.decode.get(c).copied().unwrap_or([0.0, 1.0]);
-        (lo + (hi - lo) * f64::from(raw) / f64::from((1u32 << self.bits) - 1)).clamp(0.0, 1.0)
+        let t = f64::from(raw) / f64::from((1u32 << self.bits) - 1);
+        // Weight each endpoint before combining them: their difference can overflow
+        // even though the decoded value is between two finite endpoints.
+        (lo * (1.0 - t) + hi * t).clamp(0.0, 1.0)
     }
     /// Convert a validated pixel to RGB; stencils use `fill` for painted bits and return
     /// `None` for holes, respecting the decoded stencil polarity.
@@ -546,5 +549,21 @@ impl ClipPath {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Samples;
+
+    #[test]
+    fn inverted_decode_preserves_order_even_when_the_range_overflows() {
+        let mut samples = Samples { width: 3, height: 1, channels: 1, bits: 8, data: vec![0, 1, 255], decode: vec![[1e308, -1e308]], stencil: false };
+        let maximum = samples.value(0, 0, 0);
+        let near_maximum = samples.value(1, 0, 0);
+        assert!(maximum.is_finite() && near_maximum > samples.value(2, 0, 0));
+        samples.decode[0] = [1.0, 0.0];
+        assert!(samples.value(0, 0, 0) > samples.value(1, 0, 0));
+        assert!(samples.value(1, 0, 0) > samples.value(2, 0, 0));
     }
 }

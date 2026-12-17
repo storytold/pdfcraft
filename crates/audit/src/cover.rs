@@ -998,6 +998,10 @@ impl<'a> Walker<'a> {
                 Some([x0?, y0?, x1?, y1?]).filter(|values| values.iter().all(|v| v.is_finite()))
             });
         if let Some([x0, y0, x1, y1]) = image_bounds {
+            // A form with an empty BBox paints nothing, regardless of its transform.
+            if x0 == x1 || y0 == y1 {
+                return Ok(());
+            }
             let bounds = [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)];
             let bbox = sub_gs.ctm.bbox(bounds);
             if bbox.iter().all(|v| v.is_finite()) {
@@ -1010,8 +1014,13 @@ impl<'a> Walker<'a> {
         }
         let mut sub_stack = Vec::new();
         let mut reader = ops(&data);
-        self.walk_ops(&mut reader, &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))?;
-        if self.images.is_some() && (reader.skipped() > 0 || reader.ambiguous_images() > 0) {
+        let audit_images = self.images.is_some();
+        let prefix = std::iter::from_fn(|| {
+            let op = reader.next()?;
+            (!audit_images || (reader.skipped() == 0 && reader.ambiguous_images() == 0)).then_some(op)
+        });
+        self.walk_ops(prefix, &mut sub_gs, &mut sub_stack, sub_resources, depth + 1, Some(pos))?;
+        if audit_images && (reader.skipped() > 0 || reader.ambiguous_images() > 0) {
             return Err(AuditError::Image("incomplete form content parse".into()));
         }
         Ok(())
@@ -1313,19 +1322,84 @@ fn shows_glyphs(op: &Op) -> bool {
     }
 }
 
-/// Only explicit groups in `/D /OFF` suppress covers. `/BaseState`, `/ON` and
-/// optional-content membership dictionaries stay visible to the audit.
+/// Only explicit groups in `/D /OFF` that cannot be enabled by View auto state
+/// suppress covers. Other optional-content cases remain conservative.
 fn off_layers(doc: &Document) -> HashSet<ObjRef> {
-    let Some(root) = doc.trailer().get(b"Root").map(|value| doc.resolve(value)) else { return HashSet::new() };
-    let props = root.as_dict().and_then(|dict| dict.get(b"OCProperties")).map(|value| doc.resolve(value));
-    let configuration = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"D")).map(|value| doc.resolve(value));
-    let off = configuration.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"OFF")).map(|value| doc.resolve(value));
-    off.as_deref()
+    let Some(root) = doc.trailer().get(b"Root").map(|value| held(doc, value)) else { return HashSet::new() };
+    let props = root.as_dict().and_then(|dict| dict.get(b"OCProperties")).map(|value| held(doc, value));
+    let configuration = props.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"D")).map(|value| held(doc, value));
+    let Some(config) = configuration.as_deref().and_then(Object::as_dict) else { return HashSet::new() };
+    let off = config.get(b"OFF").map(|value| held(doc, value));
+    let mut off: HashSet<_> = off
+        .as_deref()
         .and_then(Object::as_array)
         .into_iter()
         .flatten()
         .filter_map(|value| if let Object::Ref(id) = value { Some(*id) } else { None })
-        .collect()
+        .collect();
+    if let Some(applications) = config.get(b"AS").map(|value| held(doc, value)) {
+        retain_view_off_layers(doc, &applications, &mut off);
+    }
+    off
+}
+
+fn retain_view_off_layers(doc: &Document, applications: &Object, off: &mut HashSet<ObjRef>) {
+    const MAX_VIEW_ENTRIES: usize = 4096;
+    let Some(applications) = applications.as_array() else {
+        off.clear();
+        return;
+    };
+    let mut remaining = MAX_VIEW_ENTRIES;
+    let mut view_state: HashMap<ObjRef, bool> = HashMap::new();
+    for application in applications {
+        let Some(left) = remaining.checked_sub(1) else {
+            off.clear();
+            return;
+        };
+        remaining = left;
+        let application = held(doc, application);
+        let Some(application) = application.as_dict() else {
+            continue;
+        };
+        if application.get(b"Event").is_none_or(|event| held(doc, event).as_name() != Some(b"View")) {
+            continue;
+        }
+        let category = application.get(b"Category").map(|value| held(doc, value));
+        let Some(categories) = category.as_deref().and_then(Object::as_array) else {
+            continue;
+        };
+        let Some(left) = remaining.checked_sub(categories.len()) else {
+            off.clear();
+            return;
+        };
+        remaining = left;
+        if !categories.iter().any(|value| held(doc, value).as_name() == Some(b"View")) {
+            continue;
+        }
+        let groups = application.get(b"OCGs").map(|value| held(doc, value));
+        let Some(groups) = groups.as_deref().and_then(Object::as_array) else {
+            continue;
+        };
+        let Some(left) = remaining.checked_sub(groups.len()) else {
+            off.clear();
+            return;
+        };
+        remaining = left;
+        for group in groups {
+            let Object::Ref(id) = group else { continue };
+            if !off.contains(id) || view_state.contains_key(id) {
+                continue;
+            }
+            let group = held(doc, group);
+            let usage = group.as_dict().and_then(|dict| dict.get(b"Usage")).map(|value| held(doc, value));
+            let view = usage.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"View")).map(|value| held(doc, value));
+            let state = view.as_deref().and_then(Object::as_dict).and_then(|dict| dict.get(b"ViewState")).map(|value| held(doc, value));
+            if let Some(b"ON" | b"OFF") = state.as_deref().and_then(Object::as_name) {
+                view_state.insert(*id, state.as_deref().and_then(Object::as_name) == Some(b"ON"));
+            }
+        }
+    }
+    off.retain(|id| view_state.get(id) != Some(&true));
 }
 
 /// Follow content references like `Document::resolve`, while propagating failed object reads.
@@ -1396,9 +1470,13 @@ pub fn filled_rects(
     gs.image.clip(Some(image::rectangle(Matrix::IDENTITY, crop)));
     let mut stack = Vec::new();
     let mut reader = ops(pieces.data());
-    w.walk_ops(&mut reader, &mut gs, &mut stack, &resources, 0, None)?;
+    let prefix = std::iter::from_fn(|| {
+        let op = reader.next()?;
+        (reader.skipped() == 0 && reader.ambiguous_images() == 0).then_some(op)
+    });
+    w.walk_ops(prefix, &mut gs, &mut stack, &resources, 0, None)?;
     if reader.skipped() > 0 || reader.ambiguous_images() > 0 {
-        return Err(AuditError::Image("incomplete page content parse".into()));
+        w.record_image_error("incomplete page content parse".into());
     }
     let mut images = w.images.unwrap_or_default();
     if images.seen && images.form_text {

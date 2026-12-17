@@ -290,12 +290,17 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                         if line.painted_runs().next().is_none() {
                             out.push_str(line.text.trim());
                         } else {
-                            append_covered_runs(
+                            let selected = append_covered_runs(
                                 line.painted_runs().map(|(pos, text, ink, spaced)| {
                                     (text, spaced, pos < r.pos && ink.iter().any(|&word| image.hidden_area(word, line.color) > 0.0))
                                 }),
                                 out,
                             );
+                            if !selected && line.ink.is_empty() {
+                                // Line-box coverage can be valid without word boxes. Never
+                                // report text painted after the image in this fallback.
+                                append_covered_runs(line.painted_runs().map(|(pos, text, _, spaced)| (text, spaced, pos < r.pos)), out);
+                            }
                         }
                     } else {
                         covered_words(areas, line, out);
