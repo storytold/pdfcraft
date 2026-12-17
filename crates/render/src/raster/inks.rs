@@ -56,7 +56,7 @@ const POLL: Duration = Duration::from_millis(20);
 #[non_exhaustive]
 pub enum InkFallback {
     /// A view setting the ink route doesn't follow is on: hidden layers or comments, reading
-    /// colours, fields shown by the document's scripts, or a password.
+    /// colours, fields shown by the document's scripts, an explicit JBIG2 allowance, or a password.
     ViewSettings,
     /// The page took longer than the time allowed for it ink by ink.
     TooSlow,
