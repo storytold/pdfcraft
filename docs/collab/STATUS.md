@@ -7747,3 +7747,22 @@ branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `e891cb04c` merged (2026-12-17)
+
+`origin/main` moved three commits past `b2bface1c` to `e891cb04c` (#7674: M11 print readiness
+reports a document it could not read as not checked instead of clean, `crates/automation` and
+`crates/engine/src/printcheck.rs`; 4 files +34/−22). Merged `--no-ff` as `acb35de71`
+(`feat/collab-adapter-projection`) and `9703b971b` (`collab/integration`); both heads are
+0 behind and their trees match, `.github`, `Cargo.toml`/`Cargo.lock` and the pin untouched.
+
+Gate on `agents` (same gate env) at merge head `9703b971b`: `cargo xtask ci` 9/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm, license-check, deny and parity green;
+nextest 10799 run, 10798 passed (18 slow), 1 failed, 33 skipped — the one failure is the
+known host-load wall-clock `pdfcraft-sign` `shared_annotation_arrays_are_judged_in_bounded_time`
+(27.2 s under parallel load), which passes isolated on the same tree in 10.2 s; the other red
+is the same known host-env upstream `crates/render` clippy under stable 1.99.x. Both branches
+pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
