@@ -49,6 +49,8 @@ pub(crate) struct PageMenuPerms {
     /// Copied comments wait to be pasted, and comments may be added.
     pub can_paste_comments: bool,
     pub has_annotations: bool,
+    /// Why the document can't be edited at all; `None` when editable.
+    pub read_only: Option<String>,
 }
 
 /// The prepare-mode field menu's choices.
@@ -67,7 +69,7 @@ pub(crate) enum RowPick {
     Canvas(comments::CanvasAction),
 }
 
-/// Why the document's security settings disable a row.
+/// Why a row is disabled: read-only reason first, else security.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Denied {
     /// Assembly, modification or annotation (Table 22 bits 4, 6 and 11).
@@ -78,21 +80,25 @@ enum Denied {
 
 impl Denied {
     /// The localized reason, matching the commands disabled for the same right.
-    fn reason(self) -> &'static str {
+    fn reason(self, read_only: Option<&str>) -> String {
         match self {
-            Denied::Change => tl!("The document's security settings don't allow this change"),
-            Denied::Copy => crate::copy_refused(),
+            Denied::Change => match read_only {
+                Some("") => tl!("This document can't be edited").to_string(),
+                Some(reason) => reason.to_string(),
+                None => tl!("The document's security settings don't allow this change").to_string(),
+            },
+            Denied::Copy => crate::copy_refused().to_string(),
         }
     }
 }
 
-/// Adds the permission reason tooltip to a row the document's security disables.
-fn refused_when<'a>(item: MenuItem<'a>, allowed: bool, denied: Denied) -> MenuItem<'a> {
+/// Adds the permission reason tooltip to a row the document's read-only state or security disables.
+fn refused_when<'a>(item: MenuItem<'a>, allowed: bool, denied: Denied, read_only: Option<&str>) -> MenuItem<'a> {
     if allowed {
         item
     } else {
-        let reason = denied.reason();
-        item.tooltip(TooltipSpec::new(reason).disabled_text(reason))
+        let reason = denied.reason(read_only);
+        item.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason))
     }
 }
 
@@ -107,8 +113,8 @@ pub(crate) enum PageMenuRow {
         pick: RowPick,
         /// The command whose chord the row shows at its end.
         chord_of: Option<&'static str>,
-        /// Why the document's security settings keep the row disabled; shown as its tooltip.
-        disabled_text: Option<&'static str>,
+        /// Why the row is disabled: read-only reason first, else security; shown as its tooltip.
+        disabled_text: Option<String>,
     },
 }
 
@@ -152,7 +158,7 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
         enabled: allowed,
         pick: RowPick::Page(action),
         chord_of: None,
-        disabled_text: (!allowed).then(|| denied.reason()),
+        disabled_text: (!allowed).then(|| denied.reason(perms.read_only.as_deref())),
     };
     let mut rows = Vec::new();
     if let Some(image) = picture_under {
@@ -187,14 +193,14 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
         pick: RowPick::Page(A::Copy),
         chord_of: Some("edit.copy"),
         // Copy also needs a selection; only the security refusal explains a disabled row.
-        disabled_text: (!perms.can_copy).then(|| Denied::Copy.reason()),
+        disabled_text: (!perms.can_copy).then(|| Denied::Copy.reason(perms.read_only.as_deref())),
     });
     rows.push(PageMenuRow::Item {
         label: tl!("Paste").to_string(),
         enabled: perms.can_paste,
         pick: RowPick::Page(A::Paste(page, at)),
         chord_of: Some("edit.paste"),
-        disabled_text: (!perms.can_modify).then(|| Denied::Change.reason()),
+        disabled_text: (!perms.can_modify).then(|| Denied::Change.reason(perms.read_only.as_deref())),
     });
     if perms.can_paste_comments {
         rows.push(item(tl!("Paste comments").to_string(), A::PasteComments(page, at)));
@@ -238,7 +244,7 @@ fn show_rows(ui: &mut egui::Ui, rows: Vec<PageMenuRow>, pick: &mut PageMenuPick)
             PageMenuRow::Item { label, enabled, pick: choice, chord_of, disabled_text } => {
                 let mut item = MenuItem::new(label).enabled(enabled);
                 if !enabled && let Some(reason) = disabled_text {
-                    item = item.tooltip(TooltipSpec::new(reason).disabled_text(reason));
+                    item = item.tooltip(TooltipSpec::new(reason.clone()).disabled_text(reason));
                 }
                 // PLAN: assumed `crate::commands::chord_label(&egui::Context, &str) -> Option<String>`, the catalogue's
                 // `Chord::display` of a command's chord (pdf-chrome-w9)
@@ -267,8 +273,9 @@ fn arrange_row(
     op: crate::prepare::Arrange,
     label: &str,
     can_modify: bool,
+    read_only: Option<&str>,
 ) {
-    let row = refused_when(MenuItem::new(tl!(label).to_string()).enabled(can_modify), can_modify, Denied::Change);
+    let row = refused_when(MenuItem::new(tl!(label).to_string()).enabled(can_modify), can_modify, Denied::Change, read_only);
     if row.show(ui).ran {
         view.session.pending_edit = crate::prepare::arrange(form, anchor, others, op);
     }
@@ -280,8 +287,8 @@ fn field_rows(
     view: &mut DocView,
     form: &std::sync::Arc<Vec<pdfcraft_engine::FormField>>,
     can_modify: bool,
-    name: String,
-    widget: usize,
+    read_only: Option<&str>,
+    (name, widget): (String, usize),
     pick: &mut PageMenuPick,
 ) {
     use crate::prepare::Arrange as A;
@@ -299,17 +306,17 @@ fn field_rows(
                 (A::AlignCenterV, "Center vertically"),
                 (A::AlignCenterH, "Center horizontally"),
             ] {
-                arrange_row(ui, view, form, &anchor, &others, op, label, can_modify);
+                arrange_row(ui, view, form, &anchor, &others, op, label, can_modify, read_only);
             }
         });
         Menu::submenu_row_enabled(ui, tl!("Distribute").to_string(), can_modify, |ui, _| {
             for (op, label) in [(A::DistributeH, "Horizontally"), (A::DistributeV, "Vertically")] {
-                arrange_row(ui, view, form, &anchor, &others, op, label, can_modify);
+                arrange_row(ui, view, form, &anchor, &others, op, label, can_modify, read_only);
             }
         });
         Menu::submenu_row_enabled(ui, tl!("Set Fields to Same Size").to_string(), can_modify, |ui, _| {
             for (op, label) in [(A::SameHeight, "Height"), (A::SameWidth, "Width"), (A::SameSize, "Both")] {
-                arrange_row(ui, view, form, &anchor, &others, op, label, can_modify);
+                arrange_row(ui, view, form, &anchor, &others, op, label, can_modify, read_only);
             }
         });
         Divider::horizontal().show(ui);
@@ -325,36 +332,40 @@ fn field_rows(
     } else {
         None
     };
-    let mut copies =
-        refused_when(MenuItem::new(tl!("Copy into Grid…").to_string()).enabled(can_modify && why_not.is_none()), can_modify, Denied::Change);
+    let mut copies = refused_when(
+        MenuItem::new(tl!("Copy into Grid…").to_string()).enabled(can_modify && why_not.is_none()),
+        can_modify,
+        Denied::Change,
+        read_only,
+    );
     if can_modify && let Some(why) = why_not {
         copies = copies.tooltip(TooltipSpec::new(why).disabled_text(why));
     }
     if copies.show(ui).ran {
         pick.field = Some(FieldMenu::Copies(name.clone(), widget));
     }
-    if refused_when(MenuItem::new(tl!("Duplicate…").to_string()).enabled(can_modify), can_modify, Denied::Change).show(ui).ran {
+    if refused_when(MenuItem::new(tl!("Duplicate…").to_string()).enabled(can_modify), can_modify, Denied::Change, read_only).show(ui).ran {
         pick.field = Some(FieldMenu::Duplicate(name));
     }
     Divider::horizontal().show(ui);
     let delete = if view.session.prepare.also.is_empty() { "Delete" } else { "Delete selected fields" };
-    if refused_when(MenuItem::new(tl!(delete).to_string()).enabled(can_modify), can_modify, Denied::Change).show(ui).ran {
+    if refused_when(MenuItem::new(tl!(delete).to_string()).enabled(can_modify), can_modify, Denied::Change, read_only).show(ui).ran {
         view.session.pending_edit = crate::prepare::delete_selected(&mut view.session);
     }
 }
 
 /// The menu of the link the press went to.
-fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, page: usize, index: usize) {
+fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, read_only: Option<&str>, page: usize, index: usize) {
     if MenuItem::new(tl!("Properties…").to_string()).show(ui).ran {
         view.session.links.open_existing = Some((page, index));
     }
-    if refused_when(MenuItem::new(tl!("Delete").to_string()).enabled(can_modify), can_modify, Denied::Change).show(ui).ran {
+    if refused_when(MenuItem::new(tl!("Delete").to_string()).enabled(can_modify), can_modify, Denied::Change, read_only).show(ui).ran {
         view.session.pending_edit = Some(Edit::DeleteLink { page, index });
         view.session.links.selected = None;
         view.session.links.context = None;
     }
     Divider::horizontal().show(ui);
-    if refused_when(MenuItem::new(tl!("Remove all links").to_string()).enabled(can_modify), can_modify, Denied::Change).show(ui).ran {
+    if refused_when(MenuItem::new(tl!("Remove all links").to_string()).enabled(can_modify), can_modify, Denied::Change, read_only).show(ui).ran {
         view.session.pending_edit = Some(Edit::RemoveLinks { pages: None });
         view.session.links.selected = None;
         view.session.links.context = None;
@@ -364,6 +375,7 @@ fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, page: usiz
 /// The rows of the menu, in the order of decisions: a field, a link, a picked picture, a comment, then the default rows.
 fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Option<Owner>, pick: &mut PageMenuPick) {
     let can_modify = cx.rights.can_modify;
+    let read_only = (!cx.doc.editable()).then(|| cx.doc.read_only_reason.clone().unwrap_or_default());
     let on_selected_field = match menu_for {
         Some(Owner::PrepareField { field, widget }) => {
             cx.form.get(field).is_some_and(|f| view.session.prepare.selected.as_ref().is_some_and(|(name, w)| *name == f.name && *w == widget))
@@ -374,13 +386,13 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         && on_selected_field
         && let Some((name, widget)) = view.session.prepare.selected.clone()
     {
-        field_rows(ui, view, cx.form, can_modify, name, widget, pick);
+        field_rows(ui, view, cx.form, can_modify, read_only.as_deref(), (name, widget), pick);
         return;
     }
     if matches!(menu_for, Some(Owner::Link { .. }))
         && let Some((page, index)) = view.session.links.context
     {
-        link_rows(ui, view, can_modify, page, index);
+        link_rows(ui, view, can_modify, read_only.as_deref(), page, index);
         return;
     }
     if cx.tool == QuickTool::EditText
@@ -437,6 +449,7 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         can_paste: cx.can_paste_image && can_modify,
         can_paste_comments: cx.rights.allowed && cx.can_paste_comments,
         has_annotations: !cx.info.annotations.is_empty(),
+        read_only,
     };
     show_rows(ui, default_rows(&perms, page, at, picture_under), pick);
 }
@@ -465,4 +478,23 @@ pub(crate) fn show(
     let shown = menu.show(ui, |ui, _| rows(ui, view, cx, menu_for, &mut pick));
     pick.closed = shown.output.closed.is_some();
     pick
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Denied;
+
+    #[test]
+    fn change_reason_prefers_read_only_over_security() {
+        let ro = Denied::Change.reason(Some("The file is read-only"));
+        assert_eq!(ro, "The file is read-only");
+        assert!(!ro.contains("security settings"));
+
+        let empty_ro = Denied::Change.reason(Some(""));
+        assert!(!empty_ro.is_empty());
+        assert!(!empty_ro.contains("security settings"));
+
+        let sec = Denied::Change.reason(None);
+        assert!(sec.contains("security settings"));
+    }
 }
