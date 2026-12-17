@@ -792,6 +792,51 @@ fn mapped_points(doc: &Document, o: &Object, m: [f64; 6]) -> Option<Object> {
     Some(Object::Array(out))
 }
 
+/// `/QuadPoints` is a sequence of quadrilaterals, eight numbers each. A group with an entry that
+/// is not a number is not a quadrilateral any reader can use: `pdfcraft_geom::usable_quads` drops
+/// that group and keeps the others, so this maps the valid groups and leaves a malformed one as
+/// it was instead of abandoning the whole array. The second value says whether any group moved.
+/// `None` only when a readable group's mapped coordinates cannot be represented.
+fn mapped_quads(doc: &Document, o: &Object, m: [f64; 6]) -> Option<(Object, bool)> {
+    let a = doc.resolve(o);
+    let a = a.as_array()?;
+    let mut out = Vec::with_capacity(a.len());
+    let mut moved = false;
+    for group in a.chunks(8) {
+        if group.len() < 8 {
+            // A trailing partial group is not a quadrilateral: `usable_quads` drops it too.
+            out.extend(group.iter().cloned());
+            continue;
+        }
+        let mut quad = [0.0; 8];
+        let readable = group.iter().zip(quad.iter_mut()).all(|(v, slot)| {
+            match doc.resolve(v).as_f64() {
+                // The shared reader keeps only values that survive an `f32`: anything else drops
+                // the group as malformed, not the page.
+                Some(n) if n.is_finite() && (n as f32).is_finite() => {
+                    *slot = n;
+                    true
+                }
+                _ => false,
+            }
+        });
+        if !readable {
+            out.extend(group.iter().cloned());
+            continue;
+        }
+        for pair in quad.chunks(2) {
+            let (x, y) = placed(m, pair[0], pair[1]);
+            if !finite(&[x, y]) {
+                return None;
+            }
+            out.push(Object::Real(x));
+            out.push(Object::Real(y));
+        }
+        moved = true;
+    }
+    Some((Object::Array(out), moved))
+}
+
 /// Map the geometry keys [`move_annotation`] moves; returns whether anything was written.
 fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> bool {
     let mut changed = false;
@@ -799,10 +844,16 @@ fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6]) -> bool {
         d.set(b"Rect".to_vec(), rect);
         changed = true;
     }
+    if let Some((points, any)) = d.get(b"QuadPoints").and_then(|o| mapped_quads(doc, o, m))
+        && any
+    {
+        d.set(b"QuadPoints".to_vec(), points);
+        changed = true;
+    }
     // `/PCMeasurePoints` holds the points a radius or diameter was fitted to: the measurement
     // reader fits the circle from them and only uses `/Rect` to place the caption, so leaving
     // them behind would measure a circle on the page the page no longer draws.
-    for k in [&b"QuadPoints"[..], b"L", b"CL", b"Vertices", b"PCMeasurePoints"] {
+    for k in [&b"L"[..], b"CL", b"Vertices", b"PCMeasurePoints"] {
         if let Some(points) = d.get(k).and_then(|o| mapped_points(doc, o, m)) {
             d.set(k.to_vec(), points);
             changed = true;
