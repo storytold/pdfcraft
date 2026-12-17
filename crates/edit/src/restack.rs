@@ -129,7 +129,7 @@ struct Scopes {
 impl Scopes {
     /// The page's scopes. Nesting depth is limited; the number of scopes is bounded by the
     /// operators the sheet accepts.
-    fn new(ops: &[Op], props_with_mcid: &std::collections::BTreeSet<Vec<u8>>) -> Result<Self, EditError> {
+    fn new(ops: &[Op], props_with_structure: &std::collections::BTreeSet<Vec<u8>>) -> Result<Self, EditError> {
         let too_deep = || EditError::Invalid("the page content is nested too deeply to restack an object".into());
         let mut list: Vec<Scope> = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
@@ -146,13 +146,13 @@ impl Scopes {
                 let tag = op.operands.first().and_then(Object::as_name);
                 let oc = op.is("BDC") && tag == Some(b"OC".as_slice());
                 let artifact = tag == Some(b"Artifact".as_slice());
-                let mcid = op.is("BDC")
+                let structure_props = op.is("BDC")
                     && match op.operands.get(1) {
-                        Some(Object::Dict(d)) => d.get(b"MCID").is_some(),
-                        Some(Object::Name(n)) => props_with_mcid.contains(n.as_slice()),
+                        Some(Object::Dict(d)) => d.get(b"MCID").is_some() || d.get(b"ActualText").is_some(),
+                        Some(Object::Name(n)) => props_with_structure.contains(n.as_slice()),
                         _ => false,
                     };
-                let structure = artifact || mcid;
+                let structure = artifact || structure_props;
                 marked.push(Marked { start: i, end: ops.len(), parent: open.last().copied(), closed: false, oc, structure });
                 open.push(index);
                 marked_of[i] = Some(index);
@@ -596,7 +596,7 @@ impl Sheet {
             }
         }
         let mut masked_gs = BTreeSet::new();
-        let mut props_with_mcid = BTreeSet::new();
+        let mut props_with_structure = BTreeSet::new();
         if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()) {
             if let Some(dict) = resources.get(b"ExtGState").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
@@ -609,8 +609,8 @@ impl Sheet {
             }
             if let Some(dict) = resources.get(b"Properties").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
-                    if doc.resolve(object).as_dict().is_some_and(|d| d.get(b"MCID").is_some()) {
-                        props_with_mcid.insert(name.clone());
+                    if doc.resolve(object).as_dict().is_some_and(|d| d.get(b"MCID").is_some() || d.get(b"ActualText").is_some()) {
+                        props_with_structure.insert(name.clone());
                     }
                 }
             }
@@ -664,7 +664,7 @@ impl Sheet {
             }
         }
         let paint_ops = ops.iter().filter(|op| is_paint(op)).count();
-        let scopes = Scopes::new(&ops, &props_with_mcid)?;
+        let scopes = Scopes::new(&ops, &props_with_structure)?;
         Ok(Self { page, xobjects, masked_gs, streams, pieces, ops, entries, tagged, base, starts, op_entry, entry_ops, paint_ops, scopes })
     }
 
@@ -820,9 +820,7 @@ impl Sheet {
         const FLATNESS: usize = 10;
         const FONT: usize = 11;
         const TEXT: [usize; 6] = [12, 13, 14, 15, 16, 17];
-        // The current transform matrix: `cm` sets it for every later paint until the enclosing `Q`.
-        const CTM: usize = 18;
-        const SLOTS: usize = 19;
+        const SLOTS: usize = 18;
         let mut setters: [Option<usize>; SLOTS] = [None; SLOTS];
         // An ExtGState sets only its own entries, so each one that a moved operator applied stays
         // a dependency until the same resource is applied again by an operator that stays.
@@ -834,8 +832,11 @@ impl Sheet {
         // Modes 4-7 add the glyph outlines at `ET` and the clip lasts until the enclosing `Q`
         // (ISO 32000-2 §9.3.6), so all later paint in the saved state depends on it.
         let mut moved_clip = false;
+        // A moved `cm` multiplies into the current matrix and stays in force until the enclosing
+        // `Q`; a later kept `cm` does not undo it.
+        let mut moved_ctm = false;
         let mut text_mode = 0u8;
-        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool, bool);
+        type Saved<'a> = ([Option<usize>; SLOTS], u8, BTreeSet<&'a [u8]>, bool, bool, bool);
         let mut saved: Vec<Saved> = Vec::new();
         for (i, op) in self.ops.iter().enumerate() {
             let slots: &[usize] = match op.op.as_slice() {
@@ -863,7 +864,12 @@ impl Sheet {
                 b"ri" => &[INTENT],
                 b"i" => &[FLATNESS],
                 b"Tf" => &[FONT],
-                b"cm" => &[CTM],
+                b"cm" => {
+                    if selected(i) {
+                        moved_ctm = true;
+                    }
+                    continue;
+                }
                 b"Tc" => &TEXT[0..1],
                 b"Tw" => &TEXT[1..2],
                 b"Tz" => &TEXT[2..3],
@@ -875,16 +881,17 @@ impl Sheet {
                     &TEXT[5..6]
                 }
                 b"q" => {
-                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow, moved_clip));
+                    saved.push((setters, text_mode, moved_gs.clone(), gs_overflow, moved_clip, moved_ctm));
                     continue;
                 }
                 b"Q" => {
-                    if let Some((previous, mode, gs, overflow, clip)) = saved.pop() {
+                    if let Some((previous, mode, gs, overflow, clip, ctm)) = saved.pop() {
                         setters = previous;
                         text_mode = mode;
                         moved_gs = gs;
                         gs_overflow = overflow;
                         moved_clip = clip;
+                        moved_ctm = ctm;
                     }
                     continue;
                 }
@@ -952,7 +959,7 @@ impl Sheet {
                 || moved_clip
                 || !moved_gs.is_empty()
                 // A transform left behind would move every later paint in this saved state.
-                || in_force(CTM)
+                || moved_ctm
                 || (paint.fills && (in_force(FILL) || in_force(FILL_SPACE)))
                 || (paint.strokes && (in_force(STROKE) || in_force(STROKE_SPACE) || line))
                 || (paint.text && (in_force(FONT) || text_state))
@@ -1774,7 +1781,7 @@ fn restack_inner(
         // edge still has to cross that level. A paragraph interleaved with the selection can
         // still paint after it even when its first operator sorts before it.
         Restack::Forward => contiguous && last + 1 >= levels.len() && !paint_after(max_end),
-        Restack::Backward => contiguous && first == 0,
+        Restack::Backward => contiguous && first == 0 && !paint_between,
     };
     if nothing_to_do {
         return Ok((false, Vec::new()));
@@ -1891,10 +1898,22 @@ fn restack_inner(
     // A path left open where the object lands is consumed by the clip or paint the moved block
     // brings. Only a range that travels bare (same frame at its start as at the destination) and
     // has no path operator leaves the open path alone.
-    let leaves_path_alone = moved_ranges.iter().all(|r| {
-        sheet.self_contained(r)
-            && !sheet.ops[r.clone()].iter().any(is_path_op)
-            && frames.get(&r.start).is_some_and(|frame| frame.same_as(insert_frame))
+    let group_bare = selected.iter().all(|level| matches!(&level.unit, Unit::Ops(ranges) if ranges.iter().all(|r| sheet.self_contained(r))));
+    let leaves_path_alone = selected.iter().all(|level| match &level.unit {
+        Unit::Ops(ranges) => {
+            group_bare
+                && ranges
+                    .iter()
+                    .all(|r| !sheet.ops[r.clone()].iter().any(is_path_op) && frames.get(&r.start).is_some_and(|frame| frame.same_as(insert_frame)))
+        }
+        Unit::Entry(e) => {
+            let first = sheet.entry_ops[*e];
+            let end = sheet.entry_ops.get(e + 1).copied().unwrap_or(sheet.ops.len());
+            frames.get(&first).is_some_and(|frame| frame.same_as(insert_frame))
+                && sheet.self_contained(&(first..end))
+                && !sheet.ops[first..end.min(sheet.ops.len())].iter().any(is_path_op)
+        }
+        _ => false,
     });
     if !leaves_path_alone && sheet.kept_path_open_before(&moved_ranges, insert_op) {
         return Err(EditError::Invalid(
