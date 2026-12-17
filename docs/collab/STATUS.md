@@ -7677,3 +7677,28 @@ sign/redact tests; the single red is the known host-env upstream `crates/render`
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `45bd12241` merged (2026-12-17)
+
+`origin/main` moved four commits past `e23c97696` (PR #6284: Edit text word gap from the glyph's
+Tc and TJ adjustments taken back, `crates/edit/src/text/interp.rs`/tests; 5 files +108/−17) and
+then two more, to `3008afbd7` (PR #7803: Apply Redactions/Remove Hidden Information accept a
+Type 3 font written directly in resources, `crates/redact/src/type3.rs`/tests). The six commits
+(7 files +279/−25, clean `merge-tree` rc 0) merged `--no-ff` as `36d25038b`
+(`feat/collab-adapter-projection`) and `d710af6d5` (`collab/integration`); both heads are
+0 behind `origin/main` and their trees match. `.github` (fork base), `Cargo.toml`/`Cargo.lock`
+and the `craft-live` pin `copoka/craft-libs@83724dbd` are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022): `cargo xtask ci` 9/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm, license-check, deny and parity green; nextest 10788
+run, 10783 passed, 33 skipped, the five bounded-time failures (forms
+`many_options_and_values_match_in_linear_time`/`resetting_many_named_fields_is_not_quadratic`,
+edit `forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so`, sign
+`shared_annotation_arrays_are_judged_in_bounded_time`, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget`) all pass isolated on the same
+tree; the single other red is the known host-env upstream `crates/render` `src/text/layout.rs`
+clippy under stable 1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
