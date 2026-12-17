@@ -191,7 +191,7 @@ impl PdfCraftApp {
             path: path.map(PathBuf::from),
             extension: "pdf".into(),
             filters: vec![FileFilter::new("PDF", &["pdf"])],
-            purpose: "document".into(),
+            purpose: if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
             saved: Some(saved),
         };
         let step = self.save_flow.start(self.host.files(), &self.watch, document, target);
