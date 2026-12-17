@@ -283,6 +283,149 @@ fn record_spooler(h: &mut Rig) -> Arc<Mutex<Vec<spool::Job>>> {
     jobs
 }
 
+#[test]
+fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Other"]);
+    let jobs = record_spooler(&mut h);
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    let selected = chosen.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) != 1 {
+            job.driver_settings = Some(selected.clone());
+            Ok(true)
+        } else {
+            // Even a buggy cancel callback cannot change the prior selection.
+            job.driver_settings = None;
+            Ok(false)
+        }
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Properties…").click();
+        h.run_steps(3);
+    }
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(Some("Office"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    h.ok();
+    h.run_print();
+    assert!(jobs.lock().unwrap()[0].driver_settings == Some(chosen));
+    h.open();
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none(), "a new draft starts without private settings");
+    h.pick(Some("Other"));
+    h.settle();
+    assert!(h.state().print_draft.driver_settings.is_none());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings.is_none());
+}
+
+#[test]
+fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    h.state_mut().driver_dialog = Some(Arc::new(|_, _| Err("driver settings unavailable".into())));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    // Page Setup owns the ordinary driver error; clearing it must not erase this failure.
+    h.state_mut().print_draft.driver_error = None;
+    h.run_steps(2);
+    assert_eq!(h.state().print_draft.driver_settings_error.as_deref(), Some("driver settings unavailable"));
+    assert!(h.query_by_label_contains("driver settings unavailable").is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Print").accesskit_node().is_disabled());
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().print_now(&ctx).is_err());
+    h.run_print();
+    assert!(jobs.lock().unwrap().is_empty());
+    h.pick(None);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+}
+
+#[test]
+fn driver_properties_wait_while_a_job_is_still_being_sent() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(false)
+    }));
+    // The job is queued but not run, so it is still holding the spooler while it is being sent.
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.ok();
+    // Nothing from here runs the host's jobs (`settle` would), so the queued print still holds the spooler at the click.
+    h.open();
+    h.pick(Some("Office"));
+    assert!(h.jobs.waiting() > 0, "the print is still waiting to be sent");
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the job is sent");
+    assert!(crate::support::shown_notice(&h).is_some_and(|text| text.contains("still being sent")));
+    assert!(h.state().print_draft.driver_settings_error.is_none(), "waiting must not stop the next print");
+    // Once the job has been sent, Properties opens as usual.
+    h.run_print();
+    assert_eq!(jobs.lock().unwrap().len(), 1);
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+}
+
+#[test]
+fn driver_properties_wait_while_the_printer_papers_are_still_being_read() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office", "Lab"]);
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    h.state_mut().driver_dialog = Some(Arc::new(move |_, _| {
+        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(false)
+    }));
+    h.open();
+    h.settle();
+    // Choosing another printer starts reading its papers, which holds the spooler until that read is run.
+    h.pick(Some("Lab"));
+    assert!(h.jobs.waiting() > 0, "the papers are still being read");
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "the driver's dialog must not open on the window while the papers are read");
+    assert!(crate::support::shown_notice(&h).is_some());
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+    // Once the papers have arrived, Properties opens as usual.
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
 /// A printer list of the named printers, the first the default, with no papers of their own.
 fn list_printers(h: &mut Rig, names: &[&str]) {
     let listed: Vec<spool::Printer> = names.iter().enumerate().map(|(i, n)| printer(n, i == 0)).collect();
