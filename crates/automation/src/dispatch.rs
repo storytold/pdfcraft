@@ -621,15 +621,22 @@ impl Automation {
                 let blocks = doc.text_blocks(page);
                 let index = self.paragraph_index(doc.id, page, k, &blocks)?;
                 let source = blocks.get(index).ok_or_else(|| ToolError::InvalidArgs("paragraph is out of range".into()))?;
-                let text = a.opt_str("text")?.unwrap_or(&source.editor_text);
+                let width = a.opt_num("width")?;
+                // Same draft `text_edit` commits when `text` is omitted: a width-only edit
+                // rejoins soft wraps and keeps typed newlines.
+                let text = match a.opt_str("text")? {
+                    Some(text) => text.to_owned(),
+                    None if width.is_some() => source.reflow_text.clone(),
+                    None => source.text.clone(),
+                };
                 let style = pdfcraft_engine::BlockStyle {
                     size: a.opt_num("size")?,
-                    width: a.opt_num("width")?,
+                    width,
                     resource: a.opt_str("font_resource")?.map(str::to_owned),
                     ranges: parse_style_ranges(a.get("ranges"))?,
                     ..Default::default()
                 };
-                let layout = doc.text_edit_layout(page, index, text, &style).map_err(failed)?;
+                let layout = doc.text_edit_layout(page, index, &text, &style).map_err(failed)?;
                 let info = &doc.info.pages[page];
                 let view_rect = |r: [f64; 4]| {
                     let a = info.user_to_view(r[0] as f32, r[1] as f32);

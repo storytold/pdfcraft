@@ -1994,7 +1994,7 @@ fn reflow_sources(block: &TextBlock, draft: &str, deleted_hyphens: &[usize]) -> 
             // A soft wrap removes the row's trailing hyphen: skip it and the wrap's newline before
             // matching the next row's surviving characters. A hyphen before a typed break keeps
             // its own row and is matched below.
-            if e < editor.len() && deleted_hyphens.contains(&editor[e].0) {
+            if e < editor.len() && deleted_hyphens.binary_search(&editor[e].0).is_ok() {
                 e += 1;
                 if editor.get(e).is_some_and(|(_, c)| *c == '\n') {
                     e += 1;
