@@ -2975,6 +2975,59 @@ fn tracked_text_positions_do_not_count_character_spacing_twice() {
     }
 }
 
+/// TeX letter-spaces small caps with a wide `Tc` that TJ adjustments take back between letters,
+/// so the only gap left between two words of one string is the `Tc` after the first.
+#[test]
+fn character_spacing_the_adjustments_take_back_leaves_a_word_gap() {
+    for (content, expected) in [
+        ("4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n)] TJ", "A section"),
+        ("4 Tc [(As) 400 (e)] TJ", "A se"),
+        ("4 Tc [(AN) 400 (e) 400 (wP) 400 (a) 400 (r) 400 (t)] TJ", "A New Part"),
+        // The gap is the glyph's `Tc` and every adjustment up to the next glyph, a `0` among them.
+        ("4 Tc [(As) 0 400 (e) 400 0 (c) 200 200 (t) 400 (i) 400 (o) 400 (n)] TJ", "A section"),
+        // No glyph follows the last `Tc`: it opens no space at the end.
+        ("4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n) 0] TJ", "A section"),
+        // A word space set by an adjustment before the first glyph or after the last has no `Tc` in it.
+        ("1 Tc [(HELLO) -278] TJ (WORLD) Tj", "HELLO WORLD"),
+        ("1 Tc (HELLO) Tj [-278 (WORLD)] TJ", "HELLO WORLD"),
+        ("0.5 Tc (HELLO) Tj [-240 (WORLD)] TJ", "HELLO WORLD"),
+        ("2 Tc [(HELLO) -300] TJ (WORLD) Tj", "HELLO WORLD"),
+        // Negative `Tc` under a mirroring `Tz` still opens no gap.
+        ("-4 Tc -100 Tz [(As) -400 (e) -400 (c) -400 (t)] TJ", "Asect"),
+        // `Tc` that spaces every letter alike is tracking, however wide and however short the word.
+        ("3 Tc (TOP) Tj", "TOP"),
+        ("3 Tc (AB) Tj", "AB"),
+        ("7 Tc (SPACED) Tj", "SPACED"),
+        ("7 Tc [(SPA) (CED)] TJ", "SPACED"),
+        ("2 Tc [(TEST) -300 (WORD)] TJ", "TEST WORD"),
+        ("2 Tc [(T) -100 (E) -100 (S) -100 (T) -400 (W) -100 (O) -100 (R) -100 (D)] TJ", "TEST WORD"),
+        ("2 Tc [(a) -1000 (b) -1000 (c) -1000 (d)] TJ", "a b c d"),
+        ("-0.5 Tc [(TEST) -250 (WORD)] TJ", "TEST WORD"),
+        ("-0.5 Tc (TIGHT) Tj", "TIGHT"),
+    ] {
+        let doc = text_page(&format!("BT /F1 10 Tf 72 700 Td {content} ET"));
+        assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, expected, "{content}");
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, expected, "{content}");
+        assert_eq!(crate::objects::editable_objects(&doc, 0).unwrap()[0].text.as_deref(), Some(expected), "{content}");
+    }
+    // The letters of each word are one word of ink, not one box a letter.
+    let mut doc = text_page("BT /F1 10 Tf 72 700 Td 4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n)] TJ ET");
+    let line = &text::text_lines(&doc, 0).unwrap()[0];
+    assert_eq!(line.ink.len(), 2, "{:?}", line.ink);
+    // An edit writes the word space it read, and the saved page reads it back.
+    text::replace_block(&mut doc, 0, 0, "A subsection").unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].text, "A subsection");
+    // A no-break space the font draws there is the word gap; no second space joins it.
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", "BT /F1 10 Tf 72 700 Td 4 Tc [(A!s) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n)] TJ ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [33 /nbspace] >> >>",
+    ]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "A\u{a0}section");
+}
+
 fn descriptor_text_page() -> Document {
     let content = "BT /F1 12 Tf 72 700 Td (ab) Tj ET";
     let objs: Vec<String> = vec![
@@ -7860,6 +7913,52 @@ fn form_artwork_edits_only_the_selected_placement() {
     }
     doc.set(artwork, broken);
     assert!(images::page_images(&doc, 0).unwrap().is_empty());
+}
+
+/// #6145: a Form whose /BBox gives its top first, [0 842 595 0] as some writers put it, is the
+/// same rectangle (ISO 32000-2 §7.9.5) and drawn just the same, so it is Form artwork like any:
+/// listed, moved and deleted. It used to be skipped as empty, so a logo and rules drawn through it
+/// could not be selected. Corners in any order are one box; one with no area is still skipped.
+#[test]
+fn form_artwork_with_its_bbox_corners_in_another_order_is_listed() {
+    for bbox in [[10, 70, 110, 20], [110, 20, 10, 70], [110, 70, 10, 20], [10, 20, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"1 0 0 rg 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"q 1 0 0 1 40 80 cm /Figure Do Q")));
+        let mut doc = reopen(&doc);
+        let imgs = images::page_images(&doc, 0).unwrap();
+        assert_eq!(imgs.len(), 1, "BBox {bbox:?}");
+        assert!(imgs[0].is_form && close(imgs[0].rect, [50.0, 100.0, 150.0, 150.0]), "BBox {bbox:?}: {:?}", imgs[0].rect);
+        let target = [60.0, 110.0, 160.0, 160.0];
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(imgs[0].rect, target))).unwrap();
+        let doc = reopen(&doc);
+        assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, target), "BBox {bbox:?}: moved");
+    }
+    // No area, in either order: still skipped.
+    for bbox in [[10, 20, 10, 70], [10, 70, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"0 g 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"/Figure Do")));
+        assert!(images::page_images(&reopen(&doc), 0).unwrap().is_empty(), "BBox {bbox:?}");
+    }
 }
 
 /// A page of [`fixture`] drawing Form artwork `form` (with `dict`'s entries and `content`) twice,
