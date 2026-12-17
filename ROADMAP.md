@@ -5,6 +5,8 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap
 
+> **Last reviewed:** 2026-11-25 | **Last updated:** 2026-11-25 | **Change:** patch (M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged)
+
 > **Last reviewed:** 2026-11-23 | **Last updated:** 2026-11-23 | **Change:** patch (M12 #7459: tag listings read table Summary and header-cell Scope through the structure class map after direct attributes; estimates unchanged)
 
 > **Last reviewed:** 2026-11-04 | **Last updated:** 2026-11-04 | **Change:** minor (M7: paragraph boundaries respect row typography and page-wide filled panels; estimates unchanged)
@@ -111,7 +113,7 @@
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-14 · **Change:** minor (M10 #2156 candidate: remember selected print paper by canonical name; estimates unchanged)
 > **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-13 · **Change:** minor (M3 candidate: native opens retain chosen tools through password retries and defer startup intake while preparation is pending; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 > **Last reviewed:** 2026-10-12 · **Last updated:** 2026-10-12 · **Change:** minor (M4 #1310 #1311 #1312: undo, revert and the next save keep the last saved revision; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
-> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-10-13 · **Change:** minor (M3 #1980: exact quit modifiers preserve Ctrl+Alt+Q email input; M3 candidate: native opens retain chosen tools through password retries and defer startup intake while preparation is pending; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-10-13 · **Last updated:** 2026-12-16 · **Change:** minor (M3 #9227/#9220: File > Exit has no shortcut on Windows (Cmd+Q on macOS and Ctrl+Q on Linux stay), and the tab strip's button reads "Open" without the ellipsis; M3 #1980: exact quit modifiers preserve Ctrl+Alt+Q email input; M3 candidate: native opens retain chosen tools through password retries and defer startup intake while preparation is pending; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 > **Last reviewed:** 2026-10-12 · **Last updated:** 2026-10-12 · **Change:** minor (M13: CLI check visits each directory once through aliases and cycles; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 > **Last reviewed:** 2026-10-12 · **Last updated:** 2026-10-12 · **Change:** minor (M4: Extract and Split preserve shared Type 3 glyph resources; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 > **Last reviewed:** 2026-10-12 · **Last updated:** 2026-10-12 · **Change:** minor (M2: packed TIFF-predictor RGB rows retain their byte boundaries; estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
@@ -269,8 +271,12 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-16 (M3, #9227, #9220):** File > Exit no longer shows or binds Ctrl+Q on Windows, matching v0.22.0; macOS keeps Cmd+Q and Linux keeps Ctrl+Q. The tab strip's button reads "Open" (the translated File > Open label without its ellipsis); the File menu item keeps "Open…". Unit and UI regressions cover each platform's quit shortcut and the strip label; estimates unchanged.
+
+- **2026-12-04 (M8, #3123):** Redacting the last clipping glyph preserves an empty clip. Synthetic regressions cover clipping modes and saved-page rendering. Estimates unchanged.
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
 
+- **2026-11-25 (M7, #7190):** Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker. The synthetic tool and Edit double-click regressions cover the same two rows. Estimates unchanged.
 - **2026-10-28 (M14, #4002 partial):** Native macOS keeps the outlines of bundled Inter and JetBrains Mono UI glyphs instead of vertically fitting them beyond their design bounds at small physical sizes.
   Font bytes, logical layout and fallback policy are preserved; native AppKit menus and the reporter's exact Auto/display configuration remain unqualified.
 
@@ -938,6 +944,7 @@ Estimates unchanged.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-25 | patch | M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged. |
 | 2026-11-16 | patch | M5 #3741: Ctrl+M opens Comments on Windows/Linux without toggling it closed; macOS leaves Command+M for Minimize; platform-specific shortcut surfaces and regressions retained; estimates unchanged. |
 | 2026-11-09 | patch | M10 #5130: Windows Printer default sends native two-sided bindings only when automatic duplex support is confirmed, preserving manual driver defaults (#5130/#5772); physical output remains unqualified. Estimates unchanged. |
 | 2026-11-08 | patch | M10 #6514/#636: retain main's public GDI Git revision (64e7afd4) to preserve downstream Rust type identity, update the internal PDF loader independently, and refresh the application dependency/lockfile. New-graph CI pending; estimates unchanged. |

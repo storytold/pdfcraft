@@ -7270,6 +7270,19 @@ fn helvetica_page(body: &str) -> Vec<u8> {
 }
 
 #[test]
+fn text_paragraphs_marks_text_drawn_as_a_clipping_path() {
+    // #4786: a caller sees up front which paragraphs text_edit refuses (#3447).
+    let dir = workdir("clipping-paragraphs");
+    std::fs::write(dir.join("clip.pdf"), helvetica_page("BT /F1 24 Tf 100 700 Td (Ink) Tj ET\nBT /F1 24 Tf 7 Tr 100 400 Td (Mask) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "clip.pdf" }))["doc"].as_u64().unwrap();
+    let paras = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+    let listed: Vec<_> = paras["paragraphs"].as_array().unwrap().iter().map(|p| (p["text"].as_str(), p.get("clipping").cloned())).collect();
+    assert_eq!(listed, [(Some("Ink"), None), (Some("Mask"), Some(json!(true)))], "{paras}");
+    assert!(a.call("text_edit", &json!({ "doc": doc, "page": 1, "paragraph": 2, "text": "x" })).is_err());
+}
+
+#[test]
 fn auditing_faux_redactions_through_tools() {
     let dir = workdir("faux-redaction-audit");
     std::fs::write(dir.join("redacted.pdf"), faux_redacted_fixture()).unwrap();
@@ -15561,6 +15574,81 @@ fn page_render_draws_stamps_without_an_appearance() {
     assert!(grey > 100 && grey == custom.len(), "an unknown name is a grey placeholder: {grey} of {}", custom.len());
 }
 
+/// #3123: removing a clipping title must preserve every pixel outside the mark, including
+/// content after Q. Exercise the public tools and render the saved, reopened document.
+#[test]
+fn redacting_clipping_titles_does_not_flood_the_page() {
+    let dir = workdir("redact-clipping-title");
+    let mut a = auto(&dir);
+    let glyph = "500 0 0 0 500 700 d1\n0 0 500 700 re f\n";
+    let glyph_stream = format!("<< /Length {} >>\nstream\n{glyph}endstream", glyph.len());
+    // Partial redaction clears the portion of the shading under the mark.
+    for (mode, translated, suffix) in [
+        (0, false, ""),
+        (4, false, ""),
+        (5, false, ""),
+        (6, false, ""),
+        (7, false, ""),
+        (7, true, ""),
+        (7, false, "(MASK) Tj"),
+        (7, false, "/T3 48 Tf (X) Tj"),
+    ] {
+        let (transform, x, y) = if translated { ("1 0 0 1 250 350 cm", -178, 310) } else { ("", 72, 660) };
+        let body = format!(
+            "q {transform} BT /F1 48 Tf {mode} Tr {x} {y} Td (Title) Tj 1 0 0 1 280 660 Tm {suffix} ET /Blue sh Q BT /F1 12 Tf 72 600 Td (Body text) Tj ET"
+        );
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /T3 6 0 R >> /Shading << /Blue << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 612 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> >> >> >> >>",
+            &stream,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Font /Subtype /Type3 /Name /Box /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 88 /LastChar 88 /Widths [500] /Encoding << /Differences [88 /Box] >> /CharProcs << /Box 7 0 R >> /Resources << >> >>",
+            &glyph_stream,
+        ]);
+        std::fs::write(dir.join("title.pdf"), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({"path": "title.pdf"}))["doc"].as_u64().unwrap();
+        let (w, h, before) = a.render_pixels(doc, 1, 1.0).unwrap();
+        assert!(
+            before.as_ref().as_chunks::<4>().0.iter().any(|pixel| pixel[2] > 180 && pixel[0] < 80 && pixel[1] < 80),
+            "mode {mode}, translated {translated}, suffix {suffix:?}: the original page must show the blue shading"
+        );
+        ok(&mut a, "redact_mark", json!({"doc": doc, "page": 1, "rect": [60, 90, 200, 140]}));
+        ok(&mut a, "redact_apply", json!({"doc": doc, "pages": [1]}));
+        let path = format!("redacted-{mode}-{translated}.pdf");
+        ok(&mut a, "doc_save", json!({"doc": doc, "path": path}));
+        ok(&mut a, "doc_close", json!({"doc": doc}));
+        let reopened = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let (after_w, after_h, after) = a.render_pixels(reopened, 1, 1.0).unwrap();
+        assert_eq!((after_w, after_h), (w, h));
+        let mut mask_interior = 0;
+        for (i, (old, new)) in before.as_ref().as_chunks::<4>().0.iter().zip(after.as_ref().as_chunks::<4>().0.iter()).enumerate() {
+            let (x, y) = (i % w as usize, i / w as usize);
+            if (59..=201).contains(&x) && (89..=141).contains(&y) {
+                continue;
+            }
+            if suffix == "(MASK) Tj" {
+                // A rewritten shading can change antialiasing on the edge of a surviving
+                // outline. Check the opaque interior and that the clip admits no new artwork.
+                if *old == [0, 0, 255, 255] {
+                    assert!(new[0] < 80 && new[1] < 80 && new[2] > 180, "the mask interior disappeared at ({x}, {y})");
+                    mask_interior += 1;
+                } else if *old == [255; 4] {
+                    assert!(new[0] > 245 && new[1] > 245, "shading escaped the mask at ({x}, {y})");
+                }
+            } else {
+                assert_eq!(old, new, "mode {mode}, translated {translated}, suffix {suffix:?}, pixel ({x}, {y}) outside the mark changed");
+            }
+        }
+        if suffix == "(MASK) Tj" {
+            assert!(mask_interior > 0, "the fixture must render the surviving mask outside the mark");
+        }
+        assert!(page_text(&mut a, reopened)[0].contains("Body text"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn deleting_one_radio_button_through_tools_keeps_the_group() {
     let dir = workdir("delete-radio");
@@ -15656,6 +15744,43 @@ fn clearing_a_kids_default_through_tools_does_not_bring_back_its_parents() {
     let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
     let city = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "address.city").unwrap().clone();
     assert!(city["value"].is_null() || city["value"] == "", "reset clears it rather than restoring the parent's Main St: {}", city["value"]);
+}
+
+/// A PDF that positions a raised footnote and the following body text separately.
+fn raised_footnote_page(marker_x: f64, following_x: f64) -> Vec<u8> {
+    helvetica_page(&format!(
+        "BT /F1 15 Tf 30 700 Td (The plan was filed by Mira L.) Tj ET \
+         BT /F1 15 Tf 30 682 Td (Fenn) Tj ET \
+         BT /F1 9 Tf {marker_x} 688 Td (3) Tj ET \
+         BT /F1 15 Tf {following_x} 682 Td (. The parcel is now surveyed.) Tj ET",
+    ))
+}
+
+#[test]
+fn rounded_footnote_advance_keeps_the_two_rows_in_one_paragraph() {
+    let dir = workdir("rounded-footnote");
+    // The 9 pt Helvetica digit advances 5.004 pt. A tenth-point position loses 0.004 pt.
+    std::fs::write(dir.join("footnote.pdf"), raised_footnote_page(64.2, 69.2)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "footnote.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+    assert_eq!(listed["count"], 1, "there is only one editable box: {listed}");
+    let paragraph = &listed["paragraphs"][0];
+    assert_eq!(paragraph["rows"].as_array().unwrap().len(), 2, "{paragraph}");
+    assert_eq!(paragraph["editor_text"], "The plan was filed by Mira L.\nFenn3. The parcel is now surveyed.");
+}
+
+#[test]
+fn footnote_tolerance_does_not_join_overprinted_runs() {
+    let dir = workdir("overprinted-footnote");
+    let mut a = auto(&dir);
+    let overprint = helvetica_page("BT /F1 15 Tf 30 700 Td (The plan was filed by Mira L.) Tj ET BT /F1 9 Tf 70 706 Td (OVERPRINT) Tj ET");
+    for (path, bytes) in [("larger-overlap.pdf", raised_footnote_page(64.2, 68.2)), ("overprint.pdf", overprint)] {
+        std::fs::write(dir.join(path), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        let listed = ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 1 }));
+        assert_eq!(listed["count"], 2, "{path} must stay split: {listed}");
+    }
 }
 
 /// #2517, through the same tools as the report. One blank line is two paragraphs, and editing
@@ -17137,6 +17262,82 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(a.call("page_render", &json!({"doc":reopened,"page":1,"dpi":72})).unwrap(), after);
     assert_eq!(page_text(&mut a, reopened), [new, old]);
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
+}
+
+/// Encrypted with revision 4, whose crypt filter names AESV3 with a 16-byte key: it opens, but a
+/// rewrite can't be read again (empty user password, owner password "o"). `pad` zeros in an array
+/// on the page make the file larger than its rewrite, which packs the page into a compressed
+/// object stream.
+fn r4_aesv3_encrypted(pad: usize) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)),
+        concat!(
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+            "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+            "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+            "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+        )
+        .to_owned(),
+    ];
+    let mut out = b"%PDF-1.6\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        b"trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>] >>\n",
+    );
+    out.extend_from_slice(format!("startxref\n{xref}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// Optimize and Reduce File Size refuse a copy they would write that does not reopen, as a save
+/// does, naming their copy, and leave no file behind. Reduce File Size's copy that isn't smaller
+/// is still reported as not written.
+#[test]
+fn optimizing_refuses_a_copy_that_does_not_reopen_through_tools() {
+    let dir = workdir("optimize-reopen-check");
+    std::fs::write(dir.join("padded.pdf"), r4_aesv3_encrypted(20_000)).unwrap();
+    std::fs::write(dir.join("small.pdf"), r4_aesv3_encrypted(0)).unwrap();
+    let mut a = auto(&dir);
+    let padded = ok(&mut a, "doc_open", json!({ "path": "padded.pdf" }))["doc"].as_u64().unwrap();
+    for (tool, args, copy) in [
+        ("doc_reduce", json!({ "doc": padded, "path": "out.pdf" }), "reduced copy"),
+        ("doc_optimize", json!({ "doc": padded, "path": "out.pdf" }), "optimized copy"),
+        ("doc_optimize", json!({ "doc": padded, "path": "out.pdf", "target_bytes": 1 }), "optimized copy"),
+    ] {
+        let e = err(&mut a, tool, args).to_string();
+        assert!(e.contains(&format!("the {copy} could not be reopened")), "{tool}: {e}");
+        assert!(!dir.join("out.pdf").exists(), "{tool} wrote a file that does not reopen");
+    }
+    // The same document's copy without the padding is larger than the file.
+    let small = ok(&mut a, "doc_open", json!({ "path": "small.pdf" }))["doc"].as_u64().unwrap();
+    let reduced = ok(&mut a, "doc_reduce", json!({ "doc": small, "path": "out.pdf" }));
+    assert_eq!(reduced["written"], false, "{reduced}");
+    assert!(reduced["bytes_after"].as_u64() >= reduced["bytes_before"].as_u64(), "{reduced}");
+    assert!(!dir.join("out.pdf").exists());
+    // Printing to a PDF still works, and its output opens.
+    ok(&mut a, "doc_print", json!({ "doc": small, "path": "printed.pdf" }));
+    ok(&mut a, "doc_open", json!({ "path": "printed.pdf" }));
+
+    // A batch optimize step fails the file whose smaller copy does not reopen and publishes
+    // nothing for it; the file whose copy isn't smaller goes on as it was.
+    let report = ok(&mut a, "doc_batch", json!({ "paths": ["padded.pdf", "small.pdf"], "steps": ["optimize"], "out_dir": "batch" }));
+    let file = |name: &str| report["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with(name)).cloned().unwrap();
+    let (padded, small) = (file("padded.pdf"), file("small.pdf"));
+    assert_eq!(padded["status"], "error", "{report}");
+    assert!(padded["error"].as_str().unwrap().contains("optimize: the optimized copy could not be reopened"), "{report}");
+    assert!(!dir.join("batch/padded.pdf").exists(), "{report}");
+    assert_eq!(small["status"], "ok", "{report}");
+    assert_eq!(std::fs::read(dir.join("batch/small.pdf")).unwrap(), r4_aesv3_encrypted(0), "the original bytes are kept");
 }
 
 /// A file with no cross-reference data whose catalog names a page tree that isn't there: opening
