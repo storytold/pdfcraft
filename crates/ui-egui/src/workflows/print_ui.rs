@@ -162,11 +162,13 @@ impl PrintTasks {
         }
     }
 
-    /// Whether a print job is still being sent, or `printer`'s papers are still being read: both hold the
-    /// spooler's PrintTicket provider lock, so the driver's dialog must wait for them.
+    /// Whether a print job is still being sent, `printer`'s papers are still being read, or a two-sided
+    /// read is outstanding for any printer: all hold the spooler's PrintTicket provider lock (a two-sided
+    /// read is process-wide, so it counts whichever printer it is for), so the driver's dialog must wait for them.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn holds_spooler(&self, printer: &str) -> bool {
-        !self.running.is_empty() || self.papers.contains(&printer.to_owned())
+        let two_sided = self.two_sided.counts();
+        !self.running.is_empty() || self.papers.contains(&printer.to_owned()) || two_sided.queued + two_sided.running > 0
     }
 }
 
@@ -938,6 +940,22 @@ mod tests {
         d.printer = None;
         d.booklet_subset = BookletSubset::BothSides;
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    /// A two-sided read holds the spooler's provider lock for every printer, so Properties waits on
+    /// it even when the printer picked has no paper read or job of its own; the wait ends with the read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_outstanding_two_sided_read_holds_the_spooler_for_every_printer() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        assert!(!tasks.holds_spooler("Office"));
+
+        tasks.two_sided.submit("Duplexer".into(), Priority::VISIBLE, |_| Some(true));
+        assert!(tasks.holds_spooler("Office"), "a read for another printer is outstanding");
+
+        jobs.run_all();
+        assert!(!tasks.holds_spooler("Office"), "the read has ended");
     }
 
     /// A job being spooled holds the print progress card, counting its sheets as the spooler
