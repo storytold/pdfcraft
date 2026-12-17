@@ -110,6 +110,15 @@ fn view_settings_the_inks_cannot_follow_fall_back_and_say_so() {
     assert_eq!(page.warnings, vec![RenderWarning::OverprintPreviewOff(InkFallback::ViewSettings)]);
 }
 
+#[test]
+fn an_explicit_jbig2_allowance_the_inks_cannot_follow_falls_back_and_says_so() {
+    for work in [0, 1 << 20] {
+        let page = render(RenderConfig { jbig2_work: Some(work), ..preview() }, request(0, None, 1.0));
+        assert!(knocked_out(at(&page, 100, 100)), "{work}: {:?}", at(&page, 100, 100));
+        assert_eq!(page.warnings, vec![RenderWarning::OverprintPreviewOff(InkFallback::ViewSettings)], "{work}");
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_pool_draws_the_preview_too() {

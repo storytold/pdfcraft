@@ -198,9 +198,11 @@ pub(super) fn wanted(config: &RenderConfig, req: &RenderRequest) -> bool {
     config.overprint_preview && req.kind == RequestKind::Pixels && req.tag & PRINT_TAG == 0 && !config.transparent && !config.reject_oversize
 }
 
-/// Whether `config` changes the page in ways the plates don't: they render the file as it is.
+/// Whether `config` changes the page in ways the plates don't: they render the file as it is,
+/// with their own decoder allowances, so an explicit `jbig2_work` is one of them.
 fn view_changed(config: &RenderConfig) -> bool {
     config.password.is_some()
+        || config.jbig2_work.is_some()
         || !config.layers.is_empty()
         || config.hide_comments
         || !config.annotations.is_empty()
@@ -272,7 +274,9 @@ enum Look {
     Wait,
 }
 
-fn look(memo: &Memo, key: Key) -> Look {
+/// `waited` is how long the request has waited, in milliseconds: past [`SLOT_WAIT`] it may still
+/// find or join a composite, but no longer starts one.
+fn look(memo: &Memo, key: Key, waited: u128) -> Look {
     let mut state = lock(&memo.0);
     // A page that timed out stays on the usual raster until the pool is rebuilt, even when its
     // separation finished late: every resolution of it must look the same.
@@ -288,7 +292,7 @@ fn look(memo: &Memo, key: Key) -> Look {
     if state.failed.contains(&key) {
         return Look::Refused(InkFallback::Failed);
     }
-    if state.running.contains(&key) || !claim(memo.1) {
+    if state.running.contains(&key) || waited >= SLOT_WAIT.as_millis() || !claim(memo.1) {
         return Look::Wait;
     }
     state.running.insert(key);
@@ -304,7 +308,8 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
         if cancelled() {
             return Err(("PDF rendering was cancelled".into(), false));
         }
-        match look(memo, key) {
+        let waited = u128::from(start.millis());
+        match look(memo, key, waited) {
             Look::Done(c) => return Ok(Ok(c)),
             Look::Refused(why) => return Ok(Err(why)),
             Look::Start => {
@@ -315,7 +320,6 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
             }
             Look::Wait => {}
         }
-        let waited = u128::from(start.millis());
         let mut state = lock(&memo.0);
         if !state.running.contains(&key) {
             if waited >= SLOT_WAIT.as_millis() {
@@ -455,6 +459,19 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_freed_after_the_slot_wait_is_not_claimed_but_a_kept_composite_is_still_found() {
+        static FREE: AtomicUsize = AtomicUsize::new(0);
+        let memo = Memo(Arc::default(), &FREE);
+        let key = Key { page: 0, asked: 72 };
+        let late = SLOT_WAIT.as_millis();
+        assert!(matches!(look(&memo, key, late), Look::Wait), "a late request starts nothing");
+        assert_eq!(FREE.load(Ordering::Acquire), 0, "and takes no slot");
+        assert!(lock(&memo.0).running.is_empty());
+        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+        assert!(matches!(look(&memo, key, late), Look::Done(_)), "but it still finds a kept composite");
+    }
+
+    #[test]
     fn a_page_marked_slow_stays_on_the_usual_raster_even_with_a_late_composite_kept() {
         let memo = Memo::default();
         let key = Key { page: 3, asked: 72 };
@@ -463,9 +480,9 @@ mod tests {
             state.kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
             state.slow.insert(3);
         }
-        assert!(matches!(look(&memo, key), Look::Refused(InkFallback::TooSlow)));
+        assert!(matches!(look(&memo, key, 0), Look::Refused(InkFallback::TooSlow)));
         let other = Key { page: 4, asked: 72 };
         lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3] }));
-        assert!(matches!(look(&memo, other), Look::Done(_)), "pages that did not time out reuse their composite");
+        assert!(matches!(look(&memo, other, 0), Look::Done(_)), "pages that did not time out reuse their composite");
     }
 }
