@@ -227,11 +227,7 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 // when it has one, else the stream's leading `cm`, rebased if the page's unit
                 // changed. The unit is handled inside that matrix, once.
                 let basis = crate::added::record_basis(doc, &params, Some(current.0), view.0, unit);
-                let rect = if params.contains(b"PCPlacement") {
-                    Matrix(basis).bbox(local_rect)
-                } else {
-                    origin.then(&outside).bbox(local_rect)
-                };
+                let rect = if params.contains(b"PCPlacement") { Matrix(basis).bbox(local_rect) } else { origin.then(&outside).bbox(local_rect) };
                 geometry.insert(stream, AddedGeometry { rect, local_rect, basis, origin, outside, current, stream, op: index, params });
             }
         }
@@ -290,8 +286,7 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         // local delta is what moves its record with the drawing.
         let delta = if g.params.contains(b"PCPlacement") {
             let to_record_display = Matrix(g.basis).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
-            let display_delta = linear(to_record_display);
-            display_delta
+            linear(to_record_display)
         } else {
             local_delta
         };
@@ -302,6 +297,28 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         let mut params = g.params.clone();
         params.set(b"MoveOrigin".to_vec(), Object::Array(g.origin.0.map(Object::Real).to_vec()));
         params.set(b"Rect".to_vec(), Object::Array(rect.map(Object::Real).to_vec()));
+        // Keep the item's own source box in step with its moved record: the record is the source
+        // mapped through the placement in the recorded basis, so the move has to reach the source
+        // through the inverse linear part of that same placement. Otherwise a later page
+        // transform or redraw would read the old source and put the item back where it was.
+        if let Some(source) = crate::added::source_rect(doc, &g.params) {
+            let placement = match g.params.get(b"PCPlacement").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()) {
+                Some(a) => a.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<Vec<_>>>().and_then(|v| <[f64; 6]>::try_from(v).ok()),
+                None => None,
+            }
+            .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            if let Some(inverse_basis) = Matrix(g.basis).invert() {
+                let forward = crate::transform::followed(crate::transform::followed(g.basis, placement), inverse_basis.0);
+                if let Some(inverse) = crate::transform::inverted(forward) {
+                    let [a, b, c, d, _, _] = inverse;
+                    let shift = [a * delta[0] + c * delta[1], b * delta[0] + d * delta[1]];
+                    let source = [source[0] + shift[0], source[1] + shift[1], source[2] + shift[0], source[3] + shift[1]];
+                    if source.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+                        params.set(b"SourceRect".to_vec(), Object::Array(source.map(Object::Real).to_vec()));
+                    }
+                }
+            }
+        }
         parameters.push((g.stream, params));
         replacements.insert(g.op, Op::new("cm", current.0.map(Object::Real).to_vec()));
     }
