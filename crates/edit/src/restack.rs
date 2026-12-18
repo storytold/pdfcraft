@@ -1639,12 +1639,19 @@ enum Part {
 impl Sheet {
     /// The operator ranges to remove, as joined byte ranges (merged, in order).
     fn removals(&self, units: &[&Unit]) -> Result<Vec<Range<usize>>, EditError> {
+        let damaged = self.streams.iter().position(|s| s.read != Read::Whole);
+        let check_damage = |e: usize| -> Result<(), EditError> {
+            if damaged.is_some_and(|first| e > first) {
+                drawn_before_damage(&self.streams, e)?;
+            }
+            Ok(())
+        };
         let mut bytes = Vec::new();
         for unit in units {
             let ranges = match unit {
                 Unit::Ops(ranges) => ranges,
                 Unit::Entry(e) => {
-                    drawn_before_damage(&self.streams, *e)?;
+                    check_damage(*e)?;
                     continue;
                 }
                 Unit::Only => continue,
@@ -1671,18 +1678,26 @@ impl Sheet {
             }
         }
         let data_len = self.data().len();
+        let mut first = 0usize;
         for range in &merged {
             if range.start >= range.end || range.end > data_len {
                 return Err(EditError::Invalid("the object's drawing is missing".into()));
             }
-            for e in (0..self.entries.len()).filter(|e| range.start < self.entry_range(*e).end && self.entry_range(*e).start < range.end) {
+            while first < self.entries.len() && self.entry_range(first).end <= range.start {
+                first += 1;
+            }
+            for e in first..self.entries.len() {
+                let entry = self.entry_range(e);
+                if entry.start >= range.end {
+                    break;
+                }
                 if self.tagged[e] {
                     return Err(EditError::Invalid("the object's drawing shares a content stream with content that can't move with it".into()));
                 }
                 if self.streams[e].read != Read::Whole {
                     return Err(EditError::Invalid("the object's drawing is in a content stream that can't be rewritten whole".into()));
                 }
-                drawn_before_damage(&self.streams, e)?;
+                check_damage(e)?;
             }
         }
         Ok(merged)
@@ -2380,6 +2395,9 @@ fn restack_inner(
         }
     }
     for start in bx_open {
+        if moved_ranges.iter().any(|r| r.start <= start && r.end > start) {
+            return Err(EditError::Invalid("moving this object would move an unmatched compatibility section; it can't be restacked alone".into()));
+        }
         compat.push(start..sheet.ops.len());
     }
     if compat.iter().any(|section| {
@@ -2451,17 +2469,14 @@ fn restack_inner(
     // has no path operator leaves the open path alone.
     let group_bare = selected.iter().all(|level| matches!(&level.unit, Unit::Ops(ranges) if ranges.iter().all(|r| sheet.self_contained(r))));
     let leaves_path_alone = selected.iter().all(|level| match &level.unit {
-        Unit::Ops(ranges) => {
-            group_bare
-                && ranges
-                    .iter()
-                    .all(|r| !sheet.ops[r.clone()].iter().any(is_path_op) && frames.get(&r.start).is_some_and(|frame| frame.same_as(insert_frame)))
-        }
+        Unit::Ops(ranges) => ranges.iter().all(|r| {
+            !sheet.ops[r.clone()].iter().any(is_path_op)
+                && frames.get(&r.start).is_some_and(|frame| (group_bare && frame.same_as(insert_frame)) || frame.clips.is_empty())
+        }),
         Unit::Entry(e) => {
             let first = sheet.entry_ops[*e];
             let end = sheet.entry_ops.get(e + 1).copied().unwrap_or(sheet.ops.len());
-            frames.get(&first).is_some_and(|frame| frame.same_as(insert_frame))
-                && sheet.self_contained(&(first..end))
+            frames.get(&first).is_some_and(|frame| (frame.same_as(insert_frame) && sheet.self_contained(&(first..end))) || frame.clips.is_empty())
                 && !sheet.ops[first..end.min(sheet.ops.len())].iter().any(is_path_op)
         }
         _ => false,

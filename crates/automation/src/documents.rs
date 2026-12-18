@@ -79,6 +79,7 @@ fn ambiguous_blocks(blocks: &[TextBlock]) -> Vec<bool> {
                 if matches(i, j) {
                     out[j] = true;
                     any = true;
+                    break;
                 }
             }
             if any {
