@@ -1700,46 +1700,12 @@ fn the_field_editor_sizes_auto_size_text_as_the_page_does() {
     assert_eq!(screen("huge", 0.5), ((400.0 - 6.0) / 1.15) as f32 * 0.5, "below it at 50%");
 }
 
-/// Where a mode bar tab is, by its label.
-fn mode_tab(h: &Harness<'static, PiDFApp>, label: &str) -> egui::Rect {
-    use egui_kittest::kittest::Queryable;
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, label).map(|n| n.rect()).find(|r| r.bottom() < 120.0).expect("a mode tab")
-}
-
-/// Scroll the page until `what` (on screen) lies across the mode bar, then the cursor over each
-/// tab it lies under: with the All tools panel closed, Edit, Convert and E-Sign (the name field
-/// starts right of All tools).
-fn mode_tab_cursors(
-    h: &mut Harness<'static, PiDFApp>,
-    what: impl Fn(&Harness<'static, PiDFApp>) -> egui::Rect,
-) -> [(&'static str, egui::CursorIcon); 3] {
-    let page = |h: &Harness<'static, PiDFApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
-    let y = what(h).center().y - page(h).top();
-    let tabs = mode_tab(h, "Convert").center().y;
-    h.state_mut().views[0].goto = Some((0, 0.0));
-    h.run_steps(4);
-    let top = page(h).top();
-    h.state_mut().views[0].goto = Some((0, (top - (tabs - y)) / page(h).height()));
-    h.run_steps(4);
-    let under = what(h);
-    ["Edit", "Convert", "E-Sign"].map(|label| {
-        let at = mode_tab(h, label).center();
-        assert!(under.contains(at), "{under:?} lies under {label} at {at:?}");
-        h.hover_at(at);
-        h.run_steps(2);
-        (label, h.output().platform_output.cursor_icon)
-    })
-}
-
-const HAND_ON_EVERY_TAB: [(&str, egui::CursorIcon); 3] =
-    [("Edit", egui::CursorIcon::PointingHand), ("Convert", egui::CursorIcon::PointingHand), ("E-Sign", egui::CursorIcon::PointingHand)];
-
-/// A text field scrolled up under the mode bar leaves its tabs the hand (#2755). The field gave
-/// them its I-beam, and its open editor floated over them and took their clicks.
+/// A text field scrolled up under the top bar leaves the bar its own cursor (#2755). The field
+/// gave the tabs that were there its I-beam, and its open editor floated over them.
 #[test]
-fn mode_tabs_keep_the_hand_over_a_text_field_scrolled_under_them() {
+fn the_top_bar_keeps_its_cursor_over_a_text_field_scrolled_under_it() {
     let mut h = harness();
-    // The page across the window, so the name field reaches under the tabs.
+    // The page across the window, so the name field reaches under the bar.
     h.state_mut().views[0].fit = pidf_ui_egui::canvas::Fit::Width;
     h.run_steps(4);
     let name = |h: &Harness<'static, PiDFApp>| {
@@ -1748,16 +1714,19 @@ fn mode_tabs_keep_the_hand_over_a_text_field_scrolled_under_them() {
         let f = doc.form.iter().find(|f| f.name == "name").unwrap();
         pidf_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen")
     };
-    assert_eq!(mode_tab_cursors(&mut h, name), HAND_ON_EVERY_TAB, "the field under the tabs");
+    let under = name(&h);
+    for (alone, over) in crate::support::top_bar_cursors(&mut h, under) {
+        assert_eq!(over, alone, "the field under the bar");
+    }
     // Open it, where it shows.
     h.state_mut().views[0].goto = Some((0, 0.0));
     h.run_steps(4);
     click_field(&mut h, "name", 0);
     assert!(h.state().views[0].forms.focus.is_some(), "the editor opened");
-    assert_eq!(mode_tab_cursors(&mut h, name), HAND_ON_EVERY_TAB, "the open field under the tabs");
-    let convert = mode_tab(&h, "Convert").center();
-    click_at(&mut h, convert);
-    assert_eq!(h.state().mode, pidf_ui_egui::Mode::Convert, "the tab takes the click, not the field's editor");
+    let under = name(&h);
+    for (alone, over) in crate::support::top_bar_cursors(&mut h, under) {
+        assert_eq!(over, alone, "the open field under the bar");
+    }
 }
 
 /// The one-page PDF `guide_fixture` attaches as `Guide.pdf`.

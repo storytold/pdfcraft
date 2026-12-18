@@ -230,17 +230,41 @@ fn read_mode_rail_buttons_open_their_panels() {
     h.get_by_label("Alpha section");
 }
 
-/// The mode bar has Edit, Convert and E-Sign, with no All tools or Read tab: with no workspace
-/// chosen the viewer just shows the document. Read mode is still a View command.
+/// The top bar has no workspace tabs (Edit, Convert, E-Sign) and no Read or All tools tab: the
+/// workspaces are in the Edit and Sign menus, and Read mode is a View command.
 #[test]
-fn the_mode_bar_has_no_read_tab() {
+fn the_top_bar_has_no_workspace_tabs() {
     use pidf_ui_egui::Mode;
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
-    for label in ["Edit", "Convert", "E-Sign"] {
-        assert!(h.query_all_by_label(label).next().is_some(), "the {label} tab is there");
+    for label in ["Edit", "Convert", "E-Sign", "Read", "All tools"] {
+        assert!(h.query_by(|n| n.role() != egui::accesskit::Role::MenuItem && n.label().as_deref() == Some(label)).is_none(), "no {label} tab");
     }
-    assert!(h.query_all_by_label("Read").next().is_none(), "no Read tab");
-    assert!(h.query_all_by_label("All tools").next().is_none(), "no All tools tab");
+    // Edit ▸ Edit a PDF and Edit ▸ Convert are where Edit and Convert went; Sign ▸ Fill & Sign
+    // opens with the E-Sign panel.
+    support::menu_row(&h, "Edit").click();
+    h.run_steps(3);
+    support::menu_row(&h, "Edit a PDF");
+    support::menu_row(&h, "Convert").click();
+    h.run_steps(3);
+    for item in [
+        "Export a PDF",
+        "Export to Word…",
+        "Export to PowerPoint…",
+        "Export to image…",
+        "Export all images…",
+        "Export to HTML…",
+        "Export to RTF…",
+        "Export to text…",
+    ] {
+        support::menu_row(&h, item);
+    }
+    support::menu_row(&h, "Export a PDF").click();
+    h.run_steps(3);
+    assert_eq!(h.state().mode, Mode::Convert);
+    assert_eq!(h.state().left, pidf_ui_egui::LeftPanel::Tool("export"));
+    support::run_menu(&mut h, "sign.workspace");
+    assert_eq!(h.state().mode, Mode::Sign);
+    assert_eq!(h.state().left, pidf_ui_egui::LeftPanel::Tool("fill_sign"));
     h.state_mut().run_command("view.read_mode");
     h.run_steps(2);
     assert_eq!(h.state().mode, Mode::Read);
@@ -1755,29 +1779,57 @@ fn the_combine_tab_does_not_move_and_documents_stay_in_order() {
     assert_eq!(h.state().views.iter().map(|view| view.id).collect::<Vec<_>>(), ids);
 }
 
-/// The Edit tab turns on Edit text & images at once, as Acrobat does, so every paragraph and image
-/// is boxed and editable with one click; another tab puts the tool down again.
+/// Edit ▸ Edit a PDF turns on Edit text & images at once, as Acrobat does, so every paragraph and
+/// image is boxed and editable with one click; choosing it again puts the tool down again.
 #[test]
-fn the_edit_tab_turns_on_edit_text_and_images() {
+fn edit_a_pdf_turns_on_edit_text_and_images() {
     use pidf_ui_egui::{Mode, QuickTool};
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().quick_tool, QuickTool::Select);
-    support::outside_menus(&h, "Edit").click();
-    h.run_steps(3);
+    support::run_menu(&mut h, "edit.workspace");
     assert_eq!(h.state().mode, Mode::Edit);
     assert_eq!(h.state().quick_tool, QuickTool::EditText);
-    // A click on the chosen tab puts the workspace away.
-    support::outside_menus(&h, "Edit").click();
-    h.run_steps(3);
+    // Chosen again, the workspace is put away.
+    support::run_menu(&mut h, "edit.workspace");
     assert_eq!(h.state().mode, Mode::AllTools);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
-    // Another tool picked inside Edit is not taken away by leaving it.
-    support::outside_menus(&h, "Edit").click();
-    h.run_steps(3);
+    // Another tool picked inside Edit is not taken away by leaving it for Convert.
+    support::run_menu(&mut h, "edit.workspace");
     h.state_mut().quick_tool = QuickTool::Hand;
-    h.get_by_label("Convert").click();
-    h.run_steps(3);
+    support::run_menu(&mut h, "edit.convert.workspace");
+    assert_eq!(h.state().mode, Mode::Convert);
     assert_eq!(h.state().quick_tool, QuickTool::Hand);
+}
+
+/// pidf1/pidf2: the Edit panel opened from the Edit menu and closed again leaves no quick-tool
+/// button lit. Closing the panel used to hide the pane only, so the Edit workspace stayed on and
+/// Edit text & images stayed selected in the quick toolbar with no panel open.
+#[test]
+fn closing_the_edit_panel_leaves_no_quick_tool_selected() {
+    use egui::accesskit::Role;
+    use pidf_ui_egui::{LeftPanel, Mode, QuickTool};
+    let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    // Opened from the real menu bar: Edit, then Edit a PDF.
+    support::menu_row(&h, "Edit").click();
+    h.run_steps(3);
+    support::menu_row(&h, "Edit a PDF").click();
+    h.run_steps(3);
+    assert_eq!(h.state().left, LeftPanel::Tool("edit"));
+    let lit = |h: &Harness<'static, PiDFApp>| {
+        h.query_all_by_role_and_label(Role::Button, "Edit text & images")
+            .any(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True) || n.accesskit_node().is_selected() == Some(true))
+    };
+    assert!(lit(&h), "the quick tool is on while the Edit panel is open");
+    h.get_by_label("Close panel").click();
+    h.run_steps(3);
+    assert!(!lit(&h), "no quick-tool button stays selected once the panel is closed");
+    assert_ne!(h.state().quick_tool, QuickTool::EditText);
+    assert_eq!(h.state().mode, Mode::AllTools);
+    // The same through View ▸ Tools pane.
+    support::run_menu(&mut h, "edit.workspace");
+    assert!(lit(&h));
+    support::run_menu(&mut h, "view.tools_pane");
+    assert!(!lit(&h), "hiding the pane from the View menu leaves the workspace too");
 }
 
 /// Organize pages in the Edit panel opens the Organize workspace: its own panel and the page grid,
@@ -1786,8 +1838,7 @@ fn the_edit_tab_turns_on_edit_text_and_images() {
 fn organize_pages_from_the_edit_panel_opens_its_panel() {
     use pidf_ui_egui::LeftPanel;
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
-    support::outside_menus(&h, "Edit").click();
-    h.run_steps(3);
+    support::run_menu(&mut h, "edit.workspace");
     assert_eq!(h.state().left, LeftPanel::Tool("edit"));
     assert!(
         h.query_by_label("Shift-click to select several objects. Drag empty space to select an area.").is_none(),
@@ -1804,8 +1855,7 @@ fn organize_pages_from_the_edit_panel_opens_its_panel() {
 #[test]
 fn the_edit_panel_keeps_the_add_update_remove_menu() {
     let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
-    support::outside_menus(&h, "Edit").click();
-    h.run_steps(3);
+    support::run_menu(&mut h, "edit.workspace");
     h.get_by_label("Watermark").click();
     h.run_steps(3);
     assert_eq!(enabled(&h, "Add watermark…"), Some(true));

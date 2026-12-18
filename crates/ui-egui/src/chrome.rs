@@ -7,7 +7,7 @@ use crate::canvas::{DocView, Fit, PageLayout};
 use crate::panes::{Place, TabDrop};
 use crate::tab_context::Action;
 use crate::theme::{self, ThemePreference, Tokens};
-use crate::{Dialog, Mode, PiDFApp, PropsTab, RightPanel, icons, widgets, window_controls};
+use crate::{Dialog, PiDFApp, PropsTab, RightPanel, icons, widgets, window_controls};
 
 /// Height of the tab strip when it doubles as the macOS title bar (#789). AppKit draws the traffic
 /// lights itself, centred in the standard 28 pt title-bar band at the top of the window, and moving
@@ -573,12 +573,16 @@ fn tab(ui: &mut egui::Ui, spec: TabSpec<'_>, close: &mut Option<usize>) -> egui:
     theme::hand(resp).on_hover_text(if dirty { crate::i18n::fmt(tl!("{name} — unsaved changes"), &[("name", &shown)]) } else { shown })
 }
 
-/// Width the print, save and info buttons and their gaps take in the mode bar: three buttons, the
+/// Width the print, save and info buttons and their gaps take in the top bar: three buttons, the
 /// 4 pt `item_spacing` after each of them (three gaps, not two), and the 8 pt spacer.
 const MODE_BAR_RIGHT: f32 = 3.0 * 32.0 + 3.0 * 4.0 + 8.0;
-/// Narrowest search field the mode bar shows; below it the field becomes an icon button.
+/// Narrowest search field the top bar shows; below it the field becomes an icon button.
 const MODE_BAR_SEARCH_MIN: f32 = 140.0;
 
+/// The bar under the tab strip: the menus (unless the native macOS menu bar has them), then the
+/// command search and the print, save and properties buttons. It has no workspace tabs: Edit ▸
+/// Edit a PDF opens the Edit tools, Edit ▸ Convert the export tools and the Sign menu Fill & Sign,
+/// and with none of them chosen the viewer just shows the document.
 pub fn mode_bar(app: &mut PiDFApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // The document in the active tab may hide the menu or the tools (`crate::viewer_prefs`).
@@ -603,38 +607,6 @@ pub fn mode_bar(app: &mut PiDFApp, ui: &mut egui::Ui) {
                 }
                 if hidden.toolbar {
                     return;
-                }
-                // The workspaces. With none chosen the viewer just shows the document (the tools are in
-                // View ▸ Tools, the command search and Home); a click on the chosen tab puts it away
-                // again. Read mode (the panes hidden) stays a View command and a default workspace.
-                let modes = [(Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
-                let choose = |app: &mut PiDFApp, mode: Mode| app.switch_mode(if app.mode == mode { Mode::AllTools } else { mode }, true);
-                // What the right side needs (three 32 px buttons, gaps) and the least search box worth showing.
-                let avail = ui.available_width();
-                let tabs_w: f32 = modes.iter().map(|(_, l)| widgets::mode_tab_width(ui, tl!(*l))).sum::<f32>() + 2.0 * (modes.len() as f32 - 1.0);
-                let inline_tabs = avail >= tabs_w + MODE_BAR_RIGHT + MODE_BAR_SEARCH_MIN;
-                if inline_tabs {
-                    for (mode, label) in modes {
-                        if widgets::mode_tab(ui, tl!(label), app.mode == mode).clicked() {
-                            choose(app, mode);
-                        }
-                    }
-                } else {
-                    // Narrow window: the modes fold into one menu named after the current one (Read,
-                    // not one of the choices, can be active too: a View command).
-                    let current = match app.mode {
-                        Mode::Read => tl!("Read"),
-                        mode => tl!(modes.iter().find(|(m, _)| *m == mode).map_or("Tools", |(_, l)| *l)),
-                    };
-                    let resp = widgets::ghost_button(ui, "chevron-down", current);
-                    egui::Popup::menu(&resp).show(|ui| {
-                        ui.set_min_width(160.0);
-                        for (mode, label) in modes {
-                            if ui.add(egui::Button::selectable(app.mode == mode, tl!(label))).clicked() {
-                                choose(app, mode);
-                            }
-                        }
-                    });
                 }
                 let left = ui.available_width();
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

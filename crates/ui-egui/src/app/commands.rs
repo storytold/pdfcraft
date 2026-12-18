@@ -54,6 +54,19 @@ impl PiDFApp {
         self.left_open = true;
     }
 
+    /// Close the Tools pane (the Edit panel's Close, the pane's own close, View ▸ Tools pane).
+    /// The Edit, Convert and E-Sign workspaces have no tab to leave them by, so closing their
+    /// pane leaves the workspace as well: Edit text & images goes down with the Edit panel
+    /// instead of staying lit in the quick toolbar with no panel open. Under All tools the pane
+    /// only hides, and keeps its tool for when it is shown again.
+    pub(crate) fn close_tools_pane(&mut self) {
+        if matches!(self.mode, Mode::Edit | Mode::Convert | Mode::Sign) {
+            self.left = LeftPanel::AllTools;
+            self.enter_mode(Mode::AllTools);
+        }
+        self.left_open = false;
+    }
+
     /// Enter a tool from the catalogue, Home, palette or control channel. Organize is a
     /// workspace, so opening its panel also opens the page grid (without toggling it off).
     pub(crate) fn select_tool(&mut self, id: &'static str) {

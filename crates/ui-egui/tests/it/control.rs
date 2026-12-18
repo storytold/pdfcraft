@@ -988,9 +988,9 @@ fn state_and_view_options() {
     assert!(call(&mut h, &c, "ui.set", json!({ "key": "panel", "value": "nonsense" })).is_err());
 }
 
-/// In a Japanese interface, the mode tabs and Preferences show Japanese labels, the command
-/// palette finds commands by their Japanese or English names or their ids, and switching back to
-/// English keeps the tabs working.
+/// In a Japanese interface, the Edit menu's Convert and Preferences show Japanese labels, the
+/// command palette finds commands by their Japanese or English names or their ids, and switching
+/// back to English keeps the workspaces working.
 #[test]
 fn japanese_controls_and_search_keep_command_ids() {
     if crate::support::skip_without_catalogs("japanese_controls_and_search_keep_command_ids") {
@@ -1002,7 +1002,8 @@ fn japanese_controls_and_search_keep_command_ids() {
     let (mut h, c) = harness();
     ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "ja" }));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["language"], "ja");
-    ok(&mut h, &c, "ui.click", json!({ "label": "変換" }));
+    assert!(edit_menu_has(&h, "変換"), "Edit ▸ Convert is translated");
+    ok(&mut h, &c, "ui.set", json!({ "key": "mode", "value": "convert" }));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Convert");
 
     ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
@@ -1026,7 +1027,7 @@ fn japanese_controls_and_search_keep_command_ids() {
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "AllTools");
 }
 
-/// In a German interface, the mode tabs and Preferences show German labels, the language
+/// In a German interface, the Edit menu's Convert and Preferences show German labels, the language
 /// selector switches to English and back, and the command palette finds Split document by its
 /// German name, its English name or its command id.
 #[test]
@@ -1036,8 +1037,8 @@ fn german_preferences_and_search_keep_command_ids() {
     }
     let (mut h, c) = harness();
     ok(&mut h, &c, "ui.set", json!({ "key": "language", "value": "de" }));
-    ok(&mut h, &c, "ui.click", json!({ "label": "Konvertieren" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Convert");
+    h.run_steps(2);
+    assert!(edit_menu_has(&h, "Konvertieren"), "Edit ▸ Convert is translated");
     ok(&mut h, &c, "ui.command", json!({ "id": "app.preferences" }));
     h.run_steps(2);
     let prefs = ok(&mut h, &c, "ui.inspect", json!({ "query": "Sprache der Oberfläche" }));
@@ -1270,25 +1271,31 @@ fn simplified_chinese_signature_prompts_and_errors_keep_document_state() {
 #[test]
 fn inspect_and_click_by_label_and_id() {
     let (mut h, c) = harness();
-    let found = ok(&mut h, &c, "ui.inspect", json!({ "query": "convert" }));
-    let convert =
-        found["widgets"].as_array().unwrap().iter().find(|w| w["label"] == "Convert" && w["clickable"] == true).cloned().expect("a Convert tab");
-    let rect = convert["rect"].as_array().unwrap();
+    // The Bookmarks rail button, by label: it opens its panel.
+    let found = ok(&mut h, &c, "ui.inspect", json!({ "query": "bookmarks" }));
+    let bookmarks = found["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["label"] == "Bookmarks" && w["clickable"] == true)
+        .cloned()
+        .expect("a Bookmarks button");
+    let rect = bookmarks["rect"].as_array().unwrap();
     assert!(rect[2].as_f64().unwrap() > rect[0].as_f64().unwrap());
 
-    ok(&mut h, &c, "ui.click", json!({ "label": "Convert" }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Convert");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Bookmarks" }));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["right_panel"], "Bookmarks");
 
-    // By id: the chosen tab again puts the workspace away.
-    let tabs = ok(&mut h, &c, "ui.inspect", json!({ "query": "convert" }));
-    let id = tabs["widgets"].as_array().unwrap().iter().find(|w| w["label"] == "Convert" && w["clickable"] == true).unwrap()["id"].clone();
+    // By id: the chosen rail button again puts the panel away.
+    let rail = ok(&mut h, &c, "ui.inspect", json!({ "query": "bookmarks" }));
+    let id = rail["widgets"].as_array().unwrap().iter().find(|w| w["label"] == "Bookmarks" && w["clickable"] == true).unwrap()["id"].clone();
     ok(&mut h, &c, "ui.click", json!({ "id": id }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "AllTools");
+    assert!(ok(&mut h, &c, "ui.state", json!({}))["right_panel"].is_null());
 
-    // Clicking a point works too (here: the Convert tab's centre).
+    // Clicking a point works too (here: the Bookmarks button's centre).
     let [x0, y0, x1, y1] = [0, 1, 2, 3].map(|i| rect[i].as_f64().unwrap());
     ok(&mut h, &c, "ui.click", json!({ "x": (x0 + x1) / 2.0, "y": (y0 + y1) / 2.0 }));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Convert");
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["right_panel"], "Bookmarks");
 
     let err = call(&mut h, &c, "ui.click", json!({ "label": "No such button" })).unwrap_err();
     assert!(err.contains("no enabled clickable widget"), "{err}");
@@ -2262,4 +2269,15 @@ fn accessible_labels_on_format_text_and_pin_dialog() {
 
     let char_spin = ok(&mut h, &c, "ui.inspect", json!({"query": "Character spacing", "role": "SpinButton"}));
     assert!(char_spin["count"].as_u64().unwrap() >= 1, "character spacing spin button has accessible label: {char_spin}");
+}
+
+/// Whether the Edit menu has a submenu or item labelled `label` (in the current language).
+fn edit_menu_has(h: &Harness<'static, PiDFApp>, label: &str) -> bool {
+    let bar = h.state().menu_bar(&h.ctx);
+    let edit = bar.menus.get(1).expect("the Edit menu");
+    edit.children.iter().any(|node| match node {
+        craft_menu::Node::Submenu { label: l, .. } => l == label,
+        craft_menu::Node::Item(item) => item.label == label,
+        _ => false,
+    })
 }

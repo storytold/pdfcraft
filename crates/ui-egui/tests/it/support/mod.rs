@@ -65,11 +65,59 @@ pub fn asked_for_the_clipboard(h: &Harness<'static, PiDFApp>) -> bool {
     h.output().viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::RequestPaste))
 }
 
-/// The menu row labelled `label` in an open menu.
+/// The menu row labelled `label` in an open menu: a plain item, a submenu, or a check or radio
+/// item (Edit ▸ Edit a PDF is ticked while its workspace is on).
 pub fn menu_row<'h>(h: &'h Harness<'static, PiDFApp>, label: &str) -> egui_kittest::Node<'h> {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let label = label.to_owned();
-    h.get_by(move |n| n.role() == egui::accesskit::Role::MenuItem && n.label().as_deref() == Some(label.as_str()))
+    h.get_by(move |n| {
+        matches!(n.role(), Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio) && n.label().as_deref() == Some(label.as_str())
+    })
+}
+
+/// #2755: page content scrolled up under the top bar must leave the bar its own cursor. Scrolls
+/// the first page until `what` (a rect on screen now) lies across the bar's middle, and returns,
+/// for points across the bar at its left, middle and right, the cursor there with nothing under
+/// the bar and the cursor with `what` under it. The rect is followed by the scroll, not looked up
+/// again: content may hide itself once it is under the bar.
+pub fn top_bar_cursors(h: &mut Harness<'static, PiDFApp>, what: egui::Rect) -> Vec<(egui::CursorIcon, egui::CursorIcon)> {
+    use egui_kittest::kittest::Queryable;
+    let page = |h: &Harness<'static, PiDFApp>| h.state().views[0].page_screen_rect(0).expect("on screen");
+    let bar = h.get_by_label("Find tools and commands").rect().center().y;
+    let start = page(h);
+    let y = what.center().y - start.top();
+    // Where the page starts with nothing scrolled: nothing is under the bar.
+    h.state_mut().views[0].goto = Some((0, 0.0));
+    h.run_steps(4);
+    let top = page(h).top();
+    let points = [what.left() + 6.0, what.center().x, what.right() - 6.0].map(|x| egui::pos2(x, bar));
+    let cursor_at = |h: &mut Harness<'static, PiDFApp>, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run_steps(2);
+        h.output().platform_output.cursor_icon
+    };
+    let alone: Vec<_> = points.iter().map(|&at| cursor_at(h, at)).collect();
+    h.state_mut().views[0].goto = Some((0, (top - (bar - y)) / page(h).height()));
+    h.run_steps(4);
+    let under = what.translate(egui::vec2(0.0, page(h).top() - start.top()));
+    points
+        .iter()
+        .zip(alone)
+        .map(|(&at, alone)| {
+            assert!(under.contains(at), "{under:?} lies under the top bar at {at:?}");
+            (alone, cursor_at(h, at))
+        })
+        .collect()
+}
+
+/// Run the menu item `id` as a click on it in either menu bar does, then let the app catch up.
+/// The workspaces open this way: Edit ▸ Edit a PDF (`edit.workspace`), Edit ▸ Convert ▸ Export a
+/// PDF (`edit.convert.workspace`) and Sign ▸ Fill & Sign ▸ Fill & Sign (`sign.workspace`).
+pub fn run_menu(h: &mut Harness<'static, PiDFApp>, id: &str) {
+    let ctx = h.ctx.clone();
+    h.state_mut().run_menu_command(&ctx, &craft_menu::CommandRef::new(id));
+    h.run_steps(3);
 }
 
 /// The widget labelled `label` outside the menu bar, whose titles (File, Edit, Sign…) may share it.

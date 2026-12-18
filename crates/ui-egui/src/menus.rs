@@ -23,8 +23,9 @@ pub(super) mod tab_context;
 /// The app's name in the menus the layouts write (About, Hide, Quit).
 pub(crate) const APP_NAME: &str = "PiDF";
 
-/// The top bar's width after the menus: the mode tabs, the search box and the buttons.
-const ROW_AFTER_MENUS: f32 = 720.0;
+/// The top bar's width after the menus: the divider, the search box at its widest and the
+/// print, save and properties buttons.
+const ROW_AFTER_MENUS: f32 = 460.0;
 /// The narrowest the menu bar gets: one "Menu" title.
 const MIN_MENUS_WIDTH: f32 = 80.0;
 
@@ -38,6 +39,13 @@ pub(crate) const NO_RECENT: &str = "file.no_recent";
 pub(crate) const DOCUMENT: &str = "window.document";
 /// A side panel, `{"panel": name}` ([`PANELS`]).
 pub(crate) const PANEL: &str = "view.panel";
+/// Edit ▸ Edit a PDF: the Edit workspace, its tools panel with Edit text & images on. Chosen
+/// again, it is put away. The workspaces had tabs in the top bar before; the menus have them now.
+pub(crate) const EDIT_WORKSPACE: &str = "edit.workspace";
+/// Edit ▸ Convert ▸ Export a PDF: the Convert workspace, the export tools panel.
+pub(crate) const CONVERT_WORKSPACE: &str = "edit.convert.workspace";
+/// Sign ▸ Fill & Sign ▸ Fill & Sign: the E-Sign workspace, the Fill & Sign tools panel.
+pub(crate) const SIGN_WORKSPACE: &str = "sign.workspace";
 /// A tool's panel, `{"tool": id}` (a catalogue group: View ▸ Tools ▸ its first item).
 pub(crate) const TOOL: &str = "view.tool";
 const ACTUAL_SIZE: &str = "view.zoom.actual_size";
@@ -56,6 +64,9 @@ const EXTRA: &[(&str, &str, Option<Shortcut>)] = &[
     (DELETE, "Delete", Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "Delete" })),
     (SELECT_ALL, "Select all", Some(crate::commands::SELECT_ALL)),
     (NO_RECENT, "No recent files", None),
+    (EDIT_WORKSPACE, "Edit a PDF", None),
+    (CONVERT_WORKSPACE, "Export a PDF", None),
+    (SIGN_WORKSPACE, "Fill & Sign", None),
     (ACTUAL_SIZE, "Actual size", Some(crate::commands::ACTUAL_SIZE)),
     (PAGE_LEVEL, "Zoom to page level", Some(crate::commands::PAGE_LEVEL)),
     (FIT_WIDTH, "Fit to width", Some(crate::commands::FIT_WIDTH)),
@@ -103,6 +114,7 @@ const TITLES: &[&str] = &[
     "Display theme",
     "Tools",
     "Fill & Sign",
+    "Convert",
 ];
 
 /// Separator.
@@ -324,7 +336,7 @@ impl PiDFApp {
             }
             nodes
         };
-        // Edit ▸ Pages follows Select All.
+        // Edit ▸ Pages follows Select All; the Edit workspace and Convert end the menu.
         let mut edit = Vec::new();
         for node in list(EDIT, &mut used) {
             let select_all = matches!(&node, Node::Item(it) if it.command.id == SELECT_ALL);
@@ -333,15 +345,16 @@ impl PiDFApp {
                 edit.push(Node::submenu(tl!("Pages"), list(PAGES, &mut used)));
             }
         }
-        let mut sign = vec![Node::submenu(
-            tl!("Fill & Sign"),
-            FILL.iter()
-                .map(|&(id, label)| {
-                    used.push(id);
-                    self.menu_item(id, Some(tl!(label)))
-                })
-                .collect(),
-        )];
+        edit.push(Node::Separator);
+        edit.push(self.menu_item(EDIT_WORKSPACE, None));
+        edit.push(Node::submenu(tl!("Convert"), self.convert_menu()));
+        // Fill & Sign opens with its panel (the E-Sign workspace), then its tools.
+        let mut fill = vec![self.menu_item(SIGN_WORKSPACE, None), Node::Separator];
+        fill.extend(FILL.iter().map(|&(id, label)| {
+            used.push(id);
+            self.menu_item(id, Some(tl!(label)))
+        }));
+        let mut sign = vec![Node::submenu(tl!("Fill & Sign"), fill)];
         sign.extend(list(SIGN, &mut used));
         let window = list(WINDOW, &mut used);
         let help = list(HELP, &mut used);
@@ -408,6 +421,21 @@ impl PiDFApp {
             item = item.radio(false);
         }
         item.into()
+    }
+
+    /// Edit ▸ Convert: everything the Convert workspace offered, its panel first (Export a
+    /// PDF), then each export that works today, in the catalogue's order. File ▸ Export lists
+    /// the same exports.
+    fn convert_menu(&self) -> Vec<Node> {
+        let mut nodes = vec![self.menu_item(CONVERT_WORKSPACE, None), Node::Separator];
+        for group in TOOL_GROUPS.iter().filter(|g| g.id == "export") {
+            for tool in group.sections.iter().flat_map(|s| s.items.iter()).filter(|t| t.availability == Availability::Ready) {
+                if commands::command(tool.command).is_some() {
+                    nodes.push(self.menu_item(tool.command, None));
+                }
+            }
+        }
+        nodes
     }
 
     /// File ▸ Open Recent: the recent files, newest first, then Clear Recent Files.
@@ -508,6 +536,7 @@ impl PiDFApp {
                 ACTUAL_SIZE | PAGE_LEVEL | FIT_WIDTH | FIT_HEIGHT | ZOOM_IN | ZOOM_OUT | ROTATE_CW | ROTATE_CCW => has_doc,
                 PANEL => panel(command).is_some(),
                 TOOL => tool(command).is_some(),
+                EDIT_WORKSPACE | CONVERT_WORKSPACE | SIGN_WORKSPACE => true,
                 id => enabled_id(id),
             };
         let checked = match command.id.as_str() {
@@ -526,7 +555,7 @@ impl PiDFApp {
             "view.theme.light" => Some(self.theme_preference == ThemePreference::Light),
             "view.theme.dark" => Some(self.theme_preference == ThemePreference::Dark),
             PANEL => Some(panel(command).is_some_and(|p| self.right == Some(p))),
-            _ => None,
+            id => workspace(id).map(|mode| self.mode == mode),
         };
         ItemState { enabled, checked }
     }
@@ -570,6 +599,12 @@ impl PiDFApp {
                     self.select_tool(id);
                 }
             }
+            EDIT_WORKSPACE | CONVERT_WORKSPACE | SIGN_WORKSPACE => {
+                if let Some(mode) = workspace(&command.id) {
+                    // As its tab did: chosen again, the workspace is put away.
+                    self.switch_mode(if self.mode == mode { crate::Mode::AllTools } else { mode }, true);
+                }
+            }
             ACTUAL_SIZE | PAGE_LEVEL | FIT_WIDTH | FIT_HEIGHT | ZOOM_IN | ZOOM_OUT | ROTATE_CW | ROTATE_CCW => {
                 let Some(v) = self.active.and_then(|i| self.views.get_mut(i)) else { return };
                 match command.id.as_str() {
@@ -601,7 +636,7 @@ impl PiDFApp {
         let ctx = ui.ctx().clone();
         let bar = craft_menu::layout(&self.menu_bar(&ctx), Target::current(), &layout_options()).bar;
         let gate = self.menu_gate(&ctx);
-        // The mode tabs, search and buttons follow the bar in the same row: it takes its titles'
+        // The search and buttons follow the bar in the same row: it takes its titles'
         // width, less when the row is short, where the menus that don't fit move into its "⋯".
         let fit = (ui.available_width() - ROW_AFTER_MENUS).max(MIN_MENUS_WIDTH);
         let chosen = craft_menu::MenuBarUi::new(&bar)
@@ -650,6 +685,16 @@ impl PiDFApp {
                 log::info!("menu shortcut {:?} kept by {} over {} ({})", clash.shortcut, clash.command.id, clash.system, clash.resolution);
             }
         }
+    }
+}
+
+/// The workspace a workspace item opens.
+fn workspace(id: &str) -> Option<crate::Mode> {
+    match id {
+        EDIT_WORKSPACE => Some(crate::Mode::Edit),
+        CONVERT_WORKSPACE => Some(crate::Mode::Convert),
+        SIGN_WORKSPACE => Some(crate::Mode::Sign),
+        _ => None,
     }
 }
 
@@ -739,11 +784,18 @@ mod tests {
         let (app, ctx) = app(&["a.pdf"]);
         let bar = linux(&app, &ctx);
         let items = bar.items();
+        // Edit ▸ Convert repeats File ▸ Export's exports on purpose: it is everything the Convert
+        // workspace offers. They are listed exactly twice; every other command once.
+        let exports: Vec<String> = EXPORT.iter().filter(|&&id| id != SEP).map(|id| CommandRef::new(*id).key()).collect();
         let mut keys: Vec<String> = items.iter().map(|it| it.command.key()).collect();
         keys.sort();
+        for export in &exports {
+            assert_eq!(keys.iter().filter(|k| *k == export).count(), 2, "{export} in File ▸ Export and Edit ▸ Convert");
+        }
+        keys.retain(|k| !exports.contains(k));
         let count = keys.len();
         keys.dedup();
-        assert_eq!(keys.len(), count, "no command is listed twice");
+        assert_eq!(keys.len(), count, "no other command is listed twice");
         for spec in commands::COMMANDS.iter().filter(|s| s.menu.is_some()) {
             if spec.id == "file.open_recent" {
                 continue; // A submenu of the recent files.

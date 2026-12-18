@@ -141,8 +141,7 @@ fn organize_tool_opens_the_overview_directly_and_can_be_reentered() {
     let mut h = harness(12, |_| {});
     assert!(!h.state().views[0].organize);
     // No tool list stays open beside the pages any more: Organize pages is a row of the Edit panel.
-    support::outside_menus(&h, "Edit").click();
-    h.run_steps(3);
+    support::run_menu(&mut h, "edit.workspace");
     assert!(!h.state().views[0].organize, "the Edit panel alone does not open the grid");
     h.get_by_label("Organize pages").click();
     h.run_steps(3);
@@ -4227,12 +4226,11 @@ fn editing_existing_text_in_place() {
     assert_eq!(texts_of(s, 0), ["Chapter One"], "the page shows it");
 }
 
-/// Under the Edit tab, opens the line "Page 1" (at (20, 150) on a 200 × 300 page, 24 pt) in the
+/// In the Edit workspace (Edit ▸ Edit a PDF), opens the line "Page 1" (at (20, 150) on a 200 × 300 page, 24 pt) in the
 /// paragraph editor and retypes it as "Chapter One", leaving the editor open.
 fn edit_tab_with_an_open_paragraph(h: &mut Harness<'static, PiDFApp>) {
     use pidf_ui_egui::{Mode, QuickTool};
-    support::outside_menus(h, "Edit").click();
-    h.run_steps(3);
+    support::run_menu(h, "edit.workspace");
     assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Edit, QuickTool::EditText));
     open_the_first_line(h);
 }
@@ -9664,7 +9662,7 @@ fn convert_colours_from_the_dialog() {
     h.run_steps(2);
     assert_eq!(h.state().dialog, Some(Dialog::ConvertColours));
     h.get_by_label("Grayscale");
-    // The mode bar has a "Convert" too: the dialog's button is the last one.
+    // The dialog's button (the Edit menu's Convert is not open).
     h.query_all_by_label("Convert").last().unwrap().click();
     h.run_steps(3);
     assert_eq!(h.state().toast.clone().unwrap().0, "Converted 2 colours and 0 pictures on 1 pages");
@@ -10103,29 +10101,12 @@ fn shown_on_its_page_only(h: &mut Harness<'static, PiDFApp>, plain: &image::Rgba
     }
 }
 
-/// Where a mode bar tab is, by its label.
-fn mode_tab(h: &Harness<'static, PiDFApp>, label: &str) -> egui::Rect {
-    h.get_all_by_role_and_label(Role::Button, label).map(|n| n.rect()).find(|r| r.bottom() < 120.0).expect("a mode tab")
-}
-
-/// The cursor over each mode bar tab that page 1's text lies under, once that text is scrolled
-/// up under the bar. With the All tools panel closed it lies under Edit, Convert and E-Sign; it
-/// starts right of All tools.
-fn mode_tab_cursors(h: &mut Harness<'static, PiDFApp>, text: egui::Rect) -> [(&'static str, egui::CursorIcon); 3] {
-    h.state_mut().views[0].goto = Some((0, 0.5));
+/// Page 1's text block (`page_text`) on screen, with the page scrolled to its start.
+fn text_on_screen(h: &mut Harness<'static, PiDFApp>, text: egui::Rect) -> egui::Rect {
+    h.state_mut().views[0].goto = Some((0, 0.0));
     h.run_steps(4);
-    let offset = h.state().views[0].page_screen_rect(0).expect("on screen").top();
-    ["Edit", "Convert", "E-Sign"].map(|label| {
-        let at = mode_tab(h, label).center();
-        assert!(text.translate(egui::vec2(0.0, offset)).contains(at), "the text lies under {label}");
-        h.hover_at(at);
-        h.run_steps(2);
-        (label, h.output().platform_output.cursor_icon)
-    })
+    text.translate(egui::vec2(0.0, h.state().views[0].page_screen_rect(0).expect("on screen").top()))
 }
-
-const HAND_ON_EVERY_TAB: [(&str, egui::CursorIcon); 3] =
-    [("Edit", egui::CursorIcon::PointingHand), ("Convert", egui::CursorIcon::PointingHand), ("E-Sign", egui::CursorIcon::PointingHand)];
 
 /// Page 1's text block on screen, relative to the page's top edge, in the window as it is now.
 fn page_text(h: &Harness<'static, PiDFApp>) -> egui::Rect {
@@ -10137,10 +10118,10 @@ fn page_text(h: &Harness<'static, PiDFApp>) -> egui::Rect {
     egui::Rect::from_two_pos(at(block.rect[0], block.rect[1]), at(block.rect[2], block.rect[3]))
 }
 
-/// Text scrolled up under the mode bar leaves its tabs the hand (#2755). The Select tool's
+/// Text scrolled up under the top bar leaves the bar its own cursor (#2755). The Select tool's
 /// text layer showed its I-beam there, over chrome that hides the page.
 #[test]
-fn mode_tabs_keep_the_hand_over_page_text_scrolled_under_them() {
+fn the_top_bar_keeps_its_cursor_over_page_text_scrolled_under_it() {
     let mut h = harness(2, |app| app.set_option("left", "closed").unwrap());
     let text = page_text(&h);
     // Where the page shows, its text takes the I-beam, once the page's text has arrived.
@@ -10155,44 +10136,35 @@ fn mode_tabs_keep_the_hand_over_page_text_scrolled_under_them() {
         cursor == egui::CursorIcon::Text
     });
     assert!(text_cursor, "the I-beam over page text, not {cursor:?}");
-    assert_eq!(mode_tab_cursors(&mut h, text), HAND_ON_EVERY_TAB);
+    let on_screen = text_on_screen(&mut h, text);
+    for (alone, over) in support::top_bar_cursors(&mut h, on_screen) {
+        assert_eq!(over, alone, "the bar's own cursor over the text");
+    }
 }
 
-/// Edit text, then the All tools panel closed, as reported (#2755): a paragraph scrolled up
-/// under the mode bar gave its tabs the four-way arrow, or the I-beam once a paragraph was open.
-/// The open paragraph's editor also covered the tabs and took their clicks.
+/// Edit text, then the tools panel closed, as reported (#2755): a paragraph scrolled up under
+/// the top bar gave the bar the four-way arrow, or the I-beam once a paragraph was open.
 #[test]
-fn mode_tabs_keep_the_hand_over_a_paragraph_scrolled_under_them() {
+fn the_top_bar_keeps_its_cursor_over_a_paragraph_scrolled_under_it() {
     let mut h = harness(2, |_| {});
     assert!(h.state_mut().execute("edit.edit_text"));
     h.state_mut().set_option("left", "closed").unwrap();
     h.run_steps(4);
     let text = page_text(&h);
-    assert_eq!(mode_tab_cursors(&mut h, text), HAND_ON_EVERY_TAB, "a closed paragraph under the tabs");
+    let on_screen = text_on_screen(&mut h, text);
+    for (alone, over) in support::top_bar_cursors(&mut h, on_screen) {
+        assert_eq!(over, alone, "a closed paragraph under the bar");
+    }
     // Open it, where it shows.
     h.state_mut().views[0].goto = Some((0, 0.3));
     h.run_steps(4);
     let top = h.state().views[0].page_screen_rect(0).expect("on screen").top();
     click_at(&mut h, text.center() + egui::vec2(0.0, top));
     assert!(h.state().views[0].line_editor.is_some());
-    assert_eq!(mode_tab_cursors(&mut h, text), HAND_ON_EVERY_TAB, "the open paragraph under the tabs");
-    // Nor does the editor's frame, with the paragraph's top edge just under a tab (the frame
-    // reaches 2 to 6 points outside it).
-    let convert = mode_tab(&h, "Convert").center();
-    h.state_mut().views[0].goto = Some((0, 0.0));
-    h.run_steps(4);
-    let page = h.state().views[0].page_screen_rect(0).expect("on screen");
-    h.state_mut().views[0].goto = Some((0, (page.top() - (convert.y + 4.0 - text.top())) / page.height()));
-    h.run_steps(4);
-    let page = h.state().views[0].page_screen_rect(0).expect("on screen");
-    assert!((page.top() + text.top() - convert.y - 4.0).abs() < 1.0, "Convert lies on the paragraph's frame");
-    h.hover_at(convert);
-    h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "the open paragraph's frame under a tab");
-    h.state_mut().views[0].goto = Some((0, 0.5));
-    h.run_steps(4);
-    click_at(&mut h, convert);
-    assert_eq!(h.state().mode, pidf_ui_egui::Mode::Convert, "the tab takes the click, not the paragraph's editor");
+    let on_screen = text_on_screen(&mut h, text);
+    for (alone, over) in support::top_bar_cursors(&mut h, on_screen) {
+        assert_eq!(over, alone, "the open paragraph under the bar");
+    }
 }
 
 #[test]

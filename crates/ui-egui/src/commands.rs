@@ -288,7 +288,13 @@ impl PiDFApp {
                 }
             }
             "view.side_panel" => self.toggle_side_panel(),
-            "view.tools_pane" => self.left_open = !self.left_open,
+            "view.tools_pane" => {
+                if self.left_open {
+                    self.close_tools_pane();
+                } else {
+                    self.reveal_tools();
+                }
+            }
             "view.focus_page_input" => {
                 if let (Some(ctx), Some(view)) = (self.ctx.clone(), active.and_then(|i| self.views.get_mut(i))) {
                     // The page box in the toolbar (chrome.rs); select its label so typing replaces it.

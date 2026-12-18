@@ -1,5 +1,5 @@
-//! The smallest window (#1913): at `MIN_WINDOW_SIZE` the mode bar folds the modes into a menu
-//! and keeps the command search reachable, instead of hiding them under the search field.
+//! The smallest window (#1913): at `MIN_WINDOW_SIZE` the top bar keeps the menus and the command
+//! search reachable. The workspaces (Edit, Convert, E-Sign) are in the Edit and Sign menus.
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -17,29 +17,24 @@ fn harness(size: egui::Vec2) -> Harness<'static, PiDFApp> {
 }
 
 #[test]
-fn at_the_minimum_width_the_modes_fold_into_a_menu_and_search_stays() {
-    let mut h = harness(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
-    assert!(h.query_by_role_and_label(Role::Button, "Convert").is_none(), "no room for the tabs");
+fn at_the_minimum_width_the_menus_and_search_stay() {
+    let h = harness(egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]));
     assert!(h.query_by_role_and_label(Role::Button, "Find tools and commands").is_some(), "command search is reachable");
-    // With no workspace chosen, the folded menu is named Tools.
-    h.get_by_role_and_label(Role::Button, "Tools").click();
-    h.run_steps(4);
-    h.get_by_role_and_label(Role::Button, "E-Sign").click();
-    h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::Button, "E-Sign").is_some(), "the menu button is named after the mode");
     // The menu bar folds the titles that don't fit into "⋯", or all of them into one "Menu" when not
     // even the first fits (craft-menu's `MenuBarUi`). macOS's system font is wider, and at this width
     // the bar is the "Menu" button there; a real macOS window has the native menu bar instead.
-    let menus = |label| h.query_by_role_and_label(Role::MenuItem, label).is_some();
-    let folded = cfg!(target_os = "macos") && menus("Menu");
-    assert!(menus("File") || folded, "main menu reachable");
+    let menus = |h: &Harness<'static, PiDFApp>, label| h.query_by_role_and_label(Role::MenuItem, label).is_some();
+    let folded = cfg!(target_os = "macos") && menus(&h, "Menu");
+    assert!(menus(&h, "File") || folded, "main menu reachable");
 }
 
 #[test]
-fn a_wide_window_keeps_the_mode_tabs() {
-    let h = harness(egui::vec2(1400.0, 900.0));
-    for mode in ["Edit", "Convert", "E-Sign"] {
-        assert!(h.query_by_role_and_label(Role::Button, mode).is_some(), "{mode} tab");
+fn no_window_has_workspace_tabs() {
+    for size in [egui::vec2(MIN_WINDOW_SIZE[0], MIN_WINDOW_SIZE[1]), egui::vec2(1400.0, 900.0)] {
+        let h = harness(size);
+        for mode in ["Convert", "E-Sign", "Tools"] {
+            assert!(h.query_by_role_and_label(Role::Button, mode).is_none(), "no {mode} tab or fold menu at {size:?}");
+        }
     }
 }
 

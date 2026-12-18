@@ -448,7 +448,7 @@ pub fn show(app: &mut PiDFApp, ui: &mut egui::Ui) {
     for request in output.requests {
         match request {
             PaneRequest::Resize(pane, width) => app.side_panels.set_width(pane, width),
-            PaneRequest::Close(Pane::Tools) => app.left_open = false,
+            PaneRequest::Close(Pane::Tools) => app.close_tools_pane(),
             PaneRequest::Close(Pane::Side) => app.choose_right_panel(None),
             _ => {}
         }
