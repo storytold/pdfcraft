@@ -400,7 +400,7 @@ impl PdfCraftApp {
     }
 
     /// Why the command can't run right now, for the user.
-    fn disabled_reason(&self, spec: &CommandSpec) -> String {
+    pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
@@ -409,6 +409,15 @@ impl PdfCraftApp {
             }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
             commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
+            // Exporting needs changes and copying allowed, then something to export (#9832).
+            commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
+                match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                    Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+                    Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
+                    _ if spec.needs == commands::Needs::HasCommentsCopying => tl!("This document has no comments to export").to_string(),
+                    _ => tl!("This document has no form fields to export").to_string(),
+                }
+            }
             commands::Needs::HasRedactions if self.active.is_some() => {
                 tl!("There are no redaction marks (mark text, areas or pages first)").to_string()
             }
@@ -459,6 +468,9 @@ impl PdfCraftApp {
             },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "view.previous_view" => tl!("No previous view").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "view.next_view" => tl!("No next view").to_string(),
+            commands::Needs::Document if self.active.is_some() && spec.id == "comment.copy" => tl!("Select a comment to copy").to_string(),
             // Documents are open, but Home or the Combine files tab is in front: the command needs
             // one of the document tabs, not another file (#8918).
             _ if !self.views.is_empty() => tl!("Switch to a document tab first").to_string(),
@@ -970,7 +982,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_form_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "form.fields" => self.choose_right_panel(Some(RightPanel::Fields)),
             "form.calculation_order" => {
@@ -989,8 +1001,8 @@ impl PdfCraftApp {
                 }
             }
             "form.clear" => {
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
+                if let Some(doc) = active.and_then(|i| self.views.get(i)).map(|view| view.id) {
+                    self.discard_form_typing(doc, None);
                 }
                 self.apply_edit(ctx, Edit::ResetForm { names: None });
             }
@@ -1042,9 +1054,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                if let Some(i) = active {
-                    self.views[i].session.forms.focus = None;
-                }
+                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
+                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
+                // and the view does not move while the user places a field.
+                self.settle_for_field_tool(active);
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],

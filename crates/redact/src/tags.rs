@@ -147,13 +147,31 @@ pub(crate) fn touched(doc: &Document, resources: &Dict, before: &[u8], after: &[
     (changed, empty)
 }
 
+/// Whether `a` and `b` read the same object: they are equal, or they give one number under two
+/// generations the document accepts for it. In a repaired file whose cross-reference row and object
+/// header give different generations, cos reads the object under either (#1143), so the structure
+/// tree may name a page or form under the one the redaction didn't use. A generation the document
+/// doesn't accept reads as null and names nothing.
+fn same_object(doc: &Document, a: ObjRef, b: ObjRef) -> bool {
+    a == b
+        || (a.num == b.num && {
+            let accepted = doc.accepted_generations(a.num);
+            accepted.contains(&a.generation) && accepted.contains(&b.generation)
+        })
+}
+
 fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, stream: Option<(ObjRef, ObjRef)>) -> Option<i64> {
+    let on_target = |pg: Option<ObjRef>| pg.is_some_and(|p| same_object(doc, p, target));
     match &*doc.resolve(o) {
-        Object::Int(n) if page == Some(target) && stream.is_none() => Some(*n),
+        Object::Int(n) if on_target(page) && stream.is_none() => Some(*n),
         Object::Dict(m) if m.name(b"Type") == Some(b"MCR") => {
             let pg = m.get(b"Pg").and_then(Object::as_ref).or(page);
-            let stm = m.get(b"Stm").and_then(Object::as_ref);
-            (pg == Some(target) && stm == stream.map(|s| s.0)).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
+            let in_stream = match (m.get(b"Stm").and_then(Object::as_ref), stream) {
+                (None, None) => true,
+                (Some(stm), Some((original, _))) => same_object(doc, stm, original),
+                _ => false,
+            };
+            (on_target(pg) && in_stream).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
         }
         _ => None,
     }
@@ -281,16 +299,20 @@ pub(crate) fn clean_within(
                 continue;
             }
             if let Some((original, replacement)) = stream.filter(|_| mcid.is_some()) {
+                // Whether the MCR's `/StmOwn` names the original form, under either generation.
+                let owned = |doc: &Document, m: &Dict| m.get(b"StmOwn").and_then(Object::as_ref).is_some_and(|o| same_object(doc, o, original));
                 if let Some(reference) = kid.as_ref() {
+                    let own = doc.get(reference).as_dict().is_some_and(|m| owned(doc, m));
                     doc.update_dict(reference, |m| {
                         m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                        if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                        if own {
                             m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                         }
                     })?;
                 } else if let Object::Dict(m) = &mut kid {
+                    let own = owned(doc, m);
                     m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                    if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                    if own {
                         m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                     }
                 }

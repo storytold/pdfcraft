@@ -1643,6 +1643,42 @@ fn advanced_search_lists_results_with_context() {
     assert!(!h.state().views[i].find.as_ref().unwrap().in_panel);
 }
 
+/// The Search panel heads each page's results with the page's label, as the page box does.
+#[test]
+fn advanced_search_heads_results_with_page_labels() {
+    let mut h = harness();
+    let i = h.state().active.unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::NumberPages { from: 0, to: 1, style: pdfcraft_engine::LabelStyle::LowerRoman, prefix: String::new(), first: 1 },
+    );
+    h.run_steps(2);
+    let labels: Vec<String> = {
+        let s = h.state();
+        s.session.get(s.views[i].id).unwrap().info.pages.iter().map(|p| p.label.clone()).collect()
+    };
+    assert_eq!(labels, ["i", "ii"]);
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    // Background rendering and text extraction can take seconds on a loaded CI runner (FreeBSD VM).
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(2);
+    h.get_by_label("2 instances");
+    h.get_by_label("Page i");
+    h.get_by_label("Page ii");
+    for number in ["Page 1", "Page 2"] {
+        assert!(h.query_by_label(number).is_none(), "{number}: the label, not the page number");
+    }
+}
+
 #[test]
 fn optimizer_audits_space_usage() {
     let mut h = harness();
@@ -1718,6 +1754,12 @@ fn the_space_audit_never_shows_another_documents_figures() {
     }
     assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the other document's audit");
     assert_ne!(rows(&h), first, "the audit is the active document's");
+    // The rows can arrive after a frame is drawn and before the check above reads them, so that frame may still say
+    // "Measuring…": wait for the frame that shows them (#10110).
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the dialog shows the other document's audit"
+    );
     assert!(h.query_by_label("Measuring…").is_none());
 }
 
