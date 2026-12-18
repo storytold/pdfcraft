@@ -652,6 +652,15 @@ impl PdfCraftApp {
         true
     }
 
+    /// The redactions of document `id` are in the file just written: the next Save writes in place.
+    pub(crate) fn clear_redaction_counts(&mut self, id: DocId) {
+        for view in self.views.iter_mut().filter(|v| v.id == id) {
+            view.redactions_applied = 0;
+            view.redactions_undone_after_save = 0;
+            view.saved_redactions_cut_off = false;
+        }
+    }
+
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
@@ -668,10 +677,8 @@ impl PdfCraftApp {
                 // Saving over a version that changed on disk keeps this one: nothing to ask.
                 for view in self.views.iter_mut().filter(|v| v.id == id) {
                     view.disk_changed = false;
-                    view.redactions_applied = 0;
-                    view.redactions_undone_after_save = 0;
-                    view.saved_redactions_cut_off = false;
                 }
+                self.clear_redaction_counts(id);
                 true
             }
             Err(e) => {

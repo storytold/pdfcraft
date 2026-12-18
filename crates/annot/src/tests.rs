@@ -4610,6 +4610,21 @@ fn callout_box_of(d: &Dict) -> [f64; 4] {
     [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]]
 }
 
+/// #10238: a smaller font size keeps a callout's text box as tall as it was, like a plain text box.
+#[test]
+fn a_callouts_font_size_change_never_shrinks_its_text_box() {
+    let (mut doc, c) = callout_fixture();
+    set_contents(&mut doc, 0, c, "one two three four five six seven eight nine ten eleven twelve", &meta("t")).unwrap();
+    let height = |doc: &Document| {
+        let b = callout_box_of(&list(doc, 0)[c]);
+        b[3] - b[1]
+    };
+    set_font_size(&mut doc, 0, c, 24.0, &meta("big")).unwrap();
+    let grown = height(&doc);
+    set_font_size(&mut doc, 0, c, 6.0, &meta("small")).unwrap();
+    assert!(height(&doc) >= grown, "the box shrank from {grown} to {}", height(&doc));
+}
+
 /// #1152: a callout's arrow point and knee move on their own, as its handles drag them (Acrobat:
 /// "Callout text boxes have three parts: a text box, a knee line, and an end-point line. You can
 /// resize each part by dragging a handle", Acrobat DC Help, 11/28/2019, p. 357). The text box
