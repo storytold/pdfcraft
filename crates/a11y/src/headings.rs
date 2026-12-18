@@ -245,10 +245,18 @@ impl Held<'_> {
     }
 }
 
-/// The resolved value of `key`, shared with the document (copying a resource dictionary per page
-/// copies every font and property list beneath it).
-fn sub(doc: &Document, d: Option<&Dict>, key: &[u8]) -> Arc<Object> {
-    d.and_then(|d| d.get(key)).map(|x| doc.resolve(x)).unwrap_or_else(|| Arc::new(Object::Null))
+/// `o` as a dictionary: shared with the document when it is a reference, borrowed when direct
+/// (resolving a direct dictionary copies it, and every font and property list beneath it).
+fn hold_dict<'a>(doc: &Document, o: &'a Object) -> Option<Held<'a>> {
+    match o {
+        Object::Ref(_) => Some(Held::Shared(doc.resolve(o))),
+        _ => o.as_dict().map(Held::Direct),
+    }
+}
+
+/// The dictionary at `key`, held as [`hold_dict`] holds it.
+fn sub<'a>(doc: &Document, d: Option<&'a Dict>, key: &[u8]) -> Option<Held<'a>> {
+    hold_dict(doc, d?.get(key)?)
 }
 
 /// The text each marked-content id shows on a page (text drawn directly in the page content).
@@ -260,8 +268,9 @@ fn sub(doc: &Document, d: Option<&Dict>, key: &[u8]) -> Arc<Object> {
 /// own `Td` (Chromium) would otherwise read as "C h a p t e r".
 pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
     let res = sub(doc, Some(page), b"Resources");
-    let (fonts, props) = (sub(doc, res.as_dict(), b"Font"), sub(doc, res.as_dict(), b"Properties"));
-    let (fonts, props) = (fonts.as_dict(), props.as_dict());
+    let res = res.as_ref().and_then(Held::dict);
+    let (fonts, props) = (sub(doc, res, b"Font"), sub(doc, res, b"Properties"));
+    let (fonts, props) = (fonts.as_ref().and_then(Held::dict), props.as_ref().and_then(Held::dict));
     let mut metrics: HashMap<Vec<u8>, std::rc::Rc<Metrics>> = HashMap::new();
     // Built once per font object, however many resource names alias it.
     let mut by_font: HashMap<ObjRef, std::rc::Rc<Metrics>> = HashMap::new();
@@ -287,8 +296,8 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
                     Some(Object::Dict(d)) => d.get(b"MCID").and_then(Object::as_int),
                     Some(Object::Name(n)) => props
                         .and_then(|p| p.get(n))
-                        .map(|x| doc.resolve(x))
-                        .and_then(|x| x.as_dict().and_then(|d| d.get(b"MCID").and_then(Object::as_int))),
+                        .and_then(|x| hold_dict(doc, x))
+                        .and_then(|x| x.dict().and_then(|d| d.get(b"MCID").and_then(Object::as_int))),
                     _ => None,
                 }
                 .or(id),
@@ -330,8 +339,8 @@ pub(crate) fn mcid_texts(doc: &Document, page: &Dict) -> HashMap<i64, String> {
                         Some(m) => Some(m.clone()),
                         None => fonts
                             .and_then(|fonts| fonts.get(name))
-                            .map(|f| doc.resolve(f))
-                            .and_then(|f| f.as_dict().map(|d| std::rc::Rc::new(Metrics::from_dict(doc, d)))),
+                            .and_then(|f| hold_dict(doc, f))
+                            .and_then(|f| f.dict().map(|d| std::rc::Rc::new(Metrics::from_dict(doc, d)))),
                     };
                     if let Some(m) = built {
                         if let Some(r) = font {
