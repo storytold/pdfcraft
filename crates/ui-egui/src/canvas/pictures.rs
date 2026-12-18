@@ -78,17 +78,13 @@ impl RenderReports {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records that `page` could not be rendered.
-    pub fn error(&self, page: usize, message: String) {
-        self.lock().errors.insert(page, message);
-    }
-
     /// Records that `page`'s content was cut at the renderer's limits.
     pub fn cut(&self, page: usize) {
         self.lock().cut.insert(page);
     }
 
     /// Records a render warning other than content truncation for `page` (#4340), once per kind.
+    #[cfg(test)]
     pub fn warn(&self, page: usize, warning: RenderWarning) {
         let mut reports = self.lock();
         let listed = reports.warned.entry(page).or_default();
@@ -502,7 +498,7 @@ mod tests {
     #[test]
     fn a_render_that_began_before_the_reports_were_cleared_writes_nothing() {
         let reports = RenderReports::default();
-        let (cleared, forgotten) = (reports.at(0), reports.at(1));
+        let cleared = reports.at(0);
         reports.clear();
         cleared.preview(Some(busy()));
         cleared.warn(RenderWarning::ColourFallback);
@@ -513,7 +509,7 @@ mod tests {
         let stale = reports.at(1);
         reports.forget(1);
         stale.preview(Some(busy()));
-        forgotten.warn(RenderWarning::ColourFallback);
+        stale.warn(RenderWarning::ColourFallback);
         current.preview(Some(busy()));
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "only the page that was not forgotten");
     }
