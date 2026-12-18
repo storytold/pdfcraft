@@ -30,7 +30,8 @@ pub(crate) struct Wraps {
     pub items: usize,
     /// Sequences with an `/MCID` the structure tree doesn't claim, left as they are.
     pub orphans: usize,
-    /// Forms holding marked content with an `/MCID` beside unmarked content.
+    /// Forms holding tagged content (an `/MCID`, or an XObject with `/StructParent`) beside
+    /// unmarked content.
     pub mixed_forms: Vec<ObjRef>,
     /// Forms that could not be read in full, left as they are.
     pub unread_forms: Vec<ObjRef>,

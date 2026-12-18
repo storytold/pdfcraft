@@ -53,7 +53,9 @@ pub use headings::{Heading, MAX_HEADINGS, headings, headings_with_truncation};
 pub use layout_table::{LayoutTableError, layout_table_to_blocks};
 pub use report::{REPORT_WORDS, report_html};
 pub use tags::{TagContentItem, TagError, TagInfo, TagPlacement, TagProperty, move_tag, set_tag_property, tag_content, tag_listing, tags};
-pub use untagged::{MarkedPage, NO_TAGS, SkippedPage, UntaggedArtifacts, UntaggedError, mark_untagged_artifacts, plan_untagged_artifacts};
+pub use untagged::{
+    MarkedPage, NO_TAGS, Note as UntaggedNote, SkippedPage, UntaggedArtifacts, UntaggedError, mark_untagged_artifacts, plan_untagged_artifacts,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
@@ -590,6 +592,13 @@ pub const WORDINGS: &[&str] = &[
     "H{n} follows an H{d}; headings should not skip levels",
     // The summary at the end of a long list.
     AND_MORE,
+    // Marking untagged content as artifacts: what was left, and what the change means.
+    untagged::NOTE_MARKED,
+    untagged::NOTE_ORPHANS,
+    untagged::NOTE_MIXED,
+    untagged::NOTE_UNREAD,
+    untagged::NOTE_SPLIT,
+    untagged::NOTE_SPLIT_PATHS,
 ];
 
 #[derive(Clone, Debug, PartialEq)]

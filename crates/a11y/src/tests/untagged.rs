@@ -97,7 +97,7 @@ fn untagged_content_on_a_tagged_page_becomes_an_artifact() {
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     assert_eq!(planned, done);
     assert_eq!(done.marked.iter().map(|m| m.page).collect::<Vec<_>>(), [0]);
-    assert!(done.items >= 2 && done.notes.iter().any(|n| n.contains("assistive technology")), "{done:?}");
+    assert!(done.items >= 2 && done.notes.iter().any(|n| n.message().contains("assistive technology")), "{done:?}");
     assert_eq!(tagged_content(&doc), Status::Passed);
     let after = contents(&doc);
     assert_ne!(before, after);
@@ -125,9 +125,23 @@ fn marked_content_nothing_claims_is_left_and_disclosed() {
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     // The loose text objects either side are wrapped apart; the orphan sequence is not enclosed.
     assert_eq!((done.sequences, done.items), (2, 2), "{done:?}");
-    assert!(done.notes.iter().any(|n| n.contains("doesn't claim")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("doesn't claim")), "{done:?}");
     let (_, text) = &contents(&doc)[0];
     assert!(text.contains("/Span <</MCID 5>> BDC") && nests(text), "{text}");
+}
+
+/// A form whose only tagged part is an image with its own `/StructParent` is left as it is, and
+/// the note says why: the census counts `/StructParent` as tagged content, not only an MCID.
+#[test]
+fn a_form_holding_a_struct_parent_image_beside_untagged_content_is_disclosed() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent 1 /Length 1 >>\nstream\n0\nendstream".to_string();
+    let mixed = form("/Im Do 5 5 5 5 re f", "/Resources << /XObject << /Im 10 0 R >> >>");
+    let mut doc = tagged(&[&format!("{CLAIMED} /Fm Do 0 0 10 10 re f")], "/Fm 9 0 R", &[mixed, image]);
+    let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
+    assert_eq!(done.items, 1, "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("/StructParent") && n.message().contains("beside unmarked content")), "{done:?}");
+    let (_, text) = &contents(&doc)[0];
+    assert!(text.find("/Artifact BMC") > text.find("/Fm Do"), "{text}");
 }
 
 #[test]
@@ -137,7 +151,7 @@ fn a_form_holding_tagged_and_untagged_content_is_left_and_disclosed() {
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     // Only the page's own rectangle: the form is not enclosed.
     assert_eq!(done.items, 1, "{done:?}");
-    assert!(done.notes.iter().any(|n| n.contains("marked with an MCID beside unmarked content")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("marked with an MCID") && n.message().contains("beside unmarked content")), "{done:?}");
     let (_, text) = &contents(&doc)[0];
     assert!(text.find("/Artifact BMC") > text.find("/Fm Do"), "{text}");
 }
@@ -151,7 +165,7 @@ fn a_form_drawn_too_deep_to_read_is_never_enclosed() {
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     // One wrap each side of the form, none around it.
     assert_eq!(done.sequences, 2, "{done:?}");
-    assert!(done.notes.iter().any(|n| n.contains("read in full")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("read in full")), "{done:?}");
 }
 
 #[test]
@@ -161,7 +175,7 @@ fn a_form_with_unreadable_bytes_is_never_enclosed() {
     let mut doc = tagged(&[&format!("{CLAIMED} /Fm Do 2 2 1 1 re f")], "/Fm 9 0 R", &[damaged]);
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     assert_eq!((done.sequences, done.items), (1, 1), "{done:?}");
-    assert!(done.notes.iter().any(|n| n.contains("read in full")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("read in full")), "{done:?}");
     let (_, text) = &contents(&doc)[0];
     assert!(text.find("/Artifact BMC") > text.find("/Fm Do"), "{text}");
 }
@@ -234,7 +248,7 @@ fn a_path_built_in_one_stream_and_ended_in_the_next_is_left_and_disclosed() {
         let mut doc = tagged(&[CLAIMED, built, ended], "", &[]);
         let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
         assert_eq!((done.sequences, done.items), (1, 1), "{done:?}");
-        assert!(done.notes.iter().any(|n| n.contains("ended in the next")), "{done:?}");
+        assert!(done.notes.iter().any(|n| n.message().contains("ended in the next")), "{done:?}");
         let after = contents(&doc);
         assert_eq!(after[1].1, built, "{after:?}");
         assert!(after[2].1.trim_start().starts_with(&ended[..1]) && nests(&after[2].1), "{after:?}");
@@ -258,7 +272,7 @@ fn an_inline_image_split_across_two_streams_is_never_entered() {
     let mut doc = tagged(&[CLAIMED, "0 0 1 1 re f BI /W 1 /H 1 /BPC 8 /CS /G ID", "x EI 2 2 1 1 re f"], "", &[]);
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     assert_eq!((done.sequences, done.items), (2, 2), "{done:?}");
-    assert!(done.notes.iter().any(|n| n.contains("split across two content streams")), "{done:?}");
+    assert!(done.notes.iter().any(|n| n.message().contains("split across two content streams")), "{done:?}");
     let after = contents(&doc);
     let (first, second) = (&after[1].1, &after[2].1);
     // A wrap may close before `BI` and open after `EI`, never between them.
@@ -272,7 +286,7 @@ fn a_path_split_across_streams_inside_tagged_content_is_not_reported_as_left() {
     let mut doc = tagged(&["/P <</MCID 0>> BDC 0 0 1 1 re", "f EMC 2 2 1 1 re f"], "", &[]);
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     assert_eq!((done.sequences, done.items), (1, 1), "{done:?}");
-    assert!(!done.notes.iter().any(|n| n.contains("ended in the next")), "{done:?}");
+    assert!(!done.notes.iter().any(|n| n.message().contains("ended in the next")), "{done:?}");
 }
 
 #[test]
@@ -322,4 +336,22 @@ fn a_page_with_a_dangling_content_entry_is_skipped() {
     doc.update_dict(ObjRef::new(4, 0), |p| p.set(b"Contents".to_vec(), entries)).unwrap();
     let done = mark_untagged_artifacts(&mut doc, &[]).unwrap();
     assert!(done.marked.is_empty() && done.skipped.iter().any(|s| s.page == 0), "{done:?}");
+}
+
+/// Each note is a wording the interface can translate, with only its count filled in.
+#[test]
+fn untagged_notes_are_listed_wordings() {
+    for pattern in [
+        crate::untagged::NOTE_MARKED,
+        crate::untagged::NOTE_ORPHANS,
+        crate::untagged::NOTE_MIXED,
+        crate::untagged::NOTE_UNREAD,
+        crate::untagged::NOTE_SPLIT,
+        crate::untagged::NOTE_SPLIT_PATHS,
+    ] {
+        assert!(crate::WORDINGS.contains(&pattern), "{pattern}");
+    }
+    let note = crate::UntaggedNote { pattern: crate::untagged::NOTE_UNREAD, n: 2 };
+    assert_eq!(note.message(), "Left 2 form(s) that could not be read in full.");
+    assert_eq!(note.said(&|w: &str| w.replace("Left", "Laissé")), "Laissé 2 form(s) that could not be read in full.");
 }
