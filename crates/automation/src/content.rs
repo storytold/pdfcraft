@@ -563,7 +563,7 @@ impl Automation {
         let pasted_graphics: Vec<[f64; 4]> =
             clipboard.clip().objects().iter().filter_map(|o| (o.target.kind == pdfcraft_engine::ObjectKind::Graphic).then_some(o.rect)).collect();
         let contains_graphic = !pasted_graphics.is_empty();
-        let page_crop = self.doc(a).and_then(|doc| doc.info.pages.get(page).map(|p| p.crop.map(f64::from)));
+        let page_crop = self.doc(a).ok().and_then(|doc| doc.info.pages.get(page).map(|p| p.crop.map(f64::from)));
         let before_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
         let edit = self.doc(a).and_then(|doc| clipboard.paste(doc, page).map_err(failed));
         let edit = match edit {

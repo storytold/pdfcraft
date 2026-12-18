@@ -82,7 +82,16 @@ fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditErro
     pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
 }
 
-impl PageGraphic {}
+impl PageGraphic {
+    /// Whether the page crop cuts this graphic's painted geometry, so a copy must keep the crop.
+    pub(crate) fn cut_by(&self, crop: [f64; 4]) -> bool {
+        let eps = 1e-9;
+        self.painted_rect[0] < crop[0] - eps
+            || self.painted_rect[1] < crop[1] - eps
+            || self.painted_rect[2] > crop[2] + eps
+            || self.painted_rect[3] > crop[3] + eps
+    }
+}
 
 fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
@@ -1215,6 +1224,13 @@ fn stroke_meets(
         if active.is_empty() {
             return Some(segment_meets_box([a.0, a.1, b.0, b.1], grown_rect));
         }
+        let seg_rect = [a.0.min(b.0) - reach[0], a.1.min(b.1) - reach[1], a.0.max(b.0) + reach[0], a.1.max(b.1) + reach[1]];
+        if active.iter().any(|i| {
+            let b = shapes[*i].bbox;
+            seg_rect[2] < b[0] || seg_rect[0] > b[2] || seg_rect[3] < b[1] || seg_rect[1] > b[3]
+        }) {
+            return Some(false);
+        }
         // Sample along the segment and on the stroke's reach in both axes, so a clip touched
         // only by the stroke's ink is still found without treating the whole bounding box as ink.
         for k in 0..=8 {
@@ -1236,7 +1252,9 @@ fn stroke_meets(
                 }
             }
         }
-        Some(false)
+        // The samples did not find ink, but they cannot rule out a narrow clip or a curve
+        // between them: report uncertainty instead of claiming the stroke is hidden.
+        None
     };
     let closing = |current: Option<P>, start: Option<P>, work: &mut usize| -> Option<bool> {
         if !closed {
@@ -1255,13 +1273,26 @@ fn stroke_meets(
                     current = Some(p);
                     start = Some(p);
                 }
-                Seg::Line(p) | Seg::Curve(_, _, p) => {
+                Seg::Line(p) => {
                     if let Some(from) = current
                         && meets_ink(from, p, work)?
                     {
                         return Some(true);
                     }
                     current = Some(p);
+                }
+                Seg::Curve(p1, p2, p3) => {
+                    if let Some(from) = current {
+                        let mut points = 0usize;
+                        let mut poly = vec![from];
+                        flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points)?;
+                        for edge in poly.windows(2) {
+                            if meets_ink(edge[0], edge[1], work)? {
+                                return Some(true);
+                            }
+                        }
+                    }
+                    current = Some(p3);
                 }
                 Seg::Close => {
                     if let (Some(from), Some(to)) = (current, start)
@@ -1290,6 +1321,10 @@ fn stroke_meets(
     let mut idx = 0usize;
     let mut rem_start = phase.rem_euclid(total);
     while rem_start > 0.0 {
+        *work = work.saturating_add(1);
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
         if dash[idx] <= 0.0 {
             idx = (idx + 1) % n;
         } else if rem_start >= dash[idx] {
@@ -1299,8 +1334,11 @@ fn stroke_meets(
             break;
         }
     }
-    let mut remaining = if dash[idx] <= 0.0 { 0.0 } else { dash[idx] - rem_start };
-    let mut on = idx % 2 == 0;
+    let initial_idx = idx;
+    let initial_remaining = if dash[idx] <= 0.0 { 0.0 } else { dash[idx] - rem_start };
+    let initial_on = idx % 2 == 0;
+    let mut remaining = initial_remaining;
+    let mut on = initial_on;
     let mut current: Option<P> = None;
     let mut start: Option<P> = None;
     let mut edge = |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize| -> Option<bool> {
@@ -1335,6 +1373,10 @@ fn stroke_meets(
             if *remaining <= 1e-12 {
                 let mut moved = 0;
                 loop {
+                    *work = work.saturating_add(1);
+                    if *work > MAX_CLIP_WORK {
+                        return None;
+                    }
                     *idx = (*idx + 1) % n;
                     *on = *idx % 2 == 0;
                     *remaining = dash[*idx].max(0.0);
@@ -1352,29 +1394,30 @@ fn stroke_meets(
             Seg::Move(p) => {
                 current = Some(p);
                 start = Some(p);
-                let mut p0 = phase.rem_euclid(total);
-                let mut i = 0usize;
-                while p0 > 0.0 {
-                    if dash[i] <= 0.0 {
-                        i = (i + 1) % n;
-                    } else if p0 >= dash[i] {
-                        p0 -= dash[i];
-                        i = (i + 1) % n;
-                    } else {
-                        break;
-                    }
-                }
-                idx = i;
-                remaining = if dash[idx] <= 0.0 { 0.0 } else { dash[idx] - p0 };
-                on = idx % 2 == 0;
+                idx = initial_idx;
+                remaining = initial_remaining;
+                on = initial_on;
             }
-            Seg::Line(p) | Seg::Curve(_, _, p) => {
+            Seg::Line(p) => {
                 if let Some(from) = current
                     && edge(from, p, &mut idx, &mut remaining, &mut on, work)?
                 {
                     return Some(true);
                 }
                 current = Some(p);
+            }
+            Seg::Curve(p1, p2, p3) => {
+                if let Some(from) = current {
+                    let mut points = 0usize;
+                    let mut poly = vec![from];
+                    flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points)?;
+                    for pair in poly.windows(2) {
+                        if edge(pair[0], pair[1], &mut idx, &mut remaining, &mut on, work)? {
+                            return Some(true);
+                        }
+                    }
+                }
+                current = Some(p3);
             }
             Seg::Close => {
                 if let (Some(from), Some(to)) = (current, start)
@@ -2606,6 +2649,9 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
     let Some(expected) = intersection(rect, crop) else {
         return Err(EditError::Invalid("the resized graphic would be entirely off the page".into()));
     };
+    if (0..4).all(|i| (rect[i] - graphic.rect[i]).abs() <= 1e-9) {
+        return Err(EditError::Invalid("the graphic already has this size and place".into()));
+    }
     let ops = page_ops(doc, page)?;
     let is_stroked = stroked(&ops, graphic);
     // Scaling the stroke-expanded box would shrink the path by the line's reach; a stroke keeps

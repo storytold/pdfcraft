@@ -90,12 +90,18 @@ pub fn copy_objects_with_layers(
     // graphic is actually selected.
     let graphic_indexes = indexes(ObjectKind::Graphic);
     let graphics = if graphic_indexes.is_empty() { Vec::new() } else { crate::graphics::page_graphics_with_layers(doc, page, layers)? };
+    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    let crop_box = p.crop(doc);
     let mut graphic_ranges = Vec::new();
+    let mut cut_starts = BTreeSet::new();
     for index in graphic_indexes {
         let graphic =
             graphics.get(index).ok_or_else(|| EditError::Invalid("a selected graphic no longer exists; select the objects again".into()))?;
         keep.extend(graphic.start..graphic.end);
         graphic_ranges.push(graphic.start..graphic.end);
+        if graphic.cut_by(crop_box) {
+            cut_starts.insert(graphic.start);
+        }
     }
     // Added content owns its stream: everything that stream paints is the item.
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
@@ -113,14 +119,13 @@ pub fn copy_objects_with_layers(
             }
         }
     }
-    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let shows = crate::text::show_starts(doc, &ops, &res)?;
     // A graphic cut by the page edge is copied clipped to the source page: the part the page hid
-    // must not appear when the copy is pasted on a wider page. The crop wraps only the copied
-    // graphics; images keep their own explicit source clips.
-    let crop = (!graphic_ranges.is_empty()).then(|| p.crop(doc));
-    let drawn = replay(&ops, &keep, &shows, crop, &graphic_ranges)?;
+    // must not appear when the copy is pasted on a wider page. Only cut graphics get that crop;
+    // images keep their own explicit source clips.
+    let crop = (!cut_starts.is_empty()).then_some(crop_box);
+    let drawn = replay(&ops, &keep, &shows, crop, &graphic_ranges, &cut_starts)?;
     let rect = objects.iter().map(|o| o.rect).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap_or_default();
     Ok(CopiedObjects { resources: used_resources(doc, &res, &drawn), content: serialize_ops(&drawn), rect, objects })
 }
@@ -207,11 +212,11 @@ fn replay(
     shows: &HashMap<usize, (Matrix, i64)>,
     crop: Option<[f64; 4]>,
     graphics: &[std::ops::Range<usize>],
+    cut_starts: &BTreeSet<usize>,
 ) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
-    // Matching saved-state scopes and which of them can carry the crop directly. A retained scope
-    // whose kept paint is all selected graphics can reuse its own save; scopes enclosing several
-    // selected graphics stay state-only, so pasted icons don't merge into one object.
+    // Matching saved-state scopes. Scopes enclosing several selected graphics stay state-only, so
+    // pasted icons don't merge into one object.
     let mut q_end = BTreeMap::new();
     let mut q_parent = BTreeMap::new();
     let mut q_stack = Vec::new();
@@ -225,76 +230,33 @@ fn replay(
             }
         }
     }
-    let mut graphic_mask = vec![false; ops.len()];
-    for range in graphics {
-        if let Some(covered) = graphic_mask.get_mut(range.start.min(range.end)..range.end.min(ops.len())) {
-            covered.fill(true);
-        }
-    }
-    let mut crop_scope_candidates = BTreeSet::new();
     let mut state_only_scopes = BTreeSet::new();
     for &q in q_parent.keys() {
         let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
         let own_graphic = graphics.iter().any(|r| r.start == q);
         let contained = graphics.iter().filter(|r| r.start > q && r.start <= end && r.end <= end.saturating_add(1)).count();
-        if !own_graphic && contained == 0 {
-            continue;
-        }
-        if contained >= 2 && !own_graphic {
+        if !own_graphic && contained >= 2 {
             state_only_scopes.insert(q);
         }
-        let mut has_kept = false;
-        let mut all_graphics = true;
-        for i in (q + 1)..=end.min(last) {
-            if keep.contains(&i) {
-                has_kept = true;
-                if !graphic_mask.get(i).copied().unwrap_or(false) {
-                    all_graphics = false;
-                    break;
-                }
-            }
-        }
-        if has_kept && all_graphics && !own_graphic && contained >= 1 {
-            crop_scope_candidates.insert(q);
-        }
     }
-    let mut crop_scope_starts = BTreeSet::new();
-    for &q in &crop_scope_candidates {
-        let mut parent = q_parent.get(&q).copied().flatten();
-        let mut covered = false;
-        while let Some(p) = parent {
-            if crop_scope_candidates.contains(&p) {
-                covered = true;
-                break;
-            }
-            parent = q_parent.get(&p).copied().flatten();
-        }
-        if !covered {
-            crop_scope_starts.insert(q);
-        }
-    }
-    let in_crop_scope = |start: usize| {
-        crop_scope_starts.iter().any(|&q| {
-            let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
-            start > q && start <= end
-        })
-    };
     let mut crop_starts = BTreeMap::new();
     let mut crop_ends = BTreeSet::new();
     let mut in_scope_starts = BTreeSet::new();
     let mut in_scope_ranges = Vec::new();
-    let mut reused_ranges = Vec::new();
+    let mut wrapped_ranges = Vec::new();
     if let Some(crop) = crop {
         for range in graphics {
+            if !cut_starts.contains(&range.start) {
+                continue;
+            }
             if closes_own_scope(ops, range) {
                 in_scope_starts.insert(range.start);
                 crop_starts.insert(range.start, crop);
                 in_scope_ranges.push(range.clone());
-            } else if in_crop_scope(range.start) {
-                reused_ranges.push(range.clone());
             } else {
                 crop_starts.insert(range.start, crop);
                 crop_ends.insert(range.end);
+                wrapped_ranges.push(range.clone());
             }
         }
     }
@@ -334,9 +296,6 @@ fn replay(
                 {
                     push_crop(&mut out, ctm, ctm_ok, crop)?;
                 }
-                if crop_scope_starts.contains(&i) {
-                    push_crop(&mut out, ctm, ctm_ok, crop.unwrap_or([0.0; 4]))?;
-                }
                 if state_only_scopes.contains(&i) {
                     out.push(Op::new("BT", Vec::new()));
                     out.push(Op::new("ET", Vec::new()));
@@ -366,7 +325,7 @@ fn replay(
                 if kept || clips {
                     // A clip set by copied artwork may outlive the graphic's crop wrapper: replay
                     // it again after the wrapper when its original graphics-state scope still holds.
-                    if kept && clips && !in_scope_ranges.iter().any(|r| r.contains(&i)) && !reused_ranges.iter().any(|r| r.contains(&i)) {
+                    if kept && clips && !in_scope_ranges.iter().any(|r| r.contains(&i)) && wrapped_ranges.iter().any(|r| r.contains(&i)) {
                         surviving_clips.push((path.clone(), depth));
                     }
                     out.append(&mut path);

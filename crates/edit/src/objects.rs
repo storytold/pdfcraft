@@ -112,12 +112,8 @@ pub fn pasted_graphics_loss(
     // make a background rectangle selectable through another graphic.
     let mut matched = vec![false; placed.len()];
     for (rect, used) in &mut fresh {
-        let exact: Vec<usize> =
-            placed.iter().enumerate().filter_map(|(i, visible)| (!matched[i] && visible.is_some_and(|v| approx(*rect, v))).then_some(i)).collect();
-        if !exact.is_empty() {
-            for i in exact {
-                matched[i] = true;
-            }
+        if let Some(i) = placed.iter().enumerate().find_map(|(i, visible)| (!matched[i] && visible.is_some_and(|v| approx(*rect, v))).then_some(i)) {
+            matched[i] = true;
             *used = true;
         }
     }

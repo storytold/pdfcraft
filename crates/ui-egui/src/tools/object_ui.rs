@@ -727,7 +727,8 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 };
                 let saved_draft = session.content.draft.clone();
                 let saved_select_added = session.content.select_added;
-                let draft = if session.content.draft.is_some() { session.content.finish_draft(doc.added()) } else { None };
+                // A paragraph edit is returned for this press alone, so an open draft stays open for its own commit.
+                let draft = if paragraph.is_none() && session.content.draft.is_some() { session.content.finish_draft(doc.added()) } else { None };
                 if paragraph.is_none()
                     && draft.is_some()
                     && let Some(saved) = saved_draft

@@ -422,8 +422,8 @@ impl PdfCraftApp {
         let graphics_listed = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
         let after = self.session.get(id).map(|d| d.editable_objects(page));
         let lost_graphics = match (&after, graphics_listed) {
-            (Some(Ok(after)), true) => pdfcraft_engine::pasted_graphics_lost(&before, after, &pasted_graphics, offset, page_crop),
-            _ => 0,
+            (Some(Ok(after)), true) => pdfcraft_engine::pasted_graphics_loss(&before, after, &pasted_graphics, offset, page_crop),
+            _ => pdfcraft_engine::PastedGraphicsLoss { placement: 0, selection: 0 },
         };
         if let (Some(Ok(after)), Some(view)) = (after, self.views.get_mut(i)) {
             view.session.objects.select_pasted(page, &before, after);
@@ -432,8 +432,12 @@ impl PdfCraftApp {
             self.notify(
                 tl!("The objects were pasted, but this page's vector graphics can't be listed, so the pasted artwork can't be selected.").to_string(),
             );
-        } else if lost_graphics > 0 {
-            self.notify(tl!("The objects were pasted, but some pasted vector graphics lie outside the page and can't be selected.").to_string());
+        } else if lost_graphics.selection > 0 {
+            if lost_graphics.placement > 0 {
+                self.notify(tl!("The objects were pasted, but some pasted vector graphics lie outside the page and can't be selected.").to_string());
+            } else {
+                self.notify(tl!("The objects were pasted, but some pasted vector graphics can't be selected.").to_string());
+            }
         }
         true
     }
