@@ -598,8 +598,10 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             ruled(blocks, rules, &pair, &edges, right, &mut budget).is_some_and(|f| f[side] && f[1] && f[3])
         };
         let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
+        // A band between two runs that the run above already emitted stays out of this one.
         if start > 0
             && rows[start - 1].len() == 1
+            && !consumed.get(rows[start - 1][0].1).copied().unwrap_or(false)
             && spans_run(&edges, rows[start - 1][0].1)
             && (row_gap(&rows[start - 1], &rows[start]) <= max_gap || boxed(&rows[start - 1], &rows[start], 0))
         {

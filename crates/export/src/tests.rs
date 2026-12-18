@@ -1516,6 +1516,30 @@ fn a_band_joins_a_table_whose_rows_overlap() {
     assert_eq!(found[0].rows[0][0].text, "Header band");
 }
 
+/// A band that sits as close to the table above as to the one below joins only the first of them,
+/// so its text is not exported twice.
+#[test]
+fn a_band_between_two_tables_joins_only_one() {
+    let mut blocks = Vec::new();
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    blocks.push(line("Shared band", 72.0, 200.0, 658.0));
+    for (n, (a, b, c)) in [("4", "CLK", "Clock"), ("5", "RST", "Reset"), ("6", "EN", "Enable")].into_iter().enumerate() {
+        let y = 644.0 - 14.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(line(c, 280.0, 350.0, y));
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 2, "{found:?}");
+    let bands = found.iter().flat_map(|t| t.rows.iter()).flatten().filter(|c| c.text == "Shared band").count();
+    assert_eq!(bands, 1, "{found:?}");
+}
+
 #[test]
 fn shared_base64_keeps_padded_unwrapped_export_bytes() {
     for (input, expected) in
