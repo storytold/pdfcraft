@@ -18,6 +18,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::DuplicatePages { .. }
         | Edit::SpawnTemplate { .. }
         | Edit::SetTemplateHidden { .. }
+        | Edit::ReviseTemplate { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
         | Edit::SetTransition { .. }
@@ -51,13 +52,16 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         }
         Edit::AddMeasurement(_)
         | Edit::AddAnnotation(_)
+        | Edit::AddAnnotationNamed(..)
         | Edit::PasteComments { .. }
         | Edit::AddCustomStamp { .. }
         | Edit::AddModel3d { .. }
         | Edit::DeleteAnnotation { .. }
         | Edit::SetAnnotationContents { .. }
         | Edit::ReplyToAnnotation { .. }
+        | Edit::ReplyToAnnotationNamed { .. }
         | Edit::SetAnnotationStatus { .. }
+        | Edit::SetAnnotationStatusNamed { .. }
         | Edit::MarkAnnotation { .. }
         | Edit::ReplaceText { .. }
         | Edit::EraseInk { .. }
@@ -699,6 +703,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::spawn_template(doc, name, *at, *rename)?;
         }
         Edit::SetTemplateHidden { name, hidden } => pdfcraft_organize::set_template_hidden(doc, name, *hidden)?,
+        Edit::ReviseTemplate { name, bytes } => {
+            let src = crate::sources::open_source_into(name, bytes, doc)?;
+            pdfcraft_organize::revise_template(doc, name, &src)?;
+        }
         Edit::ReplacePages { pages, name, bytes, src_pages } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
@@ -776,6 +784,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddAnnotation(a) => {
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
         }
+        Edit::AddAnnotationNamed(a, name) => {
+            if name.trim().is_empty() {
+                return Err(EditError::Invalid("an annotation name must not be empty".into()));
+            }
+            pdfcraft_annot::add_annotation(doc, a, &pdfcraft_annot::Meta { id: name.clone(), ..cx.meta() })?;
+        }
         Edit::PasteComments { xfdf, page, offset } => {
             // Names from the edit's own id generator: unique to this paste within the document.
             let prefix = cx.meta().id;
@@ -824,8 +838,20 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::ReplyToAnnotation { page, index, text, author } => {
             pdfcraft_annot::add_reply(doc, *page, *index, text, author, &cx.meta())?;
         }
+        Edit::ReplyToAnnotationNamed { page, index, text, author, name } => {
+            if name.trim().is_empty() {
+                return Err(EditError::Invalid("an annotation name must not be empty".into()));
+            }
+            pdfcraft_annot::add_reply(doc, *page, *index, text, author, &pdfcraft_annot::Meta { id: name.clone(), ..cx.meta() })?;
+        }
         Edit::SetAnnotationStatus { page, index, state, author } => {
             pdfcraft_annot::set_review_state(doc, *page, *index, *state, author, &cx.meta())?;
+        }
+        Edit::SetAnnotationStatusNamed { page, index, state, author, name } => {
+            if name.trim().is_empty() {
+                return Err(EditError::Invalid("an annotation name must not be empty".into()));
+            }
+            pdfcraft_annot::set_review_state(doc, *page, *index, *state, author, &pdfcraft_annot::Meta { id: name.clone(), ..cx.meta() })?;
         }
         Edit::EraseInk { page, index, path, radius } => {
             pdfcraft_annot::erase_ink(doc, *page, *index, path, *radius, &cx.meta())?;

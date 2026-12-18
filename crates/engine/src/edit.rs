@@ -61,6 +61,13 @@ pub enum Edit {
         name: String,
         hidden: bool,
     },
+    /// Revise template `name`'s own page: replace what it shows with page 0 of `bytes`, as Replace
+    /// Pages does for a page of the document. A page-tree change that names the template's page
+    /// rather than spawning a copy (increment 1.19).
+    ReviseTemplate {
+        name: String,
+        bytes: Arc<Vec<u8>>,
+    },
     /// Replace Pages: the content of `pages` is replaced by `src_pages` of another PDF; the
     /// pages' links, comments and bookmarks stay.
     ReplacePages {
@@ -179,6 +186,12 @@ pub enum Edit {
     MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).
     AddAnnotation(NewAnnotation),
+    /// Add a comment whose `/NM` the caller chose.
+    ///
+    /// Collaboration addresses a comment by `/NM` (ADR-0002), and every replica must write the
+    /// name the room accepted: a locally generated one would differ on each replica. The editing
+    /// path is otherwise [`Edit::AddAnnotation`]'s, including the repair notes and scope.
+    AddAnnotationNamed(NewAnnotation, String),
     /// A custom stamp from a picture file (a PDF page or an image) on `page`. A zero-size
     /// `rect` is a point: the stamp is centred there at its natural size (at most 200 pt).
     /// Any other `rect` is a box: the picture is scaled to fit inside it, keeping its shape,
@@ -219,12 +232,28 @@ pub enum Edit {
         text: String,
         author: String,
     },
+    /// A reply whose `/NM` the caller chose (see [`Edit::AddAnnotationNamed`]).
+    ReplyToAnnotationNamed {
+        page: usize,
+        index: usize,
+        text: String,
+        author: String,
+        name: String,
+    },
     /// Acrobat's "Set status" (a state reply by `author`).
     SetAnnotationStatus {
         page: usize,
         index: usize,
         state: ReviewState,
         author: String,
+    },
+    /// A review-status reply whose `/NM` the caller chose.
+    SetAnnotationStatusNamed {
+        page: usize,
+        index: usize,
+        state: ReviewState,
+        author: String,
+        name: String,
     },
     /// The Eraser: rub out the parts of drawing `(page, index)` near `path` (user space).
     EraseInk {

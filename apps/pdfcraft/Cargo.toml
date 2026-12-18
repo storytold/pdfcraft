@@ -8,6 +8,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = []
+# The live desktop room of `pdfcraft-ui-egui` (RFC-0020): `cargo run -p pdfcraft --features collab`.
+collab = ["pdfcraft-ui-egui/collab"]
+
 [dependencies]
 # Help ▸ Check for updates (issue #28): one HTTPS request to GitHub, over rustls with the OS's
 # trusted roots. No bundled root list (webpki-roots and webpki-root-certs are CDLA-licensed).

@@ -9,6 +9,13 @@ rust-version = "1.95"
 [lints]
 workspace = true
 
+[features]
+default = []
+# The live desktop room (RFC-0020, increment 1.24): the window hosts its document on a loopback
+# socket and publishes the room's commits to the cabinet over HTTP. Off by default; without it the
+# app is the single-user editor it was and opens no room.
+collab = []
+
 [dependencies]
 # The framework facade with the crates the UI uses (owed by pdf-hub-w1, which owns this manifest).
 craft = { workspace = true, features = ["ui", "ui-app","draw", "pages", "print", "review", "docpath", "font-catalog", "text", "text-font-picker", "text-find", "font-manager", "theme-store", "imaging", "window", "settings", "platform", "platform-clipboard", "atomic", "automation", "keymap", "menu", "quit", "web-host"] }
@@ -29,6 +36,10 @@ pdfcraft-content = { workspace = true }
 pdfcraft-ocr = { workspace = true }
 pdfcraft-render = { workspace = true }
 pdfcraft-model = { workspace = true }
+# The RFC-0020 contract seams: the presence pane takes its live room from a joined `PdfSession`
+# rather than a local seam. The adapter adds `craft-live` (no dependencies of its own); the
+# document and render crates are already here, so the tree gains no new backend.
+pdfcraft-collab-adapter = { workspace = true }
 pdfcraft-platform = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts", "monochrome_emoji_fonts"] }
 egui_extras = { workspace = true }
@@ -93,6 +104,9 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlAnchorElement", "Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "HtmlImageElement", "HtmlCollection", "Node", "EventTarget", "Navigator", "RequestCache", "RequestInit", "Response", "Worker", "WorkerOptions", "WorkerType", "MessageEvent"] }
 
 [dev-dependencies]
+# The live-presence test drives two clients through the in-process relay the adapter already
+# pins (`craft-live`), so the pane is exercised over the real session, not a hand-built room.
+craft-live = { workspace = true }
 # Exercise preference round-trips in the persisted config.toml format.
 toml = "1"
 pdfcraft-testkit = { workspace = true }
@@ -122,6 +136,11 @@ xattr = "1.6"
 # `Updater::ready_for_tests` (through the facade): an updater whose update has installed, for the
 # Restart to Update screen tests.
 craft-update = { workspace = true, features = ["screen-testing"] }
+# The page client's headless test (increment 1.32) drives the real daemon listener: the same
+# WebSocket daemon the page talks to in a browser, with a `tungstenite` socket behind the client.
+pdfcraft-collab-daemon = { path = "../../apps/pdfcraft-collab-server" }
+tungstenite = "0.29"
+jsonwebtoken = { version = "11.1", default-features = false, features = ["aws_lc_rs", "use_pem"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tempfile = "3.27"

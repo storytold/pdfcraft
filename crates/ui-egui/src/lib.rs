@@ -37,6 +37,7 @@ macro_rules! tl_ctx {
 }
 pub mod canvas;
 mod chrome;
+pub mod presence;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
@@ -230,6 +231,16 @@ struct OpeningNotice {
     token: u64,
     lang: i18n::Lang,
     label: String,
+}
+
+/// The cabinet a page shell opened from `?cabinet=` (increment 1.34): the browser's `fetch`
+/// transport behind the room's `Cabinet`, the cabinet's file id and the copy a rejoin replaces.
+/// The window attaches it to the active document once that document is open.
+#[cfg(feature = "collab")]
+pub(crate) struct PageCabinet {
+    pub(crate) cabinet: Box<dyn pdfcraft_collab_adapter::Cabinet>,
+    pub(crate) file: Option<String>,
+    pub(crate) copy: Option<(u64, String)>,
 }
 
 pub struct PdfCraftApp {
@@ -873,6 +884,50 @@ pub struct PdfCraftApp {
     pub pending_window: Option<viewer_prefs::PendingWindow>,
     /// A local GoToR or Launch target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
+    /// The room this window hosts (increment 1.24): what the environment named, read once, and
+    /// whether that read has happened. Both are absent without the `collab` feature, so the app
+    /// opens no socket and the desktop's single-user path is unchanged.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_config: Option<pdfcraft_collab_adapter::HostConfig>,
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_config_read: bool,
+    /// Why the hosted room could not be opened, as the window would show it; `None` once it opened
+    /// or when hosting is off.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_error: Option<String>,
+    /// Saves a hosted window queued on its room's worker and has not seen the answer to yet
+    /// (increment 1.27): the click returned, and the receipt or refusal finishes the save on a
+    /// later frame. Empty without the `collab` feature.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pub(crate) hosted_saves: Vec<editing::save::HostedSave>,
+    /// Saves a page's room queued on its inline loop and has not seen the answer to yet
+    /// (increment 1.29): the click returned, and the receipt or refusal finishes the save on a
+    /// later frame. Empty without the `collab` feature.
+    #[cfg(feature = "collab")]
+    pub(crate) page_saves: Vec<editing::save::PageSave>,
+    /// Saves the cabinet's asynchronous transport took and has not answered yet (increment 1.34):
+    /// the click handed the base to the page's `fetch` and returned, and the receipt or refusal
+    /// finishes the save on a later frame.
+    pub(crate) session_saves: Vec<editing::save::SessionSavePending>,
+    /// The page's client of a room somebody else hosts, from the moment the shell hands it over
+    /// until its join answer lets this window attach it to a document (increment 1.32). A page
+    /// without `?room=` has none, so the single-user app is unchanged.
+    #[cfg(feature = "collab")]
+    pub(crate) page_client: Option<pdfcraft_collab_adapter::ClientRoom>,
+    /// The cabinet the page shell opened from `?cabinet=`, until the active document is open and
+    /// `session_save` can take it (increment 1.34). A page without `?cabinet=` has none.
+    #[cfg(feature = "collab")]
+    pub(crate) page_cabinet: Option<PageCabinet>,
+    /// The page's own room the web shell rebuilt from its browser store, from the moment the shell
+    /// hands it over until the document it holds is the one the window shows (increment 1.35). A
+    /// page without `?page-room=` has none, so the single-user app is unchanged.
+    #[cfg(feature = "collab")]
+    pub(crate) page_room_pending: Option<pdfcraft_collab_adapter::PageReplica<Box<dyn pdfcraft_collab_adapter::Cabinet>>>,
+    /// The owner's journal a reader tab's poll fills, from the moment the shell hands it over
+    /// until the page room it belongs to attaches to a document (increment 1.37). A writer tab and
+    /// a page without `?page-room=` have none.
+    #[cfg(feature = "collab")]
+    pub(crate) page_relay_pending: Option<pdfcraft_collab_adapter::RelayFeed>,
 }
 
 /// Host hook invoked immediately after eframe writes its native window settings.
