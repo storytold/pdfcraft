@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::types::{Detail, Modification, Status, TrustStore};
-use super::validate::{HeldBefore, SignatureValidation, is_doc_timestamp, validate_doc_timestamp, validate_into};
+use super::validate::{HeldBefore, SharedVerdict, SignatureValidation, is_doc_timestamp, validate_doc_timestamp, validate_into};
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo};
 
 /// Digests of signed byte ranges (and parsed signed revisions), kept across revalidations of
@@ -505,13 +505,14 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
     let pages = annot_pages(doc);
     let mut out: Vec<SignatureInfo> = Vec::new();
     let mut field_values: HashSet<ObjRef> = HashSet::new();
-    // Fields that name one signature value are judged once when none of them held a signature in
-    // a revision validating them reads: their verdict does not depend on the field, and repeating
-    // it per field would repeat the digest, chain and evidence work. A field that did hold one is
-    // judged on its own, as whether it held this signature when signed decides its verdict
-    // (#5175, #7041), whatever order the fields are listed in.
-    // The row of `out` that holds each value's verdict: a later field copies it, not a map of copies.
-    let mut judged: HashMap<ObjRef, usize> = HashMap::new();
+    // Fields that name one signature value are judged once between those that validation reads
+    // alike ([`HeldBefore`]): those that held no signature in a revision validating them reads,
+    // and those that held this one under their own names, with the same lock. Repeating it per
+    // field would repeat the digest, chain, evidence and change work. Whether a field held this
+    // signature when signed decides its verdict (#5175, #7041), so a field that reads otherwise is
+    // judged on its own, whatever order the fields are listed in.
+    // The row of `out` that holds each key's verdict: a later field copies it, not a map of copies.
+    let mut judged: HashMap<SharedVerdict, usize> = HashMap::new();
     let mut held_before = HeldBefore::new(doc, bytes, cache);
     let (fields, whole) = walk_sig_fields(doc);
     for f in fields {
@@ -526,12 +527,9 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
             .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
         let visible = widget.is_some_and(|(_, w)| widget_shown(doc, w));
         // A repeat of a judged value reads nothing of it: the signature dictionary is not copied.
-        let shared = f
-            .dict
-            .get(b"V")
-            .and_then(Object::as_ref)
-            .filter(|_| f.dict.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some_and(|v| !held_before.any(&f, v))));
-        if let Some(first) = shared.and_then(|r| judged.get(&r)).and_then(|&i| out.get(i)) {
+        let shared =
+            f.dict.get(b"V").and_then(Object::as_ref).and_then(|r| doc.resolve(&Object::Ref(r)).as_dict().and_then(|v| held_before.share(&f, r, v)));
+        if let Some(first) = shared.as_ref().and_then(|k| judged.get(k)).and_then(|&i| out.get(i)) {
             let own = SignatureInfo { field: f.name.clone(), signed: true, read_only: f.read_only(), page, rect, visible, ..first.clone() };
             out.push(own);
             continue;
@@ -569,8 +567,8 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
         if let Some(v) = v {
             validate_into(SignatureValidation { doc, bytes, trust, field: Some(&f), stamp_ref: None, info: &mut info, cache }, &v);
         }
-        if let Some(r) = shared {
-            judged.insert(r, out.len());
+        if let Some(key) = shared {
+            judged.insert(key, out.len());
         }
         out.push(info);
     }

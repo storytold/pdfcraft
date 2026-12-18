@@ -7,6 +7,8 @@ use super::{
     Certificate, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time, build_chain,
     build_chain_noted,
 };
+use std::collections::hash_map::Entry;
+use std::rc::Rc;
 
 /// Inputs and output target for validating one signature or document timestamp. `field` is the
 /// field the signature is read from now, `stamp_ref` a document timestamp's own object. A
@@ -147,25 +149,64 @@ fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Documen
     (context.doc.clone(), v.clone())
 }
 
-/// Which fields held a signature in a revision that validating them reads: the earlier ones
-/// [`earliest_signed_dict`] looks in, and the one a value's byte range covers. Validation reads a
-/// field only to find the signature it held there, so the verdict on a field that held none in
-/// any of them is the same for every such field that names one value, and may be shared. Any
-/// other field's verdict is its own: whether it held this signature when signed decides it
-/// (#5175, #7041). Each revision's fields are read once, when first asked about.
+/// What validating a field reads of it, beyond the value it names, so that fields reading the same
+/// may share one verdict. Validation reads a field only in the revisions it looks in: the earlier
+/// ones [`earliest_signed_dict`] looks in, and the one the signature's byte range covers. There it
+/// reads the signature the field held ([`find_sig_in_revision`]) and, in the covered one, whether
+/// that is this signature under the same name ([`held_in`]) and the field's `/Lock`
+/// ([`lock_scope`]). Fields that held no signature in any of them read alike; so do fields that
+/// held one value by reference under their own names, with the same `/Lock` reference or none.
+/// Any other field is judged on its own: whether it held this signature when signed decides its
+/// verdict (#5175, #7041). Each revision's fields are read once, when first asked about, so many
+/// fields naming one value, held or not, are judged once between them (#6041).
 pub(super) struct HeldBefore<'a> {
     doc: &'a Document,
     bytes: &'a [u8],
     cache: &'a DigestCache,
     earlier: Option<Vec<usize>>,
-    /// By revision end: the fields holding a signature there, by [`same_field`]'s identity (the
-    /// object, or the name of a field with none). Two fields of one identity are both in it,
-    /// though [`same_field`] matches neither: such a field is judged on its own, which is exact.
-    signed: HashMap<usize, HashSet<FieldIdentity>>,
+    /// By revision end: what each field there holds, by [`same_field`]'s identity (the object, or
+    /// the name of a field with none). Two fields of one identity hold `None` together, as
+    /// [`same_field`] matches neither.
+    signed: HashMap<usize, HashMap<FieldIdentity, Option<Rc<Signed>>>>,
 }
 
 /// A field as [`same_field`] tells fields apart: its object, or the name of a field with none.
 type FieldIdentity = (Option<ObjRef>, Option<String>);
+
+/// A signature a field of an earlier revision held, as far as validating it reads it.
+struct Signed {
+    name: String,
+    /// The value's object; `None` when it is written in place.
+    value: Option<ObjRef>,
+    /// The field's `/Lock`: `Ok(None)` without one, `Err` when it is not a reference.
+    lock: Result<Option<ObjRef>, ()>,
+    /// Where the value's byte range ends.
+    covered: Option<usize>,
+}
+
+/// What a field's verdict on a value depends on, by [`HeldBefore::share`]: equal keys, equal
+/// verdicts.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct SharedVerdict {
+    value: ObjRef,
+    /// In each earlier revision, then in the covered one (with its end): the signature the field
+    /// held there, or none.
+    earlier: Vec<Option<HeldValue>>,
+    covered: Option<(usize, Option<HeldValue>)>,
+}
+
+/// A held signature as a field's verdict reads it: the value's object, the field's `/Lock`
+/// reference, and whether the field had the name it has now.
+type HeldValue = (ObjRef, Option<ObjRef>, bool);
+
+/// Where the byte range of the signature dictionary `v` ends, when that is a revision before the
+/// whole file.
+fn covered_end(doc: &Document, bytes: &[u8], v: &Dict) -> Option<usize> {
+    nums(doc, v, b"ByteRange")
+        .filter(|b| b.len() == 4 && b.iter().all(|x| *x >= 0.0))
+        .and_then(|b| (b[2] as usize).checked_add(b[3] as usize))
+        .filter(|&end| end <= bytes.len() && !whole_file(bytes, end))
+}
 
 impl<'a> HeldBefore<'a> {
     pub(super) fn new(doc: &'a Document, bytes: &'a [u8], cache: &'a DigestCache) -> Self {
@@ -179,26 +220,64 @@ impl<'a> HeldBefore<'a> {
         }
     }
 
-    /// Whether field `f`, whose value is the signature dictionary `v`, held a signature in a
-    /// revision that validating it reads.
-    pub(super) fn any(&mut self, f: &Field, v: &Dict) -> bool {
+    /// The signature the field of identity `id` held in the revision ending at `end`.
+    fn held_at(&mut self, end: usize, id: &FieldIdentity) -> Option<Rc<Signed>> {
         let (doc, bytes, cache) = (self.doc, self.bytes, self.cache);
-        let covered = nums(doc, v, b"ByteRange")
-            .filter(|b| b.len() == 4 && b.iter().all(|x| *x >= 0.0))
-            .and_then(|b| (b[2] as usize).checked_add(b[3] as usize))
-            .filter(|&end| end <= bytes.len() && !whole_file(bytes, end));
-        let earlier = self.earlier.get_or_insert_with(|| earlier_ends(doc, bytes));
-        let ends: Vec<usize> = earlier.iter().copied().chain(covered).collect();
+        let fields = self.signed.entry(end).or_insert_with(|| {
+            let Some(old) = cache.revision(doc, bytes, end) else { return HashMap::new() };
+            let mut fields = HashMap::new();
+            for of in sig_fields(&old) {
+                let signed = of.signature(&old).map(|sig| {
+                    let lock = match of.dict.get(b"Lock") {
+                        None => Ok(None),
+                        Some(Object::Ref(r)) => Ok(Some(*r)),
+                        Some(_) => Err(()),
+                    };
+                    let value = of.dict.get(b"V").and_then(Object::as_ref);
+                    let covered = covered_end(&old, bytes, &sig);
+                    Rc::new(Signed { name: of.name.clone(), value, lock, covered })
+                });
+                match fields.entry(Self::identity(&of)) {
+                    Entry::Occupied(mut o) => {
+                        o.insert(None);
+                    }
+                    Entry::Vacant(v) => {
+                        v.insert(signed);
+                    }
+                }
+            }
+            fields
+        });
+        fields.get(id).cloned().flatten()
+    }
+
+    /// The key under which field `f`, whose value is the signature dictionary `v` held at
+    /// `value`, shares its verdict with other fields; `None` when it is judged on its own (it held
+    /// a value written in place, or a `/Lock` that is not a reference).
+    pub(super) fn share(&mut self, f: &Field, value: ObjRef, v: &Dict) -> Option<SharedVerdict> {
+        let (doc, bytes) = (self.doc, self.bytes);
         let id = Self::identity(f);
-        ends.into_iter().any(|end| {
-            self.signed
-                .entry(end)
-                .or_insert_with(|| {
-                    let Some(old) = cache.revision(doc, bytes, end) else { return HashSet::new() };
-                    sig_fields(&old).iter().filter(|of| of.signature(&old).is_some()).map(Self::identity).collect()
-                })
-                .contains(&id)
-        })
+        let as_held = |s: &Signed| -> Result<HeldValue, ()> { Ok((s.value.ok_or(())?, s.lock?, s.name == f.name)) };
+        let ends = self.earlier.get_or_insert_with(|| earlier_ends(doc, bytes)).clone();
+        let mut earlier = Vec::with_capacity(ends.len());
+        // The signature validation reads first: its byte range says which revision it covers.
+        let mut first: Option<Rc<Signed>> = None;
+        for end in ends {
+            let held = self.held_at(end, &id);
+            if first.is_none() {
+                first.clone_from(&held);
+            }
+            earlier.push(held.map(|s| as_held(&s)).transpose().ok()?);
+        }
+        let covered = match &first {
+            Some(s) => s.covered,
+            None => covered_end(doc, bytes, v),
+        };
+        let covered = match covered {
+            Some(end) => Some((end, self.held_at(end, &id).map(|s| as_held(&s)).transpose().ok()?)),
+            None => None,
+        };
+        Some(SharedVerdict { value, earlier, covered })
     }
 }
 
@@ -1093,5 +1172,78 @@ mod tests {
         assert!(matches!(held("A", Some(4), None, &other, 1000), Held::Elsewhere));
         // No field ends the revision there.
         assert!(matches!(held("A", Some(4), Some(5), &value, 999), Held::Nowhere));
+    }
+
+    /// A classic-xref file written one revision after another, each a list of objects; each later
+    /// revision points back with `/Prev`.
+    fn file(revisions: &[Vec<(u32, String)>]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let (mut prev, mut size) = (None, 1);
+        for rows in revisions {
+            let mut table = String::new();
+            for (num, body) in rows {
+                size = size.max(num + 1);
+                table.push_str(&format!("{num} 1\n{:010} 00000 n \n", out.len()));
+                out.extend_from_slice(format!("{num} 0 obj\n{body}\nendobj\n").as_bytes());
+            }
+            let xref = out.len();
+            out.extend_from_slice(b"xref\n");
+            if prev.is_none() {
+                out.extend_from_slice(b"0 1\n0000000000 65535 f \n");
+            }
+            out.extend_from_slice(table.as_bytes());
+            let back = prev.map(|p| format!(" /Prev {p}")).unwrap_or_default();
+            out.extend_from_slice(format!("trailer\n<< /Size {size} /Root 1 0 R{back} >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+            prev = Some(xref);
+        }
+        out
+    }
+
+    /// Fields that held one signature value when it was made, under the names they have now and
+    /// with the same lock or none, are validated alike, so the listing judges them once (#6041);
+    /// so are fields added since that name it. A field that held it with another lock, one whose
+    /// lock is written in place, and one renamed since are each judged on their own (review of
+    /// #7041).
+    #[test]
+    fn fields_that_held_one_value_alike_share_a_verdict() {
+        let signed = |end: &str| -> Vec<(u32, String)> {
+            [
+                (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >> >>".to_string()),
+                (2, "<< /Type /Pages /Kids [] /Count 0 >>".into()),
+                (3, "<< /Type /SigFieldLock /Action /All >>".into()),
+                (4, "<< /FT /Sig /T (A) /V 5 0 R >>".into()),
+                (5, format!("<< /Type /Sig /ByteRange [0 10 20 {end}] /Contents <00> >>")),
+                (6, "<< /FT /Sig /T (B) /V 5 0 R >>".into()),
+                (7, "<< /FT /Sig /T (C) /V 5 0 R /Lock 3 0 R >>".into()),
+                (8, "<< /FT /Sig /T (D) /V 5 0 R /Lock << /Type /SigFieldLock /Action /All >> >>".into()),
+                (9, "<< /FT /Sig /T (E) /V 5 0 R >>".into()),
+            ]
+            .into()
+        };
+        // The signature's byte range ends where its revision does: the same width either way.
+        let end = file(&[signed("        ")]).len();
+        let first = signed(&format!("{:<8}", end - 20));
+        assert_eq!(file(std::slice::from_ref(&first)).len(), end);
+        let later = vec![
+            (1, "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >> >>".to_string()),
+            (9, "<< /FT /Sig /T (Renamed) /V 5 0 R >>".into()),
+            (10, "<< /FT /Sig /T (F) /V 5 0 R >>".into()),
+            (11, "<< /FT /Sig /T (G) /V 5 0 R >>".into()),
+        ];
+        let bytes = file(&[first, later]);
+        let doc = Document::open(Arc::new(bytes.clone())).unwrap();
+        let cache = DigestCache::default();
+        let mut held = HeldBefore::new(&doc, &bytes, &cache);
+        let v = doc.get(at(5)).as_dict().cloned().unwrap();
+        let fields = sig_fields(&doc);
+        let mut key = |name: &str| held.share(fields.iter().find(|f| f.name == name).unwrap(), at(5), &v);
+        let [a, b, c, d, renamed, f, g] = ["A", "B", "C", "D", "Renamed", "F", "G"].map(&mut key);
+        assert!(a.is_some() && f.is_some());
+        assert_eq!(a, b, "two fields that held the value under their own names");
+        assert_eq!(f, g, "two fields added since");
+        assert_ne!(a, f, "a field that held it and one added since");
+        assert_ne!(a, c, "a field that held it with a lock");
+        assert_eq!(d, None, "a lock written in place");
+        assert!(renamed.is_some() && renamed != a && renamed != f, "a field renamed since");
     }
 }
