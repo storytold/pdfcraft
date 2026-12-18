@@ -238,9 +238,11 @@ impl PdfCraftApp {
     pub(crate) fn process_window_drops(&mut self, ctx: &egui::Context) {
         while !self.drop_blocked() {
             let Some((mode, batch)) = self.pending_drops.0.pop_front() else { break };
+            #[cfg(not(any(target_arch = "wasm32", test)))]
+            let DropFiles::Ready(reads) = batch;
+            #[cfg(any(target_arch = "wasm32", test))]
             let reads = match batch {
                 DropFiles::Ready(reads) => reads,
-                #[cfg(any(target_arch = "wasm32", test))]
                 DropFiles::Reading(receiver) => match receiver.try_recv() {
                     Ok(reads) => reads,
                     Err(TryRecvError::Disconnected) => continue,
@@ -323,12 +325,27 @@ impl PdfCraftApp {
             .into_iter()
             .map(|file| {
                 let name = crate::files::dropped_name(&file);
-                read_dropped(self, file).map(|bytes| (name.clone(), bytes)).map_err(|error| (name, error))
+                #[cfg(not(target_arch = "wasm32"))]
+                let bytes = read_native_insert_drop(file);
+                #[cfg(target_arch = "wasm32")]
+                let bytes = read_dropped(self, file);
+                bytes.map(|bytes| (name.clone(), bytes)).map_err(|error| (name, error))
             })
             .collect::<Vec<_>>();
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return };
         view.insert_at = Some(at);
         self.insert_each(ctx, read);
+    }
+}
+
+/// A drop on the native Pages panel or Organize grid is a user-selected OS file, not a
+/// host picker answer. Keep reading that path from disk, while preferring supplied bytes.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_native_insert_drop(file: OsFile) -> Result<Vec<u8>, String> {
+    match (file.bytes, file.path) {
+        (Some(bytes), _) => Ok(bytes.to_vec()),
+        (None, Some(path)) if path.is_absolute() => std::fs::read(path).map_err(|error| error.to_string()),
+        _ => Err("the file has no contents".to_owned()),
     }
 }
 
@@ -342,6 +359,9 @@ fn read_dropped(app: &PdfCraftApp, file: OsFile) -> Result<Vec<u8>, String> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod browser_drop_tests {
+    // The synthetic fixture builders and test expectations may fail the test directly.
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
     use std::sync::mpsc;
 
