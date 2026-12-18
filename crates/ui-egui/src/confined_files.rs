@@ -49,9 +49,10 @@ fn check(path: &Path, use_: FileUse) -> Result<(), FileError> {
 /// panel opens inside it), and the check is a snapshot: a file created before the panel opens
 /// can still fail, as only the panel decides then. `last` is the folder the service remembers
 /// for the request's purpose, used when the request names none; `joins` is whether this
-/// platform's panel joins the two (true for rfd on macOS, the panel for fewer than two types).
+/// platform's panel joins the two (true for rfd on macOS, the panel for fewer than two types;
+/// the in-app chooser a `fallback` request asks for sets them apart everywhere).
 fn without_joined_save_name(mut request: PickRequest, last: Option<&Path>, joins: bool) -> PickRequest {
-    if !joins || request.kind != PickKind::Save || request.filters.len() >= 2 {
+    if !joins || request.kind != PickKind::Save || request.filters.len() >= 2 || request.fallback {
         return request;
     }
     let collides = request.file_name.as_deref().is_some_and(|name| {
@@ -65,16 +66,16 @@ fn without_joined_save_name(mut request: PickRequest, last: Option<&Path>, joins
 
 impl Files for ConfinedFiles {
     fn pick(&self, mut request: PickRequest) -> PickId {
+        let last = self.inner.last_folder(&request.purpose);
         // The shared save flow proposes the document's own folder. For Save As, prefer
         // the destination of the last answered Save As while it is still available.
         if request.purpose == SAVE_AS_PURPOSE
-            && let Some(folder) = self.inner.last_folder(SAVE_AS_PURPOSE)
-            && check(&folder, FileUse::Read).is_ok()
+            && let Some(folder) = last.as_ref()
+            && check(folder, FileUse::Read).is_ok()
             && folder.is_dir()
         {
-            request.directory = Some(folder);
+            request.directory = Some(folder.clone());
         }
-        let last = self.inner.last_folder(&request.purpose);
         request = without_joined_save_name(request, last.as_deref(), self.joins_save_name);
         self.inner.pick(request)
     }
@@ -197,6 +198,17 @@ mod tests {
     }
 
     #[test]
+    fn the_in_app_chooser_keeps_the_name() {
+        let dir = temp("fallback");
+        std::fs::write(dir.join("contract.pdf"), b"%PDF").unwrap();
+
+        let kept = without_joined_save_name(save_request(Some(&dir), "contract.pdf").fallback(true), None, true);
+
+        assert_eq!(kept.file_name.as_deref(), Some("contract.pdf"), "the in-app chooser sets folder and name apart");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_remembered_or_first_time_folder_counts_as_the_start() {
         let dir = temp("remembered");
         std::fs::write(dir.join("contract.pdf"), b"%PDF").unwrap();
@@ -240,6 +252,33 @@ mod tests {
 
         assert_eq!(kept.directory.as_deref(), Some(dir.as_path()));
         assert_eq!(kept.file_name.as_deref(), Some("contract.pdf"), "only the macOS rfd panel joins the name onto the folder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The service's remembered folder is joined with the name too, even when the request names
+    /// no folder: a name that is a file there is left off (#10265).
+    #[test]
+    fn the_services_remembered_folder_counts_as_the_start() {
+        use craft::dialogs::{Answer, service::FileService};
+        use craft::host::Wake;
+        use craft::ui::dialog::DialogHost;
+
+        let dir = temp("service-remembered");
+        let saved = dir.join("report.csv");
+        std::fs::write(&saved, b"a,b").unwrap();
+        let (service, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: saved.clone(), filter: None }]);
+        let files = ConfinedFiles::with_save_panel(Arc::new(service), true);
+        let mut dialogs = DialogHost::new();
+        let first = files.pick(PickRequest::save("export.data").file_name("report.csv"));
+        panels.pump_with::<eframe::Frame>(&mut dialogs, None);
+        assert_eq!(files.take_answer(first), Some(Picked::Saved { path: saved, file_type: None }));
+        assert_eq!(files.last_folder("export.data"), Some(dir.clone()), "the service remembers the folder it saved in");
+
+        let second = files.pick(PickRequest::save("export.data").file_name("report.csv"));
+        let pending = files.pending_pick().expect("the second pick waits");
+        assert_eq!(pending.request.directory, None, "the request names no folder: the remembered one is the start");
+        assert_eq!(pending.request.file_name, None, "report.csv is a file in that folder");
+        files.forget(second);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
