@@ -142,11 +142,12 @@ impl PdfCraftApp {
     /// size) or the text on the clipboard, as Acrobat does.
     pub(crate) fn create_from_clipboard(&mut self) {
         let sys_clip = self.read_clipboard();
-        if let Some(clip) = self.page_clipboard.clone()
+        if let Some(clip) = self.page_clipboard.as_ref()
             && clip.superseded_by_clip.is_none()
             && clip.matches_system_clip(&sys_clip)
         {
-            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, clip.password.as_deref(), &clip.pages).map_err(|e| e.to_string());
+            let password = clip.password.as_deref().map(String::as_str);
+            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, password, &clip.pages).map_err(|e| e.to_string());
             if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
                 self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
             }
@@ -210,8 +211,8 @@ impl PdfCraftApp {
                     }
                     images
                 }
-                // Save answers (a failed write, a download) never come to an open pick.
-                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return,
+                // Save answers (a saved file, a failed write, a download) never come to an open pick.
+                Picked::Cancelled | Picked::Unavailable(_) | Picked::Saved { .. } | Picked::Failed(_) | Picked::Downloaded(_) => return,
             };
             app.begin_image_import(ctx, images);
         });
@@ -401,7 +402,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
+    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PendingPick, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
@@ -472,8 +473,8 @@ mod tests {
         fn forget(&self, id: PickId) {
             self.inner.forget(id);
         }
-        fn pick_pending(&self) -> bool {
-            self.inner.pick_pending()
+        fn pending_pick(&self) -> Option<PendingPick> {
+            self.inner.pending_pick()
         }
         fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
             self.inner.read(path)

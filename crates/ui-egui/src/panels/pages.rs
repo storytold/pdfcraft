@@ -226,4 +226,43 @@ mod tests {
         assert!(app.session.extract_from_bytes("secret.pdf", &protected, Some("owner"), &[0]).is_ok());
         Ok(())
     }
+
+    /// #10239: pages copied from a PDF opened with its password keep that password for
+    /// Create ▸ Clipboard, but the clip's `Debug` form doesn't show it.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copied_pages_debug_leaves_out_the_password() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        let blank = app.session.create_blank(300.0, 500.0, 1)?;
+        app.open_bytes(&ctx, "plain.pdf", None, (*blank).clone())?;
+        let plain = app.views[0].id;
+        let protection = pdfcraft_engine::Protection { open_password: Some("open-pw-10239".into()), ..Default::default() };
+        app.session.apply(plain, pdfcraft_engine::Edit::Protect(protection))?;
+        let protected = app.session.save_bytes(plain)?;
+
+        app.open_bytes(&ctx, "secret.pdf", None, (*protected).clone())?;
+        app.submit_password(&ctx, Some("open-pw-10239".into()));
+        // The unlocked document opens through the open queue, which the host's threads run.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.views.len() < 2 && std::time::Instant::now() < deadline {
+            app.poll_pending_opens(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.views.len(), 2, "the protected document is open");
+        app.active = Some(1);
+        app.views[1].select_pages(&[0]);
+        assert!(app.execute(&ctx, "page.copy"));
+
+        let clip = app.page_clipboard.as_ref().ok_or("no page clip")?;
+        assert!(clip.password.is_some(), "the clip keeps the password it reads its pages with");
+        assert!(!format!("{clip:?}").contains("open-pw-10239"), "the clip's Debug form shows the password");
+
+        // Create ▸ Clipboard still opens the copied page with it.
+        let _ = app.clipboard.write(&[])?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 3, "a new PDF was created from the copied page");
+        Ok(())
+    }
 }

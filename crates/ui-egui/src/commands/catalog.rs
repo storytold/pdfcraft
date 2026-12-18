@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use craft::keymap::{Key, Mods};
 use craft::menu::Chord;
 use craft::ui::runtime::commands::{
-    AppCatalog, Binding, CommandDef, CommandDefError, CommandGate, CommandInput, CommandKind, CommandRef, CommandState, CommandStates, ModalRule,
-    Scope,
+    AppCatalog, Binding, CommandDef, CommandDefError, CommandGate, CommandInput, CommandKind, CommandRef, CommandSet, CommandState, CommandStates,
+    ModalRule, QuitCommand, Scope,
 };
 use pdfcraft_engine::commands::{self as engine, CommandSpec};
 
@@ -114,7 +114,10 @@ pub(crate) fn catalog(mac: bool, windows: bool) -> Result<AppCatalog, CommandDef
         push(CommandDef::new(menus::panel_command(name), *label, Scope::app()), Vec::new());
     }
     // The platform catalogs have different bindings, so switching between them rebuilds the keymap.
-    AppCatalog::new(defs, u64::from(mac) | (u64::from(windows) << 1))
+    let catalog = AppCatalog::new(defs, u64::from(mac) | (u64::from(windows) << 1))?;
+    // The framework's Quit defaults to Cmd+Q (Ctrl+Q off macOS). Linux and macOS bind Quit to app.quit, which beats that
+    // default; Windows' Exit has no shortcut (#9227), so nothing would, and Ctrl+Q would ask to close the window.
+    Ok(if windows { catalog.replace_defaults(QuitCommand::Quit.id(), Vec::new()) } else { catalog })
 }
 
 /// The chords a registry command takes beside its own shortcut: Alt+← / Alt+→ (⌥ on macOS) go back and forward
