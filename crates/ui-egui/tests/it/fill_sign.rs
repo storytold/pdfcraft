@@ -528,6 +528,50 @@ fn dragging_the_font_size_resizes_the_selected_text_to_where_the_drag_ends() {
     assert_eq!(placed.map(|size| format!("{size:.3}")), Some(format!("{dragged:.3}")), "the selected text has the size the drag ended at");
 }
 
+/// The Font size slider lands on half points and its box shows one decimal ("39.6 pt"), not
+/// twelve of wherever the pointer was. A drag on the caption gives one decimal too. Opening the
+/// flyout leaves the stored size alone.
+#[test]
+fn the_font_size_control_shows_one_decimal_and_its_slider_lands_on_half_points() {
+    use egui::accesskit::Role;
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::SpinButton, "Font size").value().unwrap_or_default();
+    let drag = |h: &mut Harness<'static, PdfCraftApp>, from: egui::Pos2| {
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        let mut sizes = Vec::new();
+        for dx in [7.0, 13.0, 22.3] {
+            h.hover_at(from + egui::vec2(dx, 0.0));
+            h.run_steps(1);
+            sizes.push(h.state().fill_text_size);
+        }
+        h.drop_at(from + egui::vec2(22.3, 0.0));
+        h.run_steps(4);
+        sizes.push(h.state().fill_text_size);
+        sizes
+    };
+    let mut h = harness();
+    place_selected_text(&mut h, "Drag me");
+    h.state_mut().fill_text_size = 39.5974947731022;
+    h.get_by_label("Font size").click();
+    h.run_steps(2);
+    let one_decimal = crate::support::typed_decimal(39.6, 1);
+    assert!(shown(&h).starts_with(&format!("{one_decimal} ")), "{:?} shows one decimal", shown(&h));
+    assert_eq!(h.state().fill_text_size, 39.5974947731022, "showing the size does not round it");
+
+    let slider = h.get_by_role_and_label(Role::Slider, "Font size").rect();
+    let sizes = drag(&mut h, slider.center());
+    assert!(sizes[0] < sizes[2], "the drag made the size larger: {sizes:?}");
+    assert!(sizes.iter().all(|size| (size * 2.0).fract() == 0.0), "every size of the slider's drag is a half point: {sizes:?}");
+
+    let caption = egui::pos2(slider.left() + 12.0, h.get_by_role_and_label(Role::SpinButton, "Font size").rect().center().y);
+    let before = h.state().fill_text_size;
+    let sizes = drag(&mut h, caption);
+    assert!(sizes[3] > before, "the caption's drag made the size larger: {before} -> {sizes:?}");
+    assert!(sizes.iter().all(|size| *size == (size * 10.0).round() / 10.0), "every size of the caption's drag has one decimal: {sizes:?}");
+}
+
 /// The font sizes of the texts `text` drawn in the last frame.
 fn drawn_sizes(h: &Harness<'static, PdfCraftApp>, text: &str) -> Vec<f32> {
     fn walk(shape: &egui::Shape, text: &str, out: &mut Vec<f32>) {
