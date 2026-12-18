@@ -27,8 +27,8 @@ pub mod table;
 pub use actions::{FieldAction, Trigger, field_action_chains, field_actions, set_field_actions, widget_scripts};
 pub use author::{
     BorderStyle, CheckStyle, FieldFont, FieldProps, Look, LookPatch, MIN_FIELD_SIDE, NewField, add_field, check_style, copy_field, copyable_widget,
-    delete_field, delete_field_object, delete_widget, duplicate_field, look, paste_field, redraw_field, redraw_fields, set_button_icon,
-    set_button_icon_target, set_props,
+    delete_field, delete_field_object, delete_widget, duplicate_field, look, paste_field, redraw_field, redraw_fields, redraw_fields_from_values,
+    set_button_icon, set_button_icon_target, set_props,
 };
 pub use calc_order::{CalculatedField, CalculationIssue, CalculationOrder, calculation_order, set_calculation_order};
 pub use scripting::{
@@ -157,6 +157,17 @@ pub struct Widget {
     pub round: bool,
 }
 
+/// What a reading of the form ([`fields`]) didn't reach of a field: an entry past the reading's
+/// allowances, or a stream that won't decode. The field then reads as if it had none, though the
+/// file holds one, and a writer that wasn't asked to change it leaves it as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// The value (`/V`, its own or inherited): `Field::value` is empty.
+    pub value: bool,
+    /// The Format or Keystroke script (`/AA /F`, `/AA /K`), which say how the value shows.
+    pub format: bool,
+}
+
 /// A terminal form field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
@@ -190,6 +201,8 @@ pub struct Field {
     pub actions: af::Actions,
     /// Push buttons: what a click does.
     pub button: Option<af::ButtonAction>,
+    /// What the reading didn't reach of the field.
+    pub unread: Unread,
 }
 
 impl Field {

@@ -307,26 +307,34 @@ pub(super) fn da_string(font: FieldFont, size: f64, c: [f64; 3]) -> String {
 /// (`pdfcraft_fonts::UNDRAWN_MARK`) and other viewers are asked to redraw the form (see
 /// `ask_viewers_to_redraw`), as when a value is set.
 pub fn redraw_field(doc: &mut Document, name: &str) -> Result<(), FormError> {
-    redraw_widgets(doc, name, None)
+    redraw_widgets(doc, name, None, false)
 }
 
 /// `redraw_field` for the widget at index `only` alone (so a caption-only edit leaves the field's
 /// other widgets' appearances as they are), or for every widget when `only` is `None`. Fails with
-/// `FormError::NoSuchField` when no field is named `name`.
-pub(super) fn redraw_widgets(doc: &mut Document, name: &str, only: Option<usize>) -> Result<(), FormError> {
-    redraw_widgets_target(doc, name, None, only)
+/// `FormError::NoSuchField` when no field is named `name`. `restyled` is an edit of what the
+/// drawing is made of (font, colours, flags): a Format script the reading didn't reach no longer
+/// keeps the old appearance, which would show the edit as made and not done.
+pub(super) fn redraw_widgets(doc: &mut Document, name: &str, only: Option<usize>, restyled: bool) -> Result<(), FormError> {
+    redraw_widgets_target(doc, name, None, only, restyled)
 }
 
 pub(crate) fn redraw_field_object(doc: &mut Document, name: &str, object: ObjRef) -> Result<(), FormError> {
-    redraw_widgets_target(doc, name, Some(object), None)
+    redraw_widgets_target(doc, name, Some(object), None, false)
 }
 
-pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Option<ObjRef>, only: Option<usize>) -> Result<(), FormError> {
+pub(super) fn redraw_widgets_target(
+    doc: &mut Document,
+    name: &str,
+    object: Option<ObjRef>,
+    only: Option<usize>,
+    restyled: bool,
+) -> Result<(), FormError> {
     let f = fields(doc)
         .into_iter()
         .find(|f| f.name == name && object.is_none_or(|obj| f.obj == obj))
         .ok_or_else(|| FormError::NoSuchField(name.into()))?;
-    redraw_widgets_of(doc, &f, only)
+    redraw_widgets_of(doc, &f, only, restyled, false)
 }
 
 /// [`redraw_field`] for each field [`fields`] lists that `keep` accepts. The form's fields are
@@ -334,17 +342,38 @@ pub(super) fn redraw_widgets_target(doc: &mut Document, name: &str, object: Opti
 /// for the rest. Looking each one up by name instead reads the whole form again for every field,
 /// which grows with the square of the field count (a laid out XFA form with a thousand rows holds
 /// thousands of fields). A failure names the field it stopped at.
-pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+pub fn redraw_fields(doc: &mut Document, keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+    redraw_fields_with(doc, keep, false)
+}
+
+/// [`redraw_fields`] that draws every widget from the value the reading found, a field whose value
+/// it didn't reach included (drawn blank, as a field with no value). For a caller that makes the
+/// appearances page content (flattening) while the form leaves them to the viewer
+/// (`/NeedAppearances`): a stored appearance that no viewer shows must not become permanent.
+pub fn redraw_fields_from_values(doc: &mut Document, keep: impl FnMut(&Document, &Field) -> bool) -> Result<(), FormError> {
+    redraw_fields_with(doc, keep, true)
+}
+
+fn redraw_fields_with(doc: &mut Document, mut keep: impl FnMut(&Document, &Field) -> bool, from_values: bool) -> Result<(), FormError> {
     for f in fields(doc) {
         if keep(doc, &f) {
-            redraw_widgets_of(doc, &f, None).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
+            redraw_widgets_of(doc, &f, None, false, from_values).map_err(|e| FormError::Invalid(format!("{}: {e}", f.name)))?;
         }
     }
     Ok(())
 }
 
+/// Whether widget `w` has a normal appearance (`/AP /N`) to draw for its state, as display and
+/// flattening find one ([`crate::appearances::shows_stream`]).
+fn has_normal_appearance(doc: &Document, w: &Widget) -> bool {
+    let widget = doc.get(w.obj);
+    let normal =
+        widget.as_dict().and_then(|d| d.get(b"AP")).and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
+    crate::appearances::shows_stream(doc, normal.as_deref(), w.state.as_deref())
+}
+
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
-fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
+fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>, restyled: bool, from_values: bool) -> Result<(), FormError> {
     let mut undrawn = false;
     for (index, w) in f.widgets.iter().enumerate() {
         if only.is_some_and(|only| only != index) {
@@ -352,6 +381,16 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
         }
         let mut missing = None;
         let ap = match f.kind {
+            // A value the reading didn't reach would be drawn as none: the widget keeps what the
+            // file gives it, its appearance or none, which other viewers then draw from `/V`. A
+            // Format or Keystroke script it didn't reach would show the value unformatted: a widget
+            // with an appearance keeps it, and one with none is drawn from the value read, so it
+            // shows something.
+            FieldKind::Text | FieldKind::Combo | FieldKind::List
+                if !from_values && (f.unread.value || (f.unread.format && !restyled && has_normal_appearance(doc, w))) =>
+            {
+                continue;
+            }
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {
                 let (mut s, m) = appearance::field_appearance_drawn(doc, f, w, &f.value, true);
                 missing = m;

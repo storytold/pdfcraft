@@ -3601,6 +3601,41 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     assert_eq!((sig.signed, sig.status, sig.modification.clone()), (true, SignatureStatus::Valid, sign::Modification::None));
 }
 
+/// #10236: a field whose value the reading didn't reach (a text stream past the allowance) is
+/// drawn as empty, so the first signature keeps the appearance the field has, which shows it.
+#[test]
+fn the_first_signature_keeps_the_appearance_of_a_value_the_reading_did_not_reach() {
+    let big = "v".repeat((64 << 20) + 1);
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /NeedAppearances true /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V 7 0 R /Rect [20 250 180 270] /P 3 0 R /AP << /N 6 0 R >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 160 20] /Resources << /Font << /Helv 5 0 R >> >> /Length 45 >>\nstream\n/Tx BMC BT /Helv 10 Tf 2 5 Td (Shown value) Tj ET EMC\nendstream".into(),
+        format!("<< /Length {} >>\nstream\n{big}\nendstream", big.len()),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("form.pdf", None, Arc::new(pdf), None).unwrap();
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    let doc = pdfcraft_cos::Document::open(signed).unwrap();
+    assert!(normal_appearance(&doc, 4).contains("(Shown value) Tj"), "{}", normal_appearance(&doc, 4));
+}
+
 /// A later signature draws nothing and leaves the flag: either would be a change to what the
 /// first signature covers.
 #[test]
