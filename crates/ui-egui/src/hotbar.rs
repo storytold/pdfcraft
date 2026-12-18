@@ -522,15 +522,21 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
     // Text boxes and callouts: the border's own colour, for new ones and the selected one this tool made (not a
     // locked one). With one selected the well shows its colours (Comment Properties may have changed them), else the
     // tool's.
+    let selected = (tool.has_border_color() || tool.has_fill())
+        .then(|| {
+            app.active_ids().and_then(|(index, id)| {
+                let (page, annotation) = app.views.get(index)?.session.comments.primary()?;
+                let doc = app.session.get(id)?;
+                let made = doc.allows_annotation()
+                    && doc.info.annotations.iter().any(|a| a.page == page && a.index == annotation && !a.locked && comments::made_by(a, tool));
+                made.then(|| (page, annotation, doc.comment_props(page, annotation)))
+            })
+        })
+        .flatten();
+    // The fill row shows the selected comment's fill, so No fill is a change when the tool's own default is none.
+    let selected_fill = selected.as_ref().and_then(|(.., p)| p.as_ref()).filter(|p| p.fillable).map(|p| p.fill);
     if tool.has_border_color() {
         let style = app.comment_prefs.style(tool);
-        let selected = app.active_ids().and_then(|(index, id)| {
-            let (page, annotation) = app.views.get(index)?.session.comments.primary()?;
-            let doc = app.session.get(id)?;
-            let made = doc.allows_annotation()
-                && doc.info.annotations.iter().any(|a| a.page == page && a.index == annotation && !a.locked && comments::made_by(a, tool));
-            made.then(|| (page, annotation, doc.comment_props(page, annotation)))
-        });
         let (own, text) = match selected.as_ref().and_then(|(.., p)| p.as_ref()) {
             Some(p) => (p.border_color, p.color.unwrap_or(style.color)),
             None => (style.border_color, style.color),
@@ -555,7 +561,7 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
     }
     // The selected comments this tool made take the colour and the fill too (locked ones keep theirs). Only a pass
     // that picked one changes them.
-    let pick = comments::quick_bar_controls(ui, tool, &mut app.comment_prefs, &app.recent_colours);
+    let pick = comments::quick_bar_controls(ui, tool, &mut app.comment_prefs, &app.recent_colours, selected_fill);
     let may_comment = |app: &PdfCraftApp| app.active_ids().and_then(|(_, id)| app.session.get(id)).is_some_and(|doc| doc.allows_annotation());
     if let Some(color) = pick.colour
         && may_comment(app)

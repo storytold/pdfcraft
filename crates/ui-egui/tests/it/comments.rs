@@ -338,6 +338,28 @@ fn the_quick_bar_no_fill_empties_the_selected_shape() {
     assert_eq!(colour_and_fill(&h, 0).1, fill, "one undo brings the fill back");
 }
 
+/// #7159: with the tool's own default already no fill, the quick bar's Fill colour shows the selected shape's fill,
+/// so No fill takes a red rectangle's fill away instead of showing as on and doing nothing.
+#[test]
+fn the_quick_bar_no_fill_empties_the_selected_shape_when_the_default_is_no_fill() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+
+    let mut h = selected_red_rectangle();
+    let (colour, fill) = colour_and_fill(&h, 0);
+    h.state_mut().comment_prefs.set_fill(CommentTool::Rectangle, None);
+    h.run_steps(2);
+    h.get_by_label("Fill colour").click();
+    h.run_steps(2);
+    h.get_by_label("No fill").click();
+    h.run_steps(3);
+    let now = colour_and_fill(&h, 0);
+    assert_eq!(now.1, None, "No fill takes it away");
+    assert_eq!(now.0, colour, "its colour stays");
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(colour_and_fill(&h, 0).1, fill, "one undo brings the fill back");
+}
+
 /// #7159: a fill chosen with the quick bar's Fill colour ▸ Other colour… reaches the selected
 /// text box and the tool's new ones as a swatch's does, and only as a fill: the text box's colour
 /// and its own border colour stay. Colour ▸ Other colour… in turn leaves the fill alone.
@@ -388,7 +410,8 @@ fn the_quick_bar_other_fill_colour_fills_the_selected_text_box() {
     // Passes that pick nothing change nothing: the selected text box keeps a fill unlike the tool's.
     assert_ne!(fill, h.state().comment_prefs.style(CommentTool::TextBox).fill, "a fill of its own");
 
-    other(&mut h, "Fill colour", "00FF00");
+    // The row shows the selected text box's own fill (none), not the tool's.
+    other(&mut h, "Fill colour: none", "00FF00");
     let now = look(&h);
     assert_ne!(now.1, fill, "the selected text box takes the fill");
     assert_eq!(now.1, h.state().comment_prefs.style(CommentTool::TextBox).fill, "the fill new ones take");

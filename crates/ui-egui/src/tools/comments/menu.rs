@@ -272,9 +272,18 @@ pub(crate) fn popover_from(
     ui.memory_mut(|m| m.data.insert_temp(key, open));
 }
 
-/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness.
-pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &mut CommentPrefs, recent: &RecentColours) -> QuickBarPick {
+/// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness. `selected_fill` is the fill
+/// of the selected comment the tool made (`Some(None)`: it has none), which the fill row shows in place of the tool's
+/// default; `None` when there is no such comment.
+pub(crate) fn quick_bar_controls(
+    ui: &mut egui::Ui,
+    tool: CommentTool,
+    prefs: &mut CommentPrefs,
+    recent: &RecentColours,
+    selected_fill: Option<Option<Rgb>>,
+) -> QuickBarPick {
     let style = prefs.style(tool);
+    let current_fill = selected_fill.unwrap_or(style.fill);
     let mut out = QuickBarPick::default();
     let mut pinned = prefs.pinned;
     ToggleButton::new(tl!("Keep tool selected"), Bind::bound(&mut pinned)).icon(IconId::new("pin")).icon_only().show(ui);
@@ -300,11 +309,11 @@ pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &m
             ui,
             tl!("Fill colour"),
             |ui| {
-                let label = if style.fill.is_some() { tl!("Fill colour") } else { tl!("Fill colour: none") };
-                Swatch::optional(label, Mixed::Same(style.fill.map(to_srgba))).show(ui).response
+                let label = if current_fill.is_some() { tl!("Fill colour") } else { tl!("Fill colour: none") };
+                Swatch::optional(label, Mixed::Same(current_fill.map(to_srgba))).show(ui).response
             },
             |ui| {
-                let pick = fill_choice(ui, style.fill, "comment.tool.fill", recent);
+                let pick = fill_choice(ui, current_fill, "comment.tool.fill", recent);
                 if let Some(f) = pick.choice {
                     prefs.set_fill(tool, f);
                     out.fill = Some(f);
