@@ -49,8 +49,8 @@ pub(crate) struct PageMenuPerms {
     /// Copied comments wait to be pasted, and comments may be added.
     pub can_paste_comments: bool,
     pub has_annotations: bool,
-    /// Why the document can't be edited at all; `None` when editable.
-    pub read_only: Option<String>,
+    /// Whether the document can't be edited at all.
+    pub read_only: bool,
 }
 
 /// The prepare-mode field menu's choices.
@@ -80,20 +80,22 @@ enum Denied {
 
 impl Denied {
     /// The localized reason, matching the commands disabled for the same right.
-    fn reason(self, read_only: Option<&str>) -> String {
+    fn reason(self, read_only: bool) -> String {
         match self {
-            Denied::Change => match read_only {
-                Some("") => tl!("This document can't be edited").to_string(),
-                Some(reason) => reason.to_string(),
-                None => tl!("The document's security settings don't allow this change").to_string(),
-            },
+            Denied::Change => {
+                if read_only {
+                    tl!("This document can't be edited").to_string()
+                } else {
+                    tl!("The document's security settings don't allow this change").to_string()
+                }
+            }
             Denied::Copy => crate::copy_refused().to_string(),
         }
     }
 }
 
 /// Adds the permission reason tooltip to a row the document's read-only state or security disables.
-fn refused_when<'a>(item: MenuItem<'a>, allowed: bool, denied: Denied, read_only: Option<&str>) -> MenuItem<'a> {
+fn refused_when<'a>(item: MenuItem<'a>, allowed: bool, denied: Denied, read_only: bool) -> MenuItem<'a> {
     if allowed {
         item
     } else {
@@ -158,7 +160,7 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
         enabled: allowed,
         pick: RowPick::Page(action),
         chord_of: None,
-        disabled_text: (!allowed).then(|| denied.reason(perms.read_only.as_deref())),
+        disabled_text: (!allowed).then(|| denied.reason(perms.read_only)),
     };
     let mut rows = Vec::new();
     if let Some(image) = picture_under {
@@ -193,14 +195,14 @@ pub(crate) fn default_rows(perms: &PageMenuPerms, page: usize, at: [f64; 2], pic
         pick: RowPick::Page(A::Copy),
         chord_of: Some("edit.copy"),
         // Copy also needs a selection; only the security refusal explains a disabled row.
-        disabled_text: (!perms.can_copy).then(|| Denied::Copy.reason(perms.read_only.as_deref())),
+        disabled_text: (!perms.can_copy).then(|| Denied::Copy.reason(perms.read_only)),
     });
     rows.push(PageMenuRow::Item {
         label: tl!("Paste").to_string(),
         enabled: perms.can_paste,
         pick: RowPick::Page(A::Paste(page, at)),
         chord_of: Some("edit.paste"),
-        disabled_text: (!perms.can_modify).then(|| Denied::Change.reason(perms.read_only.as_deref())),
+        disabled_text: (!perms.can_modify).then(|| Denied::Change.reason(perms.read_only)),
     });
     if perms.can_paste_comments {
         rows.push(item(tl!("Paste comments").to_string(), A::PasteComments(page, at)));
@@ -273,7 +275,7 @@ fn arrange_row(
     op: crate::prepare::Arrange,
     label: &str,
     can_modify: bool,
-    read_only: Option<&str>,
+    read_only: bool,
 ) {
     let row = refused_when(MenuItem::new(tl!(label).to_string()).enabled(can_modify), can_modify, Denied::Change, read_only);
     if row.show(ui).ran {
@@ -287,7 +289,7 @@ fn field_rows(
     view: &mut DocView,
     form: &std::sync::Arc<Vec<pdfcraft_engine::FormField>>,
     can_modify: bool,
-    read_only: Option<&str>,
+    read_only: bool,
     (name, widget): (String, usize),
     pick: &mut PageMenuPick,
 ) {
@@ -355,7 +357,7 @@ fn field_rows(
 }
 
 /// The menu of the link the press went to.
-fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, read_only: Option<&str>, page: usize, index: usize) {
+fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, read_only: bool, page: usize, index: usize) {
     if MenuItem::new(tl!("Properties…").to_string()).show(ui).ran {
         view.session.links.open_existing = Some((page, index));
     }
@@ -375,7 +377,7 @@ fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, read_only:
 /// The rows of the menu, in the order of decisions: a field, a link, a picked picture, a comment, then the default rows.
 fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Option<Owner>, pick: &mut PageMenuPick) {
     let can_modify = cx.rights.can_modify;
-    let read_only = (!cx.doc.editable()).then(|| cx.doc.read_only_reason.clone().unwrap_or_default());
+    let read_only = !cx.doc.editable();
     let on_selected_field = match menu_for {
         Some(Owner::PrepareField { field, widget }) => {
             cx.form.get(field).is_some_and(|f| view.session.prepare.selected.as_ref().is_some_and(|(name, w)| *name == f.name && *w == widget))
@@ -386,13 +388,13 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         && on_selected_field
         && let Some((name, widget)) = view.session.prepare.selected.clone()
     {
-        field_rows(ui, view, cx.form, can_modify, read_only.as_deref(), (name, widget), pick);
+        field_rows(ui, view, cx.form, can_modify, read_only, (name, widget), pick);
         return;
     }
     if matches!(menu_for, Some(Owner::Link { .. }))
         && let Some((page, index)) = view.session.links.context
     {
-        link_rows(ui, view, can_modify, read_only.as_deref(), page, index);
+        link_rows(ui, view, can_modify, read_only, page, index);
         return;
     }
     if cx.tool == QuickTool::EditText
@@ -486,15 +488,11 @@ mod tests {
 
     #[test]
     fn change_reason_prefers_read_only_over_security() {
-        let ro = Denied::Change.reason(Some("The file is read-only"));
-        assert_eq!(ro, "The file is read-only");
+        let ro = Denied::Change.reason(true);
+        assert_eq!(ro, "This document can't be edited");
         assert!(!ro.contains("security settings"));
 
-        let empty_ro = Denied::Change.reason(Some(""));
-        assert!(!empty_ro.is_empty());
-        assert!(!empty_ro.contains("security settings"));
-
-        let sec = Denied::Change.reason(None);
+        let sec = Denied::Change.reason(false);
         assert!(sec.contains("security settings"));
     }
 }
