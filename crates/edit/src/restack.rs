@@ -353,6 +353,8 @@ struct Frame {
     clips: Vec<Rc<Clip>>,
     /// A clip comes from text (`Tr` 4–7), or from more paths than a moved object restates.
     unsupported: Option<&'static str>,
+    /// An earlier `cm` had unreadable operands: the frame inherits an unreadable transform.
+    bad_matrix: bool,
 }
 
 impl Frame {
@@ -480,8 +482,7 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
     let Some(&last) = positions.last() else { return Ok(BTreeMap::new()) };
     let mut out = BTreeMap::new();
     let mut stack: Vec<Frame> = Vec::new();
-    let mut now = Frame { ctm: Matrix::IDENTITY, paint: PaintState::default(), clips: Vec::new(), unsupported: None };
-    let mut bad_matrix = false;
+    let mut now = Frame { ctm: Matrix::IDENTITY, paint: PaintState::default(), clips: Vec::new(), unsupported: None, bad_matrix: false };
     let mut path: Vec<Op> = Vec::new();
     let mut path_ctm: Option<Matrix> = None;
     let mut path_bad = false;
@@ -489,7 +490,7 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
     let mut in_text = false;
     for i in 0..=last.min(ops.len()) {
         if positions.contains(&i) {
-            if bad_matrix {
+            if now.bad_matrix {
                 return Err(unreadable());
             }
             if now.paint.too_many {
@@ -512,7 +513,7 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
             },
             b"cm" => match op.nums::<6>() {
                 Some(m) if m.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) => now.ctm = Matrix(m).then(&now.ctm),
-                _ => bad_matrix = true,
+                _ => now.bad_matrix = true,
             },
             b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => {
                 match path_ctm {
