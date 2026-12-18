@@ -198,10 +198,25 @@ fn an_update_failure_survives_exit_before_the_notice_is_shown() {
     super::notify_failed_update(&mut app, &ctx, &paths);
     drop(app);
     drop(ctx);
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), reason, "an older desktop can still read the original record");
 
     let notices = update_notices(crate::startup::test_app(), &paths);
     assert!(notices.iter().any(|notice| notice.contains(reason)), "{notices:?}");
     assert!(update_notices(crate::startup::test_app(), &paths).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replayed_notice_does_not_delay_a_newer_failure() {
+    let root = craft::platform::temp::TempDir::new("pdfcraft-update").unwrap();
+    let paths = craft_update::Paths::under(root.path());
+    craft_update::paths::write_atomic(&paths.logs().join("self-update-error.pending"), b"older failure").unwrap();
+    craft_update::paths::write_atomic(&paths.logs().join("self-update-error.txt"), b"latest failure").unwrap();
+    let notices = update_notices(crate::startup::test_app(), &paths);
+    let [older, latest] = notices.as_slice() else { panic!("expected both update errors: {notices:?}") };
+    assert!(older.contains("older failure") && latest.contains("latest failure"));
+    let repeated = update_notices(crate::startup::test_app(), &paths);
+    assert!(repeated.is_empty(), "{repeated:?}");
 }
 
 #[cfg(windows)]

@@ -923,13 +923,15 @@ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::De
 fn notify_failed_update(app: &mut PdfCraftApp, ctx: &egui::Context, paths: &craft_update::Paths) {
     use pdfcraft_ui_egui::i18n;
 
-    if let Some((claim, shown)) = update_failure::pending(paths) {
+    let mut notices = Vec::new();
+    for (claim, shown) in update_failure::pending(paths) {
         // The helper's message can include a private recovery path. Keep it in the local notice.
         log::warn!("the last update didn't install");
         let title = i18n::fmt(i18n::t("The last update didn't install: {error}"), &[("error", &shown)]);
-        app.notify(title.clone());
-        claim.acknowledge_after_display(ctx, title);
+        app.notify_local(ctx, title.clone());
+        notices.push((claim, title));
     }
+    update_failure::after_display(ctx, notices);
 }
 
 /// How wgpu finds a GPU. Each choice yields to its wgpu environment variable.
