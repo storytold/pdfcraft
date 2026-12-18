@@ -237,16 +237,17 @@ impl CodeLibrary {
         CODE_SETS.into_iter().map(SetRef::BuiltIn).chain(self.sets.iter().map(SetRef::Custom))
     }
 
-    /// The set a key names: a built-in set's id, or a custom set's name as it is written.
+    /// The set a key names: a built-in set's id, or a custom set's name, in any letter case (as
+    /// names are told apart).
     pub fn find(&self, key: &str) -> Option<SetRef<'_>> {
-        self.all().find(|s| s.key() == key)
+        self.all().find(|s| same_name(s.key(), key))
     }
 
     fn custom_index(&self, name: &str) -> Result<usize, CodeSetError> {
-        if CODE_SETS.iter().any(|b| b.id == name || b.name == name) {
+        if CODE_SETS.iter().any(|b| same_name(b.id, name) || same_name(b.name, name)) {
             return Err(CodeSetError::BuiltIn(name.to_string()));
         }
-        self.sets.iter().position(|s| s.name == name).ok_or_else(|| CodeSetError::NoSuchSet(name.to_string()))
+        self.sets.iter().position(|s| same_name(&s.name, name)).ok_or_else(|| CodeSetError::NoSuchSet(name.to_string()))
     }
 
     /// A name free for a set: valid, not a built-in set's, and not another custom set's

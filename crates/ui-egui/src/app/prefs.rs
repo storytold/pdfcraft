@@ -490,7 +490,7 @@ impl PdfCraftApp {
                     self.redaction_codes = Default::default();
                     self.redaction_codes_unread = Some((saved.clone(), e.to_string()));
                     self.notify_fmt(
-                        "Your custom redaction code sets could not be read from the settings ({e}). They are kept unchanged; Redaction Properties ▸ Edit Codes can discard them.",
+                        "Your custom redaction code sets could not be read from the settings ({e}). They are kept unchanged; Redaction Properties, then Edit Codes, can discard them.",
                         &[("e", &e.to_string())],
                     );
                 }

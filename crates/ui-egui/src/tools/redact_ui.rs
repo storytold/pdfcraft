@@ -136,6 +136,8 @@ impl RedactPrefs {
             self.codes.clear();
             return;
         };
+        // A set is found in any letter case; keep the name as the set spells it.
+        set.key().clone_into(&mut self.code_set);
         self.codes = set.codes().into_iter().filter(|c| self.codes.iter().any(|p| p == c)).map(str::to_string).collect();
     }
 

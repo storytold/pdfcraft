@@ -5877,9 +5877,16 @@ fn custom_code_sets_are_edited_and_built_ins_stay_read_only() {
     lib.apply(&CodeEdit::RenameSet { from: s("Agency"), to: s("AGENCY") }).unwrap();
     lib.apply(&CodeEdit::RenameCode { set: s("AGENCY"), from: s("A-1"), to: s("A-1a") }).unwrap();
     lib.apply(&CodeEdit::RemoveCode { set: s("AGENCY"), code: s("A-3") }).unwrap();
-    assert_eq!(lib.find("Agency"), None, "custom names are looked up as written");
-    assert_eq!(lib.find("AGENCY").unwrap().codes(), ["A-1a", "A-2"]);
-    lib.apply(&CodeEdit::DeleteSet { name: s("AGENCY") }).unwrap();
+    // Names are told apart ignoring letter case, so they are found, edited and exported in any
+    // case too, and keep the case they were given.
+    assert_eq!(lib.find("Agency").map(|s| s.key()), Some("AGENCY"));
+    assert_eq!(lib.find("FOIA").map(|s| s.key()), Some("foia"));
+    lib.apply(&add("agency", "A-4")).unwrap();
+    assert_eq!(lib.find("AGENCY").unwrap().codes(), ["A-1a", "A-2", "A-4"]);
+    assert_eq!(lib.export(Some(&["agency"])), lib.export(Some(&["AGENCY"])));
+    assert!(lib.export(Some(&["agency"])).is_ok());
+    assert_eq!(lib.apply(&add("Foia", "(b)(10)")), Err(CodeSetError::BuiltIn(s("Foia"))));
+    lib.apply(&CodeEdit::DeleteSet { name: s("agency") }).unwrap();
     assert!(lib.custom().is_empty());
     assert!(crate::codes::CODE_SETS.iter().all(|b| lib.find(b.id).is_some()), "the built-ins are untouched");
 
