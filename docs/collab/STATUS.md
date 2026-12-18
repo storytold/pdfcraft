@@ -7921,3 +7921,30 @@ passing isolated on the same tree in 9.6 s; clippy red is the same `crates/rende
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `025abb893` merged (2026-12-18)
+
+`origin/main` moved eight commits past `7214c5a63` to `025abb893` (5c73540d0 forms comb
+editor cells laid out as the appearance does, 201adc68e legacy octal escape in an AF helper's
+string, c6f7dc15d signature pad Scan tab cleans photos on the web, 95b484809 wrapped rows in
+slanted text, and merges #10252/#10274/#10282/#10286; 5 files +240/−5: edit rewrite/tests,
+forms af/script, ui-egui scan/forms_ui editor). `merge-tree` rc 0 for both branches; merged
+`--no-ff` as `15f868998` (`feat/collab-adapter-projection`) and `352e14306` (`collab/integration`).
+Both heads are 0 behind `origin/main` and their trees match; `.github` (fork base),
+`Cargo.toml`/`Cargo.lock` and the `craft-live` pin `copoka/craft-libs@83724dbd` are untouched
+(upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `352e14306`: `cargo xtask ci` 9/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check,
+deny and parity green; nextest 10850 run, 10847 passed (20 slow), 3 failed, 33 skipped — the
+three failures are the known load-bounded timings (redact
+`operator_work::named_property_lists_are_read_once_for_a_page` 9.5 s, sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 27.6 s, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 215.1 s) and each passes
+isolated on the same tree (2.54 s / 12.16 s / 41.29 s); the other red is the known host-env
+upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x. Both branches
+pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
