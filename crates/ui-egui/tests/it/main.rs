@@ -56,6 +56,7 @@ mod forms;
 #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
 mod hosted;
 mod identity;
+mod image_opacity;
 mod javascript;
 mod layer_actions;
 mod legacy_settings;
@@ -63,6 +64,7 @@ mod links;
 mod macos_localizations;
 mod marks;
 mod min_window;
+mod object_properties;
 mod object_selection;
 mod ocr;
 mod open_action;
