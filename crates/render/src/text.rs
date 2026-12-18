@@ -710,9 +710,10 @@ impl PageText {
     /// half: paragraphs' first and last lines fall short) starting and ending at about the same
     /// place, at least half as wide as the gutter and [`RUNNING_TEXT_EMS`] line heights wide.
     /// Table cells, terms and form labels are short or ragged beside a wide gap, or sit several
-    /// to a row. Only the lines ending after `lo` on the left, and starting before `hi`
-    /// (or right after the gutter) on the right, count.
-    fn running_text_beside(&self, (g0, g1): (f32, f32), lo: f32, hi: f32, top: f32, bottom: f32) -> bool {
+    /// to a row. Every line ending before the gutter on the left counts, and every one starting
+    /// after it (or right after the gutter) on the right: a clicked line longer than its
+    /// neighbours must not hide them from the column's evidence.
+    fn running_text_beside(&self, (g0, g1): (f32, f32), _lo: f32, hi: f32, top: f32, bottom: f32) -> bool {
         let mut lines: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
         for (g, &l) in self.glyphs.iter().zip(&self.line_of) {
             if (top..=bottom).contains(&((g.rect[1] + g.rect[3]) / 2.0)) && !g.text.trim().is_empty() {
@@ -739,7 +740,7 @@ impl PageText {
             one_a_row && w >= gutter * 0.5 && w >= tallest * RUNNING_TEXT_EMS && starts * 2 >= n && ends * 2 >= n
         };
         let reach = hi.max(g1 + gutter);
-        let left: Vec<[f32; 4]> = lines.values().filter(|r| r[2] <= g0 && r[2] >= lo).copied().collect();
+        let left: Vec<[f32; 4]> = lines.values().filter(|r| r[2] <= g0).copied().collect();
         let right: Vec<[f32; 4]> = lines.values().filter(|r| r[0] >= g1 && r[0] <= reach).copied().collect();
         left.len() <= SIDE_BY_SIDE_LINES && right.len() <= SIDE_BY_SIDE_LINES && column(left) && column(right)
     }
