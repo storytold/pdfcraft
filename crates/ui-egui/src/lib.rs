@@ -136,6 +136,7 @@ use panels::all_tools_ui;
 use panels::comments_panel;
 use panels::format_text_ui;
 use panels::organize_panel;
+use panels::properties_panel;
 pub use panels::side_panels;
 pub use persist::last_session;
 pub use persist::last_view;
@@ -798,6 +799,10 @@ pub struct PdfCraftApp {
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
     /// An attachment's Edit description dialog, and what it was opened for.
     pub(crate) attachment_description: Option<(craft::ui::dialog::DialogId, dialogs::attachment_description::AttachmentOpen)>,
+    /// The document the Scale pages dialog was opened over.
+    pub(crate) page_scale_doc: Option<DocId>,
+    /// A scaling waiting on the shared-measuring-scale question.
+    pub(crate) page_scale_shared: Option<dialogs::page_scale_shared_ui::Pending>,
     /// Export dialog settings.
     pub export_draft: export_ui::ExportDraft,
     /// A running export's progress.

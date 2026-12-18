@@ -540,7 +540,7 @@ impl<'a> Inspector<'a> {
         })
     }
 
-    fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
+    pub(super) fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
         let file = self.action_file(action)?;
         let destination = self.remote_destination(action)?;
         Some(LinkTarget::RemoteGoTo { launch: false, file, destination, new_window: self.new_window(action) })
@@ -671,7 +671,7 @@ impl<'a> Inspector<'a> {
 
     /// The non-empty local file an action's `/F` names (a string or a file specification), shared
     /// by GoToR and Launch. A URL file system (`/FS /URL`) names no local file.
-    fn action_file(&self, action: &Dictionary) -> Option<String> {
+    pub(super) fn action_file(&self, action: &Dictionary) -> Option<String> {
         if self.name(action, b"FS").as_deref() == Some("URL") {
             return None;
         }

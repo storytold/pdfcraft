@@ -862,6 +862,44 @@ fn a_second_background_is_drawn_over_the_first() {
 }
 
 #[test]
+fn a_background_drawn_inside_earlier_content_is_not_buried_under_a_new_one() {
+    // Scaling a page wraps its marks into the content placed first, so its background is no
+    // longer among the leading streams; a new background would go under it and not show.
+    let mut doc = fixture();
+    add_background(&mut doc, &[0], &Background { color: [0.0, 0.0, 1.0], opacity: 1.0, ..Background::default() }, false).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().clone();
+    list.rotate_left(1);
+    let mut dict = page.dict.clone();
+    dict.set(b"Contents".to_vec(), Object::Array(list));
+    doc.set(page.obj, Object::Dict(dict));
+    let before = streams(&doc, 0);
+    let refused = add_background(&mut doc, &[0], &Background { color: [0.0, 1.0, 0.0], opacity: 1.0, ..Background::default() }, false);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("replace the background")), "{refused:?}");
+    assert_eq!(streams(&doc, 0), before);
+    add_background(&mut doc, &[0], &Background { color: [0.0, 1.0, 0.0], opacity: 1.0, ..Background::default() }, true).unwrap();
+    assert!(streams(&doc, 0).iter().any(|s| s.contains("0 1 0 rg")), "replacing still works");
+}
+
+#[test]
+fn a_watermark_behind_is_not_buried_under_a_background_drawn_inside_earlier_content() {
+    // The same layout as above: a new watermark behind the content would go under the opaque
+    // background and not show, so it is refused rather than added.
+    let mut doc = fixture();
+    add_background(&mut doc, &[0], &Background { color: [0.0, 0.0, 1.0], opacity: 1.0, ..Background::default() }, false).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut list = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().clone();
+    list.rotate_left(1);
+    let mut dict = page.dict.clone();
+    dict.set(b"Contents".to_vec(), Object::Array(list));
+    doc.set(page.obj, Object::Dict(dict));
+    let before = streams(&doc, 0);
+    let refused = add_watermark(&mut doc, &[0], &Watermark { text: "DRAFT".into(), behind: true, ..Watermark::default() }, false);
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("watermark")), "{refused:?}");
+    assert_eq!(streams(&doc, 0), before);
+}
+
+#[test]
 fn backgrounds_stay_below_watermarks_behind_the_content() {
     // Behind the content, backgrounds come first, in the order added, and then watermarks, so a
     // watermark added after a background shows and a later background doesn't cover it.
@@ -3724,6 +3762,7 @@ fn styled_fallback_batches_keep_face_choices_and_range_styles() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle {
         width: Some(520.0),
@@ -4641,6 +4680,7 @@ fn a_row_restyled_into_another_face_is_measured_in_that_face() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { bold: Some(true), ranges: vec![range], ..Default::default() };
     text::rewrite_block(&mut doc, 0, 0, Some("Hello world"), &style).unwrap();
@@ -5731,7 +5771,7 @@ fn a_wrapped_list_item_keeps_its_continuation_and_the_items_after_it() {
     );
 }
 
-fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
+pub(crate) fn page_content_bytes(doc: &Document, page: usize) -> Vec<u8> {
     let p = pdfcraft_model::pages(doc).swap_remove(page);
     let c = p.dict.get(b"Contents").unwrap();
     match &*doc.resolve(c) {
@@ -10749,6 +10789,7 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let enlarged = text::BlockStyle { ranges: vec![range], ..Default::default() };
     let above = "q 200 0 0 60 100 200 cm /Im0 Do Q";
@@ -11228,6 +11269,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
                 underline: Some(true),
                 char_spacing: None,
                 scale: None,
+                rise: None,
             },
             RangeStyle {
                 range: b..b + 4,
@@ -11238,6 +11280,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
                 underline: None,
                 char_spacing: Some(0.2),
                 scale: Some(90.0),
+                rise: None,
             },
         ],
         width: Some(300.0),
@@ -11267,6 +11310,7 @@ fn disjoint_style_ranges_preserve_unselected_runs_and_validate_utf8_atomically()
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -11689,6 +11733,7 @@ fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("Only line"), &style).is_err());
@@ -11996,6 +12041,7 @@ fn rows_the_edit_does_not_reach_keep_their_source_operators() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     text::rewrite_block(&mut doc, 0, block, Some(&draft), &text::BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
     let bytes = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
@@ -15097,6 +15143,7 @@ fn carriage_returns_break_rows_on_the_styled_path() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     for style in [text::BlockStyle::default(), text::BlockStyle { ranges: vec![red], ..Default::default() }] {
         let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Hello world) Tj ET");
@@ -15201,6 +15248,7 @@ fn spaces_and_indents_in_a_subset_without_a_space_glyph_round_trip_across_edits(
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -15224,6 +15272,7 @@ fn a_reassigned_subset_space_keeps_its_own_underline() {
             underline: Some(true),
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -17557,6 +17606,7 @@ fn explicit_builtin_thai_replaces_an_unavailable_source_without_installing_a_fon
             underline: None,
             char_spacing: None,
             scale: None,
+            rise: None,
         }],
         ..Default::default()
     };
@@ -18668,6 +18718,7 @@ fn unicode_row_breaks_break_the_row_instead_of_needing_a_glyph() {
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     for separator in ['\u{2028}', '\u{2029}', '\u{0085}', '\u{000B}', '\u{000C}', '\u{001C}', '\u{001D}', '\u{001E}'] {
         let draft = format!("one{separator}two");
