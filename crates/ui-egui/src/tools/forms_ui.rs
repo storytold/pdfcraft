@@ -1075,7 +1075,7 @@ mod tests {
     }
 
     /// A multiline text field holding `value`, with one widget on page 0.
-    fn multiline(value: &str) -> FormField {
+    pub(super) fn multiline(value: &str) -> FormField {
         let obj = pdfcraft_cos::ObjRef::new(4, 0);
         FormField {
             name: "notes".into(),
