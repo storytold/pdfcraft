@@ -67,9 +67,10 @@ pub struct Converted {
     /// Pictures not in the target space that could not be re-encoded and are left as they were.
     pub images_left: usize,
     /// Forms reached more than 32 deep in other forms and left as they were, each counted once
-    /// (#10328). Only the forms at the cutoff are counted: what they draw in turn isn't walked,
-    /// so one counted form can stand for a whole unconverted subtree. Not zero means the
-    /// conversion is incomplete.
+    /// (#10328). Only the forms at the cutoff are counted: what they draw in turn isn't walked
+    /// through them, so one counted form can stand for a whole subtree left unconverted (a part
+    /// another path reaches, such as a page drawing it directly, is still converted). Not zero
+    /// means the conversion is incomplete.
     pub forms_left: usize,
     /// Pages on which something changed.
     pub pages: usize,
