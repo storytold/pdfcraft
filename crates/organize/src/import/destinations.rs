@@ -186,6 +186,7 @@ enum SplitMode {
 
 struct Windowed {
     page_order: HashMap<ObjRef, usize>,
+    page_count: usize,
     scan_budget: Cell<usize>,
     index_budget: usize,
     cache: RefCell<Option<(Range<usize>, DestinationIndex)>>,
@@ -200,12 +201,12 @@ impl SplitDestinations {
         let mode = if let Some(full) = DestinationIndex::build(src, index_budget, |_| true) {
             SplitMode::Whole(full)
         } else {
-            SplitMode::Windowed(Windowed {
-                page_order: crate::pages(src)?.into_iter().enumerate().map(|(i, page)| (page.obj, i)).collect(),
-                scan_budget: Cell::new(scans),
+            SplitMode::Windowed(Windowed::new(
+                crate::pages(src)?.into_iter().map(|page| page.obj),
+                |page| crate::separation::aliases(src, page),
                 index_budget,
-                cache: RefCell::new(None),
-            })
+                scans,
+            ))
         };
         Ok(Self { mode })
     }
@@ -219,6 +220,24 @@ impl SplitDestinations {
 }
 
 impl Windowed {
+    fn new(pages: impl IntoIterator<Item = ObjRef>, aliases: impl Fn(ObjRef) -> Vec<ObjRef>, index_budget: usize, scans: usize) -> Self {
+        let mut page_order = HashMap::new();
+        let mut page_count = 0;
+        for page in pages {
+            if page_order.contains_key(&page) {
+                continue;
+            }
+            // Use the same accepted references as the copier. The reader supplies at most
+            // two generations, and even a repeat under another generation has one window slot.
+            page_order.insert(page, page_count);
+            for alias in aliases(page) {
+                page_order.entry(alias).or_insert(page_count);
+            }
+            page_count += 1;
+        }
+        Self { page_order, page_count, scan_budget: Cell::new(scans), index_budget, cache: RefCell::new(None) }
+    }
+
     fn scan(&self) -> Result<(), OrganizeError> {
         let next =
             self.scan_budget.get().checked_sub(1).ok_or_else(|| {
@@ -245,7 +264,7 @@ impl Windowed {
         // A sequential split or size-estimate pass can share an index for neighboring
         // pages even when the complete document doesn't fit. Halve on pages dense with
         // destinations; an individual selection can still be collected without an index.
-        let mut width = self.page_order.len().div_ceil(4).max(1);
+        let mut width = self.page_count.div_ceil(4).max(1);
         while width > hi - lo {
             let start = lo / width * width;
             let window = start..start.saturating_add(width);
@@ -330,8 +349,7 @@ mod tests {
         assert!(super::DestinationIndex::build(&src, budget, |_| true).is_none());
 
         // Test the fallback using the source's physical page-order map; no on-disk fixture or large names are needed.
-        let windowed =
-            Windowed { page_order: [(cover, 0), (index, 1)].into(), scan_budget: Cell::new(4), index_budget: budget, cache: RefCell::new(None) };
+        let windowed = Windowed::new([cover, index], |page| vec![page], budget, 4);
         let copies = [(cover, ObjRef::new(19, 0))].into();
         assert!(windowed.copied(&src, &copies).unwrap().tree.contains_key(b"cover".as_slice()));
         assert!(windowed.copied(&src, &copies).unwrap().tree.contains_key(b"cover".as_slice()));
@@ -346,6 +364,33 @@ mod tests {
         // Existing cached windows still work; a new request cannot revive an exhausted scan allowance.
         windowed.scan_budget.set(0);
         assert!(matches!(windowed.copied(&src, &copies), Err(OrganizeError::Invalid(_))));
+    }
+
+    #[test]
+    fn split_destination_windows_keep_accepted_page_aliases() {
+        let mut src = Document::new_empty();
+        let cover = src.add(Dict::new());
+        let index = src.add(Dict::new());
+        // Inject accepted aliases directly instead of constructing a damaged PDF. The named
+        // destination and the copy map use that alternate reference for the ordinary cover page.
+        let cover_alias = ObjRef::new(cover.num, 1);
+        let entry = |key: &[u8], page| [Object::String(PdfString::literal(key)), Object::Array(vec![Object::Ref(page), Object::name("Fit")])];
+        set_name_tree(&mut src, b"Dests", [entry(b"cover", cover_alias), entry(b"index", index)].concat()).unwrap();
+
+        let one = DestinationIndex::build(&src, usize::MAX, |page| page == cover_alias).unwrap();
+        let retained = &one.0[&cover_alias][0];
+        let budget = retained.key.len() + size_of::<Indexed>() + retained.target.view.capacity() * size_of::<Object>();
+        assert!(DestinationIndex::build(&src, budget, |_| true).is_none());
+        let windows = Windowed::new([cover, cover_alias, index], |page| if page == cover { vec![cover, cover_alias] } else { vec![page] }, budget, 2);
+        let dest = ObjRef::new(19, 0);
+        let copies = [(cover, dest), (cover_alias, dest)].into();
+        for _ in 0..2 {
+            let actual = windows.copied(&src, &copies).unwrap();
+            assert_eq!(actual.tree.len(), 1);
+            assert_eq!(actual.tree.get(b"cover".as_slice()).unwrap().as_array().unwrap()[0], Object::Ref(dest));
+        }
+        assert_eq!(windows.scan_budget.get(), 1, "the alias and repeat neither add slots nor trigger another scan");
+        assert_eq!(windows.page_count, 2);
     }
 
     #[test]

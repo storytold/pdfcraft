@@ -218,6 +218,9 @@ impl Combiner {
 
     /// Add `src`'s `pages` (0-based, in that order; `None` for all of them) after the pages added so far,
     /// under a bookmark titled `title`. `src` need not outlive the call.
+    ///
+    /// Discard this builder if an add fails; it may already have copied part of the source.
+    /// The combined name tree cannot exceed the reader's destination-key allowance.
     pub fn add(&mut self, title: &str, src: &Document, pages: Option<&[usize]>) -> Result<(), OrganizeError> {
         let n = crate::page_count(src)?;
         let pages: Vec<usize> = match pages {
