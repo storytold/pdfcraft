@@ -3104,6 +3104,221 @@ fn a_drag_over_table_rows_selects_those_rows() {
     assert_eq!(t.visual_between(13, 18, None), None, "from \"Qty\" down to \"7\"");
 }
 
+/// A selection of table rows has its cells for a copy: a row per visual row, the glyphs of each cell left to right, the
+/// same cells (and tabs) as the plain text.
+#[test]
+fn a_table_selection_gives_its_cells() {
+    let t = table();
+    let all = t.glyphs_in([0.0, 0.0, 200.0, 60.0]);
+    let rows = t.table_rows(&all).expect("a table");
+    let cell_text = |cell: &[usize]| cell.iter().map(|&i| t.glyphs[i].text.as_str()).collect::<String>();
+    let texts: Vec<Vec<String>> = rows.iter().map(|row| row.iter().map(|c| cell_text(c)).collect()).collect();
+    assert_eq!(texts, [["Name", "Qty"], ["Apple", "12"], ["Pear", "7"]]);
+    let tabbed: Vec<String> = texts.iter().map(|row| row.join("\t")).collect();
+    assert_eq!(tabbed.join("\n"), t.column_text(&all), "the cells are the plain text's cells");
+    // Part of a row, and part of two rows, as a drag selects them.
+    let part = t.visual_between(6, 16, None).expect("one row");
+    let rows = t.table_rows(&part).expect("one row of cells");
+    assert_eq!(rows.iter().map(|r| r.iter().map(|c| cell_text(c)).collect::<Vec<_>>()).collect::<Vec<_>>(), [["ple", "1"]]);
+    let rows = t.visual_between(2, 16, None).expect("rows");
+    assert_eq!(t.table_rows(&rows).map(|r| r.len()), Some(2));
+}
+
+#[test]
+fn a_table_drag_ending_in_the_first_column_gives_its_cells() {
+    let t = table();
+    for (head, expected) in [(4, "Name\tQty\nA"), (9, "Name\tQty\nApple\t12\nP")] {
+        let picked = t.visual_between(0, head, Some(150.0)).expect("rows");
+        assert_eq!(t.column_text(&picked), expected);
+        let rows = t.table_rows(&picked).expect("a table with a partial bottom row");
+        let text: Vec<String> = rows.iter().map(|row| row.iter().map(|cell| t.cell_text(cell)).collect::<Vec<_>>().join("\t")).collect();
+        assert_eq!(text.join("\n"), expected);
+    }
+}
+
+#[test]
+fn a_table_selection_starting_inside_the_last_column_gives_its_selected_cells() {
+    let t = table();
+    let mut picked = t.glyphs_in([0.0, 24.0, 200.0, 60.0]);
+    picked.extend(t.glyphs_in([106.0, 0.0, 200.0, 20.0]));
+    picked.sort_unstable();
+    let expected = "ty\nApple\t12\nPear\t7";
+    assert_eq!(t.column_text(&picked), expected);
+    let rows = t.table_rows(&picked).expect("a table with a partial top row");
+    let text: Vec<String> = rows.iter().map(|row| row.iter().map(|cell| t.cell_text(cell)).collect::<Vec<_>>().join("\t")).collect();
+    assert_eq!(text.join("\n"), expected);
+}
+
+#[test]
+fn a_prose_line_above_three_table_rows_gives_no_table() {
+    let mut v = Vec::new();
+    word(&mut v, "Stock list", 25.0, 10.0, 6.0);
+    for (row, (name, qty)) in [("Name", "Qty"), ("Apple", "12"), ("Pear", "7")].into_iter().enumerate() {
+        let y = 24.0 + row as f32 * 14.0;
+        word(&mut v, name, 10.0, y, 6.0);
+        word(&mut v, qty, 100.0, y, 6.0);
+    }
+    let t = layout(v);
+    let anchor = t.glyphs.iter().position(|g| g.text == "S").expect("prose start");
+    let head = t.glyphs.iter().position(|g| g.text == "7").expect("table end");
+    let picked = t.visual_between(anchor, head, Some(150.0)).expect("rows");
+    assert_eq!(t.column_text(&picked), "Stock list\nName\tQty\nApple\t12\nPear\t7");
+    assert_eq!(t.table_rows(&picked), None);
+}
+
+#[test]
+fn a_table_selection_preserves_a_missing_middle_cell() {
+    let mut v = Vec::new();
+    for (row, cells) in [["A", "B", "C"], ["D", "", "F"], ["G", "H", "I"]].into_iter().enumerate() {
+        for (x, cell) in [10.0, 100.0, 200.0].into_iter().zip(cells) {
+            word(&mut v, cell, x, 10.0 + row as f32 * 14.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let picked = t.glyphs_in([0.0, 0.0, 250.0, 60.0]);
+    assert_eq!(t.column_text(&picked), "A\tB\tC\nD\tF\nG\tH\tI");
+    let rows = t.table_rows(&picked).expect("a table");
+    assert_eq!(rows[1].iter().map(|cell| t.cell_text(cell)).collect::<Vec<_>>(), ["D", "", "F"]);
+}
+
+#[test]
+fn a_table_selection_keeps_right_aligned_values_in_one_column() {
+    let mut v = Vec::new();
+    for (row, (label, middle, qty)) in [("A", "8", "1"), ("C", "", "22"), ("D", "99", "3")].into_iter().enumerate() {
+        let y = 10.0 + row as f32 * 14.0;
+        word(&mut v, label, 10.0, y, 6.0);
+        word(&mut v, middle, 66.0 - 6.0 * middle.len() as f32, y, 6.0);
+        word(&mut v, qty, 106.0 - 6.0 * qty.len() as f32, y, 6.0);
+    }
+    let t = layout(v);
+    let picked = t.glyphs_in([0.0, 0.0, 150.0, 60.0]);
+    let rows = t.table_rows(&picked).expect("a table");
+    let texts: Vec<Vec<_>> = rows.iter().map(|row| row.iter().map(|cell| t.cell_text(cell)).collect()).collect();
+    assert_eq!(texts, [["A", "8", "1"], ["C", "", "22"], ["D", "99", "3"]]);
+}
+
+#[test]
+fn aligned_prose_above_three_table_rows_gives_no_table() {
+    let mut v = Vec::new();
+    word(&mut v, "Stock list", 10.0, 10.0, 6.0);
+    for (row, (name, qty)) in [("Name", "Qty"), ("Apple", "12"), ("Pear", "7")].into_iter().enumerate() {
+        let y = 24.0 + row as f32 * 14.0;
+        word(&mut v, name, 10.0, y, 6.0);
+        word(&mut v, qty, 100.0, y, 6.0);
+    }
+    let t = layout(v);
+    let anchor = t.glyphs.iter().position(|g| g.text == "S").expect("prose start");
+    let head = t.glyphs.iter().position(|g| g.text == "7").expect("table end");
+    let picked = t.visual_between(anchor, head, Some(150.0)).expect("rows");
+    assert_eq!(t.column_text(&picked), "Stock list\nName\tQty\nApple\t12\nPear\t7");
+    assert_eq!(t.table_rows(&picked), None);
+}
+
+#[test]
+fn a_table_selection_preserves_a_leading_blank_in_an_interior_row() {
+    let mut v = Vec::new();
+    for (row, cells) in [["A", "B", "C"], ["", "H", "I"], ["J", "K", "L"], ["M", "N", "O"]].into_iter().enumerate() {
+        for (x, cell) in [10.0, 100.0, 200.0].into_iter().zip(cells) {
+            word(&mut v, cell, x, 10.0 + row as f32 * 14.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let anchor = t.glyphs.iter().position(|g| g.text == "A").expect("table start");
+    let head = t.glyphs.iter().position(|g| g.text == "O").expect("table end");
+    let picked = t.visual_between(anchor, head, Some(250.0)).expect("rows");
+    let rows = t.table_rows(&picked).expect("a table");
+    assert_eq!(rows[1].iter().map(|cell| t.cell_text(cell)).collect::<Vec<_>>(), ["", "H", "I"]);
+
+    let anchor = t.glyphs.iter().position(|g| g.text == "B").expect("second cell");
+    let picked = t.visual_between(anchor, head, Some(0.0)).expect("rows");
+    let rows = t.table_rows(&picked).expect("a table with a clipped top row");
+    assert_eq!(rows[0].iter().map(|cell| t.cell_text(cell)).collect::<Vec<_>>(), ["B", "C"]);
+    assert_eq!(rows[1].iter().map(|cell| t.cell_text(cell)).collect::<Vec<_>>(), ["", "H", "I"]);
+}
+
+#[test]
+fn a_table_selection_falls_back_when_padding_exceeds_the_cell_limit() {
+    let mut v = Vec::new();
+    for row in 0..400 {
+        let y = 10.0 + row as f32 * 14.0;
+        let right = if row < 200 { 100.0 + row as f32 * 20.0 } else { 4200.0 };
+        word(&mut v, "A", 10.0, y, 6.0);
+        word(&mut v, "B", right, y, 6.0);
+    }
+    let t = layout(v);
+    let picked = t.glyphs_in([0.0, 0.0, 4300.0, 5700.0]);
+    assert_eq!(picked.len(), 800);
+    assert_eq!(t.table_rows(&picked), None);
+}
+
+#[test]
+fn a_complete_aligned_heading_counts_toward_the_table_threshold() {
+    let mut v = Vec::new();
+    word(&mut v, "Stock", 10.0, 10.0, 6.0);
+    for (row, (name, qty)) in [("Name", "Qty"), ("Apple", "12")].into_iter().enumerate() {
+        let y = 24.0 + row as f32 * 14.0;
+        word(&mut v, name, 10.0, y, 6.0);
+        word(&mut v, qty, 100.0, y, 6.0);
+    }
+    let t = layout(v);
+    let picked = t.glyphs_in([0.0, 0.0, 150.0, 60.0]);
+    assert_eq!(t.table_rows(&picked), None);
+}
+
+#[test]
+fn a_table_selection_starting_with_a_whole_last_column_cell_is_clipped() {
+    let t = table();
+    let mut picked = t.glyphs_in([0.0, 24.0, 200.0, 60.0]);
+    picked.extend(t.glyphs_in([95.0, 0.0, 200.0, 20.0]));
+    picked.sort_unstable();
+    assert_eq!(t.column_text(&picked), "Qty\nApple\t12\nPear\t7");
+    assert_eq!(t.table_rows(&picked).map(|rows| rows.len()), Some(3));
+}
+
+#[test]
+fn interior_one_cell_rows_count_toward_the_table_threshold() {
+    for (single_rows, is_table) in [(1, true), (2, false)] {
+        let mut v = Vec::new();
+        for row in 0..3 + single_rows {
+            let y = 10.0 + row as f32 * 14.0;
+            word(&mut v, "Item", 10.0, y, 6.0);
+            if row == 0 || row > single_rows {
+                word(&mut v, "Qty", 100.0, y, 6.0);
+            }
+        }
+        let t = layout(v);
+        let picked = t.glyphs_in([0.0, 0.0, 150.0, 80.0]);
+        assert_eq!(t.table_rows(&picked).is_some(), is_table);
+    }
+}
+
+#[test]
+fn a_gap_too_narrow_to_split_a_line_gives_no_table() {
+    let mut v = Vec::new();
+    word(&mut v, "Name", 10.0, 10.0, 6.0);
+    // A 25-point gap between glyphs 10 points high.
+    word(&mut v, "Qty", 59.0, 10.0, 6.0);
+    let t = layout(v);
+    let picked = t.glyphs_in([0.0, 0.0, 100.0, 30.0]);
+    assert_eq!(t.column_text(&picked), "Name Qty");
+    assert_eq!(t.table_rows(&picked), None);
+}
+
+/// Not a table: a column of the table, running text, a single piece of a row, nothing, turned text.
+#[test]
+fn a_selection_that_is_not_table_rows_gives_no_cells() {
+    let t = table();
+    assert_eq!(t.table_rows(&t.glyphs_in([95.0, 0.0, 130.0, 60.0])), None, "one column");
+    assert_eq!(t.table_rows(&t.glyphs_in([0.0, 25.0, 31.0, 33.0])), None, "part of one cell");
+    assert_eq!(t.table_rows(&[]), None);
+    assert_eq!(t.table_rows(&[usize::MAX]), None, "past the text");
+    let mut v = Vec::new();
+    word(&mut v, "Heading", 10.0, 10.0, 6.0);
+    word(&mut v, "A longer line of text", 10.0, 22.0, 6.0);
+    let t = layout(v);
+    assert_eq!(t.table_rows(&(0..t.glyphs.len()).collect::<Vec<_>>()), None, "running text");
+}
+
 /// A drag down the first column whose pointer ends out to the right, past the text of its
 /// last row, crosses the columns: the rows. With the pointer over the column, reading order.
 #[test]
