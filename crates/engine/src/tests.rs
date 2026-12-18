@@ -13104,6 +13104,64 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     assert!(img.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "every pixel grey");
 }
 
+/// A PDF of one page per size in `sizes` points, with no content.
+fn sized_pages(sizes: &[(f64, f64)]) -> Vec<u8> {
+    let kids: Vec<String> = (0..sizes.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        sizes.len()
+    ));
+    for &(w, h) in sizes {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] >>"));
+    }
+    pdf.build()
+}
+
+/// `sizes` printed as pictures in `order`, through the same `rasterize` the print path calls.
+fn rasterized(sizes: &[(f64, f64)], order: &[usize], raster: pdfcraft_print::Raster, content: pdfcraft_print::Content) -> Result<Vec<u8>, String> {
+    let mut s = Session::new();
+    let id = s.open("sizes.pdf", None, Arc::new(sized_pages(sizes)), None).unwrap();
+    crate::print_raster::rasterize(s.get(id).unwrap(), order, &raster, content)
+}
+
+/// Each picture page is its source page's size, within 1 %: the renderer rounds up to whole
+/// device pixels, so a page can be up to 1/scale pt larger (in these fixtures the excess stays
+/// under 0.7 pt), never a multiple.
+fn assert_picture_sizes(pictures: Vec<u8>, want: &[(f64, f64)]) {
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let got: Vec<(f64, f64)> = pdfcraft_model::pages(&doc).iter().map(|p| p.display_size(&doc)).collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (i, (&(gw, gh), &(w, h))) in got.iter().zip(want).enumerate() {
+        assert!((gw - w).abs() <= w * 0.01 && (gh - h).abs() <= h * 0.01, "page {}: {w}x{h} printed {gw}x{gh}", i + 1);
+    }
+}
+
+/// #10195: one page too large for the renderer must not enlarge the others. At 600 dpi the
+/// 2880x720 banner is capped at 8192 px wide (204.8 dpi); the 200x200 square is not capped,
+/// but it prints 200x200, not about 586x586 as it did when it was rendered at 600 dpi and
+/// placed at the banner's resolution.
+#[test]
+fn print_as_image_keeps_each_pages_size_when_one_page_is_too_large() {
+    let sizes = [(2880.0, 720.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// The shared scale is the lowest over all pages, whichever page comes first: a fix that
+/// lowers it as it renders would leave the pages before the oversized one enlarged.
+#[test]
+fn print_as_image_sizes_do_not_depend_on_page_order() {
+    let sizes = [(200.0, 200.0), (1000.0, 100.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    for order in [[0, 1], [1, 0]] {
+        let pictures = rasterized(&sizes, &order, raster.clone(), pdfcraft_print::Content::Document).unwrap();
+        let want: Vec<(f64, f64)> = order.iter().map(|&i| sizes[i]).collect();
+        assert_picture_sizes(pictures, &want);
+    }
+}
+
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey
 /// print solid black, near-white paper noise prints white, and nothing in between is left for a
 /// printer to screen.
