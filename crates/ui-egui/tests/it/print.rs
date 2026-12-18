@@ -2142,6 +2142,13 @@ fn print_shortcuts_focus_paper_and_size_without_changing_settings() {
     let mut h = harness();
     h.open();
     h.settle();
+    // The same visible Paper row is writable by the existing dialog automation route.
+    h.set("paper", json!("A4"));
+    assert_eq!(h.state().print_draft.paper, paper("A4"));
+    let (ctx, id) = (h.ctx.clone(), h.id());
+    for invalid in [json!(42), json!("detecting"), json!("Not an offered paper size")] {
+        assert!(h.state_mut().dialogs.set_json_field(&ctx, id, "paper", invalid).is_err());
+    }
     let before = h.state().print_draft.clone();
     print_access_key(&mut h, Modifiers::ALT, Key::P);
     assert!(h.get_by_role_and_label(Role::ComboBox, "Paper").is_focused());
@@ -2164,7 +2171,14 @@ fn print_shortcuts_do_not_type_into_the_page_range() {
     let mut h = harness();
     h.open();
     h.settle();
-    for (key, text, role, target) in [(Key::S, "s", Role::RadioButton, "Size"), (Key::P, "p", Role::ComboBox, "Paper")] {
+    use egui::os::OperatingSystem::{Mac, Nix};
+    for (os, key, text, role, target) in [
+        (Nix, Key::S, "s", Role::RadioButton, "Size"),
+        (Nix, Key::P, "p", Role::ComboBox, "Paper"),
+        (Mac, Key::S, "ß", Role::RadioButton, "Size"),
+        (Mac, Key::P, "π", Role::ComboBox, "Paper"),
+    ] {
+        h.ctx.set_os(os);
         h.set("range", json!("1-1"));
         h.get_by_role_and_label(Role::TextInput, "Pages").focus();
         h.run_steps(2);

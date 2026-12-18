@@ -10,7 +10,7 @@ use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
 use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
 use craft_ui::layout_components::Row;
-use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
+use craft_ui::patterns::form_dialogs::{DialogFields, FieldValue, Param, ParamKind, set_param_field};
 use craft_ui::pickers::Select;
 use craft_ui::runtime::env::{Label, UnitKind};
 use craft_ui::runtime::focus::{self, FocusRequest, FocusTarget};
@@ -135,6 +135,7 @@ fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, 
 
 const ACCESS_KEY: &str = "pdfcraft-print-access-key";
 const SIZE_FOCUS: &str = "pdfcraft-print-focus-size";
+pub(super) const PAPER_CHOICES: &str = "paper.choice_ids";
 
 /// Before a field sees its raw input, take an access key and at most its own immediate
 /// text event. Other modifiers (including AltGr), unrelated text and IME input stay intact.
@@ -151,6 +152,7 @@ pub(super) fn capture_access_key(ctx: &egui::Context, raw: &mut egui::RawInput, 
     {
         return;
     }
+    let mac = ctx.os() == egui::os::OperatingSystem::Mac;
     let mut key = None;
     let mut paired = None;
     raw.events.retain(|event| {
@@ -161,13 +163,34 @@ pub(super) fn capture_access_key(ctx: &egui::Context, raw: &mut egui::RawInput, 
                 paired = Some(if *pressed == egui::Key::P { "p" } else { "s" });
                 false
             }
-            egui::Event::Text(text) => !previous.is_some_and(|letter| text.eq_ignore_ascii_case(letter)),
+            egui::Event::Text(text) => !previous.is_some_and(|letter| {
+                text.eq_ignore_ascii_case(letter)
+                    // Cocoa can report an Option-modified printable character (such as ß or π)
+                    // as the adjacent Text for this key. Never take a separate paste or IME event.
+                    || (mac && text.chars().count() == 1 && text.chars().all(|c| !c.is_ascii() && !c.is_control()))
+            }),
             _ => true,
         }
     });
     if key.is_some() {
         ctx.data_mut(|data| data.insert_temp(id, key));
     }
+}
+
+/// The visible Paper control and automation share the same field. Reuse the standard
+/// choice validator with the current host-provided paper IDs, not the popup's rendered labels.
+fn set_paper(fields: &mut DialogFields, field: &str, value: serde_json::Value) -> Result<(), String> {
+    let choices = fields
+        .list(PAPER_CHOICES)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|value| match value {
+            FieldValue::Text(id) => Some((id.clone(), Label::default())),
+            _ => None,
+        })
+        .collect();
+    let choice = Param::new("paper", Label::default(), ParamKind::choice(choices, None));
+    set_param_field(&[choice], fields, field, value)
 }
 
 fn paper_selector(name: Label, papers: &[(String, Label)], selected: String, detecting: bool, separator: Option<usize>) -> Param {
@@ -182,7 +205,7 @@ fn paper_selector(name: Label, papers: &[(String, Label)], selected: String, det
         }
         entries.push(choice);
     }
-    Param::custom("paper_selector", name.clone(), move |ui, fields, cx| {
+    Param::custom("paper", name.clone(), move |ui, fields, cx| {
         let shortcut = if measure::active(ui.ctx()) || !ui.is_enabled() || !ui.memory(|m| m.allows_interaction(ui.layer_id())) {
             None
         } else {
@@ -207,6 +230,7 @@ fn paper_selector(name: Label, papers: &[(String, Label)], selected: String, det
         cx.gesture(&shown.events);
         shown.response
     })
+    .on_set(set_paper)
 }
 
 /// The Size, Poster, Multiple, Booklet and Label tabs. A press writes the `handling` field, which `draft_from_fields`
@@ -287,13 +311,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     }
     let paper_name = row_label(tl!("Paper:"));
     let selected = d.paper_name();
-    let selector = paper_selector(paper_name.clone(), &papers, selected.clone(), detecting, (!d.custom_papers.is_empty()).then_some(separator));
-    // Keep the typed choice (including automation validation) under id "paper". The visible
-    // selector owns the focus request, which a standard form choice cannot take at present.
-    let mut paper = Param::new("paper", paper_name, ParamKind::choice(papers, Some(selected))).shown(false);
-    if detecting {
-        paper = paper.disabled_option("detecting", lbl(tl!("The printer's paper sizes are still being read")));
-    }
+    let paper = paper_selector(paper_name, &papers, selected, detecting, (!d.custom_papers.is_empty()).then_some(separator));
     let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
     let has_printer = d.printer.is_some() && !browser;
     let page_setup_tip = if spool::HAS_PRINTER_PREFERENCES {
@@ -310,7 +328,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     if let Some(source) = source {
         buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
     }
-    let mut params = vec![paper, selector, button_row("paper_actions", Label::default(), buttons)];
+    let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
 
     let sides = (0.0, crate::print_paper::MAX_SIDE * units.per_point());
     let kind = unit_kind(units);
@@ -567,6 +585,9 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("black_only", d.black_only);
     f.set("dpi", (d.dpi.round() as u32).to_string());
     f.set("paper", d.paper_name());
+    let papers =
+        d.papers.iter().map(|(id, _)| id).chain(d.custom_papers.iter().map(|paper| &paper.name)).map(|id| FieldValue::Text(id.clone())).collect();
+    f.set(PAPER_CHOICES, FieldValue::List(papers));
     f.set("custom_open", d.custom_new.is_some());
     if let Some((name, width, height)) = &d.custom_new {
         let typed = |s: &str| s.trim().parse::<f64>().unwrap_or(0.0);
