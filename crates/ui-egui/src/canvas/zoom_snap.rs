@@ -158,9 +158,8 @@ impl PdfCraftApp {
             return Err(e);
         }
         let rot = view.view.rotation % 360;
-        let (w, h) = doc.info.pages.get(page).map_or((612.0, 792.0), |p| (f64::from(p.width), f64::from(p.height)));
-        // The page as the view shows it: turned a quarter swaps its sides.
-        let (shown_w, shown_h) = if rot == 90 || rot == 270 { (h, w) } else { (w, h) };
+        let (shown_w, shown_h) = doc.info.pages.get(page).map_or((612.0, 792.0), |p| view.layout_size(page, p));
+        let (shown_w, shown_h) = (f64::from(shown_w), f64::from(shown_h));
         let view = &mut self.views[index].view;
         match ink_bounds(out.width as usize, out.height as usize, &out.rgba) {
             Some([u0, v0, u1, v1]) => {

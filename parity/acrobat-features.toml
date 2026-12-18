@@ -929,6 +929,18 @@ evidence = ["crates/ui-egui/tests/it/viewer.rs::layouts_fit_height_labels_and_sy
 notes = "View ▸ Page display, the rail's Page display button or the palette; disabled outside two-page view; next / previous page step one spread at a time even when several spreads fit on screen"
 
 [[feature]]
+id = "view.equal-page-widths"
+title = "Display mixed-size pages at equal widths"
+area = "B"
+tier = "P2"
+milestone = "M3"
+status = "shipped"
+commands = ["view.equal_page_widths"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/view.rs::equal_page_widths_preserve_aspect_and_page_coordinates_at_manual_zoom"]
+notes = "View > Page display > Equal page widths scales pages to the widest displayed page and supports manual zoom. ui.set equal-page-widths on/off changes the active view."
+
+[[feature]]
 id = "view.page-gaps"
 title = "Show or hide gaps between pages"
 area = "B"

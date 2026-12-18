@@ -77,6 +77,7 @@ impl crate::PdfCraftApp {
                 "fit": format!("{:?}", v.view.fit),
                 "layout": format!("{:?}", v.view.display),
                 "continuous": v.view.continuous,
+                "equal_page_widths": v.equal_page_widths,
                 "page_gaps": v.view.page_gaps,
                 "organize": v.organize,
                 "grid_zoom": self.organize_zoom,

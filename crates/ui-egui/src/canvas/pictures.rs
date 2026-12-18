@@ -131,6 +131,7 @@ pub struct DocPages<'a> {
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
     rotation: u16,
+    reference_width: Option<f64>,
     revisions: Option<&'a PageRevisions>,
     reports: Option<RenderReports>,
 }
@@ -146,6 +147,7 @@ impl<'a> DocPages<'a> {
             bytes: document.map(|d| d.display.clone()).unwrap_or_default(),
             config: session.render_config(doc).unwrap_or_default(),
             rotation: 0,
+            reference_width: None,
             revisions: None,
             reports: None,
         }
@@ -155,6 +157,12 @@ impl<'a> DocPages<'a> {
     #[must_use]
     pub fn rotated(mut self, degrees: u16) -> Self {
         self.rotation = degrees % 360;
+        self
+    }
+
+    /// Normalizes the viewer's page widths while keeping print previews and thumbnails at their native sizes.
+    pub(super) fn reference_width(mut self, width: Option<f64>) -> Self {
+        self.reference_width = width;
         self
     }
 
@@ -255,7 +263,8 @@ impl PageSource for DocPages<'_> {
     fn page_size(&self, page: usize) -> Size {
         let Some(p) = self.info.and_then(|i| i.pages.get(page)) else { return Size::ZERO };
         let (w, h) = (f64::from(p.width), f64::from(p.height));
-        if self.rotation % 180 == 90 { Size::new(h, w) } else { Size::new(w, h) }
+        let size = if self.rotation % 180 == 90 { Size::new(h, w) } else { Size::new(w, h) };
+        size * super::equal_width::width_scale(self.reference_width, size.width)
     }
 
     fn page_label(&self, page: usize) -> String {

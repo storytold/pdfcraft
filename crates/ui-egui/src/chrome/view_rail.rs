@@ -123,6 +123,7 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
             "view.layout.single",
             "view.layout.two_up",
             "view.continuous",
+            "view.equal_page_widths",
             "view.page_gaps",
             "view.layout.cover",
             "view.fit_width_scrolling",

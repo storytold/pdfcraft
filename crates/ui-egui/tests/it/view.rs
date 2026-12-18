@@ -322,6 +322,42 @@ fn page_gaps_menu_joins_pages_without_a_shadow_at_the_seam() {
     }
 }
 
+/// Equal widths is a page display setting: zoom still changes both pages, while tools use
+/// each page's own PDF points, including after a quarter turn.
+#[test]
+fn equal_page_widths_preserve_aspect_and_page_coordinates_at_manual_zoom() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = mixed_harness(&[("layout", "continuous"), ("zoom", "50")]);
+    let original = rect(&h, 0).unwrap();
+    assert!(original.width() < rect(&h, 1).unwrap().width());
+    h.get_by_label_contains("Page display").click();
+    h.run_steps(3);
+    h.get_by_label("Equal page widths").click();
+    h.run_steps(4);
+    let aligned = |h: &Harness<'_, PdfCraftApp>, widths: [f64; 2]| {
+        let pages = &h.state().views[0].session.placed;
+        let (a, b) = (&pages[0], &pages[1]);
+        assert!((a.rect.left() - b.rect.left()).abs() < 1.0 && (a.rect.right() - b.rect.right()).abs() < 1.0);
+        for (page, width) in [a, b].into_iter().zip(widths) {
+            assert!((page.to_page(page.rect.right_center()).x - width).abs() < 1.0);
+        }
+        a.rect
+    };
+    let enlarged = aligned(&h, [300.0, 600.0]);
+    assert!(enlarged.width() > original.width());
+    assert!((enlarged.aspect_ratio() - original.aspect_ratio()).abs() < 0.01);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "zoom", "60").unwrap();
+    h.run_steps(4);
+    assert!(aligned(&h, [300.0, 600.0]).width() > enlarged.width());
+    assert!(h.execute("view.rotate.cw"));
+    h.run_steps(4);
+    aligned(&h, [400.0, 300.0]);
+    assert!(h.execute("view.equal_page_widths"));
+    h.run_steps(4);
+    assert!(rect(&h, 0).unwrap().width() > rect(&h, 1).unwrap().width());
+}
+
 /// Gapless geometry supports mixed sizes and two-page rows and survives document reload.
 #[test]
 fn page_gaps_work_for_mixed_sizes_and_two_page_rows() {
