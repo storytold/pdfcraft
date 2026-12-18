@@ -430,6 +430,7 @@ fn dss_evidence_decodes_each_stream_once_within_its_caps() {
     let read: Vec<Vec<u8>> = crls.by_ref().collect();
     assert_eq!(read, vec![b"evidence".to_vec()]);
     assert!(!crls.cut, "repeats and oversized streams are not a cap");
+    assert!(crls.skipped, "but an oversized stream is recorded as left unread");
     // Distinct streams stop at the entry and byte budgets, and say so.
     let items: Vec<Object> =
         (0..MAX_DSS_ENTRIES + 10).map(|_| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &[1; 1 << 16]))))).collect();

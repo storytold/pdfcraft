@@ -1677,6 +1677,42 @@ mod formcalc {
         assert_eq!(calc(r#"Format("9.99", 2.344)"#), "2.34");
     }
 
+    /// A numeric built-in given null (`null`, an empty field) gives null, so a total on a blank
+    /// form stays empty; Sum, Avg, Max and Min leave nulls out and give null when nothing is
+    /// left, Count gives 0, and the operators still read null as 0 (XFA 3.3, the Returns of
+    /// Abs, Ceil, Floor, Mod, Round and Sum).
+    #[test]
+    fn numeric_builtins_give_null_for_null_arguments() {
+        // `total` is an empty numeric field, `table.row[*].amount` holds 10 and 5.
+        for script in [
+            "Abs(null)",
+            "Abs(total)",
+            "Ceil(total)",
+            "Floor(null)",
+            "Mod(null, 3)",
+            "Mod(7, total)",
+            "Mod(total, 0)",
+            "Round(total)",
+            "Round(total, 2)",
+            "Round(total * total, 2)",
+            "Sum(null)",
+            "Sum(total, null)",
+            "Avg(total)",
+            "Max(null, total)",
+            "Min(total)",
+        ] {
+            assert_eq!(calc(script), "", "{script}");
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc("Sum(total, 2, null, 3)"), "5");
+        assert_eq!(calc("Sum(table.row[*].amount, total)"), "15");
+        assert_eq!(calc("Max(total, -1)"), "-1");
+        assert_eq!(calc("Count(total, null)"), "0");
+        assert_eq!(calc("Round(2.345, null)"), "2");
+        assert_eq!(calc("5 + null + 3"), "8");
+        assert_eq!(calc("Abs(total) + 1"), "1");
+    }
+
     #[test]
     fn round_keeps_huge_values_finite() {
         assert_eq!(calc("Round(1e300, 12) == 1e300"), "1");
@@ -1726,9 +1762,9 @@ mod formcalc {
         assert_eq!(calc(r#"Substr("abcdef", 2, 3)"#), "bcd");
         assert_eq!(calc(r#"Stuff("abcdef", 2, 3, "XY")"#), "aXYef");
         assert_eq!(calc(r#"Replace("a-b-c", "-", "+")"#), "a+b+c");
-        assert_eq!(calc(r#"WordNum(42)"#), "Forty-Two");
-        assert_eq!(calc(r#"WordNum(1.999, 2)"#), "Two Dollars And 00 Cents");
-        assert_eq!(calc(r#"WordNum(1.01, 2)"#), "One Dollar And 01 Cent");
+        assert_eq!(calc(r#"WordNum(42)"#), "Forty-two");
+        assert_eq!(calc(r#"WordNum(1.999, 2)"#), "Two Dollars And Zero Cents");
+        assert_eq!(calc(r#"WordNum(1.01, 2)"#), "One Dollar And One Cent");
         assert_eq!(calc(r#"Encode("a b&c", "url")"#), "a%20b%26c");
         assert_eq!(calc(r#"Decode("a%20b", "url")"#), "a b");
     }
@@ -1762,9 +1798,53 @@ mod formcalc {
         assert_eq!(calc(r#"UnitValue("1in", "points")"#), "72");
     }
 
+    /// `Encode` for html and xml escapes the markup characters and writes every character past
+    /// ASCII as a numeric character reference (XFA 3.3 p. 1124).
+    #[test]
+    fn encode_writes_non_ascii_as_numeric_references() {
+        for kind in ["html", "xml"] {
+            assert_eq!(calc(&format!(r#"Encode("ÁÂÃÄÅÆ", "{kind}")"#)), "&#xc1;&#xc2;&#xc3;&#xc4;&#xc5;&#xc6;", "{kind}");
+            assert_eq!(
+                calc(&format!(r#"Encode("Åse <Ødegård> & ""€😀""", "{kind}")"#)),
+                "&#xc5;se &lt;&#xd8;deg&#xe5;rd&gt; &amp; &quot;&#x20ac;&#x1f600;&quot;",
+                "{kind}"
+            );
+            assert_eq!(calc(&format!(r#"Decode(Encode("Åse & €😀", "{kind}"), "{kind}")"#)), "Åse & €😀", "{kind}");
+        }
+        assert_eq!(calc(r#"Encode("plain text", "xml")"#), "plain text");
+    }
+
+    /// The unit functions know millipoints (1/72000 inch), and an invalid unit is inches, as
+    /// the spec says (XFA 3.3 pp. 1148-1149).
+    #[test]
+    fn unit_functions_know_millipoints_and_read_invalid_units_as_inches() {
+        assert_eq!(calc(r#"UnitType("72000mp")"#), "mp");
+        assert_eq!(calc(r#"UnitType("5 millipoints")"#), "mp");
+        assert_eq!(calc(r#"UnitValue("72000mp", "in")"#), "1");
+        assert_eq!(calc(r#"UnitValue("1in", "mp")"#), "72000");
+        assert_eq!(calc(r#"UnitValue("1pt", "millipoints")"#), "1000");
+        assert_eq!(calc(r#"UnitValue("7200millipoint", "cm")"#), "0.254");
+        // The spec's own examples of invalid units.
+        assert_eq!(calc(r#"UnitType("kilometers")"#), "in");
+        assert_eq!(calc(r#"UnitType("2.zero cm")"#), "in");
+        assert_eq!(calc(r#"UnitValue("5.08cm", "kilograms")"#), "2");
+        assert_eq!(calc(r#"UnitValue("6", "pt")"#), "432");
+    }
+
     fn assert_builtin_errors() {
         assert!(go(r#"Get("http://example.com")"#, "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("network"));
         assert!(go("Nope(1)", "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("unknown function"));
+    }
+
+    /// `WordNum` writes the examples of the FormCalc specification and reference: the word after a
+    /// hyphen in lower case, `Dollars` for format 1 and the cents in words for format 2.
+    #[test]
+    fn word_num_writes_dollars_and_cents_in_words() {
+        assert_eq!(calc(r#"WordNum(123.54)"#), "One Hundred Twenty-three");
+        assert_eq!(calc(r#"WordNum(1011.54, 1)"#), "One Thousand Eleven Dollars");
+        assert_eq!(calc(r#"WordNum(73.54, 2)"#), "Seventy-three Dollars And Fifty-four Cents");
+        assert_eq!(calc(r#"WordNum(1154.67, 2)"#), "One Thousand One Hundred Fifty-four Dollars And Sixty-seven Cents");
+        assert_eq!(calc(r#"WordNum(43, 2)"#), "Forty-three Dollars And Zero Cents");
     }
 
     /// `IPmt` and `PPmt` take the annual rate and accrue interest monthly; a payment below the

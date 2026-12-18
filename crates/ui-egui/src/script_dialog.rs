@@ -1,6 +1,7 @@
 //! Script prompts suspend the document worker, never the egui event loop. Each prompt is a hosted dialog
 //! (`app.dialogs`) whose answer `poll_script_dialog` takes by id and sends back to the waiting worker.
 use crate::PdfCraftApp;
+use crate::workflows::js_ui::document_name;
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
@@ -12,7 +13,7 @@ use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use pdfcraft_engine::{
     DocId,
-    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, PendingScript, Prompt as ScriptPrompt},
+    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, Outcome, PendingScript, Prompt as ScriptPrompt},
 };
 use std::borrow::Cow;
 use std::sync::mpsc::{Sender, TryRecvError};
@@ -39,14 +40,6 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
-}
-
-/// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
-fn document_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        .take(160)
-        .collect()
 }
 
 /// The line naming the document a prompt comes from.
@@ -439,17 +432,11 @@ impl PdfCraftApp {
                             {
                                 self.views[i].document_changed(ctx, &info);
                             }
-                            self.handle_js(
-                                ctx,
-                                id,
-                                JsOutput {
-                                    alerts: Vec::new(),
-                                    console: out.console,
-                                    requests: out.requests,
-                                    errors: out.error.into_iter().chain(out.doc_errors).collect(),
-                                    doc_errors: Vec::new(),
-                                },
-                            );
+                            let mut out = click_output(out);
+                            // What the click's changes set off (calculations, validations) is part of the same
+                            // click, after it: one failure notice for both.
+                            self.append_set_off_output(id, &mut out);
+                            self.handle_js(ctx, id, out);
                         }
                         Err(e) => self.notify(e.to_string()),
                     }
@@ -466,6 +453,39 @@ impl PdfCraftApp {
         // Input events wake egui immediately; idle prompts only need a coarse timeout check.
         frame::request_repaint_after(ctx, if pending.dialog.is_some() { 1.0 } else { 0.016 });
         self.script_pending = Some(pending);
+    }
+}
+
+/// The output of a finished click script. Document-script errors stay in `errors` (the console shows them) and are
+/// also named in `doc_errors`, so the failure notice leaves them to the document-script notice.
+fn click_output(out: Outcome) -> JsOutput {
+    JsOutput {
+        alerts: Vec::new(),
+        console: out.console,
+        requests: out.requests,
+        errors: out.error.into_iter().chain(out.doc_errors.iter().cloned()).collect(),
+        doc_errors: out.doc_errors,
+    }
+}
+
+#[cfg(test)]
+mod click_output_tests {
+    use super::*;
+
+    /// A click whose document script throws gets the document-script notice, not the click's failure notice, and the
+    /// console still shows the error.
+    #[test]
+    fn a_clicks_document_script_error_gets_the_document_script_notice() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.active_ids().unwrap().1;
+        let detail = "document script 1: TypeError: boom";
+        app.handle_js(&ctx, id, click_output(Outcome { doc_errors: vec![detail.into()], ..Default::default() }));
+        assert!(app.script_failure.is_none(), "a document script's error gets no failure notice");
+        assert!(app.script_messages.iter().any(|m| m.text.contains(detail)), "{:?}", app.script_messages);
+        assert!(app.js_console.log.iter().any(|l| l.contains(detail)), "{:?}", app.js_console.log);
     }
 }
 
@@ -573,7 +593,7 @@ mod review13_ui_tests {
         let ctx = &egui::Context::default();
         for request in ["", "app.execMenuItem('SaveAs');", "print();"] {
             let saved = PathBuf::from("/scripted/source.pdf");
-            let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![saved.clone()])]));
+            let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: saved.clone(), file_type: None }]));
             let (mut app, old) = app_over(ctx, files.clone());
             app.views.iter_mut().find(|v| v.id == old).unwrap().view.current = 1;
             let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();

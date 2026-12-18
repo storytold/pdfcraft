@@ -284,6 +284,7 @@ impl PdfCraftApp {
             }
             _ => Vec::new(),
         };
+        let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -363,17 +364,9 @@ impl PdfCraftApp {
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
                 // Before the scripts' output, so an alert they raise still shows.
-                if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
-                    self.notify(match &n {
-                        pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
-                        pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
-                        pdfcraft_engine::EditNotice::RedactionElsewhere(e) => {
-                            crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string())
-                        }
-                        pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
-                            crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
-                        }
-                    });
+                self.notify_first_edit_notice(id);
+                if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
+                    self.count_applied_redactions(i);
                 }
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);
@@ -402,6 +395,41 @@ impl PdfCraftApp {
                 self.notify(text);
                 Err(e)
             }
+        }
+    }
+
+    /// Shows the first notice the last edit left on document `id`, if any.
+    fn notify_first_edit_notice(&mut self, id: pdfcraft_engine::DocId) {
+        if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
+            self.notify(match &n {
+                pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
+                pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
+                pdfcraft_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
+                pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
+                    crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
+                }
+            });
+        }
+    }
+
+    /// Counts an Apply redactions step that succeeded in view `i` and the document's other views.
+    fn count_applied_redactions(&mut self, i: usize) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let delivered_undone = view.redactions_applied < view.redactions_downloaded;
+        view.redactions_applied = view.redactions_applied.saturating_add(1);
+        // A new step clears the redo history, so the undone saved steps can't come back.
+        if view.redactions_undone_after_save > 0 || delivered_undone {
+            view.redactions_undone_after_save = 0;
+            view.saved_redactions_cut_off = true;
+        }
+        self.share_redaction_state(i);
+    }
+
+    /// Copies view `i`'s Apply redactions fields to the document's other views (split view).
+    pub(crate) fn share_redaction_state(&mut self, i: usize) {
+        let Some((id, state)) = self.views.get(i).map(|v| (v.id, v.redaction_state())) else { return };
+        for view in self.views.iter_mut().filter(|v| v.id == id) {
+            view.set_redaction_state(state.clone());
         }
     }
 
@@ -483,6 +511,7 @@ impl PdfCraftApp {
             Some((s.page, target, ambiguous))
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
+        let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
         match result {
             Ok(label) => {
@@ -501,7 +530,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
-                if label == (Edit::ApplyRedactions { pages: None }).label() {
+                if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);
                     // Undo past the last save counts as undone; Redo first takes those back.
@@ -511,6 +540,7 @@ impl PdfCraftApp {
                         (false, _, 0) => view.redactions_applied = applied.saturating_add(1),
                         (false, _, _) => view.redactions_undone_after_save = undone.saturating_sub(1),
                     }
+                    self.share_redaction_state(i);
                 }
                 let label = crate::i18n::edit_label(&label);
                 if undo {
@@ -924,7 +954,7 @@ impl PdfCraftApp {
             from: id,
             name: doc.name.clone(),
             bytes: doc.bytes.clone(),
-            password: doc.password.clone(),
+            password: doc.password.clone().map(zeroize::Zeroizing::new),
             pages: pages.clone(),
             system_clip_at_copy,
             clipboard_marker,
@@ -942,21 +972,19 @@ impl PdfCraftApp {
 
     /// Organize ▸ Paste: insert the copied pages after the selection (or the current page).
     pub fn paste_pages(&mut self, ctx: &egui::Context) {
-        let Some(clip) = self.page_clipboard.clone() else {
+        let Some(clip) = self.page_clipboard.as_ref() else {
             self.notify_tr("Copy or cut pages first");
             return;
         };
+        // Not the whole clip: a clone of it would be one more copy of its password.
+        let (from, name, bytes, pages) = (clip.from, clip.name.clone(), clip.bytes.clone(), clip.pages.clone());
         let Some(i) = self.active else { return };
         let at = self.views[i].target_pages().into_iter().max().map_or(0, |p| p + 1);
-        let count = clip.pages.len();
+        let count = pages.len();
         // Pasting into the document the pages came from is a duplicate (or, after Cut, a move):
         // its fields keep their names. Pasting into another document renames colliding ones.
-        let field_conflicts =
-            if self.views[i].id == clip.from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
-        if self.apply_edit(
-            ctx,
-            Edit::InsertPagesFrom { name: clip.name.clone(), bytes: clip.bytes.clone(), pages: Some(clip.pages.clone()), at, field_conflicts },
-        ) {
+        let field_conflicts = if self.views[i].id == from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
+        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts }) {
             self.views[i].select_pages(&(at..at + count).collect::<Vec<_>>());
         }
     }

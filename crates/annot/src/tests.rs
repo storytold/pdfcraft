@@ -1218,6 +1218,27 @@ fn text_box_text_and_colour_changes_are_drawn() {
     assert!(rc.starts_with("<?xml") && rc.contains("<p dir=\"ltr\">Caf\u{e9} (draft) \u{2014} 100%</p>") && rc.contains("color:#FF0000"), "{rc}");
 }
 
+/// `/RC` is XML 1.0, which has no way to write most C0 controls, U+FFFE or U+FFFF, even as character
+/// references (`Char`, XML 1.0 §2.2): the rich text leaves them out, and `/Contents` keeps them.
+#[test]
+fn text_box_rich_text_leaves_out_what_xml_cannot_hold() {
+    let xml_char = |c: char| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' | '\u{10000}'..);
+    let mut doc = fixture();
+    let t = add_annotation(&mut doc, &new(0, Shape::TextBox { rect: [0.0, 0.0, 300.0, 100.0], font_size: 12.0 }), &meta("t")).unwrap();
+    let typed = "A\u{b}B\u{0}C\u{c}\u{1f}D\u{fffe}\u{ffff}E\r\nF & <G> \"H\" I\u{2029}\u{1d11e}\u{7f}\u{85}";
+    set_contents(&mut doc, 0, t, typed, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[t];
+    assert_eq!(text(d, b"Contents"), typed);
+    let rc = text(d, b"RC");
+    assert!(rc.chars().all(xml_char), "{rc:?}");
+    // What XML allows is kept and escaped as before, one paragraph per line (CRLF ends one).
+    assert!(
+        rc.contains("<p dir=\"ltr\">ABCDE</p><p dir=\"ltr\">F &amp; &lt;G&gt; &quot;H&quot; I\u{2029}\u{1d11e}\u{7f}\u{85}</p></body>"),
+        "{rc:?}"
+    );
+}
+
 /// The rectangle a text box needs for `text` (the appearance's padding plus the 2 pt slack):
 /// the wrap width and top edge stay, the height fits the wrapped lines.
 fn expected_box(top: f64, w: f64, text: &str, size: f64, border: f64) -> [f64; 4] {
@@ -4589,6 +4610,21 @@ fn callout_box_of(d: &Dict) -> [f64; 4] {
     [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]]
 }
 
+/// #10238: a smaller font size keeps a callout's text box as tall as it was, like a plain text box.
+#[test]
+fn a_callouts_font_size_change_never_shrinks_its_text_box() {
+    let (mut doc, c) = callout_fixture();
+    set_contents(&mut doc, 0, c, "one two three four five six seven eight nine ten eleven twelve", &meta("t")).unwrap();
+    let height = |doc: &Document| {
+        let b = callout_box_of(&list(doc, 0)[c]);
+        b[3] - b[1]
+    };
+    set_font_size(&mut doc, 0, c, 24.0, &meta("big")).unwrap();
+    let grown = height(&doc);
+    set_font_size(&mut doc, 0, c, 6.0, &meta("small")).unwrap();
+    assert!(height(&doc) >= grown, "the box shrank from {grown} to {}", height(&doc));
+}
+
 /// #1152: a callout's arrow point and knee move on their own, as its handles drag them (Acrobat:
 /// "Callout text boxes have three parts: a text box, a knee line, and an end-point line. You can
 /// resize each part by dragging a handle", Acrobat DC Help, 11/28/2019, p. 357). The text box
@@ -5834,6 +5870,107 @@ fn a_stroke_that_reaches_onto_the_page_from_points_off_it_widens_the_box() {
     let shown = list(&display, 0);
     // The stroke spans 398 to 404 across and 97 to 203 along; the page shows up to 400.
     assert_eq!(nums_of(&shown[0], b"Rect"), [10.0, 10.0, 203.0, 400.0]);
+}
+
+/// A callout's leader line (`/CL`, ISO 32000-2 Table 177) outside its `/Rect` is drawn: the
+/// display copy's `/Rect` and `/BBox` take in the line and its arrow, and `/RD` grows with them
+/// so the text box stays where it was. A text box or typewriter text that carries a `/CL`
+/// ("meaningful only if IT is FreeTextCallout") draws no leader line and keeps its `/Rect`. A
+/// restyle saves the wider `/Rect` and `/RD`, and drawing it again changes neither.
+#[test]
+fn a_callout_line_past_its_rect_is_drawn_and_the_text_box_keeps_its_place() {
+    let callout: &[u8] = b"<< /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [100 100 250 200] /RD [5 30 5 10] /CL [20 280 60 240 100 150] /LE /OpenArrow /BS << /W 2 >> /C [1 1 0] /DA (0 g /Helv 10 Tf) /Contents (callout) >>";
+    let (doc, display) = displayed(&[
+        callout,
+        b"<< /Type /Annot /Subtype /FreeText /IT /FreeTextTypeWriter /Rect [100 300 250 400] /CL [50 50 300 600] /LE /OpenArrow /DA (0 g /Helv 10 Tf) /Contents (typed) >>",
+    ]);
+    let shown = list(&display, 0);
+    // Half the width (1) and the arrow (6 + 3 × 2) past the line's top-left point (20, 280).
+    assert_eq!(nums_of(&shown[0], b"Rect"), [7.0, 100.0, 250.0, 293.0], "the callout's /Rect takes in its line");
+    assert_eq!(ap_bbox(&display, &shown[0]), nums_of(&shown[0], b"Rect"));
+    assert_eq!(nums_of(&shown[0], b"RD"), [98.0, 30.0, 5.0, 103.0], "/RD grows by what /Rect grew");
+    let content = ap_content(&display, &shown[0]);
+    assert!(content.contains("20 280 m\n60 240 l\n100 150 l\nS"), "the leader line: {content}");
+    assert!(content.contains("1 1 0 rg\n105 130 140 60 re f"), "the text box is where /Rect less /RD put it: {content}");
+    assert_eq!(nums_of(&list(&doc, 0)[0], b"Rect"), [100.0, 100.0, 250.0, 200.0], "the source document is unchanged");
+    assert_eq!(nums_of(&shown[1], b"Rect"), [100.0, 300.0, 250.0, 400.0], "typewriter text keeps its /Rect");
+    let typed = ap_content(&display, &shown[1]);
+    assert!(!typed.contains("50 50 m"), "and draws no leader line: {typed}");
+
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        callout,
+    ]);
+    for _ in 0..2 {
+        set_style(&mut doc, 0, 0, StyleChange::new(Some([0.0, 0.0, 1.0]), None, None, None), &meta("")).unwrap();
+        let saved = reopen(&doc);
+        let shown = list(&saved, 0);
+        assert_eq!(nums_of(&shown[0], b"Rect"), [7.0, 100.0, 250.0, 293.0], "the saved /Rect takes in the line");
+        assert_eq!(nums_of(&shown[0], b"RD"), [98.0, 30.0, 5.0, 103.0], "and the saved /RD keeps the text box");
+        assert_eq!(ap_bbox(&saved, &shown[0]), nums_of(&shown[0], b"Rect"));
+    }
+}
+
+/// #10237: `/IT` may be given by reference (ISO 32000-2 §7.3.10). A callout whose `/IT` is an
+/// indirect `/FreeTextCallout` is drawn as the same callout written directly is, on display and
+/// when restyled: its `/Rect`, `/BBox` and `/RD` take in the leader line rather than clip it. A
+/// text box with no `/IT`, and typewriter text whether its `/IT` is direct or not, keep their
+/// `/Rect` and draw no leader line.
+#[test]
+fn a_callout_whose_intent_is_given_by_reference_takes_in_its_leader_line() {
+    let rect = [100.0, 100.0, 250.0, 200.0];
+    // The leader line's far end, (20, 280), lies outside `rect`.
+    let annot = |it: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /FreeText {it} /Rect [100 100 250 200] /RD [5 30 5 10] /CL [20 280 60 240 100 150] /LE /OpenArrow /BS << /W 2 >> /C [1 1 0] /DA (0 g /Helv 10 Tf) /Contents (callout) >>"
+        )
+    };
+    // Object 5 is the name an `/IT 5 0 R` points at.
+    let doc_with = |it: &str, named: &[u8]| {
+        let annot = annot(it);
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            annot.as_bytes(),
+            named,
+        ])
+    };
+    let shown = |doc: &Document| {
+        let display = with_missing_appearances(doc).expect("the callout needs an appearance");
+        let d = list(&display, 0).remove(0);
+        (nums_of(&d, b"Rect"), nums_of(&d, b"RD"), ap_bbox(&display, &d), ap_content(&display, &d))
+    };
+    let holds_line = |r: &[f64]| r.len() == 4 && r[0] <= 20.0 && r[3] >= 280.0;
+
+    let direct = shown(&doc_with("/IT /FreeTextCallout", b"/FreeTextCallout"));
+    let indirect = shown(&doc_with("/IT 5 0 R", b"/FreeTextCallout"));
+    assert!(holds_line(&direct.0), "the direct callout's /Rect takes in its line: {:?}", direct.0);
+    assert!(holds_line(&indirect.0), "and so does the indirect one's: {:?}", indirect.0);
+    assert_eq!(indirect, direct, "the indirect callout is drawn as the direct one is");
+
+    // A restyle saves what is drawn.
+    let restyled = |it: &str| {
+        let mut doc = doc_with(it, b"/FreeTextCallout");
+        set_style(&mut doc, 0, 0, StyleChange::new(Some([0.0, 0.0, 1.0]), None, None, None), &meta("")).unwrap();
+        let saved = reopen(&doc);
+        let d = list(&saved, 0).remove(0);
+        (nums_of(&d, b"Rect"), nums_of(&d, b"RD"), ap_bbox(&saved, &d))
+    };
+    let (direct, indirect) = (restyled("/IT /FreeTextCallout"), restyled("/IT 5 0 R"));
+    assert!(holds_line(&indirect.0), "the saved /Rect takes in the line: {:?}", indirect.0);
+    assert_eq!(indirect.2, indirect.0, "and so does the saved /BBox");
+    assert_eq!(indirect, direct, "the restyled indirect callout is saved as the direct one is");
+
+    // No leader line is drawn, so none widens the box.
+    for (it, named) in [("", b"null".as_slice()), ("/IT /FreeTextTypeWriter", b"null"), ("/IT 5 0 R", b"/FreeTextTypeWriter")] {
+        let (got, _, bbox, content) = shown(&doc_with(it, named));
+        assert_eq!(got, rect, "{it:?} keeps its /Rect");
+        assert_eq!(bbox, rect, "{it:?} keeps its /BBox");
+        assert!(!content.contains("20 280 m"), "{it:?} draws no leader line: {content}");
+    }
 }
 
 /// A cached display appearance was drawn for its page's crop box: once the crop box grows, the

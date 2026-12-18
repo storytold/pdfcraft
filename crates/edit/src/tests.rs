@@ -2975,6 +2975,59 @@ fn tracked_text_positions_do_not_count_character_spacing_twice() {
     }
 }
 
+/// TeX letter-spaces small caps with a wide `Tc` that TJ adjustments take back between letters,
+/// so the only gap left between two words of one string is the `Tc` after the first.
+#[test]
+fn character_spacing_the_adjustments_take_back_leaves_a_word_gap() {
+    for (content, expected) in [
+        ("4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n)] TJ", "A section"),
+        ("4 Tc [(As) 400 (e)] TJ", "A se"),
+        ("4 Tc [(AN) 400 (e) 400 (wP) 400 (a) 400 (r) 400 (t)] TJ", "A New Part"),
+        // The gap is the glyph's `Tc` and every adjustment up to the next glyph, a `0` among them.
+        ("4 Tc [(As) 0 400 (e) 400 0 (c) 200 200 (t) 400 (i) 400 (o) 400 (n)] TJ", "A section"),
+        // No glyph follows the last `Tc`: it opens no space at the end.
+        ("4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n) 0] TJ", "A section"),
+        // A word space set by an adjustment before the first glyph or after the last has no `Tc` in it.
+        ("1 Tc [(HELLO) -278] TJ (WORLD) Tj", "HELLO WORLD"),
+        ("1 Tc (HELLO) Tj [-278 (WORLD)] TJ", "HELLO WORLD"),
+        ("0.5 Tc (HELLO) Tj [-240 (WORLD)] TJ", "HELLO WORLD"),
+        ("2 Tc [(HELLO) -300] TJ (WORLD) Tj", "HELLO WORLD"),
+        // Negative `Tc` under a mirroring `Tz` still opens no gap.
+        ("-4 Tc -100 Tz [(As) -400 (e) -400 (c) -400 (t)] TJ", "Asect"),
+        // `Tc` that spaces every letter alike is tracking, however wide and however short the word.
+        ("3 Tc (TOP) Tj", "TOP"),
+        ("3 Tc (AB) Tj", "AB"),
+        ("7 Tc (SPACED) Tj", "SPACED"),
+        ("7 Tc [(SPA) (CED)] TJ", "SPACED"),
+        ("2 Tc [(TEST) -300 (WORD)] TJ", "TEST WORD"),
+        ("2 Tc [(T) -100 (E) -100 (S) -100 (T) -400 (W) -100 (O) -100 (R) -100 (D)] TJ", "TEST WORD"),
+        ("2 Tc [(a) -1000 (b) -1000 (c) -1000 (d)] TJ", "a b c d"),
+        ("-0.5 Tc [(TEST) -250 (WORD)] TJ", "TEST WORD"),
+        ("-0.5 Tc (TIGHT) Tj", "TIGHT"),
+    ] {
+        let doc = text_page(&format!("BT /F1 10 Tf 72 700 Td {content} ET"));
+        assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, expected, "{content}");
+        assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].text, expected, "{content}");
+        assert_eq!(crate::objects::editable_objects(&doc, 0).unwrap()[0].text.as_deref(), Some(expected), "{content}");
+    }
+    // The letters of each word are one word of ink, not one box a letter.
+    let mut doc = text_page("BT /F1 10 Tf 72 700 Td 4 Tc [(As) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n)] TJ ET");
+    let line = &text::text_lines(&doc, 0).unwrap()[0];
+    assert_eq!(line.ink.len(), 2, "{:?}", line.ink);
+    // An edit writes the word space it read, and the saved page reads it back.
+    text::replace_block(&mut doc, 0, 0, "A subsection").unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].text, "A subsection");
+    // A no-break space the font draws there is the word gap; no second space joins it.
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", "BT /F1 10 Tf 72 700 Td 4 Tc [(A!s) 400 (e) 400 (c) 400 (t) 400 (i) 400 (o) 400 (n)] TJ ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [33 /nbspace] >> >>",
+    ]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "A\u{a0}section");
+}
+
 fn descriptor_text_page() -> Document {
     let content = "BT /F1 12 Tf 72 700 Td (ab) Tj ET";
     let objs: Vec<String> = vec![
@@ -4319,6 +4372,20 @@ fn editor_background_refuses_clipping_text_without_mutation() {
     let before = page_content_bytes(&doc, 0);
     assert!(text::clear_block(&mut doc, 0, 0).is_err());
     assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+#[test]
+fn paragraphs_drawn_as_a_clipping_path_are_flagged() {
+    // #4786: the editor reads this instead of offering a paragraph every edit refuses (#3447).
+    // One clipping run is enough, as for the refusal: a line can start as ink and end as a mask.
+    let doc = text_page(
+        "BT /F1 12 Tf 72 700 Td (Ink) Tj ET \
+         BT /F1 12 Tf 7 Tr 72 500 Td (Mask) Tj ET \
+         BT /F1 12 Tf 0 Tr 72 300 Td (Half) Tj 4 Tr (way) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let flags: Vec<_> = blocks.iter().map(|b| (b.text.as_str(), b.clips)).collect();
+    assert_eq!(flags, [("Ink", false), ("Mask", true), ("Halfway", true)]);
 }
 
 #[test]
@@ -5775,6 +5842,46 @@ fn form_page_with(content: &str) -> Document {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
     Document::open(Arc::new(out)).unwrap()
+}
+
+/// One page drawing `/X0`, a 2×2 grey image or a Form, with its `/Subtype` written in place or as
+/// a reference to the name (#10134).
+fn subtype_page(form: bool, by_reference: bool) -> Document {
+    let subtype = match (form, by_reference) {
+        (false, false) => "/Image",
+        (true, false) => "/Form",
+        (false, true) => "6 0 R",
+        (true, true) => "7 0 R",
+    };
+    let xobject = if form {
+        stream(&format!("/Type /XObject /Subtype {subtype} /BBox [0 0 1 1]"), "0 0 1 1 re f")
+    } else {
+        stream(&format!("/Type /XObject /Subtype {subtype} /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8"), "abcd")
+    };
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X0 5 0 R >> >> >>",
+        &stream("", "q 100 0 0 100 100 100 cm /X0 Do Q"),
+        &xobject,
+        "/Image",
+        "/Form",
+    ])
+}
+
+/// An image or Form whose `/Subtype` is a reference to the name is listed as when the name is
+/// written in place (#10134): by `page_images`, and for an image by `reading_images` too.
+#[test]
+fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
+    let listed = |images: Vec<images::PageImage>| images.into_iter().map(|i| (i.is_form, i.rect, i.width, i.height)).collect::<Vec<_>>();
+    for form in [false, true] {
+        let direct = listed(images::page_images(&subtype_page(form, false), 0).unwrap());
+        assert_eq!(direct.len(), 1, "form {form}");
+        assert_eq!(listed(images::page_images(&subtype_page(form, true), 0).unwrap()), direct, "form {form}");
+    }
+    let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
+    assert_eq!(direct.len(), 1);
+    assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
 }
 
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
@@ -7848,6 +7955,52 @@ fn form_artwork_edits_only_the_selected_placement() {
     assert!(images::page_images(&doc, 0).unwrap().is_empty());
 }
 
+/// #6145: a Form whose /BBox gives its top first, [0 842 595 0] as some writers put it, is the
+/// same rectangle (ISO 32000-2 §7.9.5) and drawn just the same, so it is Form artwork like any:
+/// listed, moved and deleted. It used to be skipped as empty, so a logo and rules drawn through it
+/// could not be selected. Corners in any order are one box; one with no area is still skipped.
+#[test]
+fn form_artwork_with_its_bbox_corners_in_another_order_is_listed() {
+    for bbox in [[10, 70, 110, 20], [110, 20, 10, 70], [110, 70, 10, 20], [10, 20, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"1 0 0 rg 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"q 1 0 0 1 40 80 cm /Figure Do Q")));
+        let mut doc = reopen(&doc);
+        let imgs = images::page_images(&doc, 0).unwrap();
+        assert_eq!(imgs.len(), 1, "BBox {bbox:?}");
+        assert!(imgs[0].is_form && close(imgs[0].rect, [50.0, 100.0, 150.0, 150.0]), "BBox {bbox:?}: {:?}", imgs[0].rect);
+        let target = [60.0, 110.0, 160.0, 160.0];
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(imgs[0].rect, target))).unwrap();
+        let doc = reopen(&doc);
+        assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, target), "BBox {bbox:?}: moved");
+    }
+    // No area, in either order: still skipped.
+    for bbox in [[10, 20, 10, 70], [10, 70, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"0 g 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"/Figure Do")));
+        assert!(images::page_images(&reopen(&doc), 0).unwrap().is_empty(), "BBox {bbox:?}");
+    }
+}
+
 /// A page of [`fixture`] drawing Form artwork `form` (with `dict`'s entries and `content`) twice,
 /// then a caption, after `prefix`. Returns the document and the form's object.
 fn page_with_form(dict: &[(&str, Object)], content: &[u8], prefix: &str, page_states: Option<Dict>) -> (Document, pdfcraft_cos::ObjRef) {
@@ -9170,6 +9323,31 @@ fn a_one_row_paragraph_level_with_other_right_edges_keeps_its_right_edge() {
     assert!(edited.rect[0] < before[0] - 1.0, "longer text grows left: {:?} vs {before:?}", edited.rect);
 }
 
+/// #10020: a row that fills the measure ends on the right margin only because it starts on the
+/// left one. Shortened, it must stay left-aligned, not jump to the right margin.
+#[test]
+fn a_full_width_one_row_paragraph_stays_left_aligned_when_shortened() {
+    let text = "Dear reader, this row is written long enough to fill the measure of the page";
+    let probe = text::text_lines(&text_page(&format!("BT /F1 12 Tf 0 700 Td ({text}) Tj ET")), 0).unwrap()[0].rect;
+    let width = probe[2] - probe[0];
+    // Horizontal scaling makes the row exactly the 528 pt measure, so its left edge is the
+    // left margin too: the full-width case the bug is about.
+    let tz = 528.0 / width * 100.0;
+    // A body row on the left margin: without a neighbour, `is_centred` reads a lone full-width
+    // row as centred and `right_anchored_row` is never reached.
+    let page = format!("BT /F1 12 Tf {tz} Tz 36 700 Td ({text}) Tj ET BT /F1 12 Tf 36 600 Td (Body text) Tj ET");
+    let edited = |lines: Vec<_>| lines.into_iter().find(|l: &text::TextLine| l.rect[1] > 650.0).expect("the edited row");
+    let before = edited(text::text_lines(&text_page(&page), 0).unwrap()).rect;
+    assert!((before[2] - 564.0).abs() < 0.5, "the row ends on the right margin: {before:?}");
+    assert!((before[0] - 36.0).abs() < 0.5, "and starts on the left margin: {before:?}");
+
+    let mut doc = text_page(&page);
+    text::replace_block(&mut doc, 0, 0, "Short").unwrap();
+    let line = edited(text::text_lines(&reopen(&doc), 0).unwrap());
+    assert_eq!(line.text, "Short", "the full-width row is the one edited");
+    assert!((line.rect[0] - before[0]).abs() < 0.5, "left edge {} → {}", before[0], line.rect[0]);
+}
+
 /// The other half of #2582: a row with no evidence of right alignment keeps growing to the right
 /// from its left edge. Anchoring it on the wrong edge would move text in documents that are fine.
 #[test]
@@ -10316,21 +10494,88 @@ fn group_moves_preserve_encoded_glyphs_and_refuse_vertical_cmaps() {
     assert_eq!(encoded(&doc).as_string().unwrap().bytes, [0, 65, 0, 66, 0, 67]);
     let after = text::text_lines(&doc, 0).unwrap();
     assert_eq!(original[0].text, after[0].text);
+    let (one, zero) = (doc.add(Object::Int(1)), doc.add(Object::Int(0)));
+    // Horizontal, and the text moves: a CMap whose `/WMode` is 0, in its program and by reference in
+    // its dictionary; and one that uses a vertical CMap, by name or as a stream, but says no `/WMode`
+    // of its own, which the renderer lays out as a row.
+    let ranges = b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 begincidrange <0000> <FFFF> 0 endcidrange";
+    let vertical = doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(1))]), b"/WMode 1 def")));
+    let vertical_program = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/WMode 1 def")));
+    let missing = Object::Ref(pdfcraft_cos::ObjRef::new(999, 0));
+    // A used CMap that gives `/WMode 1` by its dictionary, directly or by reference, ends the chain
+    // before a CMap that is missing.
+    let stops_by_dictionary = |doc: &mut Document, mode: Object| {
+        doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), mode), (b"UseCMap".to_vec(), missing.clone())]), b"")))
+    };
+    let stops_at_one = stops_by_dictionary(&mut doc, Object::Int(1));
+    let stops_at_one_by_reference = stops_by_dictionary(&mut doc, Object::Ref(one));
+    let stops = doc.add(Object::Stream(Stream::flate(
+        Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(999, 0)))]),
+        &[b"/WMode 0 def ".as_slice(), ranges].concat(),
+    )));
+    let program = b"/WMode 1 def";
+    let deltas: Vec<u8> = program.iter().enumerate().map(|(i, b)| b.wrapping_sub(if i == 0 { 0 } else { program[i - 1] })).collect();
+    let parms =
+        doc.add(Object::Dict(Dict::from_iter([(b"Predictor".to_vec(), Object::Int(2)), (b"Columns".to_vec(), Object::Int(program.len() as i64))])));
+    let mut predicted = Stream::flate(Dict::new(), &deltas);
+    predicted.dict.set(b"DecodeParms".to_vec(), Object::Ref(parms));
+    let predicted = Object::Stream(predicted);
     for encoding in [
-        Object::name("Identity-V"),
-        Object::Stream(Stream::flate(Dict::new(), b"/WMode 1 def")),
-        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(1))]), b"")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Ref(zero))]), &[b"/WMode 0 def ".as_slice(), ranges].concat())),
+        Object::Stream(Stream::flate(Dict::new(), &[b"/V usecmap ".as_slice(), ranges].concat())),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::name("V"))]), ranges)),
+        Object::Stream(Stream::flate(Dict::new(), b"/Identity-V usecmap")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(vertical))]), ranges)),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(vertical_program))]), ranges)),
+        // A chain read as far as the first CMap that gives a writing mode, not past it to a CMap
+        // that is missing, as on `main`.
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(stops))]), ranges)),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(stops_at_one))]), ranges)),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(stops_at_one_by_reference))]), ranges)),
     ] {
         let mut f = font.clone();
-        f.set(b"Encoding".to_vec(), encoding);
+        f.set(b"Encoding".to_vec(), encoding.clone());
+        let mut fonts = Dict::new();
+        fonts.set(b"F1".to_vec(), Object::Dict(f));
+        resources.set(b"Font".to_vec(), Object::Dict(fonts));
+        doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone()))).unwrap();
+        move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).unwrap_or_else(|e| panic!("{encoding:?}: {e}"));
+    }
+    for encoding in [
+        Object::name("Identity-V"),
+        Object::name("V"),
+        Object::Stream(Stream::flate(Dict::new(), b"/WMode 1 def")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(1))]), b"")),
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Ref(one))]), b"/WMode 1 def")),
+        // The program decides where the dictionary says 0, as it does for the renderer.
+        Object::Stream(Stream::flate(Dict::from_iter([(b"WMode".to_vec(), Object::Int(0))]), b"/WMode 1 def")),
+        // A program behind a predictor whose `/DecodeParms` is given by reference.
+        predicted,
+    ] {
+        let mut f = font.clone();
+        f.set(b"Encoding".to_vec(), encoding.clone());
         let mut fonts = Dict::new();
         fonts.set(b"F1".to_vec(), Object::Dict(f));
         resources.set(b"Font".to_vec(), Object::Dict(fonts));
         doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone()))).unwrap();
         let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
-        assert!(move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).is_err());
+        let refused = move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).unwrap_err();
+        assert!(refused.to_string().contains("vertical"), "{encoding:?}: {refused}");
         assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
     }
+    // A chain that breaks before any CMap gives a writing mode is still refused, as on `main`: the
+    // font's own CMap uses one that gives none, which uses one that is missing.
+    let gives_none = doc.add(Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), missing)]), ranges)));
+    let mut f = font.clone();
+    f.set(b"Encoding".to_vec(), Object::Stream(Stream::flate(Dict::from_iter([(b"UseCMap".to_vec(), Object::Ref(gives_none))]), ranges)));
+    let mut fonts = Dict::new();
+    fonts.set(b"F1".to_vec(), Object::Dict(f));
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(resources.clone()))).unwrap();
+    let before = pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap();
+    let refused = move_objects(&mut doc, 0, &[ObjectTarget { kind: ObjectKind::Text, index: 0 }], [5.0, 5.0]).unwrap_err();
+    assert!(refused.to_string().contains("invalid"), "{refused}");
+    assert_eq!(pdfcraft_cos::write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
 
 #[test]
@@ -11447,6 +11692,40 @@ fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
     };
     let style = text::BlockStyle { ranges: vec![range], ..Default::default() };
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("Only line"), &style).is_err());
+}
+
+/// #10108: each step down a sheared text matrix also moves along the baseline. Measure
+/// the saved rows in the baseline's frame, including a turn and shear in the content matrix.
+#[test]
+fn wrapped_rows_of_slanted_text_keep_their_alignment() {
+    let draft = "One two three four five six seven eight nine ten eleven twelve and a short end";
+    for (cm, tm) in [
+        ("1 0 0 1 0 0", "1 0 0 1"),
+        ("1 0 0 1 0 0", "1 0 0.5 1"),
+        ("1 0 0 1 0 0", "1 0 -0.5 1"),
+        // The text axes now have different lengths and the shear comes entirely from cm.
+        ("0 2 -1 0.5 600 0", "1 0 0 1"),
+    ] {
+        let page = text_page(&format!("q {cm} cm BT /F1 12 Tf {tm} 72 500 Tm (Original) Tj ET Q"));
+        for align in [Align::Left, Align::Center, Align::Right, Align::Justify] {
+            let mut doc = page.clone();
+            let style = text::BlockStyle { align: Some(align), width: Some(105.0), ..Default::default() };
+            text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+            let rows = text::text_lines(&reopen(&doc), 0).unwrap();
+            assert!(rows.len() >= 3, "expected several wraps: {rows:?}");
+            let anchor = |line: &text::TextLine| {
+                let [left, _, right, _] = line.frame_rect();
+                match align {
+                    Align::Left | Align::Justify => left,
+                    Align::Center => (left + right) / 2.0,
+                    Align::Right => right,
+                }
+            };
+            for row in &rows[1..] {
+                assert!((anchor(row) - anchor(&rows[0])).abs() < 0.1, "{cm} cm {tm} Tm {align:?}: {} vs {}", anchor(row), anchor(&rows[0]));
+            }
+        }
+    }
 }
 
 /// A paragraph drawn at a slant rewraps at the width its rows have along their baseline, as the
@@ -17057,6 +17336,31 @@ fn review_inside_scope_group_move_matches_direct_transform_under_outer_scale() {
     }
 }
 
+/// #6145: a paragraph whose gap after its bullet is a tab (drawn as a glyph with `/ActualText`
+/// U+0009, as Word writes a list) edits whatever is typed. No font has a tab glyph: the paragraph
+/// rewritten run by run handed the tab to a substitute font that can't show it either, and every
+/// edit was refused with "the source font cannot show the replacement text". It is written as a
+/// space, as the paragraph rewritten in one style writes it.
+#[test]
+fn a_paragraph_with_a_tab_edits_when_rewritten_run_by_run() {
+    // A subset with glyphs for a and b only (F2), as the reporter's file has a subset of Arial.
+    let content = "BT /F2 11 Tf 60 500 Td (ab) Tj /Span << /ActualText <feff0009> >> BDC (a) Tj EMC 14 0 Td (ba) Tj ET";
+    // Only the tab: U+000B and U+000C are row breaks, so they split the paragraph instead.
+    let control = '\t';
+    let mut doc = text_page(content);
+    let before = text::text_blocks(&doc, 0).unwrap();
+    assert!(before[0].text.contains('\t'), "the tab reads back: {:?}", before[0].text);
+    // A line break is rewritten run by run.
+    let replacement = format!("{}\nab{control}ba", before[0].text);
+    text::replace_block(&mut doc, 0, 0, &replacement).unwrap_or_else(|e| panic!("{control:?}: {e}"));
+    let doc = reopen(&doc);
+    let after: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(after.len(), 2, "{control:?}: {after:?}");
+    assert!(after.iter().all(|l| l.starts_with("ab") && l.ends_with("ba") && !l.contains(control)), "{control:?}: {after:?}");
+    // Written as a space, not dropped.
+    assert_eq!(after[1], "ab ba", "{control:?}: {after:?}");
+}
+
 /// A page that names one font under 300 resource names builds its metrics once: each alias
 /// used to build (and keep) a set of its own.
 #[test]
@@ -18426,6 +18730,28 @@ fn thai_paragraphs_break_the_row_on_unicode_row_breaks() {
         text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default())
             .unwrap_or_else(|e| panic!("matching U+{:04X}: {e}", u32::from(separator)));
         assert_eq!(rows(&doc), ["กข", "ค"], "matching U+{:04X}", u32::from(separator));
+    }
+}
+
+/// (#7862) An image's `/Width` and `/Height` given by reference (ISO 32000-2 §7.3.10) are its
+/// size in the page's image list and in the reading-order list, as if written directly.
+#[test]
+fn image_sizes_given_by_reference_are_listed() {
+    const BY_REFERENCE: [&[&[u8]]; 3] = [&[b"Width"], &[b"Height"], &[b"Width", b"Height"]];
+    for keys in BY_REFERENCE {
+        let mut doc = image_page();
+        let image = images::page_images(&doc, 0).unwrap()[0].object.unwrap();
+        let Object::Stream(mut s) = (*doc.get(image)).clone() else { panic!("{image:?} is the image") };
+        for key in keys {
+            let held = doc.add(s.dict.get(key).cloned().unwrap());
+            s.dict.set(key.to_vec(), Object::Ref(held));
+        }
+        doc.set(image, Object::Stream(s));
+        let doc = reopen(&doc);
+        let named: Vec<_> = keys.iter().map(|k| String::from_utf8_lossy(k)).collect();
+        let sizes = |list: Vec<images::PageImage>| list.iter().map(|i| (i.width, i.height)).collect::<Vec<_>>();
+        assert_eq!(sizes(images::page_images(&doc, 0).unwrap()), [(4, 2)], "page_images, {named:?} by reference");
+        assert_eq!(sizes(images::reading_images(&doc, 0).unwrap()), [(4, 2)], "reading_images, {named:?} by reference");
     }
 }
 
