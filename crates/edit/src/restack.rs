@@ -137,12 +137,58 @@ pub(crate) fn replay_opening_valid(data: &[u8]) -> bool {
     let pieces = Pieces::join(&[data]);
     let ops = pieces.parse().ops;
     let mut ops = ops.iter();
-    ops.next().is_some_and(|op| op.is("q")) && ops.all(state_op)
+    if !ops.next().is_some_and(|op| op.is("q")) {
+        return false;
+    }
+    let mut path_open = false;
+    for op in ops {
+        if !state_op(op) {
+            return false;
+        }
+        match op.op.as_slice() {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => path_open = true,
+            b"n" => path_open = false,
+            b"W" | b"W*" => {
+                if !path_open {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    !path_open
 }
 
 /// Whether `data` is the closing replay stream restack writes: a lone `Q`.
 pub(crate) fn replay_closing_valid(data: &[u8]) -> bool {
     data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied())
+}
+
+/// The first operator index after the compatibility section (`BX ... EX`) that contains `pos`,
+/// or `pos` itself when it is outside every section.
+fn past_compat_section(ops: &[Op], pos: usize) -> usize {
+    let mut open = 0usize;
+    for op in ops.iter().take(pos.min(ops.len())) {
+        if op.is("BX") {
+            open += 1;
+        } else if op.is("EX") {
+            open = open.saturating_sub(1);
+        }
+    }
+    if open == 0 {
+        return pos;
+    }
+    for (i, op) in ops.iter().enumerate().skip(pos) {
+        if op.is("BX") {
+            open += 1;
+        } else if op.is("EX") {
+            open = open.saturating_sub(1);
+            if open == 0 {
+                return i + 1;
+            }
+        }
+    }
+    ops.len()
 }
 
 /// Resolve the content-entry occurrence a replay wrapper at `pos` belongs to. The saved occurrence
@@ -2322,6 +2368,7 @@ fn restack_inner(
                             .map_or(anchor.end, |w| sheet.entry_ops.get(w + 1).copied().unwrap_or(sheet.ops.len())),
                         _ => anchor.end,
                     };
+                    let cut = past_compat_section(&sheet.ops, cut);
                     let op = sheet.place_after(cut, &keep)?;
                     // One level means the neighbour only: a cut moved past a shared sequence or
                     // clipped scope would also cross another independent level.
