@@ -18,9 +18,10 @@ use super::{Certificate, PdfCraftApp, sign};
 use pdfcraft_engine::TrustStore;
 use sign::pdf::TrustSource;
 
-/// Opens the viewer on `chain` (the signer first), with the signer selected.
-pub(crate) fn open(app: &mut PdfCraftApp, chain: Vec<Certificate>) {
-    app.cert_viewer = Some(CertViewer { chain, selected: 0, tab: CertTab::Summary });
+/// Opens the viewer on `chain` (the signer first), with the signer selected. `doc_timestamp` marks the chain of a
+/// document timestamp.
+pub(crate) fn open(app: &mut PdfCraftApp, chain: Vec<Certificate>, doc_timestamp: bool) {
+    app.cert_viewer = Some(CertViewer { chain, doc_timestamp, selected: 0, tab: CertTab::Summary });
 }
 
 /// The chain as a tree, root first: the entry at `at` is the certificate `len - 1 - at` of the chain, `at` levels
@@ -123,13 +124,18 @@ enum TrustNote {
 }
 
 /// The note for `chain[selected]` against everything signature validation anchors on. Only the entries above the
-/// selection count: a trusted certificate below it vouches for nothing here.
-fn trust_note(store: &TrustStore, chain: &[Certificate], selected: usize) -> TrustNote {
+/// selection count: a trusted certificate below it vouches for nothing here. A document timestamp's chain is judged
+/// against the user's own certificates alone, as validation does: loaded lists never vouch for a time-stamp authority.
+fn trust_note(store: &TrustStore, chain: &[Certificate], selected: usize, timestamp: bool) -> TrustNote {
     let Some(c) = chain.get(selected) else { return TrustNote::Untrusted };
-    match store.source_of(c) {
+    let source = |c: &Certificate| match store.source_of(c) {
+        Some(TrustSource::List(_)) if timestamp => None,
+        s => s,
+    };
+    match source(c) {
         Some(TrustSource::User) => TrustNote::Own,
         Some(TrustSource::List(name)) => TrustNote::Listed(name),
-        None if chain[selected + 1..].iter().any(|x| store.source_of(x).is_some()) => TrustNote::Above,
+        None if chain.get(selected + 1..).unwrap_or_default().iter().any(|x| source(x).is_some()) => TrustNote::Above,
         None => TrustNote::Untrusted,
     }
 }
@@ -173,7 +179,7 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &TrustStore, trust: &mut
             }
             match v.tab {
                 CertTab::Trust => {
-                    let note = trust_note(trusted, &v.chain, v.selected);
+                    let note = trust_note(trusted, &v.chain, v.selected, v.doc_timestamp);
                     Text::new(match &note {
                         TrustNote::Own => tl!("This certificate is in your list of trusted certificates.").to_string(),
                         TrustNote::Listed(name) => {
@@ -242,14 +248,17 @@ mod tests {
         let (signer, ca, root) = (cert("signer"), cert("ca"), cert("root"));
         let chain = [signer.clone(), ca, root.clone()];
         let mut store = TrustStore::default();
-        assert_eq!(trust_note(&store, &chain, 0), TrustNote::Untrusted);
+        assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Untrusted);
         // A loaded list that holds the root vouches for the root, and for what is below it.
         store.add_list(TrustList { name: "EU".into(), certs: std::sync::Arc::new(vec![root]) });
-        assert_eq!(trust_note(&store, &chain, 2), TrustNote::Listed("EU".into()));
-        assert_eq!(trust_note(&store, &chain, 0), TrustNote::Above);
+        assert_eq!(trust_note(&store, &chain, 2, false), TrustNote::Listed("EU".into()));
+        assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Above);
+        // ...but never for a time-stamp authority: its row stays untrusted, so the Add button shows.
+        assert_eq!(trust_note(&store, &chain, 2, true), TrustNote::Untrusted);
+        assert_eq!(trust_note(&store, &chain, 0, true), TrustNote::Untrusted);
         // A trusted signer below the selection vouches for nothing above it.
         store.certs.push(signer);
-        assert_eq!(trust_note(&store, &chain, 0), TrustNote::Own);
-        assert_eq!(trust_note(&store, &chain[..2], 1), TrustNote::Untrusted);
+        assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Own);
+        assert_eq!(trust_note(&store, &chain[..2], 1, false), TrustNote::Untrusted);
     }
 }
