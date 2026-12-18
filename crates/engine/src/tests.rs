@@ -16193,8 +16193,14 @@ fn scaling_pages_needs_the_comments_permission_too() {
     assert_eq!(check_permission(&scale, &modify_only), Err(EditError::NotPermitted("comments")));
     let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
     assert_eq!(check_permission(&scale, &both), Ok(()));
-    let spec = crate::commands::command("page.scale").expect("registered");
-    assert_eq!(spec.needs, crate::commands::Needs::ModifyAndAnnotate);
+    // The command is not offered for a document that withholds comments, and the owner has it.
+    let bytes = protected("", "owner", -1 ^ 32);
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
+    let enabled = |s: &Session, id| commands::is_enabled(commands::command("page.scale").unwrap(), s, Some(id));
+    assert!(s.get(id).unwrap().allows_modification() && !enabled(&s, id), "modifying alone is not enough");
+    let oid = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
+    assert!(enabled(&s, oid), "the owner may scale");
 }
 
 /// A scaling that would leave a page's measuring scale with factors no scale can hold is refused
