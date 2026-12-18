@@ -19,8 +19,9 @@ pub enum SharedMeasures {
     /// A rescaled copy of their own.
     #[default]
     Split,
-    /// `(shared, existing)`: the scaled pages use `existing`, one of the matches
-    /// [`shared_measures`] lists for `shared`. Shared scales not named are split.
+    /// `(shared, existing)`: the scaled pages use `existing`, a scale that matches `shared` as the
+    /// ones [`shared_measures`] lists do; it is checked on its own, not looked up in that list.
+    /// Shared scales not named are split.
     Reuse(Vec<(ObjRef, ObjRef)>),
 }
 
@@ -58,7 +59,8 @@ pub struct ScaleMatch {
     pub page_count: usize,
 }
 
-/// At most this many pages are listed per scale; the counts say how many there are.
+/// At most this many of the pages left as they are are listed per scale and per match; the counts
+/// say how many there are. The scaled pages are those the caller chose, and are all listed.
 pub const MAX_LISTED_PAGES: usize = 20;
 
 fn listed(pages: &BTreeSet<usize>) -> Vec<usize> {
@@ -185,6 +187,10 @@ impl Scaling {
                     return;
                 }
                 self.report.measures += 1;
+                let has_label = md.get(b"R").is_some_and(|r| doc.resolve(r).as_string().is_some_and(|t| !t.to_text().is_empty()));
+                if has_label && new.get(b"X") != md.get(b"X") && new.get(b"R") == md.get(b"R") {
+                    self.report.ratios_unchanged += 1;
+                }
                 let new = match key {
                     Some(k) => {
                         let copy = doc.add(Object::Dict(new));
@@ -411,15 +417,15 @@ pub(super) fn reuse_map(
     Ok(out)
 }
 
-/// The scale at `r`, when a measurement reader can read its factors: none of `/X`, `/Y`, `/D`
-/// and `/A` is written as an empty array, which a reader refuses though an absent `/Y` reads as
-/// `/X`, and each factor written is finite and within 1e-12 to 1e12, as the reader requires.
-/// Others are never offered or reused.
+/// The scale at `r`, when a measurement reader can read its factors: `/D` and `/A` are there, and
+/// none of `/X`, `/Y`, `/D` and `/A` is written as an empty array, which a reader refuses though an
+/// absent `/Y` reads as `/X`, and each factor it checks is finite and within 1e-12 to 1e12, as the
+/// reader requires (see [`Scale::in_reader_range`]). Others are never offered or reused.
 fn readable(doc: &Document, r: ObjRef) -> Option<Scale> {
     let m = doc.get(r);
     let m = m.as_dict()?;
     let empty = |key: &[u8]| m.get(key).is_some_and(|a| doc.resolve(a).as_array().is_some_and(|a| a.is_empty()));
-    if [&b"X"[..], b"Y", b"D", b"A"].into_iter().any(empty) {
+    if [&b"X"[..], b"Y", b"D", b"A"].into_iter().any(empty) || !m.contains(b"D") || !m.contains(b"A") {
         return None;
     }
     Scale::read(doc, m).filter(Scale::in_reader_range)
@@ -511,7 +517,13 @@ impl Chain {
             let f = f.as_dict()?;
             let factor = number(doc, f.get(b"C")?)?;
             let whole = f.get(b"F").is_some_and(|n| matches!(doc.resolve(n).as_name(), Some(b"R" | b"T")));
-            let d = f.get(b"D").and_then(|d| number(doc, d)).filter(|d| *d >= 1.0).unwrap_or(if is_fraction(doc, f) { 16.0 } else { 100.0 });
+            // As the reader takes `/D`: a whole number, else its default.
+            let d = f
+                .get(b"D")
+                .and_then(|d| doc.resolve(d).as_int())
+                .and_then(|d| i32::try_from(d).ok())
+                .filter(|d| *d >= 1)
+                .map_or(if is_fraction(doc, f) { 16.0 } else { 100.0 }, f64::from);
             step = if whole { 1.0 } else { 1.0 / d };
             formats.push(Format { factor, shown: shown(doc, f) });
         }
@@ -519,7 +531,8 @@ impl Chain {
             [f] => {
                 let entry = |key: &[u8]| f.shown.iter().find(|(k, _)| k == key).map(|(_, o)| o);
                 entry(b"F").and_then(Object::as_name).is_some_and(|n| matches!(n, b"D" | b"R"))
-                    && entry(b"RD").is_some_and(|o| matches!(o, Object::String(t) if t.bytes == b"."))
+                    // An empty `/RD` is the point to a reader.
+                    && entry(b"RD").is_some_and(|o| matches!(o, Object::String(t) if t.bytes == b"." || t.bytes.is_empty()))
             }
             _ => false,
         };
@@ -582,7 +595,7 @@ impl Scale {
     fn reads_as(&self, other: &Scale) -> bool {
         let origins = match (&self.origin, &other.origin) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-6),
+            (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).enumerate().all(|(axis, (x, y))| self.origin_close(axis, (x - y).abs())),
             _ => false,
         };
         // Scaling copies every factor but the first of `/X` and `/Y` as written, so those must be
@@ -593,6 +606,15 @@ impl Scale {
             && self.fixed == other.fixed
             && (!self.one_unit() || other.one_unit())
             && self.readings_match(other)
+    }
+
+    /// Whether origins `delta` user units apart on `axis` are the same to within 1e-6 and move no
+    /// coordinate reading, which is `delta` times the factors of `/X` (or `/Y` and `/CYX`), by more
+    /// than half the step it is shown to.
+    fn origin_close(&self, axis: usize, delta: f64) -> bool {
+        let [x, y] = &self.scaled;
+        let (chain, through) = if axis == 1 && !y.formats.is_empty() { (y, self.cyx.unwrap_or(1.0).abs()) } else { (x, 1.0) };
+        delta <= 1e-6 && chain.absorbs(delta * through)
     }
 
     /// Whether a radius or diameter reads through this scale: its x and y factors agree to the
@@ -616,8 +638,8 @@ impl Scale {
 
     /// Whether a distance up to [`MATCH_SPAN`] and an area up to its square read within half
     /// the step they are shown to, which can be finer than `/X`'s: the distance's own (`/D`),
-    /// and the area's (`/A`), or the distance's when every chain is plain and a reader shows
-    /// areas to that precision too.
+    /// and the area's (`/A`), or the smaller of the area's and the distance's when every chain
+    /// is plain and a reader shows areas to the distance's precision too.
     fn readings_match(&self, other: &Scale) -> bool {
         let (Some((x, y)), Some((u, v))) = (self.factors(), other.factors()) else { return false };
         let [distance, area, ..] = &self.fixed;
@@ -625,8 +647,9 @@ impl Scale {
         distance.absorbs((x - u).abs().max((y - v).abs()) * MATCH_SPAN) && area.absorbs_to((x * y - u * v).abs() * MATCH_SPAN * MATCH_SPAN, area_step)
     }
 
-    /// Whether every first factor a measurement reader checks is one it takes: `/X`, `/D`, `/A`
-    /// and `/Y` times `/CYX` as written, and `/Y` alone too unless every chain is plain. Other
+    /// Whether every factor a measurement reader checks is one it takes: the first of `/X`, `/D`,
+    /// `/A` and `/Y` times `/CYX` as written, and `/Y` alone too unless every chain is plain; for a
+    /// scale that is not plain, every factor of those chains and `/CYX` beside a `/Y`. Other
     /// reasons a reader refuses a scale are left to the engine's check after scaling.
     fn in_reader_range(&self) -> bool {
         let ok = |f: f64| f.is_finite() && (1e-12..=1e12).contains(&f);
@@ -637,7 +660,12 @@ impl Scale {
         // A reader needs `/CYX` beside a `/Y`.
         let y_through_cyx = first(y).map(|f| self.cyx.map_or(f64::NAN, |c| f * c));
         let y_alone = first(y).filter(|_| !plain);
-        [first(x), y_through_cyx, y_alone, first(distance), first(area)].into_iter().flatten().all(ok)
+        let firsts = [first(x), y_through_cyx, y_alone, first(distance), first(area)].into_iter().flatten().all(ok);
+        // A scale that isn't plain is read in full, each factor of each chain checked.
+        let all = plain
+            || ([x, y, distance, area].into_iter().all(|c| c.formats.iter().all(|f| ok(f.factor)))
+                && (y.formats.is_empty() || self.cyx.is_some_and(ok)));
+        firsts && all
     }
 
     /// Every chain read is plain ([`Chain::plain`]); an absent `/Y` counts as plain.

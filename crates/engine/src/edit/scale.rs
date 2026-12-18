@@ -33,6 +33,16 @@ pub(super) fn scale_pages(doc: &mut pdfcraft_cos::Document, pages: &[usize], req
             if left == 1 { "es" } else { "" }
         ));
     }
+    let ratios = report.ratios_unchanged;
+    if ratios > 0 {
+        doc.note_repair(format!(
+            "scaling pages left the ratio label of {ratios} measuring scale{} as {}: {} no longer say{} what a length on the scaled page stands for",
+            if ratios == 1 { "" } else { "s" },
+            if ratios == 1 { "it was" } else { "they were" },
+            if ratios == 1 { "it" } else { "they" },
+            if ratios == 1 { "s" } else { "" }
+        ));
+    }
     let patterns = report.patterns_unplaced;
     if patterns > 0 {
         doc.note_repair(format!(
@@ -92,10 +102,10 @@ fn unmark_scaled_items(doc: &mut pdfcraft_cos::Document, scaled: &std::collectio
         std::collections::BTreeMap::new();
     let mut n = 0usize;
     for a in list.iter().filter(|a| scaled.contains(&a.page)) {
-        n = n.saturating_add(1);
         if !done.insert((a.page, a.obj)) {
             continue;
         }
+        n = n.saturating_add(1);
         if !kept.contains(&a.obj) {
             doc.update_dict(a.obj, |d| {
                 d.remove(b"PCAdded");

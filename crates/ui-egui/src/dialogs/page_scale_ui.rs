@@ -37,12 +37,17 @@ fn paper_row() -> Param {
         let (w, h) = (fields.number("width").unwrap_or(0.0), fields.number("height").unwrap_or(0.0));
         let mut entries: Vec<Entry<String>> = PAPERS.iter().map(|(name, _)| Entry::new((*name).to_string(), tl!(name).to_string())).collect();
         entries.push(Entry::new(CUSTOM.to_string(), tl!("Custom").to_string()));
-        let picked = Select::new(tl!("Paper size"), Bind::given(paper_of(w, h).to_string()), &entries).show(ui);
-        if let Some(name) = picked.value()
-            && let Some((_, (pw, ph))) = PAPERS.iter().find(|(n, _)| n == name)
-        {
-            fields.set("width", *pw);
-            fields.set("height", *ph);
+        // Custom, once picked, stays shown though the size still matches a paper, until a paper is picked.
+        let shown = if fields.text("paper") == Some(CUSTOM) { CUSTOM } else { paper_of(w, h) };
+        let picked = Select::new(tl!("Paper size"), Bind::given(shown.to_string()), &entries).show(ui);
+        if let Some(name) = picked.value() {
+            if name == CUSTOM {
+                fields.set("paper", CUSTOM);
+            } else if let Some((_, (pw, ph))) = PAPERS.iter().find(|(n, _)| n == name) {
+                fields.remove("paper");
+                fields.set("width", *pw);
+                fields.set("height", *ph);
+            }
         }
         picked.response
     })
@@ -150,6 +155,19 @@ impl PdfCraftApp {
             self.open_page_scale_shared(ctx, crate::dialogs::page_scale_shared_ui::Pending { doc: id, generation, pages, request, shared });
             return;
         }
-        self.apply_edit(ctx, Edit::ScalePages { pages, request });
+        self.scale_pages_and_tell(ctx, id, pages, request);
+    }
+
+    /// Scales `pages` of the active document `id`, and tells the user what the scaling left behind
+    /// (the repairs it recorded), which otherwise show only in Document properties.
+    pub(crate) fn scale_pages_and_tell(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId, pages: Vec<usize>, request: ScaleRequest) {
+        let before = self.session.get(id).map_or(0, |d| d.repair_log().len());
+        if !self.apply_edit(ctx, Edit::ScalePages { pages, request }) {
+            return;
+        }
+        let left: Vec<String> = self.session.get(id).map(|d| d.repair_log().into_iter().skip(before).collect()).unwrap_or_default();
+        if !left.is_empty() {
+            self.notify_error(left.join("\n"));
+        }
     }
 }

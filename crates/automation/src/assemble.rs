@@ -197,6 +197,7 @@ impl Automation {
         let mut out = self.apply(a, Edit::ScalePages { pages, request })?;
         out["repairs"] = json!(self.doc(a)?.repair_log().into_iter().skip(repairs_before).collect::<Vec<_>>());
         out["page_sizes"] = json!(self.doc(a)?.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        out["notes"] = json!(["Content that pops more graphics states than it pushes can escape the scaling.", "Thumbnails are not rescaled."]);
         Ok(out)
     }
 

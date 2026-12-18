@@ -174,7 +174,11 @@ fn a_scale_every_scaled_page_shares_asks_nothing() {
 /// Five 300 x 400 pages: pages 1-2 share a 1 pt = 1 ft scale, pages 3-4 a 1 pt = 3 ft one, and page 5 uses 1 pt = 0.5 ft.
 fn two_shared() -> Vec<u8> {
     let page = |m: u32| format!("<< /Type /Page /Parent 2 0 R /Contents 11 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>");
-    let rl = |c: &str| format!("<< /Type /Measure /Subtype /RL /R (1 pt = {c} ft) /X [<< /U (ft) /C {c} /D 100 >>] >>");
+    let rl = |c: &str| {
+        format!(
+            "<< /Type /Measure /Subtype /RL /R (1 pt = {c} ft) /X [<< /U (ft) /C {c} /D 100 >>] /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 1 >>] >>"
+        )
+    };
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 /MediaBox [0 0 300 400] >>".into(),

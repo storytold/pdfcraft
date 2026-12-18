@@ -143,6 +143,37 @@ fn type_width_in_points(h: &mut Harness<'static, PdfCraftApp>, width: &str) {
 }
 
 #[test]
+fn custom_can_be_picked_while_the_size_matches_a_paper() {
+    let mut h = harness();
+    open_dialog(&mut h);
+    pick_paper(&mut h, "A5");
+    h.get_by_value("A5");
+    h.get_by_label("Paper size").click();
+    h.run_steps(2);
+    // The list lays out only the rows in view: wheel it until Custom is among them.
+    for _ in 0..40 {
+        if let Some(option) = h.query_all_by_role_and_label(Role::ListBoxOption, "Custom").next() {
+            option.scroll_to_me();
+            break;
+        }
+        let list = h.query_all_by_role(Role::ListBox).next().expect("an open list").rect();
+        h.event(egui::Event::PointerMoved(list.center()));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -60.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Custom").click();
+    h.run_steps(3);
+    h.get_by_value("Custom");
+}
+
+#[test]
 fn a_size_larger_than_a_printer_paper_is_taken() {
     let mut h = harness();
     open_dialog(&mut h);

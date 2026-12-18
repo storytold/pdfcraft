@@ -217,6 +217,18 @@ fn annotation_geometry_moves_and_no_zoom_keeps_its_size() {
 }
 
 #[test]
+fn a_malformed_stroke_does_not_keep_the_others_from_moving_with_the_rect() {
+    let mut doc = letter("/Annots [<< /Subtype /Ink /Rect [0 0 100 100] /InkList [[0 0 100 100] [5 5 7]] >>]");
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let strokes = list[0].as_dict().unwrap().get(b"InkList").unwrap().as_array().unwrap().clone();
+    let end = mapped(&doc, 0, 100.0, 100.0);
+    let first = strokes[0].as_array().unwrap();
+    assert!(close(first[2].as_f64().unwrap(), end.0) && close(first[3].as_f64().unwrap(), end.1), "the readable stroke moved");
+    assert_eq!(strokes[1].as_array().unwrap().len(), 3, "the one that is no points is as it was");
+}
+
+#[test]
 fn measurements_still_read_true_and_geospatial_ones_are_reported() {
     // Points to feet, then feet to inches for distances and square inches for areas.
     let measure = "<< /Type /Measure /Subtype /RL /R (1 in = 1 ft) /X [<< /U (ft) /C 0.1 >>] /D [<< /U (in) /C 12 >>] \
@@ -248,6 +260,23 @@ fn measurements_still_read_true_and_geospatial_ones_are_reported() {
     assert!(close(origin[0], at.0) && close(origin[1], at.1), "the origin moves with the content");
     assert_eq!(report.geo_measures_unchanged, 1, "a geospatial measure is not rescaled, and said");
     assert_eq!(m.get(b"R").unwrap().as_string().unwrap().to_text(), "1 in = 2 ft", "the ratio says what an inch now stands for");
+}
+
+#[test]
+fn a_ratio_label_that_is_not_a_equals_b_is_reported_as_left_alone() {
+    let annot = |label: &str| {
+        format!(
+            "<< /Subtype /Line /Rect [0 0 100 100] /L [0 0 100 0] /Measure << /Type /Measure /Subtype /RL /R ({label}) /X [<< /U (ft) /C 0.1 >>] >> >>"
+        )
+    };
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [{} {}] >>", annot("1 in = 1 ft"), annot("1:100")),
+        CONTENT,
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!((report.measures, report.ratios_unchanged), (2, 1), "only the label that could not be rescaled is reported");
 }
 
 #[test]
@@ -595,8 +624,9 @@ fn a_named_destination_shared_with_a_remote_go_to_is_copied() {
     assert_eq!(doc.get(obj(9)).as_array().unwrap()[2], Object::Int(500), "the shared array, which the remote go-to reads, stays");
 }
 
-/// Bookmark readers take an action with no `/S` as the go-to its `/D` suggests; a remote go-to's
-/// `/D`, and a `/D` in an untyped action that is not a bookmark's, are left alone.
+/// Bookmark readers take an action with no `/S` and no `/F` as the go-to its `/D` suggests; a
+/// remote go-to's `/D` (also an untyped action's that names a file), and a `/D` in an untyped
+/// action that is not a bookmark's, are left alone.
 #[test]
 fn a_bookmark_action_without_a_type_moves_its_destination() {
     let mut doc = build(&[
@@ -766,8 +796,9 @@ fn a_no_zoom_measurement_keeps_its_scale_and_its_origin_moves_with_it() {
 }
 
 /// Three 300×600 pages: the first two share scale 6 (1 pt = 1 ft); the third uses scales 7 to 11.
-/// Halving the first page needs 1 pt = 2 ft there: 7 reads so, 8 near enough at its precision,
-/// 9 not near enough, 10 in other units and 11 as a geospatial scale.
+/// Halving the first page needs 1 pt = 2 ft there: 7 reads so, 8 reads lengths the same to the
+/// precision shown but not areas (so it is no match), 9 is not near enough even for lengths, 10 is
+/// in other units and 11 is a geospatial scale.
 fn shared_scale_doc() -> Document {
     let page = |vp: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 12 0 R /VP [{vp}] >>");
     let vp = |m: u32| format!("<< /BBox [0 0 100 100] /Measure {m} 0 R >>");
@@ -924,8 +955,8 @@ fn a_long_ratio_is_listed_cut_short() {
         &page(6),
         &page(6),
         &page(7),
-        &format!("<< /Type /Measure /Subtype /RL /R (é{long}) /X [<< /U (ft) /C 1 >>] >>"),
-        &format!("<< /Type /Measure /Subtype /RL /R ({long}) /X [<< /U (ft) /C 2 >>] >>"),
+        &format!("<< /Type /Measure /Subtype /RL /R (é{long}) {} >>", readable_entries("/X [<< /U (ft) /C 1 >>]")),
+        &format!("<< /Type /Measure /Subtype /RL /R ({long}) {} >>", readable_entries("/X [<< /U (ft) /C 2 >>]")),
         CONTENT,
     ]);
     let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
@@ -939,9 +970,22 @@ fn a_long_ratio_is_listed_cut_short() {
     }
 }
 
+/// `entries` with the `/D` and `/A` a reader needs added when absent: ones as coarse as a scale
+/// has, so they hold nothing apart that the entries under test do not.
+fn readable_entries(entries: &str) -> String {
+    let d = if entries.contains("/D [") { "" } else { " /D [<< /U (ft) /C 1 /D 1 >>]" };
+    let a = if entries.contains("/A [") { "" } else { " /A [<< /U (sq ft) /C 0.000001 /D 1 >>]" };
+    format!("{entries}{d}{a}")
+}
+
 /// Pages 1 and 2 share `shared` (obj 6); page 3 uses `candidate` (obj 7). Scaling page 1 by a
 /// half doubles the first `/X` factor of its copy.
 fn pair_doc(shared: &str, candidate: &str) -> Document {
+    pair_doc_as_written(&readable_entries(shared), &readable_entries(candidate))
+}
+
+/// [`pair_doc`] with the two scales' entries as given.
+fn pair_doc_as_written(shared: &str, candidate: &str) -> Document {
     let page =
         |m: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 8 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>");
     build(&[
@@ -994,8 +1038,8 @@ fn a_scale_is_matched_to_the_precision_of_its_distance_and_area_formats() {
     let coarse = "/D [<< /U (ft) /C 1 /D 100 >>]";
     let pair = |c: &str, d: &str| pair_matches(&format!("{} {d}", x("1")), &format!("{} {d}", x(c)));
     assert!(pair("2", fine));
-    assert!(pair("2.000001", coarse), "500 ft and 500.0005 ft both show 500.00");
-    assert!(!pair("2.000001", fine), "500.000000 ft against 500.000500 ft");
+    assert!(pair("2.000001", coarse), "2000 ft and 2000.001 ft both show 2000.00");
+    assert!(!pair("2.000001", fine), "2000.000000 ft against 2000.001000 ft");
     let area = "/A [<< /U (sq ft) /C 1 /D 100 >>]";
     assert!(pair("2.000000001", area));
     assert!(!pair("2.000001", area), "a 1000 pt square reads 4 sq ft apart");
@@ -1003,7 +1047,7 @@ fn a_scale_is_matched_to_the_precision_of_its_distance_and_area_formats() {
 
 #[test]
 fn a_match_search_cut_short_says_so() {
-    // Page 1 uses S; MAX_MATCHES + 1 more pages each use their own copy of S halved.
+    // Pages 1 and 2 use S; MAX_MATCHES + 1 more pages each use their own copy of S halved.
     let count = MAX_MATCHES + 3;
     let page = |m: usize| {
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 3 0 R /VP [<< /BBox [0 0 100 100] /Measure {m} 0 R >>] >>")
@@ -1016,12 +1060,60 @@ fn a_match_search_cut_short_says_so() {
         CONTENT.into(),
     ];
     objs.extend((0..count).map(|i| page(if i < 2 { s } else { s + i - 1 })));
-    objs.push("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 >>] >>".into());
-    objs.extend((2..count).map(|_| "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 2 >>] >>".to_string()));
+    objs.push(format!("<< /Type /Measure /Subtype /RL {} >>", readable_entries("/X [<< /U (ft) /C 1 >>]")));
+    objs.extend((2..count).map(|_| format!("<< /Type /Measure /Subtype /RL {} >>", readable_entries("/X [<< /U (ft) /C 2 >>]"))));
     let doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
     let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
     let [one] = shared.as_slice() else { panic!("one shared scale: {shared:?}") };
     assert_eq!((one.matches.len(), one.matches_complete), (MAX_MATCHES, false));
+}
+
+/// Whether the scale written as `candidate`, with its entries as they are, is listed as a match
+/// for `shared`'s rescaled copy.
+fn listed_as_written(shared: &str, candidate: &str) -> bool {
+    let doc = pair_doc_as_written(shared, candidate);
+    let listed = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();
+    let [s] = listed.as_slice() else { panic!("one shared scale: {listed:?}") };
+    s.matches.iter().any(|m| m.measure == obj(7))
+}
+
+#[test]
+fn a_scale_a_reader_refuses_is_not_listed_as_a_match() {
+    let x = |c: &str| format!("/X [<< /U (ft) /C {c} /D 1 >> << /U (in) /C 10000000000000 >>]");
+    let rest = "/D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 0.000001 /D 1 >>]";
+    let shared = format!("{} {rest}", x("1"));
+    assert!(!listed_as_written(&shared, &format!("{} {rest}", x("2"))), "a later factor past 1e12");
+    let small = "/X [<< /U (ft) /C 1 /D 1 >> << /U (in) /C 12 >>]";
+    let shared = format!("{small} {rest}");
+    let candidate = "/X [<< /U (ft) /C 2 /D 1 >> << /U (in) /C 12 >>]";
+    assert!(listed_as_written(&shared, &format!("{candidate} {rest}")), "the control: the same scale with a factor in range");
+    assert!(!listed_as_written(&shared, &format!("{candidate} /A [<< /U (sq ft) /C 0.000001 /D 1 >>]")), "no /D");
+    assert!(!listed_as_written(&shared, &format!("{candidate} /D [<< /U (ft) /C 1 >>]")), "no /A");
+}
+
+#[test]
+fn a_distance_precision_that_is_not_a_whole_number_reads_as_a_hundredth() {
+    // A reader takes `/D 2.5` as its default, 100: 2000 ft and 2000.1 ft show apart.
+    let x = |c: &str, d: &str| format!("/X [<< /U (ft) /C {c} {d} >>] /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 0.000001 /D 1 >>]");
+    assert!(listed_as_written(&x("1", "/D 2.5"), &x("2", "/D 2.5")), "the control: the same factor");
+    assert!(!listed_as_written(&x("1", "/D 2.5"), &x("2.0001", "/D 2.5")));
+    assert!(listed_as_written(&x("1", "/D 2.0"), &x("2.0000001", "/D 2.0")), "a whole number written as a real is one");
+}
+
+#[test]
+fn an_empty_decimal_mark_is_the_point_for_areas_too() {
+    // Every chain is plain, so areas are shown to the distance's step, finer than the area's own.
+    let x = |c: &str| format!("/X [<< /U (ft) /C {c} /RD () >>] /D [<< /U (ft) /C 1 /RD () >>] /A [<< /U (sq ft) /C 1 /D 1 /RD () >>]");
+    assert!(!listed_as_written(&x("1"), &x("2.0000001")), "an area 0.4 sq ft apart shows apart to 0.01");
+    assert!(listed_as_written(&x("1"), &x("2")));
+}
+
+#[test]
+fn origins_match_to_what_a_coordinate_reading_shows() {
+    // 1 pt = 1e6 ft: an origin 5e-7 off reads half a foot off, past the hundredth a coordinate shows.
+    let x = |o: &str| format!("/X [<< /U (ft) /C 1000000 >>] /D [<< /U (ft) /C 1 >>] /A [<< /U (sq ft) /C 1000000000000 /D 1 >>] /O [{o}]");
+    assert!(listed_as_written(&x("10 10").replace("1000000 >>", "500000 >>"), &x("5 5")), "the same origin once scaled");
+    assert!(!listed_as_written(&x("10 10").replace("1000000 >>", "500000 >>"), &x("5.0000005 5")));
 }
 
 #[test]
@@ -1112,8 +1204,8 @@ fn the_pages_listed_with_a_shared_scale_are_bounded() {
     let kids: Vec<String> = (3..3 + count).map(|n| format!("{n} 0 R")).collect();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), format!("<< /Type /Pages /Kids [{}] /Count {count} >>", kids.join(" "))];
     objs.extend((0..count).map(|i| page(if i <= KEPT { s } else { c })));
-    objs.push("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 >>] >>".into());
-    objs.push("<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 2 >>] >>".into());
+    objs.push(format!("<< /Type /Measure /Subtype /RL {} >>", readable_entries("/X [<< /U (ft) /C 1 >>]")));
+    objs.push(format!("<< /Type /Measure /Subtype /RL {} >>", readable_entries("/X [<< /U (ft) /C 2 >>]")));
     objs.push(CONTENT.into());
     let doc = build(&objs.iter().map(String::as_str).collect::<Vec<_>>());
     let shared = shared_measures(&doc, &[0], &request(150.0, 300.0)).unwrap();

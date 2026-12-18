@@ -671,7 +671,7 @@ impl<'a> Inspector<'a> {
 
     /// The non-empty local file an action's `/F` names (a string or a file specification), shared
     /// by GoToR and Launch. A URL file system (`/FS /URL`) names no local file.
-    fn action_file(&self, action: &Dictionary) -> Option<String> {
+    pub(super) fn action_file(&self, action: &Dictionary) -> Option<String> {
         if self.name(action, b"FS").as_deref() == Some("URL") {
             return None;
         }

@@ -4189,6 +4189,8 @@ fn scaling_pages_to_a_size_through_tools() {
     let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [1], "width": 400, "height": 600 }));
     assert_eq!(r["page_sizes"][0], json!([400.0, 600.0]), "the page takes the size asked for");
     assert_eq!(r["page_sizes"][1], json!([200.0, 300.0]), "other pages are untouched");
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("escape the scaling") && notes.contains("Thumbnails"), "the limits are told: {notes}");
     assert!(width(&mut a, 1) > before * 1.5, "the text grows with the page");
     assert_eq!(page_text(&mut a, doc)[0], "Page 1");
     ok(&mut a, "edit_undo", json!({ "doc": doc }));

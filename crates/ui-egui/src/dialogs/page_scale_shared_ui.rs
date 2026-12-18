@@ -7,7 +7,7 @@ use craft::ui::dialog::dialog_id;
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use pdfcraft_cos::ObjRef;
-use pdfcraft_engine::{DocId, Edit, ScaleRequest, SharedMeasures, SharedScale};
+use pdfcraft_engine::{DocId, ScaleRequest, SharedMeasures, SharedScale};
 
 use crate::PdfCraftApp;
 use crate::i18n;
@@ -134,13 +134,20 @@ fn explanation(shared: &[SharedScale]) -> String {
         Some(why) => lines.push(why.to_string()),
         None => {
             for s in shared.iter().filter(|s| s.matches.is_empty() && s.matches_complete) {
-                lines.push(i18n::fmt(
-                    tl!("No other scale reads as {scale} would, so its pages get their own scale either way."),
-                    &[("scale", &scale_name(s.ratio.as_deref(), s.measure))],
-                ));
+                let name = scale_name(s.ratio.as_deref(), s.measure);
+                lines.push(if s.scale.is_none() {
+                    i18n::fmt(tl!("The pages that use {scale} are scaled by different amounts, so no one scale matches them all and they get their own scale."), &[("scale", &name)])
+                } else {
+                    i18n::fmt(tl!("No other scale reads as {scale} would, so its pages get their own scale either way."), &[("scale", &name)])
+                });
             }
             if shared.iter().any(|s| !s.matches_complete) {
-                lines.push(tl!("More scales may match than are listed: the document has too many scales to compare them all.").to_string());
+                lines.push(
+                    tl!(
+                        "More scales may match than are listed: the list is limited, and the search stops early in a document with very many scales."
+                    )
+                    .to_string(),
+                );
             }
             lines.push(
                 tl!("A matching scale reads the same except where a value falls on a rounding step, which can show one step apart.").to_string(),
@@ -197,7 +204,7 @@ impl PdfCraftApp {
             return;
         }
         let request = ScaleRequest { shared: choice_of(&result.fields, &pending.shared), ..pending.request };
-        self.apply_edit(ctx, Edit::ScalePages { pages: pending.pages, request });
+        self.scale_pages_and_tell(ctx, pending.doc, pending.pages, request);
     }
 }
 
@@ -226,5 +233,14 @@ mod tests {
         assert!(explanation(&[shared(32, false)]).contains(more));
         assert!(!explanation(&[shared(1, true)]).contains(more));
         assert!(params(&[shared(32, false)]).len() == 2, "the listed matches stay offered");
+    }
+
+    #[test]
+    fn a_scale_with_no_one_amount_says_so_beside_one_that_has_a_match() {
+        let mut mixed = shared(0, true);
+        mixed.scale = None;
+        let said = explanation(&[shared(1, true), mixed]);
+        assert!(said.contains("scaled by different amounts"), "{said}");
+        assert!(!said.contains("No other scale reads as"), "{said}");
     }
 }

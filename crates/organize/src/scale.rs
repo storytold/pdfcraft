@@ -96,6 +96,9 @@ pub struct ScaleReport {
     pub measures_unscalable: usize,
     /// Uses of a shared measuring scale pointed at an existing one ([`SharedMeasures::Reuse`]).
     pub measures_reused: usize,
+    /// Rescaled rectilinear `/Measure` dictionaries whose ratio label `/R` is not written as
+    /// "a U = b V": its factor was rescaled, but the label keeps its old words.
+    pub ratios_unchanged: usize,
 }
 
 /// Where one page's content lands, in its unrotated user space.
@@ -321,7 +324,10 @@ fn move_annotation(doc: &Document, annot: &Dict, p: &Placement) -> Option<Dict> 
     }
     for key in [&b"InkList"[..], b"Path"] {
         let strokes = annot.get(key).map(|o| doc.resolve(o));
-        let mapped: Option<Vec<Object>> = strokes.as_deref().and_then(Object::as_array).and_then(|s| s.iter().map(|s| pairs(doc, s, p)).collect());
+        // A stroke that doesn't read as points (an odd length, a non-number) is no drawing for a
+        // reader to move, and stays as it is; it doesn't keep the others from moving with the /Rect.
+        let mapped: Option<Vec<Object>> =
+            strokes.as_deref().and_then(Object::as_array).map(|s| s.iter().map(|s| pairs(doc, s, p).unwrap_or_else(|| s.clone())).collect());
         if let Some(m) = mapped {
             out.set(key.to_vec(), Object::Array(m));
             changed = true;
@@ -515,7 +521,7 @@ enum Ctx {
     Dest,
     /// The catalog's `/Dests` dictionary, or a node of the `/Dests` name tree.
     Dests,
-    /// A bookmark's action `/A`, whose `/D` readers take as a go-to's when it has no `/S`.
+    /// A bookmark's action `/A`, whose `/D` readers take as a go-to's when it has no `/S` and no `/F`.
     BookmarkAction,
 }
 

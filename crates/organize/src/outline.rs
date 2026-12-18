@@ -316,9 +316,9 @@ fn view_of_explicit(doc: &Document, dest: &[Object]) -> Option<(Vec<u8>, Vec<Opt
 }
 
 /// The explicit destination an item goes to: its `/Dest` when that names a page here, else the
-/// destination of its GoTo action `/A` (or of an action without a type). Another action's `/D` is
-/// not a place here: a remote go-to's names a page or destination of the other file (ISO 32000-2
-/// §12.6.4.3).
+/// destination of its GoTo action `/A` (or of an action without a type that names no file, `/F`).
+/// Another action's `/D` is not a place here: a remote go-to's names a page or destination of the
+/// other file (ISO 32000-2 §12.6.4.3).
 fn item_dest(doc: &Document, targets: &mut Targets, d: &Dict) -> Option<Vec<Object>> {
     if let Some(dest) = d.get(b"Dest").and_then(|dest| explicit_dest(doc, targets, dest, 0))
         && page_of_explicit(targets, &dest).is_some()
