@@ -409,6 +409,15 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
     let a = find(doc, page, index)?;
     let p = page_list(doc).swap_remove(page);
     let raw = contents(doc, &p)?;
+    let entry_refs: Vec<Option<pdfcraft_cos::ObjRef>> = raw
+        .iter()
+        .map(|entry| match entry {
+            Object::Ref(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> =
+        raw.iter().map(|entry| replay_wrapper(doc, entry).map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))).collect();
     let mut remove = std::collections::BTreeSet::new();
     for (i, entry) in raw.iter().enumerate() {
         if entry.as_ref() != Some(a.obj) {
@@ -416,17 +425,11 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
         }
         remove.insert(i);
         // Remove an opening/closing replay pair only when both wrappers are adjacent to the
-        // deleted owner and name that entry occurrence.
+        // deleted owner and owned by that occurrence, even when its saved index is stale.
         if let (Some(open), Some(close)) = (i.checked_sub(1), i.checked_add(1))
             && close < raw.len()
-            && let (Some((owner1, occurrence1, closing1)), Some((owner2, occurrence2, closing2))) =
-                (replay_wrapper(doc, &raw[open]), replay_wrapper(doc, &raw[close]))
-            && owner1 == a.obj
-            && owner2 == a.obj
-            && occurrence1 == i
-            && occurrence2 == i
-            && !closing1
-            && closing2
+            && crate::restack::replay_owner_at(&entry_refs, &wrappers, open) == Some(i)
+            && crate::restack::replay_owner_at(&entry_refs, &wrappers, close) == Some(i)
         {
             remove.insert(open);
             remove.insert(close);

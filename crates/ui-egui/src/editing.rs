@@ -244,6 +244,7 @@ struct PictureSelection {
     rect: [f64; 4],
     matrix: [f64; 6],
     added: Option<usize>,
+    added_position: Option<usize>,
 }
 
 fn restack_selection(
@@ -282,8 +283,13 @@ fn restack_selection(
         } else if let Some(image) = doc.page_images(page).get(selection.index) {
             // An added picture is not listed as an Image: follow it by its own identity, never by
             // the Added index read as an Image index. Its Added target follows the restack mapping.
-            let added = doc.added_image_indexes(page).into_iter().find(|(image_index, _)| *image_index == selection.index).map(|(_, added)| added);
-            picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix, added });
+            let pairs = doc.added_image_indexes(page);
+            let added_pair = pairs.iter().find(|(image_index, _)| *image_index == selection.index).copied();
+            let added = added_pair.map(|(_, added)| added);
+            let added_position = added_pair.map(|(_, added)| {
+                pairs.iter().take_while(|(image_index, _)| *image_index != selection.index).filter(|(_, other)| *other == added).count()
+            });
+            picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix, added, added_position });
         }
     }
     if let Some((_, index)) = session.content.selected.filter(|(at, _)| *at == page)
@@ -328,10 +334,16 @@ fn after_restack(
                 if new_added.kind != pdfcraft_engine::ObjectKind::Added {
                     return None;
                 }
-                doc.added_image_indexes(pic.page)
+                let images: Vec<usize> = doc
+                    .added_image_indexes(pic.page)
                     .into_iter()
-                    .find(|(_, added_index)| *added_index == new_added.index)
+                    .filter(|(_, added_index)| *added_index == new_added.index)
                     .map(|(image_index, _)| image_index)
+                    .collect();
+                match pic.added_position {
+                    Some(position) => images.get(position).copied(),
+                    None => images.first().copied(),
+                }
             });
             if let Some(index) = mapped {
                 if let Some(selection) = session.image_selection.as_mut() {

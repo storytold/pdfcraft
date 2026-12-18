@@ -145,6 +145,47 @@ pub(crate) fn replay_closing_valid(data: &[u8]) -> bool {
     data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied())
 }
 
+/// Resolve the content-entry occurrence a replay wrapper at `pos` belongs to. The saved occurrence
+/// is trusted only while the wrapper is paired with the opposite wrapper around that occurrence;
+/// with repeated references, a stale occurrence is recovered only when one verified pair surrounds
+/// a single occurrence.
+pub(crate) fn replay_owner_at(
+    entries: &[Option<pdfcraft_cos::ObjRef>],
+    wrappers: &[Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>],
+    pos: usize,
+) -> Option<usize> {
+    let (owner, occurrence, _, _) = wrappers.get(pos).copied().flatten()?;
+    let only: Vec<usize> = entries.iter().enumerate().filter(|(_, entry)| **entry == Some(owner)).map(|(i, _)| i).collect();
+    let paired = |occurrence: usize| -> bool {
+        let (open, close) = if occurrence.checked_sub(1) == Some(pos) {
+            (pos, occurrence + 1)
+        } else if pos == occurrence + 1 {
+            let Some(open) = occurrence.checked_sub(1) else { return false };
+            (open, pos)
+        } else {
+            return false;
+        };
+        open < wrappers.len()
+            && close < wrappers.len()
+            && wrappers[open].is_some_and(|(o, _, opening, _)| o == owner && opening)
+            && wrappers[close].is_some_and(|(o, _, _, closing)| o == owner && closing)
+    };
+    if let [single] = only.as_slice() {
+        return paired(*single).then_some(*single);
+    }
+    if let Some(occurrence) = occurrence
+        && only.contains(&occurrence)
+        && paired(occurrence)
+    {
+        return Some(occurrence);
+    }
+    let around: Vec<usize> = only.iter().copied().filter(|&occurrence| paired(occurrence)).collect();
+    match around.as_slice() {
+        [single] => Some(*single),
+        _ => None,
+    }
+}
+
 /// Whether `op` builds or consumes the current path.
 fn is_path_op(op: &Op) -> bool {
     matches!(
@@ -207,7 +248,9 @@ impl Scopes {
                 let artifact = tag == Some(b"Artifact".as_slice());
                 let structure_props = op.is("BDC")
                     && match op.operands.get(1) {
-                        Some(Object::Dict(d)) => d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some(),
+                        Some(Object::Dict(d)) => {
+                            d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some() || d.get(b"Alt").is_some()
+                        }
                         Some(Object::Name(n)) => props_with_structure.contains(n.as_slice()),
                         _ => false,
                     };
@@ -723,11 +766,9 @@ impl Sheet {
             }
             if let Some(dict) = resources.get(b"Properties").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
-                    if doc
-                        .resolve(object)
-                        .as_dict()
-                        .is_some_and(|d| d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some())
-                    {
+                    if doc.resolve(object).as_dict().is_some_and(|d| {
+                        d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some() || d.get(b"Alt").is_some()
+                    }) {
                         props_with_structure.insert(name.clone());
                     }
                 }
@@ -773,63 +814,30 @@ impl Sheet {
                 Some((owner, occurrence))
             })
             .collect();
-        let mut occurrence_index: std::collections::HashMap<pdfcraft_cos::ObjRef, Vec<usize>> = std::collections::HashMap::new();
-        for (i, entry) in entries.iter().enumerate() {
-            if let Object::Ref(id) = entry {
-                occurrence_index.entry(*id).or_default().push(i);
-            }
-        }
         let is_opening = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_opening_valid(&s.data));
         let is_closing = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_closing_valid(&s.data));
+        let entry_refs: Vec<Option<pdfcraft_cos::ObjRef>> = entries
+            .iter()
+            .map(|entry| match entry {
+                Object::Ref(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = wrapper_meta
+            .iter()
+            .enumerate()
+            .map(|(i, meta)| {
+                let (owner, occurrence) = meta.as_ref()?;
+                let Object::Ref(id) = owner else { return None };
+                Some((*id, *occurrence, is_opening(i), is_closing(i)))
+            })
+            .collect();
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
         let mut wrapper_of = Vec::with_capacity(entries.len());
         for (pos, (entry, stream)) in entries.iter().zip(&streams).enumerate() {
             let wrap = wrapper_meta[pos].is_some();
-            let owner = wrapper_meta[pos].as_ref().and_then(|(owner, occurrence)| {
-                let Object::Ref(id) = owner else { return None };
-                let only = occurrence_index.get(id).map(Vec::as_slice).unwrap_or(&[]);
-                let owner_matches = |i: usize| {
-                    wrapper_meta
-                        .get(i)
-                        .and_then(|m| m.as_ref())
-                        .is_some_and(|(o, _)| matches!((o, owner), (Object::Ref(a), Object::Ref(b)) if a == b))
-                };
-                let paired = |e: usize| -> bool {
-                    let (open, close) = if e.checked_sub(1) == Some(pos) {
-                        (pos, e + 1)
-                    } else if pos == e + 1 {
-                        let Some(open) = e.checked_sub(1) else { return false };
-                        (open, pos)
-                    } else {
-                        return false;
-                    };
-                    open < entries.len()
-                        && close < entries.len()
-                        && owner_matches(open)
-                        && owner_matches(close)
-                        && is_opening(open)
-                        && is_closing(close)
-                };
-                if let [single] = only {
-                    return paired(*single).then_some(*single);
-                }
-                // For repeated references, trust the saved occurrence only when this wrapper is
-                // paired with the opposite wrapper around that owner entry. Otherwise recover the
-                // unique owner the pair surrounds, or leave ownership unknown rather than discard
-                // another occurrence's wrappers.
-                if let Some(i) = occurrence
-                    && only.contains(&i)
-                    && paired(i)
-                {
-                    return Some(i);
-                }
-                let around: Vec<usize> = only.iter().copied().filter(|&i| paired(i)).collect();
-                match around.as_slice() {
-                    [single] => Some(*single),
-                    _ => None,
-                }
-            });
+            let owner = replay_owner_at(&entry_refs, &wrappers, pos);
             wrapper_of.push(owner);
             let whole =
                 wrap || crate::place::stream_tag(doc, entry).is_some() || doc.resolve(entry).as_dict().is_some_and(|d| d.get(b"PCAdded").is_some());
