@@ -3,7 +3,7 @@
 //! [`impose`] turns the pages to print into a print-ready PDF of *sheets*, laid out the way
 //! Acrobat's Print dialog describes them:
 //! - **Size**: one page per sheet, Fit, Actual size, Shrink oversized pages or a custom scale,
-//!   centred;
+//!   centred, or moved on the sheet page by page ([`placement`]);
 //! - **Multiple**: pages per sheet in a grid (2, 4, 6, 9, 16 or custom), four page orders,
 //!   optional page borders and auto-rotation;
 //! - **Booklet**: saddle-stitched spreads (both sides, front or back only; left or right
@@ -31,6 +31,7 @@ pub use range::{Subset, position, select_listed, select_pages};
 
 mod error;
 mod imposition;
+pub mod placement;
 mod settings;
 mod sheets;
 
