@@ -521,7 +521,7 @@ enum Ctx {
     Dest,
     /// The catalog's `/Dests` dictionary, or a node of the `/Dests` name tree.
     Dests,
-    /// A bookmark's action `/A`, whose `/D` readers take as a go-to's when it has no `/S` and no `/F`.
+    /// A bookmark's action `/A`, whose `/D` readers take as a go-to's when it has no `/S` and names no usable file (`/F`).
     BookmarkAction,
 }
 
@@ -597,8 +597,11 @@ impl DestScan<'_> {
                 out.map(Object::Array)
             }
             Object::Dict(d) => {
-                // An untyped action naming a file (`/F`) is taken as a remote go-to, not a local one.
-                let action = d.get(b"S").map(|s| self.doc.resolve(s).as_name() == Some(b"GoTo")).or_else(|| d.contains(b"F").then_some(false));
+                // An untyped action naming a usable file (`/F`) is taken as a remote go-to, not a local one.
+                let action = d
+                    .get(b"S")
+                    .map(|s| self.doc.resolve(s).as_name() == Some(b"GoTo"))
+                    .or_else(|| crate::outline::names_file(self.doc, d).then_some(false));
                 let bookmark = d.contains(b"Title");
                 let mut out: Option<Dict> = None;
                 for (key, value) in d.iter() {

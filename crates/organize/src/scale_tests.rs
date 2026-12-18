@@ -635,13 +635,14 @@ fn a_bookmark_action_without_a_type_moves_its_destination() {
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /AA << /O << /D [3 0 R /FitH 500] >> >> >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
         CONTENT,
-        "<< /Type /Outlines /First 7 0 R /Last 9 0 R /Count 3 >>",
+        "<< /Type /Outlines /First 7 0 R /Last 10 0 R /Count 4 >>",
         "<< /Title (One) /Parent 6 0 R /A << /D [3 0 R /FitH 500] >> /Next 8 0 R >>",
         "<< /Title (Two) /Parent 6 0 R /Prev 7 0 R /A << /S /GoToR /F (other.pdf) /D [0 /FitH 500] >> /Next 9 0 R >>",
-        "<< /Title (Three) /Parent 6 0 R /Prev 8 0 R /A << /F (other.pdf) /D [0 /FitH 500] >> >>",
+        "<< /Title (Three) /Parent 6 0 R /Prev 8 0 R /A << /F (other.pdf) /D [0 /FitH 500] >> /Next 10 0 R >>",
+        "<< /Title (Four) /Parent 6 0 R /Prev 9 0 R /A << /F () /D [3 0 R /FitH 500] >> >>",
     ]);
     let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
-    assert_eq!(report.destinations, 1);
+    assert_eq!(report.destinations, 2);
     let top = |doc: &Document, n: u32| {
         let a = doc.get(ObjRef::new(n, 0)).as_dict().unwrap().get(b"A").unwrap().as_dict().cloned().unwrap();
         a.get(b"D").unwrap().as_array().unwrap()[2].as_f64().unwrap()
@@ -649,8 +650,9 @@ fn a_bookmark_action_without_a_type_moves_its_destination() {
     assert!(close(top(&doc, 7), mapped(&doc, 0, 0.0, 500.0).1), "the untyped bookmark action goes to the scaled page");
     assert_eq!(top(&doc, 8), 500.0, "a page number in another file stays");
     assert_eq!(top(&doc, 9), 500.0, "an untyped action naming a file is a remote go-to");
+    assert!(close(top(&doc, 10), mapped(&doc, 0, 0.0, 500.0).1), "one whose /F names no file is a go-to of this file");
     let read: Vec<_> = crate::outline::bookmarks(&doc).into_iter().map(|b| (b.title, b.page)).collect();
-    assert_eq!(read, [("One".into(), Some(0)), ("Two".into(), None), ("Three".into(), None)], "the outline reader agrees");
+    assert_eq!(read, [("One".into(), Some(0)), ("Two".into(), None), ("Three".into(), None), ("Four".into(), Some(0))], "the outline reader agrees");
     let aa = page(&doc, 0).get(b"AA").unwrap().as_dict().unwrap().get(b"O").unwrap().as_dict().cloned().unwrap();
     assert_eq!(aa.get(b"D").unwrap().as_array().unwrap()[2], Object::Int(500), "a page action's untyped /D is not read as a go-to");
 }
