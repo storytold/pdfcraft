@@ -1466,6 +1466,56 @@ fn nearby_paragraphs_stay_out_of_table_while_band_joins() {
     assert_eq!(bh.matches("<tr>").count(), 5, "header + 3 rows + totals: {bh}");
 }
 
+/// A ruled table of one row between a title band and a totals band has no row gap to compare the
+/// bands with; the rules boxing each band in with the row keep it a table.
+#[test]
+fn a_ruled_one_row_table_keeps_its_bands() {
+    let mut blocks = Vec::new();
+    let mut rules = Vec::new();
+    // Two such tables (so each column has two cells), 20 pt pitch with 8 pt gaps.
+    for (top, name) in [(700.0, "First"), (600.0, "Second")] {
+        blocks.push(line(&format!("{name} title"), 72.0, 340.0, top));
+        blocks.push(line("Pin", 72.0, 100.0, top - 20.0));
+        blocks.push(line("VCC", 160.0, 210.0, top - 20.0));
+        blocks.push(line("Supply", 280.0, 340.0, top - 20.0));
+        blocks.push(line(&format!("{name} total"), 72.0, 340.0, top - 40.0));
+        for y in [top + 16.0, top - 4.0, top - 24.0, top - 44.0] {
+            rules.push([68.0, y, 360.0, y]);
+        }
+        rules.push([68.0, top - 44.0, 68.0, top + 16.0]);
+        rules.push([360.0, top - 44.0, 360.0, top + 16.0]);
+        rules.push([156.0, top - 24.0, 156.0, top - 4.0]);
+        rules.push([276.0, top - 24.0, 276.0, top - 4.0]);
+    }
+    let (found, consumed) = tables(&blocks, &rules);
+    assert_eq!(found.len(), 2, "{found:?}");
+    for t in &found {
+        assert_eq!(t.rows.len(), 3, "title + row + total: {t:?}");
+        assert_eq!(t.rows[0][0].span, 3, "{t:?}");
+        assert_eq!(t.rows[2][0].span, 3, "{t:?}");
+    }
+    assert!(consumed.iter().all(|used| *used));
+    // Without the rules the bands are 8 pt from a row that measures no gap: no table.
+    assert!(tables(&blocks, &[]).0.is_empty());
+}
+
+/// When a tall cell in each row reaches past the next row's top, the row gap is measured from the
+/// cells that end above it, so a band at the table's own pitch still joins.
+#[test]
+fn a_band_joins_a_table_whose_rows_overlap() {
+    let mut blocks = vec![line("Header band", 72.0, 200.0, 722.0)];
+    for (n, (a, b, c)) in [("1", "VCC", "Supply"), ("2", "GND", "Ground"), ("3", "OUT", "Output")].into_iter().enumerate() {
+        let y = 700.0 - 24.0 * n as f64;
+        blocks.push(line(a, 72.0, 100.0, y));
+        blocks.push(line(b, 160.0, 210.0, y));
+        blocks.push(Block { size: 10.0, ..block(&format!("{c} line two"), 280.0, y - 18.0, 350.0, y + 12.0) });
+    }
+    let (found, _) = tables(&blocks, &[]);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rows.len(), 4, "band + 3 rows: {:?}", found[0]);
+    assert_eq!(found[0].rows[0][0].text, "Header band");
+}
+
 #[test]
 fn shared_base64_keeps_padded_unwrapped_export_bytes() {
     for (input, expected) in
