@@ -44,7 +44,7 @@ craft-fonts-build = { version = "0.1.0", git = "https://github.com/storytold/cra
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee", features = ["ui"] }
 craft-pdf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee", features = ["cos", "crypt", "filters", "fonts"] }
 # craft-pdf's `svg` feature (page or area to SVG), at storytold/craft-libs#9773, not yet on its main.
-craft-pdf-svg = { package = "craft-pdf", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7907a39924dad8526c23047410bc6999c973ed29", features = ["svg"] }
+craft-pdf-svg = { package = "craft-pdf", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "04b2af14700ca0c360d0e7b5db62e318fbe12205", features = ["svg"] }
 # The writers the Word and RTF exports map onto (storytold/craft-libs#793), at storytold/craft-libs#1467:
 # its font and colour lookups take constant time, as PdfCraft's own writer did. craft-rtf, craft-wordmodel and
 # craft-docx move together: craft_rtf::doc::export takes its own revision's Document.
@@ -207,7 +207,7 @@ hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "3d597d2
 hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
-hayro-svg = { git = "https://github.com/storytold/craft-libs", rev = "7907a39924dad8526c23047410bc6999c973ed29" }
+hayro-svg = { git = "https://github.com/storytold/craft-libs", rev = "04b2af14700ca0c360d0e7b5db62e318fbe12205" }
 linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }

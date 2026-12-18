@@ -2009,13 +2009,13 @@ fn svg_export_of_a_missing_page_garbage_or_an_infinite_page_box_is_an_error() {
     assert!(infinite.is_err_and(|e| e.contains("empty or invalid page box")));
 }
 
-/// A page drawing a form of a 70,000-segment path 100 times is about 450 MB of SVG text by
+/// A page drawing a form of a 70,000-segment path 1,000 times is about 600 MB of SVG text by
 /// `SvgSize`'s estimate. That is an error, not a String that grows until memory runs out.
 #[test]
 fn svg_export_of_a_page_too_big_for_svg_is_an_error() {
     let path: String = (0..70_000).map(|i| format!("{} {} l ", i % 200, i % 97)).collect();
     let form = format!("0 0 m {path}S");
-    let content = "/Fm0 Do\n".repeat(100);
+    let content = "/Fm0 Do\n".repeat(1000);
     let pdf = format!(
         "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj

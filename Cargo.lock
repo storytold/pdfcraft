@@ -2091,7 +2091,7 @@ dependencies = [
 [[package]]
 name = "craft-pdf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=7907a39924dad8526c23047410bc6999c973ed29#7907a39924dad8526c23047410bc6999c973ed29"
+source = "git+https://github.com/storytold/craft-libs?rev=04b2af14700ca0c360d0e7b5db62e318fbe12205#04b2af14700ca0c360d0e7b5db62e318fbe12205"
 dependencies = [
  "hayro-interpret",
  "hayro-svg",
@@ -4388,7 +4388,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940
 [[package]]
 name = "hayro-svg"
 version = "0.7.0"
-source = "git+https://github.com/storytold/craft-libs?rev=7907a39924dad8526c23047410bc6999c973ed29#7907a39924dad8526c23047410bc6999c973ed29"
+source = "git+https://github.com/storytold/craft-libs?rev=04b2af14700ca0c360d0e7b5db62e318fbe12205#04b2af14700ca0c360d0e7b5db62e318fbe12205"
 dependencies = [
  "base64 0.22.1",
  "hayro-interpret",
@@ -6882,7 +6882,7 @@ version = "0.23.1"
 dependencies = [
  "bytemuck",
  "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
- "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7907a39924dad8526c23047410bc6999c973ed29)",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=04b2af14700ca0c360d0e7b5db62e318fbe12205)",
  "flate2",
  "getrandom 0.4.3",
  "hayro",
