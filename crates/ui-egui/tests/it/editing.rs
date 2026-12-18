@@ -5496,29 +5496,36 @@ fn the_format_panel_toggles_superscript_and_subscript_on_selection() {
     ed.focus = true;
     h.run_steps(1);
 
-    // Click Superscript: "1" becomes "¹"
+    // Click Superscript: "1" is raised and smaller, and stays a "1" (#8588).
     assert!(h.query_all_by_label("Format text").next().is_some(), "the Format text section shows");
     let btn = h.get_by_role_and_label(Role::Button, "Superscript");
     btn.click();
     h.run_steps(4);
 
+    let one = |h: &Harness<'_, pdfcraft_ui_egui::PdfCraftApp>| {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let lines = doc.text_lines(0);
+        let page = lines.iter().find(|l| l.text.contains("Page")).map(|l| l.size).unwrap();
+        let one = lines.iter().find(|l| l.text.trim() == "1" || l.text.ends_with('1')).unwrap();
+        (doc.text_blocks(0)[0].text.clone(), one.rise(), one.size, page)
+    };
     let s = h.state();
-    let doc = s.session.get(s.views[0].id).unwrap();
-    assert_eq!(doc.can_undo(), Some("Edit text"));
-    assert_eq!(doc.text_blocks(0)[0].text, "Page ¹");
+    assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), Some("Edit text"));
+    let (text, rise, size, page) = one(&h);
+    assert_eq!(text, "Page 1");
+    assert!(rise > 0.0 && size < page, "raised and smaller: rise {rise}, size {size}, around it {page}");
 
-    // Select "¹" in "Page ¹" to toggle it back:
+    // Select the "1" again: the button shows it raised, and pressing it lowers it back.
     let ed = h.state_mut().views[0].session.line_editor.as_mut().unwrap();
-    ed.selection = Some(craft::text::ui::editor::TextSelection::new(5, 7));
+    ed.selection = Some(craft::text::ui::editor::TextSelection::new(5, 6));
     ed.focus = true;
     h.run_steps(1);
-
-    // Click Superscript again: "¹" toggles back to "1"
     h.get_by_role_and_label(Role::Button, "Superscript").click();
     h.run_steps(4);
-    let s2 = h.state();
-    let doc2 = s2.session.get(s2.views[0].id).unwrap();
-    assert_eq!(doc2.text_blocks(0)[0].text, "Page 1");
+    let (text, rise, size, page) = one(&h);
+    assert_eq!(text, "Page 1");
+    assert!(rise.abs() < 1e-6 && (size - page).abs() < 1e-6, "back on the baseline: rise {rise}, size {size}");
 
     // Subscript toggle in added text:
     h.state_mut().views[0].session.line_editor = None;
@@ -12427,6 +12434,61 @@ fn affine_review_cropped_rotation_preview_matches_saved_corners() {
             "the saved corners are the original corners turned a quarter about the centre: clip={clip:?} rotation={rotation}: {turned:?} != {committed:?}"
         );
     }
+}
+
+/// #6145: a logo and a rule drawn through a Form whose /BBox gives its top first ([0 500 400 0],
+/// the same rectangle; ISO 32000-2 §7.9.5) are picked as its artwork in Edit text & images, as
+/// any Form's are, and the text drawn over the page beside them still opens as a paragraph.
+#[test]
+fn artwork_in_a_form_whose_bbox_gives_its_top_first_is_picked_in_edit_text() {
+    let stream = |dict: &str, body: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Fm0 6 0 R >> >> >>"
+            .to_string(),
+        stream("", "q /Fm0 Do Q BT /F1 14 Tf 40 200 Td (Paragraph over the page) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 500 400 0]", "0.04 0.51 0.25 rg 20 420 60 60 re f 20 400 360 2 re f"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "logo.pdf", None, pdf.clone()).expect("opens");
+        app.set_option(&cc.egui_ctx, "zoom", "100").unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().page_images(0).len(), 1, "the Form is the page's artwork");
+    assert!(h.execute("edit.edit_text"));
+    crate::support::settle(&mut h);
+    let at = |h: &Harness<'static, PdfCraftApp>, x: f32, y: f32| {
+        let r = h.state().views[0].page_screen_rect(0).expect("on screen");
+        egui::pos2(r.left() + x / 400.0 * r.width(), r.top() + (500.0 - y) / 500.0 * r.height())
+    };
+    // The paragraph, which lies over the Form's box.
+    let text = at(&h, 60.0, 204.0);
+    click_at(&mut h, text);
+    crate::support::settle(&mut h);
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().map(|e| e.text.as_str()), Some("Paragraph over the page"), "the paragraph opens");
+    // The logo (a selected Form keeps its whole box, so it is picked once the paragraph is let go).
+    let logo = at(&h, 50.0, 450.0);
+    click_at(&mut h, logo);
+    assert_eq!(h.state().views[0].session.image_selection.as_ref().map(|s| (s.page, s.index)), Some((0, 0)), "the logo's Form is picked");
 }
 
 /// Edit text & images: a click through the transparent margin of a picture selects the picture

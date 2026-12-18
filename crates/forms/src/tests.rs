@@ -2182,6 +2182,62 @@ fn moving_a_parentless_kid_keeps_what_the_owner_that_lists_it_gives_it() {
     }
 }
 
+/// A parentless kid whose listing owner is itself a parentless kid of a root keeps everything
+/// the reader gave it from both nodes in the `/Kids` chain. Moving it used to copy only the
+/// nearer owner's entries, so it lost the root's `/FT` and `/MaxLen` (#10019).
+#[test]
+fn moving_a_parentless_kid_keeps_what_the_whole_listing_chain_gives_it() {
+    for closer in [None, Some(3)] {
+        let max_len = closer.or(Some(5));
+        let inner = match closer {
+            Some(n) => format!("<< /T (middle) /MaxLen {n} /Kids [4 0 R] >>"),
+            None => "<< /T (middle) /Kids [4 0 R] >>".into(),
+        };
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                          // 1
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),          // 2
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                            // 3
+            "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the parentless kid
+            "<< /Fields [6 0 R] >>".into(),                                                      // 5
+            "<< /FT /Tx /T (root) /MaxLen 5 /Kids [7 0 R] >>".into(),                            // 6 the root that lists the middle
+            inner,                                                                               // 7 the parentless middle that lists the kid
+        ]);
+        let before = fields(&doc).into_iter().find(|f| f.name.ends_with("kid")).expect("the reader lists the nested parentless kid");
+        assert_eq!((before.kind, before.max_len), (FieldKind::Text, max_len), "the reader gives it the chain's type and limit");
+        set_props(&mut doc, &before.name, &FieldProps { name: Some("h.kid".into()), ..FieldProps::default() }).unwrap();
+        for doc in [&doc, &reopen(&doc)] {
+            let moved = fields(doc).into_iter().find(|f| f.name == "h.kid").expect("the moved field stays in the form");
+            assert_eq!((moved.kind, moved.max_len), (FieldKind::Text, max_len), "the moved field keeps what the chain gave it");
+        }
+    }
+}
+
+/// A node listed both in `/Fields` and under its own parent is read through whichever comes
+/// first. Its parentless kid must keep that reading, not just what the back-pointer suggests.
+#[test]
+fn moving_a_parentless_kid_keeps_the_first_path_to_its_owner() {
+    for (roots, inherited) in [("6 0 R 7 0 R", true), ("7 0 R 6 0 R", false)] {
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(),
+            format!("<< /Fields [{roots}] >>"),
+            "<< /T (root) /FT /Tx /MaxLen 9 /V (moss) /Kids [7 0 R] >>".into(),
+            "<< /T (middle) /FT /Tx /Parent 6 0 R /Kids [4 0 R] >>".into(),
+        ]);
+        let before = fields(&doc);
+        let kid = field(&before, "kid");
+        assert_eq!(kid.max_len, inherited.then_some(9));
+        set_props(&mut doc, "kid", &FieldProps { name: Some("h.kid".into()), ..FieldProps::default() }).unwrap();
+        for doc in [&doc, &reopen(&doc)] {
+            let after = fields(doc);
+            let moved = field(&after, "h.kid");
+            assert_eq!((moved.max_len, &moved.value), (kid.max_len, &kid.value), "Fields [{roots}]");
+        }
+    }
+}
+
 /// A root the form lists in `/Fields` is read as a root even when another root's `/Kids` lists
 /// it, and that listing gives it nothing. Moving it must keep only its own data.
 #[test]
@@ -8810,4 +8866,29 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     let (sa, ca) = (normal_look(&doc, s).unwrap(), normal_look(&doc, c).unwrap());
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
+}
+
+/// #10370: Properties sets alignment on the field, and a kid widget's own `/Q`, which the drawing reads first, takes
+/// the new alignment too, so the text moves.
+#[test]
+fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
+        "<< /FT /Tx /T (f) /Q 0 /V (AB) /Kids [6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Q 0 /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ]);
+    let text_x = |doc: &Document| {
+        let look = saved_look(doc, "f");
+        let tm = pdfcraft_content::parse(look.as_bytes()).ops.into_iter().find(|op| op.is("Tm")).expect("the value is drawn");
+        tm.operands[4].as_f64().unwrap()
+    };
+    let left = text_x(&doc);
+    set_props(&mut doc, "f", &FieldProps { quadding: Some(2), ..FieldProps::default() }).unwrap();
+    let doc = reopen(&doc);
+    let right = text_x(&doc);
+    assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }

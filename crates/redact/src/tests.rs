@@ -1215,6 +1215,27 @@ fn an_xobject_of_unknown_subtype_with_a_bbox_of_the_wrong_length_counts() {
     }
 }
 
+/// Remove Hidden Information reads hidden text and layers with no mark, so no place is under one:
+/// an unclassifiable XObject whose `/Matrix` or `/BBox` is malformed is neither counted nor taken
+/// off the page, as one whose geometry can be read isn't, and there is nothing to remove. It was
+/// both, though nothing hides it. The readable geometry is the control.
+#[test]
+fn hidden_information_leaves_an_xobject_of_unknown_subtype_with_malformed_geometry() {
+    use crate::sanitize::{Hidden, remove_hidden, scan_only};
+    for subtype in ["", "/Subtype /PS"] {
+        for geometry in ["/BBox [0 0 10 10]", "/BBox [0 0 10]", "/Matrix [1 0 0 1 100] /BBox [0 0 10 10]"] {
+            for hidden in [Hidden::HiddenText, Hidden::HiddenLayers] {
+                let x = stream(&format!("/Type /XObject {subtype} {geometry}"), [0]);
+                let mut doc = one_page(b"q 10 0 0 10 200 200 cm /X1 Do Q", "/XObject << /X1 7 0 R >>", vec![x]);
+                assert_eq!(scan_only(&doc, &[hidden]), [(hidden, 0)], "{subtype:?} {geometry}");
+                assert_eq!(remove_hidden(&mut doc, &[hidden]), Err(RedactError::NothingToApply), "{subtype:?} {geometry} {hidden:?}");
+                let c = content(&doc, 0);
+                assert!(c.contains("/X1 Do"), "{subtype:?} {geometry} {hidden:?}: {c}");
+            }
+        }
+    }
+}
+
 #[test]
 fn vectors_are_removed_or_clipped_and_inline_images_go() {
     let src = b"0 g 10 10 20 20 re f 0 0 300 300 re f q 10 0 0 10 50 50 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x80 EI Q 1 0 0 RG 150 150 m 160 160 l S";
@@ -3718,6 +3739,38 @@ fn image_and_a_tail(catalog: &str, image: &str, image_dict: &str, tail: &[u8]) -
         ),
         b"<< /Type /OCG /Name (Secret layer) >>".to_vec(),
     ])
+}
+
+/// #10335: content that saves the graphics state deeper than the stack the redaction keeps is
+/// refused, not followed with ever more memory, and the proof counts it; content within the stack
+/// is redacted as before.
+#[test]
+fn content_saving_the_graphics_state_too_deep_is_refused() {
+    let depth = |levels: usize| {
+        let mut content = b"q ".repeat(levels);
+        content.extend_from_slice(b"BT /F1 12 Tf 100 100 Td (SECRET) Tj ET ");
+        content.extend(b"Q ".repeat(levels));
+        content
+    };
+    let rect = [[90.0, 90.0, 200.0, 120.0]];
+    let mut doc = one_page(&depth(100), "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    apply(&mut doc, None).expect("within the stack");
+    assert!(!content(&doc, 0).contains("SECRET"));
+
+    let deep = depth(crate::verify::limits::MAX_GS_STACK + 1);
+    let mut doc = one_page(&deep, "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    let result = apply(&mut doc, None);
+    assert!(
+        matches!(&result, Err(RedactError::PageRefused { page: 1, reason }) if reason.starts_with("the content saves the graphics state more than 4096 levels deep")),
+        "{result:?}"
+    );
+    // The proof counts it on its own, away from any text: a mark clear of the words finds
+    // nothing on the shallow page and the too-deep stack on the deep one.
+    let clear = [[250.0, 250.0, 290.0, 290.0]];
+    assert_eq!(under(&mut one_page(&depth(100), "", vec![]), 0, &clear), 0);
+    assert!(under(&mut one_page(&deep, "", vec![]), 0, &clear) >= 1, "the proof counts what it can't follow");
 }
 
 /// What the page draws can't be told when content the redaction leaves as it was holds bytes the
@@ -7132,6 +7185,7 @@ mod elsewhere;
 mod form_matrix;
 mod hidden_scope;
 mod identification;
+mod image_xmp;
 mod inline_images;
 mod limits;
 mod metadata_fail_closed;
@@ -7142,6 +7196,7 @@ mod refusal_pages;
 mod surviving_references;
 mod text_state;
 mod unparsed;
+mod xmp_thumbnails;
 
 /// `[(FIRSTARR)] [(LASTARR)] TJ` is malformed (a surplus array operand), but the operator still
 /// draws only the one immediately before it (LASTARR, 7 glyphs, 35 pt wide from x = 10) -- not
@@ -7594,6 +7649,21 @@ fn clipping_text_keeps_surviving_runs_and_ignores_painted_runs() {
         if runs.contains("MASK") {
             assert!(c.contains("MASK"), "{c}");
         }
+    }
+}
+
+/// #10307: a space left after the redacted letters of a clipping show has no outline, so it keeps no clip: the text
+/// object still ends with the empty clip, and later artwork stays masked in every reader. A kept letter keeps its clip.
+#[test]
+fn a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip() {
+    for (runs, empty) in [("7 Tr (TITLE ) Tj", true), ("7 Tr [(TITLE) -250 ( )] TJ", true), ("7 Tr (TITLE M) Tj", false)] {
+        let src = format!("q BT /F1 10 Tf 10 100 Td {runs} ET 0 0 1 rg 0 0 300 300 re f Q");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 35.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        let c = content(&doc, 0);
+        assert!(!c.contains("TITLE"), "{runs}: {c}");
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
     }
 }
 
