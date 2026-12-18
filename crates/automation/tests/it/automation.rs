@@ -7346,6 +7346,27 @@ fn auditing_faux_redactions_through_tools() {
     assert_eq!(ok(&mut a, "doc_audit_redactions", json!({ "doc": clean }))["count"], 0);
 }
 
+/// #9975: covers whose finite edges exceed f32 or the f32 x100 rounding used for display still
+/// report four finite, ordered page-edge coordinates through the automation tool.
+#[test]
+fn auditing_huge_finite_cover_edges_reports_finite_rect() {
+    let dir = workdir("faux-redaction-huge-finite");
+    let cases =
+        [("huge.pdf", "q 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q"), ("rounding.pdf", "q 4e36 0 0 1 0 0 cm 0 690 1 30 re f Q")];
+    let mut a = auto(&dir);
+    for (name, cover) in cases {
+        let body = format!("BT /F1 24 Tf 100 700 Td (SAMPLE) Tj ET\n0 g\n{cover}");
+        std::fs::write(dir.join(name), helvetica_page(&body)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "doc_audit_redactions", json!({ "doc": doc }));
+        assert_eq!(r["count"], 1, "{name}: {r}");
+        let rect = r["findings"][0]["rect"].as_array().expect("rect array");
+        assert_eq!(rect.len(), 4, "{name}: {r}");
+        assert!(rect.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{name}: finite numbers: {r}");
+        assert_eq!(r["findings"][0]["rect"], json!([0.0, 72.0, 612.0, 102.0]), "{name}: {r}");
+    }
+}
+
 /// An applied redaction at the end of a line leaves the words before it, then a gap the text
 /// matrix jumps over and the redaction box: nothing is under the box any more, so the audit must
 /// not report the words beside it as covered. In the middle of a line it never did.
@@ -17710,5 +17731,48 @@ fn extract_page_ranges_refuse_invalid_selections_before_output() {
         assert!(!dir.join("must-not-exist").exists());
         assert!(std::sync::Arc::ptr_eq(&bytes, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
         assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
+    }
+}
+
+/// Deleting pages must keep the extracted copy, regardless of how the pages were selected.
+#[test]
+fn extract_delete_requires_a_destination_and_preserves_its_output() {
+    let dir = workdir("extract-delete-destination-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let id = pdfcraft_engine::DocId(doc);
+    let before = a.session().get(id).unwrap().bytes.clone();
+    for mut args in [json!({ "pages": [2] }), json!({ "range": "2", "out": null }), json!({ "subset": "even", "out_dir": "unused" })] {
+        args["doc"] = json!(doc);
+        args["open"] = json!(false);
+        args["delete"] = json!(true);
+        assert!(matches!(a.call("page_extract", &args), Err(ToolError::InvalidArgs(ref message)) if message.contains("delete needs")), "{args}");
+        let source = a.session().get(id).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &source.bytes));
+        assert!(!source.dirty);
+        assert!(!dir.join("unused").exists());
+    }
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"]);
+    for (delivery, written) in [
+        (json!({}), None),
+        (json!({ "open": true }), None),
+        (json!({ "open": false, "out": "only.pdf" }), Some("only.pdf")),
+        (json!({ "open": false, "separate": true, "out_dir": "parts" }), Some("parts/a-page2.pdf")),
+    ] {
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        let mut args = delivery;
+        args["doc"] = json!(doc);
+        args["range"] = json!("2");
+        args["delete"] = json!(true);
+        let result = ok(&mut a, "page_extract", args);
+        assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 3"]);
+        let extracted = if let Some(path) = written {
+            assert!(result["document"].is_null());
+            ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap()
+        } else {
+            result["document"]["doc"].as_u64().unwrap()
+        };
+        assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
     }
 }

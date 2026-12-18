@@ -291,7 +291,12 @@ impl Automation {
             (false, None, None) => return Err(ToolError::InvalidArgs("choose pages, range or subset".into())),
         }
         .map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
-        let mut out = if a.opt_bool("separate")?.unwrap_or(false) {
+        let separate = a.opt_bool("separate")?.unwrap_or(false);
+        let delete = a.opt_bool("delete")?.unwrap_or(false);
+        if delete && !separate && a.opt_bool("open")? == Some(false) && a.opt_str("out")?.is_none() {
+            return Err(ToolError::InvalidArgs("delete needs an output file or an open extracted document".into()));
+        }
+        let mut out = if separate {
             // Each page as its own file.
             let out_dir = a.str("out_dir").map_err(|_| ToolError::InvalidArgs("separate files need out_dir".into()))?;
             json!({ "files": self.extract_separate(id, &pages, out_dir, &stem)? })
@@ -299,7 +304,7 @@ impl Automation {
             let bytes = self.session.extract(id, &pages).map_err(failed)?;
             self.deliver(a, &name, bytes)?
         };
-        if a.opt_bool("delete")?.unwrap_or(false) {
+        if delete {
             let deleted = self.apply(a, Edit::DeletePages { pages })?;
             out["original"] = deleted;
         }
