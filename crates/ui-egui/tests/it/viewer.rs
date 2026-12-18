@@ -474,7 +474,8 @@ fn document_scrollbar_stays_visible_during_an_ink_stroke() {
     h.run_steps(2);
     let idle = thumb_color(&h);
     h.drag_at(from);
-    h.run_steps(1);
+    h.step();
+    assert_eq!(thumb_color(&h), idle, "pressing to draw does not flash the thumb");
     h.hover_at(from + (to - from) * 0.5);
     h.run_steps(2);
     assert_eq!(thumb_color(&h), idle, "the thumb keeps its paint during the page drag");
@@ -482,8 +483,10 @@ fn document_scrollbar_stays_visible_during_an_ink_stroke() {
     h.run_steps(2);
     assert_eq!(thumb_color(&h), idle, "the thumb keeps its paint as the stroke moves");
     h.drop_at(to);
-    h.run_steps(2);
-    assert_eq!(thumb_color(&h), idle, "releasing the drag does not flash the thumb");
+    h.step();
+    assert_eq!(thumb_color(&h), idle, "releasing the Ink stroke does not flash the thumb");
+    h.step();
+    assert_eq!(thumb_color(&h), idle, "the thumb stays stable on the following frame");
     assert!(
         h.state().session.get(doc).unwrap().info.annotations.iter().any(|annotation| annotation.subtype == "Ink"),
         "the gesture really drew on the page"
