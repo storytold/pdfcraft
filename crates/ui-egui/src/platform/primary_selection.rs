@@ -19,16 +19,19 @@ pub(crate) struct PrimarySelection {
     /// The page selection written last, until the selection clears: the same text selected again
     /// takes the primary selection back from whichever application took it meanwhile.
     pub(crate) written_key: Option<(DocId, SelectionKey)>,
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
     worker: Option<Worker>,
     /// When the last worker was started: a stopped one is replaced no sooner than [`RETRY`]
     /// after, so a desktop with no clipboard isn't asked again on every selection.
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
     started: Option<std::time::Instant>,
     /// A selection made while a stopped worker waits to be replaced: written by the next one
     /// ([`PrimarySelection::retry`]).
-    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
     pending: Option<String>,
+    /// Tests supply a worker without starting a clipboard thread.
+    #[cfg(all(test, unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
+    next_worker: Option<Worker>,
     /// Tests: what was written, oldest first.
     #[cfg(test)]
     pub(crate) written: Vec<String>,
@@ -66,7 +69,7 @@ impl PrimarySelection {
     /// Drop the selections waiting to be written or tried again: once the window loses the focus,
     /// the user may have selected text elsewhere, which a late write must not replace.
     pub(crate) fn cancel_retries(&mut self) {
-        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
         {
             self.pending = None;
             if let Some(worker) = &self.worker {
@@ -78,18 +81,27 @@ impl PrimarySelection {
     /// Write a selection made while a stopped worker waited to be replaced, once one may start.
     /// Run every frame; says how long until it may, so a frame can be drawn then.
     pub(crate) fn retry(&mut self) -> Option<std::time::Duration> {
-        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
         if self.pending.is_some() && self.worker.is_none() {
             let since = self.started.map(|at| at.elapsed());
             if !may_start(since) {
                 return since.map(|since| RETRY.saturating_sub(since));
             }
             self.started = Some(std::time::Instant::now());
-            self.worker = spawn_worker();
-            if let (Some(worker), Some(text)) = (&self.worker, self.pending.take())
-                && worker.send(text).is_err()
+            #[cfg(not(test))]
+            let worker = spawn_worker();
+            #[cfg(test)]
+            let worker = self.next_worker.take();
+            self.worker = worker;
+            if let Some(worker) = &self.worker
+                && let Some(text) = self.pending.take()
+                && let Err(text) = worker.send(text)
             {
+                self.pending = Some(text);
                 self.worker = None;
+            }
+            if self.pending.is_some() {
+                return Some(RETRY);
             }
         }
         None
@@ -98,7 +110,7 @@ impl PrimarySelection {
 
 /// The thread that owns the clipboard, and the one selection waiting for it: setting it again
 /// before the thread takes it replaces it, so a stalled display holds one string, not a queue.
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
 struct Worker {
     latest: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     /// A selection the display refused, tried again every [`RETRY`] until it is written, a newer
@@ -110,7 +122,7 @@ struct Worker {
     wake: std::sync::mpsc::SyncSender<()>,
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")), not(test)))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
 impl Worker {
     /// Hand the thread `text`. A full channel means the thread is already due to look; a closed
     /// one, that it found no clipboard or failed, and stopped: then `text` comes back.
@@ -196,6 +208,44 @@ fn spawn_worker() -> Option<Worker> {
 #[cfg(test)]
 mod tests {
     use super::{RETRY, may_start};
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))))]
+    mod delivery {
+        use super::super::{PrimarySelection, Worker};
+
+        fn channel() -> (Worker, std::sync::mpsc::Receiver<()>) {
+            let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+            (Worker { latest: Default::default(), refused: Default::default(), cancelled: Default::default(), wake }, receiver)
+        }
+
+        fn check_retry(first: Option<Worker>) {
+            let text = "selected page text";
+            let mut primary = PrimarySelection { pending: Some(text.into()), next_worker: first, ..Default::default() };
+            primary.retry();
+            assert_eq!(primary.pending.as_deref(), Some(text), "the failed handoff must keep the selection");
+
+            let (worker, receiver) = channel();
+            let latest = worker.latest.clone();
+            primary.next_worker = Some(worker);
+            primary.started = None; // Allow the next attempt without waiting on the clock.
+            primary.retry();
+            receiver.try_recv().expect("the replacement worker was woken");
+            assert_eq!(latest.lock().unwrap().as_deref(), Some(text));
+            assert!(primary.pending.is_none());
+        }
+
+        #[test]
+        fn a_failed_start_keeps_the_selection_for_the_next_worker() {
+            check_retry(None);
+        }
+
+        #[test]
+        fn a_disconnected_worker_returns_the_selection_for_retry() {
+            let (worker, receiver) = channel();
+            drop(receiver);
+            check_retry(Some(worker));
+        }
+    }
 
     /// A worker found stopped (no clipboard, say) is started again, but not before a while has
     /// passed: a desktop with none isn't asked on every selection (#4821).
