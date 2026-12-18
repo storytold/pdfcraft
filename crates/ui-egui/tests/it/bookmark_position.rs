@@ -199,3 +199,45 @@ fn a_bookmark_in_a_spread_of_unequal_pages_goes_to_the_page_crossing_the_top_of_
     assert_eq!(page, Some(1), "page 2 crosses the top of the window; page 1 starts below it");
     close(xyz(view).1, 380.0, "top");
 }
+
+#[test]
+fn a_new_bookmark_goes_to_the_page_the_page_box_shows_not_a_strip_left_at_the_top() {
+    // The bottom of page 2 is left at the window's top and page 3 fills the rest: the page box
+    // shows page 3, so a bookmark made there goes to page 3, at its top, which shows.
+    let mut h = harness(0);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx_h, Edit::AddBookmark { parent: vec![], index: 0, title: "Low".into(), page: 1, left: None, top: Some(60.0) });
+    h.run_steps(3);
+    h.get_by_label("Low").click();
+    crate::support::settle(&mut h);
+    // The jump scrolls over a few passes: let it land before reading the layout.
+    for _ in 0..30 {
+        if h.state().views[0].page_screen_rect(2).is_some() {
+            break;
+        }
+        h.run_steps(2);
+    }
+    // A little scrolling, as a reader does, lets the page box follow the page that fills the window.
+    let page = h.state().views[0].page_screen_rect(2).expect("page 3 is laid out");
+    h.hover_at(page.center());
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -4.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(3);
+    crate::support::settle(&mut h);
+    let view = &h.state().views[0];
+    let (strip, next) = (view.page_screen_rect(1).expect("page 2"), view.page_screen_rect(2).expect("page 3"));
+    let window = view.viewport_rect();
+    assert!(strip.bottom() > window.top() + 1.0, "a strip of page 2 is left at the window's top");
+    assert!(next.top() > window.top(), "page 3's top shows");
+    let shown = view.current();
+    assert_eq!(shown, 2, "the page box shows page 3, which fills the window");
+    let (page, made) = new_bookmark(&mut h);
+    assert_eq!(page, Some(shown), "the bookmark goes to the page the page box shows");
+    close(xyz(made).1, 400.0, "its top");
+}

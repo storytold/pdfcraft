@@ -66,9 +66,9 @@ impl DocView {
                 return Some((first, p.xyz_for_view(Some(x as f32), Some(y as f32))));
             }
         }
-        // The page showing at the window's top edge: one that crosses it (the first, in a spread
-        // of pages of different heights, whose shorter page can start below it), else the
-        // nearest one below.
+        // Without the current page on screen, the page showing at the window's top edge: one that
+        // crosses it (the first, in a spread of pages of different heights, whose shorter page can
+        // start below it), else the nearest one below.
         let top = self.viewport_rect().top();
         let xforms = self.page_xforms();
         // A page showing less than a sliver is rounding, not what the reader is looking at: a jump
@@ -83,7 +83,11 @@ impl DocView {
                 .min_by_key(|(p, _)| *p)
                 .or_else(|| showing().min_by(|a, b| a.1.rect.top().total_cmp(&b.1.rect.top()).then(a.0.cmp(&b.0))))
         };
-        let (page, xf) = pick(peek + SLIVER).or_else(|| pick(SLIVER)).or_else(|| pick(0.0))?;
+        // The reader's page is the one the page box shows (`current`), whatever strip of the page before it is left at
+        // the top edge: a new bookmark goes there, at its top when it shows, else where the window's top crosses it.
+        // The page at the top edge stands in only while the current page isn't laid out on screen.
+        let current = xforms.iter().find(|(p, xf)| *p == self.view.current && xf.rect.bottom() > top);
+        let (page, xf) = current.or_else(|| pick(peek + SLIVER)).or_else(|| pick(SLIVER)).or_else(|| pick(0.0))?;
         let p = info.pages.get(*page)?;
         // Above the page (in the gap before it) is the page's own top. The window's vertical is
         // the view's y, or its x when the view is turned a quarter.
