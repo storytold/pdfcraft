@@ -9,57 +9,81 @@ use winsafe::co;
 
 const RECORD: &str = "self-update-error.txt";
 const PENDING: &str = "self-update-error.pending";
+const PREFIX: &str = "self-update-error.pending-";
 const WINDOW: usize = 4096;
 
 pub(super) struct Claim {
     path: PathBuf,
-    record: FileId,
-    _lock: std::sync::Arc<File>,
+    file: File,
+    acknowledged: bool,
 }
 
-#[derive(PartialEq)]
-struct FileId {
-    volume: u64,
-    index: u64,
-    created: Option<u64>,
-}
-
-fn open_record(path: &Path) -> io::Result<(FileId, File)> {
+fn open_record(path: &Path) -> io::Result<File> {
     let file = File::options().read(true).custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw()).open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("expected a regular update failure record"));
     }
-    let info = winapi_util::file::information(&file)?;
-    Ok((FileId { volume: info.volume_serial_number(), index: info.file_index(), created: info.creation_time() }, file))
+    Ok(file)
 }
 
-/// Keep the publication in place for older builds until the notice is painted. Also replay an
-/// interrupted acknowledgement, without making a newer failure wait for another launch.
+/// Use a separate name for each publication. Neither the frame's shared updater nor a later
+/// helper publication can consume it. The directory lock covers only the short handoff.
+fn stage(logs: &Path) -> io::Result<PathBuf> {
+    let source = logs.join(RECORD);
+    let file = open_record(&source)?;
+    let info = winapi_util::file::information(&file)?;
+    drop(file);
+    let path = logs.join(format!("{PREFIX}{:016x}", info.file_index()));
+    if path.symlink_metadata().is_ok() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(source, &path)?;
+    Ok(path)
+}
+
 fn claim(paths: &Paths) -> io::Result<Vec<(Claim, String)>> {
     let logs = paths.logs();
-    let records = [logs.join(PENDING), logs.join(RECORD)];
-    if records.iter().all(|path| path.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound)) {
+    let mut records = Vec::new();
+    for entry in std::fs::read_dir(&logs)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name == PENDING || name.strip_prefix(PREFIX).is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
+            records.push(entry.path());
+            // Bound the number of open files from a user-writable directory. Always include
+            // the current publication separately, even after many interrupted launches.
+            if records.len() == 8 {
+                break;
+            }
+        }
+    }
+    if records.is_empty() && logs.join(RECORD).symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
         return Ok(Vec::new());
     }
-    let lock = std::sync::Arc::new(
-        File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw())
-            .open(logs.join("self-update-error.lock"))?,
-    );
-    lock.try_lock()?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw())
+        .open(logs.join("self-update-error.lock"))?;
+    lock.lock()?;
+    match stage(&logs) {
+        Ok(path) => records.push(path),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => log::warn!("couldn't stage an update failure: {}", e.kind()),
+    }
+    drop(lock);
     let mut claims = Vec::new();
     for path in records {
-        // Keep the identity and bounded text, not an open file that blocks the Windows helper's rename.
-        let read = open_record(&path).and_then(|(record, file)| {
-            let len = file.metadata()?.len();
-            Ok((record, read_message(file, len)?))
+        // Another window may own this record. It does not own any newer publication.
+        let read = open_record(&path).and_then(|file| {
+            file.try_lock()?;
+            let text = read_message(&file, file.metadata()?.len())?;
+            Ok((file, text))
         });
         match read {
-            Ok((record, text)) => claims.push((Claim { path, record, _lock: lock.clone() }, text)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Ok((file, text)) => claims.push((Claim { path, file, acknowledged: false }, text)),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => (),
             Err(e) => log::warn!("couldn't read an update failure: {}", e.kind()),
         }
     }
@@ -69,34 +93,34 @@ fn claim(paths: &Paths) -> io::Result<Vec<(Claim, String)>> {
 pub(super) fn pending(paths: &Paths) -> Vec<(Claim, String)> {
     match claim(paths) {
         Ok(claims) => claims,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
-            if e.kind() != io::ErrorKind::WouldBlock {
-                log::warn!("couldn't claim update failures: {}", e.kind());
-            }
+            log::warn!("couldn't claim update failures: {}", e.kind());
             Vec::new()
         }
     }
 }
 
 impl Claim {
-    fn acknowledge(self) -> io::Result<()> {
-        let staged = self.path.with_file_name(PENDING);
-        if self.path != staged {
-            // A replacement before this point belongs to the next launch. A replacement during
-            // the rename is retained in the pending slot by the second identity check below.
-            if staged.try_exists()? || open_record(&self.path)?.0 != self.record {
-                return Ok(());
-            }
-            std::fs::rename(&self.path, &staged)?;
+    fn acknowledge(mut self) -> io::Result<()> {
+        let current = winapi_util::file::information(&open_record(&self.path)?)?;
+        let original = winapi_util::file::information(&self.file)?;
+        if current.volume_serial_number() == original.volume_serial_number() && current.file_index() == original.file_index() {
+            std::fs::remove_file(&self.path)?;
         }
-        // NTFS can give a renamed file the creation time of a previous occupant of the
-        // destination. Its volume and file index, however, survive the rename.
-        let (current, file) = open_record(&staged)?;
-        drop(file);
-        if current.volume == self.record.volume && current.index == self.record.index {
-            std::fs::remove_file(staged)?;
-        }
+        self.acknowledged = true;
         Ok(())
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // Restore an interrupted notice for older builds only if the helper hasn't published
+        // another failure. Hard-link creation never overwrites a newer file. On a filesystem
+        // without links, or after a crash, the pending name is itself the retry record.
+        if !self.acknowledged && std::fs::hard_link(&self.path, self.path.with_file_name(RECORD)).is_ok() {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -113,7 +137,7 @@ struct Receipt {
 
 fn paints(shape: &egui::Shape, title: &str, clip: egui::Rect) -> bool {
     match shape {
-        egui::Shape::Text(text) => text.galley.text() == title && text.visual_bounding_rect().intersects(clip),
+        egui::Shape::Text(text) => !text.galley.elided && text.galley.text() == title && clip.contains_rect(text.visual_bounding_rect()),
         egui::Shape::Vec(shapes) => shapes.iter().any(|s| paints(s, title, clip)),
         _ => false,
     }
@@ -130,7 +154,15 @@ impl egui::Plugin for Receipt {
         if self.notices.is_empty() || ctx.viewport_id() != egui::ViewportId::ROOT {
             return;
         }
-        self.painted = self.notices.iter().map(|(_, title)| output.shapes.iter().any(|s| paints(&s.shape, title, s.clip_rect))).collect();
+        let cards = craft::ui::runtime::toast::cards(ctx, &craft::ui::runtime::env::WindowKey::main());
+        self.painted = self
+            .notices
+            .iter()
+            .map(|(_, title)| {
+                cards.iter().any(|card| card.toast.title.as_ref().is_some_and(|label| label.as_str() == title))
+                    && output.shapes.iter().any(|s| paints(&s.shape, title, s.clip_rect.intersect(ctx.viewport_rect())))
+            })
+            .collect();
         if self.painted.contains(&true) {
             ctx.request_repaint();
         }
@@ -181,6 +213,20 @@ mod tests {
     use craft_update::paths::write_atomic;
 
     #[test]
+    fn a_clipped_recovery_line_is_not_delivery() {
+        let ctx = egui::Context::default();
+        let title = "Installation failed\nRecover from folder A";
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.painter().text(egui::pos2(20.0, 20.0), egui::Align2::LEFT_TOP, title, egui::FontId::default(), egui::Color32::WHITE);
+        });
+        output.textures_delta.clear();
+        let shape = &output.shapes.iter().find(|s| super::paints(&s.shape, title, egui::Rect::EVERYTHING)).unwrap().shape;
+        let mut clip = shape.visual_bounding_rect();
+        clip.max.y = clip.center().y;
+        assert!(!super::paints(shape, title, clip));
+    }
+
+    #[test]
     fn a_queued_card_without_paint_does_not_acknowledge_the_record() {
         use craft::ui::runtime::{env::WindowKey, toast};
 
@@ -198,6 +244,8 @@ mod tests {
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         }
         assert!(!toast::cards(&ctx, &window).is_empty());
+        assert!(craft_update::self_update::take_failure(&paths).is_none(), "the first frame must not consume a claimed record");
+        drop(ctx);
         assert_eq!(std::fs::read_to_string(record).unwrap(), reason);
     }
 
@@ -254,10 +302,13 @@ mod tests {
 
         // Publish the next record as the helper does, after startup has taken the first one.
         let (claimed, shown) = claim(&paths).unwrap().pop().unwrap();
+        assert!(pending(&paths).is_empty(), "another launch must not take a live claim");
         let second = "Second update failed, recover from folder B";
         write_atomic(&record, second.as_bytes()).unwrap();
 
-        assert!(pending(&paths).is_empty(), "another launch must not take a live claim");
+        let (next, newer) = pending(&paths).pop().expect("a second window can claim the new failure immediately");
+        assert_eq!(newer, second);
+        drop(next);
         assert!(shown.starts_with("First update failed") && shown.ends_with("recover from folder A"), "{shown}");
         claimed.acknowledge().unwrap();
         let (next, shown) = pending(&paths).pop().unwrap();
