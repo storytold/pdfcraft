@@ -142,6 +142,14 @@ pub(super) fn paint_sign_tab(ui: &egui::Ui, painter: &egui::Painter, tab: &SignT
     }
 }
 
+/// Whether the page view's scroll area paints egui's viewport-edge fades. They fade to the
+/// panel's fill colour over whatever is drawn at the edge, so over documents shown in the dark
+/// mode they put a light band along the top (and bottom and sides) of the pages while the
+/// interface is light. They go with Show Page Edge Shadows, and off when the pages are dark.
+pub(super) fn page_edge_fades(show_page_edge_shadows: bool, dark_documents: bool) -> bool {
+    show_page_edge_shadows && !dark_documents
+}
+
 // Keep the viewer's scroll identity tied to the document instead of its parent UI. Without
 // `fades` (Show Page Edge Shadows off) the viewport-edge gradients are off for this area only.
 pub(super) fn page_scroll<R>(
@@ -277,4 +285,17 @@ pub(super) fn glide_interrupted(ui: &egui::Ui) -> bool {
 /// the turn waits until the pages have had the click.
 pub(super) fn presentation_click(ui: &egui::Ui, area: Rect) -> bool {
     ui.rect_contains_pointer(area) && ui.input(|i| i.pointer.primary_clicked())
+}
+
+#[cfg(test)]
+mod edge_fade_tests {
+    use super::page_edge_fades;
+
+    #[test]
+    fn dark_documents_get_no_light_fade_at_the_viewport_edge() {
+        assert!(page_edge_fades(true, false));
+        assert!(!page_edge_fades(true, true));
+        assert!(!page_edge_fades(false, false));
+        assert!(!page_edge_fades(false, true));
+    }
 }

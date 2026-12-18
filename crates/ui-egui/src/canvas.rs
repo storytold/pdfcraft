@@ -49,7 +49,7 @@ pub(super) mod zoom_snap;
 
 pub(crate) use area::SignTab;
 pub(crate) use area::signature_badges;
-use area::{drawing_edge_pointer, glide_interrupted, page_scroll, presentation_click, run_button, set_layers, zoom_anchor};
+use area::{drawing_edge_pointer, glide_interrupted, page_edge_fades, page_scroll, presentation_click, run_button, set_layers, zoom_anchor};
 #[cfg(test)]
 use bars::in_size_hint_zone;
 use bars::{Notice, notices, page_size_hint};
@@ -3370,6 +3370,8 @@ pub fn document_area(app: &mut PiDFApp, index: usize, ui: &mut egui::Ui) {
     let keys = app.page_keys;
     let organize_zoom = app.organize_zoom;
     let invert_middle = app.invert_middle_drag;
+    // Read before `view` borrows `app`: `dark_documents` needs all of it.
+    let edge_fades = page_edge_fades(app.show_page_edge_shadows, app.dark_documents());
     let view = &mut app.views[index];
     if view.organize {
         // One remembered grid size for every document, kept in the settings.
@@ -3577,7 +3579,7 @@ pub fn document_area(app: &mut PiDFApp, index: usize, ui: &mut egui::Ui) {
     let mut page_out = PageOut::default();
     // Keyed by the view, not the document: with one document in both panes of split view, shared
     // ids gave the main pane's clicks on the page to the second pane's widgets.
-    let out = page_scroll(ui, scroll, egui::Id::unique(("page-view-scope", view.view_key())), app.show_page_edge_shadows, |ui, viewport| {
+    let out = page_scroll(ui, scroll, egui::Id::unique(("page-view-scope", view.view_key())), edge_fades, |ui, viewport| {
         draw_pages(ui, viewport, view, &env, &mut page_out, &mut app.signature_preview)
     });
     let PageOut {
