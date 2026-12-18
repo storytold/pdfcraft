@@ -1,8 +1,7 @@
-//! A script button with no convertible characters must not rewrite hidden source text.
+//! A script button applies a text rise and a smaller size to any selected character, keeping the
+//! original characters in the page's text.
 use crate::support::AppHarness as _;
 use egui_kittest::{Harness, kittest::Queryable};
-use pdfcraft_render::{PageRenderer, RenderRequest};
-use std::sync::Arc;
 
 fn hidden_text() -> Vec<u8> {
     let body = "BT /F1 24 Tf 3 Tr 40 150 Td (QQQ) Tj ET";
@@ -28,15 +27,8 @@ fn hidden_text() -> Vec<u8> {
     bytes
 }
 
-fn pixels(bytes: Arc<Vec<u8>>) -> Vec<u8> {
-    let mut renderer = PageRenderer::new(bytes, Default::default());
-    let rendered = renderer.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-    assert!(rendered.error.is_none(), "{:?}", rendered.error);
-    rendered.rgba.to_vec()
-}
-
 #[test]
-fn unsupported_script_buttons_leave_hidden_text_bytes_history_and_saved_pixels_unchanged() {
+fn script_buttons_apply_rise_and_keep_the_original_text() {
     for button in ["Superscript", "Subscript"] {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
             crate::support::install_runtime(&cc.egui_ctx);
@@ -74,13 +66,13 @@ fn unsupported_script_buttons_leave_hidden_text_bytes_history_and_saved_pixels_u
         assert!(h.state().session.get(id).unwrap().can_undo().is_none());
         h.get_by_label(button).click();
         h.run_steps(4);
-        let saved = h.state_mut().session.save_bytes(id).unwrap();
-        assert_eq!(pixels(saved.clone()), pixels(before.clone()), "{button} must preserve hidden text after saving");
         let doc = h.state().session.get(id).unwrap();
-        assert_eq!(doc.bytes.as_ref(), before.as_ref(), "no conversion must leave source bytes untouched");
-        assert!(doc.can_undo().is_none(), "no conversion must not create an edit");
+        assert!(doc.can_undo().is_some(), "{button} applies an edit");
+        assert_ne!(doc.bytes.as_ref(), before.as_ref(), "{button} writes the rise and the smaller size");
+        assert_eq!(doc.text_blocks(0)[0].text, "QQQ", "{button} keeps the original characters in the text");
+        let saved = h.state_mut().session.save_bytes(id).unwrap();
         let mut reopened = crate::control::new_app();
         reopened.open_bytes(&egui::Context::default(), "reopened.pdf", None, saved.as_ref().clone()).unwrap();
-        assert_eq!(reopened.session.get(reopened.views[0].id).unwrap().text_blocks(0)[0].text, "QQQ");
+        assert_eq!(reopened.session.get(reopened.views[0].id).unwrap().text_blocks(0)[0].text, "QQQ", "the saved file keeps the original characters");
     }
 }

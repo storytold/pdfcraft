@@ -1993,15 +1993,13 @@ status = "partial"
 commands = ["edit.edit_text"]
 tools = ["text_script"]
 evidence = [
-  "crates/engine/src/text_script.rs::every_form_toggles_back_to_its_character",
-  "crates/engine/src/text_script.rs::text_with_characters_unicode_cannot_raise_toggles_back",
-  "crates/ui-egui/src/tools/edit_text_ui.rs::superscript_and_subscript_conversion",
+  "crates/engine/src/text_script.rs::a_superscript_is_raised_and_a_subscript_is_lowered",
+  "crates/ui-egui/src/tools/edit_text_ui.rs::superscript_and_subscript_toggle_the_rise",
   "crates/ui-egui/tests/it/editing.rs::the_format_panel_toggles_superscript_and_subscript_on_selection",
   "crates/automation/tests/it/automation.rs::superscript_and_subscript_through_tools",
-  "crates/engine/src/text_script.rs::mixed_plain_and_scripted_text_normalizes_instead_of_round_tripping",
-  "crates/automation/tests/it/automation.rs::mixed_script_tools_normalize_but_undo_restores_the_exact_mixture",
+  "crates/automation/tests/it/automation.rs::scripted_text_keeps_the_original_and_undo_restores_the_exact_prior_bytes",
 ]
-notes = "Toggled in the Format text panel for the selection, and headlessly with text_script on a paragraph or a byte range of it; each toggle of a paragraph is one undo step. Uses Unicode superscript and subscript forms (2 ↔ ²) rather than text rise (Ts) and font scaling, so the font must provide the corresponding glyphs and extracted text contains the Unicode characters. Characters Unicode has no form for (q, most capitals in subscript) stay unchanged and do not determine script state. Two toggles restore uniformly plain or uniformly scripted inputs. Mixed input normalizes (H₂2 → H₂₂ → H22), so a second toggle does not recover the original mixture; Undo restores the exact prior text. The mathematical minus sign U+2212 has its own script mapping, while ASCII hyphen-minus stays unchanged."
+notes = "Toggled in the Format text panel for the selection, and headlessly with text_script on a paragraph or a byte range of it; each toggle of a paragraph is one undo step. Uses the PDF text rise (Ts) and a smaller size of the paragraph's own font rather than Unicode superscript and subscript forms, so the original characters stay in the page's text: Find, copy and text extraction see the original word, and no fallback face is needed for missing glyphs. The UI toggle of a paragraph toggles back to the baseline; the tool applies the rise and size idempotently. Missing: the rise of added text is tracked in the box but not persisted when the draft is applied (AddedText has no rise)."
 
 [[feature]]
 id = "edit.paragraph-alignment"
