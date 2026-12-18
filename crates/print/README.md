@@ -11,7 +11,7 @@ spool::submit(&pdf, &spool::Job { printer: None, copies: 2, ..Default::default()
 ```
 
 - **Size**: fit (to the sheet minus an 18 pt margin), actual size, shrink oversized, custom %;
-  centred; auto orientation turns the sheet for landscape pages.
+  centred, and each page can be moved on the paper (`placement`); auto orientation turns the sheet for landscape pages.
 - **Multiple**: 2/4/6/9/16 (or any n) pages per sheet, horizontal/vertical (reversed) order,
   page borders, auto-rotation of pages that don't match the cell. With auto orientation a
   predefined count turns the sheet to suit its grid (2 per sheet prints side by side on
