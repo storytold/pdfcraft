@@ -1810,6 +1810,8 @@ fn rgb_via_lookup(
             table_input.push(decode_sample(sample, bits_per_component, *range));
         }
     }
+    // Patch (107): in the units `convert_f32` takes, as the per-pixel path converts them.
+    let _ = cs.to_converter_units(&mut table_input, f32::from(bits_per_component), decode);
     let mut table = vec![0; entries * 3];
     convert_each(cs, &table_input, n, &mut table);
 
@@ -1824,12 +1826,16 @@ fn rgb_via_lookup(
     }
     // The pixels past the samples present (at most a row): converted as before, padding and all.
     if whole < pixels {
-        let tail: Vec<f32> = (whole * n..total)
+        // Patch (107): the decoded samples in converter units, then the padding, as the
+        // per-pixel path pads after converting the units.
+        let mut tail: Vec<f32> = (whole * n..used)
             .map(|i| match (components.get(i), decode.get(i % n)) {
-                (Some(s), Some(range)) if i < used => decode_sample(*s, bits_per_component, *range),
+                (Some(s), Some(range)) => decode_sample(*s, bits_per_component, *range),
                 _ => 0.0,
             })
             .collect();
+        let _ = cs.to_converter_units(&mut tail, f32::from(bits_per_component), decode);
+        tail.resize(total - whole * n, 0.0);
         let _ = cs.convert_f32(&tail, data.get_mut(whole * 3..)?, false);
     }
 

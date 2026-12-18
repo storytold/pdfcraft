@@ -9,15 +9,22 @@ use std::sync::Arc;
 /// with a soft mask of the same size: on the left `straight` with no `/Matte`, on the right
 /// `preblended` with `/Matte [matte]` and the extra image entries `extra` (a `/Decode`, say).
 /// `objects`, numbered from 9, are further objects of the page.
-fn render_with(
+fn render_with(space: &str, width: u32, images: (&[u8], &[u8], &[u8]), matte: &str, extra: &str, objects: &[Vec<u8>]) -> RenderedPage {
+    render_bits(space, width, 8, images, matte, extra, objects)
+}
+
+/// [`render_with`], the two images having `bits` bits a component (the masks 8).
+fn render_bits(
     space: &str,
     width: u32,
+    bits: u8,
     (straight, preblended, mask): (&[u8], &[u8], &[u8]),
     matte: &str,
     extra: &str,
     objects: &[Vec<u8>],
 ) -> RenderedPage {
-    let image = format!("/Type /XObject /Subtype /Image /Width {width} /Height 1 /BitsPerComponent 8");
+    let mask_image = format!("/Type /XObject /Subtype /Image /Width {width} /Height 1 /BitsPerComponent 8");
+    let image = format!("/Type /XObject /Subtype /Image /Width {width} /Height 1 /BitsPerComponent {bits}");
     let content = "0 0 1 rg 0 0 240 120 re f q 80 0 0 80 20 20 cm /Straight Do Q q 80 0 0 80 140 20 cm /Matted Do Q";
     let stream = |n: u32, dict: String, data: &[u8]| {
         let mut out = format!("{n} 0 obj << {dict} /Length {} >> stream\n", data.len()).into_bytes();
@@ -32,9 +39,9 @@ fn render_with(
 "
     .to_vec();
     pdf.extend(stream(4, format!("{image} /ColorSpace {space} /SMask 5 0 R"), straight));
-    pdf.extend(stream(5, format!("{image} /ColorSpace /DeviceGray"), mask));
+    pdf.extend(stream(5, format!("{mask_image} /ColorSpace /DeviceGray"), mask));
     pdf.extend(stream(6, format!("{image} /ColorSpace {space} {extra} /SMask 7 0 R"), preblended));
-    pdf.extend(stream(7, format!("{image} /ColorSpace /DeviceGray /Matte [{matte}]"), mask));
+    pdf.extend(stream(7, format!("{mask_image} /ColorSpace /DeviceGray /Matte [{matte}]"), mask));
     pdf.extend(stream(8, String::new(), content.as_bytes()));
     for object in objects {
         pdf.extend_from_slice(object);
@@ -187,6 +194,34 @@ fn an_explicit_physical_lab_decode_is_not_rescaled_with_a_matte() {
     let (left, right) = squares(&render_with("[/ICCBased 9 0 R]", 1, (&[0, 128, 128], &[127, 128, 128], &[128]), "100 0 0", decode, &objects));
     assert!(close(&left, &[0, 0, 127]), "straight half-alpha: {left:?}");
     assert!(close(&right, &left), "preblended half-alpha {right:?}, straight {left:?}");
+}
+
+/// With a unit `/Range`, a `/Decode` whose endpoints lie past `[0, 1]` (ISO 32000-1 §8.9.5.2)
+/// still gives unit values: samples 64 under `[0 2 0 2 0 2]` are the default array's 128, and
+/// draw the same colour.
+#[test]
+fn an_extended_unit_lab_decode_draws_as_the_default_one() {
+    let objects = [stream_object(9, "/N 3", &lab_profile())];
+    let decode = "/Decode [0 2 0 2 0 2]";
+    let (left, right) = squares(&render_with("[/ICCBased 9 0 R]", 1, (&[128; 3], &[64; 3], &[255]), "0 0 0", decode, &objects));
+    assert!(close(&left, &[119, 119, 119]), "default decode: {left:?}");
+    assert!(close(&right, &left), "extended decode {right:?}, default {left:?}");
+}
+
+/// A 4-bit ICC `/Lab` image of more pixels than patch 28's table has entries (4096) takes the
+/// table; with a matte at full alpha the same pixels are converted one by one. Both bring the
+/// unit samples to physical L\*a\*b\* first, so both draw the same, not the table near black.
+#[test]
+fn an_icc_lab_image_draws_the_same_through_the_lookup_table() {
+    const WIDTH: usize = 4097;
+    let objects = [stream_object(9, "/N 3", &lab_profile())];
+    // Every sample 8 of 15: three 4-bit samples a pixel, rows padded to a byte.
+    let data = vec![0x88_u8; (WIDTH * 12).div_ceil(8)];
+    let mask = vec![255_u8; WIDTH];
+    let page = render_bits("[/ICCBased 9 0 R]", WIDTH as u32, 4, (&data, &data, &mask), "0 0 0", "", &objects);
+    let (left, right) = squares(&page);
+    assert!(left[0] > 64, "table: {left:?}");
+    assert!(close(&left, &right), "table {left:?}, per pixel {right:?}");
 }
 
 /// A tint transform may give fewer components than its alternate space takes. The matte is

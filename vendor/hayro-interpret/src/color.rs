@@ -470,10 +470,10 @@ impl ColorSpace {
     // PdfCraft patch (107).
     /// The decoded components of an image in this space, in the units `convert_f32` takes, and
     /// the range of each of those units. For an ICC `/Lab` profile the two can differ: when both
-    /// the profile's `/Range` (or omitted default `[0, 1]`) and the image's `/Decode` array are
-    /// in unit `[0, 1]` encoding, scale them to physical L\*a\*b\* (`[0..100, -128..127,
-    /// -128..127]`); when `/Range` or `/Decode` already uses physical L\*a\*b\* units, leave them
-    /// as decoded.
+    /// the profile's `/Range` is in unit `[0, 1]` encoding (or omitted), the decoded components
+    /// are unit values, whatever the `/Decode` endpoints (§8.9.5.2 lets them lie outside the
+    /// range), so scale them to physical L\*a\*b\* (`[0..100, -128..127, -128..127]`); when
+    /// `/Range` or an explicit `/Decode` already gives physical L\*a\*b\*, leave them as decoded.
     pub(crate) fn to_converter_units(
         &self,
         data: &mut [f32],
@@ -484,7 +484,7 @@ impl ColorSpace {
             && icc.is_lab()
         {
             let profile_is_unit = icc.0.lab_range.is_none_or(|r| is_unit_lab_range(&r));
-            if profile_is_unit && is_unit_lab_range(decode_arr) {
+            if profile_is_unit && !is_physical_lab_decode(decode_arr) {
                 for lab in data.chunks_exact_mut(3) {
                     lab[0] *= 100.0;
                     lab[1] = lab[1] * 255.0 - 128.0;
@@ -1410,6 +1410,17 @@ fn is_unit_lab_range(ranges: &[(f32, f32)]) -> bool {
         && ranges[..3]
             .iter()
             .all(|&(lo, hi)| lo.is_finite() && hi.is_finite() && lo.min(hi) >= 0.0 && lo.max(hi) <= 1.0)
+}
+
+/// PdfCraft patch (107): whether a `/Decode` array on an ICC `/Lab` image gives physical
+/// L\*a\*b\* rather than unit values. Neutral a\* and b\* are 0 physically but about 0.5 in unit
+/// encoding, where a value below 0 would be an a\* or b\* below −128, outside L\*a\*b\*. So a
+/// negative a\* or b\* endpoint marks a physical array; an extended unit one such as
+/// `[0 2 0 2 0 2]` has none.
+fn is_physical_lab_decode(decode: &[(f32, f32)]) -> bool {
+    decode
+        .get(1..3)
+        .is_some_and(|ab| ab.iter().any(|&(lo, hi)| lo.min(hi) < 0.0))
 }
 
 fn icc_lab_range(dict: &Dict<'_>) -> Option<[(f32, f32); 3]> {
