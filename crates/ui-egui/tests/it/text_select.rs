@@ -236,6 +236,61 @@ fn animated_harness(layers: bool) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// A harness on an edited document whose first page's text is ready, stepping at 1/60 s.
+fn edited_harness() -> Harness<'static, PdfCraftApp> {
+    let pdf = crate::animate::edited_text_pdf();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::support::inline_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "edited.pdf", None, pdf).expect("opens");
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "100%").unwrap();
+            app
+        }
+    });
+    crate::support::wait_until(&mut h, "the page's text layer", |app| app.views.first().is_some_and(|view| view.glyph_screen_pos(0, 5).is_some()));
+    h
+}
+
+/// The document's undo depth: a script's field write is one undoable edit.
+fn undo_depth(h: &Harness<'static, PdfCraftApp>) -> usize {
+    let app = h.state();
+    app.views.first().and_then(|view| app.session.get(view.id)).map_or(0, |doc| doc.undo_depth())
+}
+
+/// A timer that edits the document is a real change: it still drops a held drag's selection
+/// (the animation path keeps only view changes).
+#[test]
+fn a_timers_edit_during_a_drag_still_drops_the_selection() {
+    let mut h = edited_harness();
+    // The page's own 20 ms timeout has already written the field by the time the harness is
+    // ready (building the harness runs several frames), so arm the same write again with
+    // another value: it is this edit that must land under the held press.
+    let id = h.state().views[0].id;
+    h.state_mut().session.run_javascript(id, "app.setTimeOut('getField(\"f0\").value = \"y\";', 50);", None).expect("arms the field write");
+    let depth = undo_depth(&h);
+    let from = h.state().views[0].glyph_screen_pos(0, 4).expect("glyph on screen");
+    let mid = h.state().views[0].glyph_screen_pos(0, 8).expect("glyph on screen");
+    hold(&mut h, from);
+    h.hover_at(mid);
+    h.run_steps(1);
+    assert!(h.state().views[0].selected_text().is_some_and(|t| t.contains("quic")), "the press and move selected text");
+    let mut edited = false;
+    for _ in 0..30 {
+        h.run_steps(1);
+        if undo_depth(&h) > depth {
+            edited = true;
+            break;
+        }
+    }
+    assert!(edited, "the timer edited the field while the press was held");
+    assert!(h.state().views[0].session.text.selection.is_none(), "a real edit drops the selection");
+    crate::support::wait_until(&mut h, "the page after the edit", |app| app.views[0].has_page_text(0));
+    assert!(h.state().views[0].session.text.selection.is_none(), "the selection stays dropped after the re-read");
+}
+
 /// The frame button's shown state as the document's live view has it (`None` before a turn).
 fn frame_shown(app: &PdfCraftApp) -> Option<bool> {
     app.views.first().and_then(|view| app.session.get(view.id)).and_then(|doc| doc.shown_by_scripts("f0"))

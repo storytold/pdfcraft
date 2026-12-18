@@ -84,6 +84,24 @@ pub(crate) fn animated_text_pdf(layers: bool) -> Vec<u8> {
     document(&objs)
 }
 
+/// One 300×200 page of text and a text field, whose page-open action has a timeout write the
+/// field: a timer that edits the document, not only the view.
+pub(crate) fn edited_text_pdf() -> Vec<u8> {
+    let text = "BT /F1 14 Tf 20 120 Td (The quick brown fox) Tj ET";
+    let open = "app.setTimeOut('getField(\"f0\").value = \"x\";', 20);";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [5 0 R 6 0 R] >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f0) /Rect [10 150 60 190] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Screen /Rect [10 150 60 190] /P 3 0 R /AA << /PO << /S /JavaScript /JS 8 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Length {} >>\nstream\n{open}\nendstream", open.len()),
+    ];
+    document(&objs)
+}
+
 fn open(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 800.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
