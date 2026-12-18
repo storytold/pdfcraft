@@ -1,5 +1,7 @@
-//! Strokes thinner than a device pixel are drawn one pixel wide, on whole pixels (#7097, hayro
-//! patch 32): a drawing's thin lines stay sharp at every zoom instead of turning into grey bands.
+//! Strokes thinner than a device pixel are drawn one pixel wide, with their points on pixel
+//! centres (#7097, hayro patch 32): a drawing's horizontal and vertical thin lines ink whole rows
+//! and columns at every zoom instead of turning into grey bands. Diagonal and curved hairlines
+//! are still anti-aliased.
 
 use super::*;
 
@@ -126,16 +128,23 @@ fn hairlines_on_page_edges_stay_visible_while_interior_hairlines_stay_snapped() 
         let h = rgba.len() / 4 / w;
         assert!(rgb_at(&rgba, w, w - 1, h / 2)[0] < 255, "at {scale}: right-edge hairline disappeared");
         assert!(rgb_at(&rgba, w, w / 2, h - 1)[0] < 255, "at {scale}: bottom-edge hairline disappeared");
-        if scale != 1.25 {
-            assert_eq!(rgb_at(&rgba, w, w - 1, h / 2)[0], 0, "at {scale}: right-edge hairline should ink whole pixel");
-            assert_eq!(rgb_at(&rgba, w, w - 2, h / 2)[0], 255, "at {scale}: right-edge neighbour should stay white");
-            assert_eq!(rgb_at(&rgba, w, w / 2, h - 1)[0], 0, "at {scale}: bottom-edge hairline should ink whole pixel");
-            assert_eq!(rgb_at(&rgba, w, w / 2, h - 2)[0], 255, "at {scale}: bottom-edge neighbour should stay white");
-            assert_eq!(rgb_at(&rgba, w, 0, h / 2)[0], 0, "at {scale}: left-edge hairline should ink whole pixel");
-            assert_eq!(rgb_at(&rgba, w, 1, h / 2)[0], 255, "at {scale}: left-edge neighbour should stay white");
-            assert_eq!(rgb_at(&rgba, w, w / 2, 0)[0], 0, "at {scale}: top-edge hairline should ink whole pixel");
-            assert_eq!(rgb_at(&rgba, w, w / 2, 1)[0], 255, "at {scale}: top-edge neighbour should stay white");
+        // The left and top edges start on whole pixels at every scale.
+        assert_eq!(rgb_at(&rgba, w, 0, h / 2)[0], 0, "at {scale}: left-edge hairline should ink whole pixel");
+        assert_eq!(rgb_at(&rgba, w, 1, h / 2)[0], 255, "at {scale}: left-edge neighbour should stay white");
+        assert_eq!(rgb_at(&rgba, w, w / 2, 0)[0], 0, "at {scale}: top-edge hairline should ink whole pixel");
+        assert_eq!(rgb_at(&rgba, w, w / 2, 1)[0], 255, "at {scale}: top-edge neighbour should stay white");
+        // At 125 % the page is 162.5 × 87.5 px: the page's own clip covers only half of the last
+        // column and row, so a hairline there is half covered (grey), not a snapping defect.
+        let (right, bottom) = (rgb_at(&rgba, w, w - 1, h / 2)[0], rgb_at(&rgba, w, w / 2, h - 1)[0]);
+        if scale == 1.25 {
+            assert!((1..255).contains(&right), "at {scale}: right-edge hairline is half clipped: {right}");
+            assert!((1..255).contains(&bottom), "at {scale}: bottom-edge hairline is half clipped: {bottom}");
+        } else {
+            assert_eq!(right, 0, "at {scale}: right-edge hairline should ink whole pixel");
+            assert_eq!(bottom, 0, "at {scale}: bottom-edge hairline should ink whole pixel");
         }
+        assert_eq!(rgb_at(&rgba, w, w - 2, h / 2)[0], 255, "at {scale}: right-edge neighbour should stay white");
+        assert_eq!(rgb_at(&rgba, w, w / 2, h - 2)[0], 255, "at {scale}: bottom-edge neighbour should stay white");
         let s = f64::from(scale);
         let x = (50.0 * s) as usize;
         let y_mid = (35.0 * s) as usize;
@@ -183,4 +192,29 @@ fn hairlines_on_page_edges_stay_visible_while_interior_hairlines_stay_snapped() 
             }
         }
     }
+}
+
+/// A soft mask set inside a tiling-pattern cell is drawn on the cell's canvas, so its hairlines
+/// keep to the cell's edges: a mask line on the cell's right edge snaps onto the cell's last
+/// column instead of the next one, off the cell, where it vanished.
+#[test]
+fn a_soft_mask_hairline_on_a_pattern_cells_edge_stays_visible() {
+    // 10 pt cells filled black through a luminosity mask that is black (hides) except for a
+    // white 0.1 pt line down the cell's right edge.
+    let cell = b"/G0 gs 0 0 0 rg 0 0 10 10 re f";
+    let mask = b"1 G 0.1 w 10 0 m 10 10 l S";
+    let pattern = format!(
+        "<< /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 \
+         /Resources << /ExtGState << /G0 << /SMask << /S /Luminosity /G 6 0 R >> >> >> >> /Length {} >>",
+        cell.len()
+    );
+    let form = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Group << /S /Transparency /CS /DeviceGray >> /Length {} >>", mask.len());
+    let pdf =
+        image_cache_pdf("/Pattern cs /P0 scn 0 0 130 70 re f", "<< /Pattern << /P0 5 0 R >> >>", &[(pattern.as_str(), cell), (form.as_str(), mask)]);
+    let mut r = PageRenderer::new(Arc::new(pdf), RenderConfig::default());
+    let out = r.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false });
+    assert!(out.error.is_none(), "{:?}", out.error);
+    let w = out.width as usize;
+    let row: Vec<u8> = (0..30).map(|x| rgb_at(&out.rgba, w, x, 35)[0]).collect();
+    assert!(row.iter().any(|v| *v < 255), "the mask's edge hairline is drawn: {row:?}");
 }

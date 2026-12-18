@@ -747,8 +747,10 @@ fn may_paint_canvas(
 /// so where its centre line runs along a pixel edge it covered the two pixels beside it by half
 /// each: thin lines of a drawing turned grey and blurred, and lines two pixels apart merged into
 /// one grey band, while a zoom step that put them on pixel centres showed them sharp. Snapped,
-/// every horizontal and vertical hairline covers one whole row or column at any zoom (what the
-/// PDF specification calls automatic stroke adjustment). Points on or within 0.01 px of the
+/// every horizontal and vertical hairline is one whole row or column wide at any zoom (what the
+/// PDF specification calls automatic stroke adjustment). Only the width is whole: the end points
+/// move to pixel centres too, so with butt caps a line's first and last pixels are half covered.
+/// Diagonal and curved hairlines stay anti-aliased. Points on or within 0.01 px of the
 /// visible device `bounds` edges snap onto the boundary pixel instead of being pushed outside it
 /// (e.g. a stroke along the right or bottom page edge), while genuine half-pixel overhangs stay
 /// unmoved so their partial coverage is kept. A curve's control points move with the end beside
@@ -1791,7 +1793,10 @@ impl Renderer {
             preview: self.preview,
             image_transparency_stack: Vec::new(),
             ink: InkState::default(),
-            snap_bounds: Rect::ZERO,
+            // A cell's own strokes are never snapped, but a soft mask set inside it is drawn by
+            // a renderer that does snap: its hairlines must keep to the cell's canvas, or one on
+            // the cell's far edge snaps onto the pixel past it and vanishes.
+            snap_bounds: Rect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1)),
         };
         t.interpret(&mut renderer, initial_transform, is_stroke);
         let mut pix = offscreen_pixmap(size.0, size.1, true);
