@@ -20,6 +20,8 @@ pub(crate) const FIT_WIDTH: Shortcut = Shortcut::cmd("2");
 pub(crate) const ZOOM_IN: Shortcut = Shortcut::cmd("+");
 pub(crate) const ZOOM_OUT: Shortcut = Shortcut::cmd("−");
 pub(crate) const ROTATE_CW: Shortcut = Shortcut::cmd_shift("+");
+/// Find in the document (`edit.find`): the page bar's search button says it.
+pub(crate) const FIND: Shortcut = Shortcut::cmd("F");
 pub(crate) const ROTATE_CCW: Shortcut = Shortcut::cmd_shift("−");
 pub(crate) const PREV_VIEW: Shortcut = Shortcut::cmd("[");
 pub(crate) const NEXT_VIEW: Shortcut = Shortcut::cmd("]");

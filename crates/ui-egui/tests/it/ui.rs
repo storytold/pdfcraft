@@ -648,6 +648,24 @@ fn tabs_have_the_default_width_whatever_the_name() {
     }
 }
 
+/// The page bar has a search button: it opens the find bar with the keyboard in its field, and
+/// shows as on while the bar is open.
+#[test]
+fn the_page_bar_search_button_opens_find() {
+    let mut h = harness(|app| {
+        app.open_bytes("find.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    assert!(h.state().views[0].find.is_none());
+    h.get_by_label("Search the document").click();
+    h.run_steps(4);
+    assert!(h.state().views[0].find.is_some(), "the find bar opens");
+    assert!(h.get_by_label("Find text").is_focused(), "and its field has the keyboard");
+    assert!(
+        h.get_by_label("Search the document").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True),
+        "the button shows the bar is open"
+    );
+}
+
 #[test]
 fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
     // Five long names are wider than the strip: the tabs shrink instead of running under the

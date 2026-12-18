@@ -824,6 +824,12 @@ pub fn nav_bar(app: &mut PiDFApp, ui: &mut egui::Ui) {
                 // The documents' dark mode: light text on a dark page, pictures as they are.
                 let tip = if dark { tl!("Show documents in their own colours") } else { tl!("Dark mode for documents") };
                 toggle_dark = icons::button(ui, "moon", 30.0, dark, tip).clicked();
+                nav_divider(ui, &t);
+                // Find in this document, as Edit ▸ Find… does: on while the find bar is open.
+                let tip = crate::commands::key_tip(ui.ctx(), tl!("Search the document ({key})"), crate::commands::FIND);
+                if icons::labeled_button(ui, "search", 30.0, view.find.is_some(), tl!("Search the document"), &tip).clicked() {
+                    view.open_find();
+                }
                 ui.cursor().left() - start
             });
             ui.data_mut(|d| d.insert_temp(width_id, row.inner));
