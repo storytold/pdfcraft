@@ -94,6 +94,9 @@ pub struct TextLine {
     pub size: f64,
     pub bold: bool,
     pub italic: bool,
+    /// Italic from the font's name or italic angle, not the descriptor's flag alone
+    /// ([`pdfcraft_fonts::pdf::Metrics::slanted`]): what reading counts as an italic face.
+    slanted: bool,
     /// The current fill colour as RGB.
     pub color: [f64; 3],
     /// Whether new text in this font can only be shown by substituting another font (no
@@ -132,9 +135,11 @@ pub struct TextLine {
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
     /// The runs the line joins, in content order: each one's text, the end of its words in
-    /// `ink`, and whether joining put a space before it. Empty when the line's text was put
-    /// into another order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool)>,
+    /// `ink`, whether joining put a space before it, and its font resource (a line may join
+    /// several resources of one font, #3661). The resource is for the edit's width calibration
+    /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
+    /// order (see [`TextLine::runs`]).
+    runs: Vec<(String, usize, bool, String)>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).
@@ -245,6 +250,7 @@ mod tests {
             reflow_text: text.into(),
             spans: Vec::new(),
             invisible: false,
+            clips: false,
         }
     }
 
@@ -392,7 +398,7 @@ mod tests {
         let jp = add_type3_font(&mut doc, &mut fonts, &face, false, vec![glyph(1, 'あ')]);
         assert_eq!([he.as_str(), he1.as_str(), jp.as_str()], ["PCHe", "PCHe1", "PCJp"]);
         for name in [&he, &he1, &jp] {
-            let font = fonts.get(name.as_bytes()).and_then(Object::as_dict).cloned().unwrap_or_default();
+            let font = fonts.get(name.as_bytes()).and_then(|f| doc.dict(f)).unwrap_or_default();
             assert!(is_type3_fallback(&font), "{name} isn't recognized as a generated fallback font");
         }
         // Someone else's Type 3 font is not ours.
