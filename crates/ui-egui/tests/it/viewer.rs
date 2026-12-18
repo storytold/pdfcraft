@@ -621,6 +621,8 @@ fn layouts_fit_height_labels_and_system_theme() {
     h.run_steps(2);
     h.get(By::new().label(&format!("2/{}", labels.len())));
     assert!(!h.state_mut().views[0].go_to_typed("xx", &labels));
+    assert!(h.state_mut().views[0].go_to_typed("999", &labels));
+    assert_eq!(h.state().views[0].current(), labels.len() - 1, "a number past the end goes to the last page");
     // Follow the system theme.
     h.set_option("theme", "system").unwrap();
     assert_eq!(h.state().theme_preference, craft::theme::ModeChoice::System);
@@ -789,18 +791,41 @@ fn page_label_input_resolves_labels_numbers_and_restores_invalid_input() {
 /// A page's label and its position need not coincide (ISO 32000-2 §12.4.2). Typed in the page
 /// box, "(n)" goes to the nth page whatever its label, as print ranges take it, while a bare
 /// number is still a label first. On these pages (i, ii, 1, 2, 3) "1" is the third page and
-/// "(1)" the first; a position past the end, or anything else in parentheses, leaves the page.
+/// "(1)" the first; a position past the end goes to the last page, and anything else in
+/// parentheses leaves the page and says so.
 #[test]
 fn page_label_input_takes_a_position_in_parentheses() {
     let mut h = harness();
     restart_page_labels(&mut h);
     h.run_steps(3);
-    for (typed, page, displayed) in [("(1)", 0, "i"), ("1", 2, "1"), ("(4)", 3, "2"), ("( 2 )", 1, "ii"), ("(9)", 1, "ii"), ("(x)", 1, "ii")] {
-        type_page_input(&mut h, typed);
+    for (typed, page, displayed) in [
+        ("(1)", 0, "i"),
+        ("1", 2, "1"),
+        ("(4)", 3, "2"),
+        ("( 2 )", 1, "ii"),
+        ("", 1, "ii"),
+        ("   ", 1, "ii"),
+        ("(9)", 4, "3"),
+        ("999", 4, "3"),
+        ("0", 0, "i"),
+        ("(x)", 0, "i"),
+    ] {
+        if typed.is_empty() {
+            focus_page_input(&mut h);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+        } else {
+            type_page_input(&mut h, typed);
+        }
+        assert_eq!(h.state().views[0].page_input, typed, "draft before Enter");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().views[0].current(), page, "{typed}");
         assert_eq!(h.state().views[0].page_input, displayed, "{typed}");
+        // Only nonblank text that names no page is answered with a notice.
+        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main()).len();
+        assert_eq!(cards, usize::from(typed == "(x)"), "{typed}");
     }
 }
 
