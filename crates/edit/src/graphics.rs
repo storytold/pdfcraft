@@ -76,6 +76,8 @@ pub struct PageGraphic {
     matrix: Matrix,
     /// A non-rectangular clip is in effect, so `rect` is not the visible region's bounds.
     outline: bool,
+    /// The clip was set inside this graphic's own scope, so it moves with the graphic.
+    own_clip: bool,
     /// A copied member outside the visible runs extends beyond the page crop.
     members_cut: bool,
 }
@@ -99,9 +101,10 @@ impl PageGraphic {
     pub(crate) fn matches_move_of(&self, old: &PageGraphic, offset: [f64; 2]) -> bool {
         let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.01);
         let shifted = |r: [f64; 4]| [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+        let old_clip = if old.own_clip { shifted(old.clip) } else { old.clip };
         near(self.painted_rect, shifted(old.painted_rect))
             && near(self.path_rect, shifted(old.path_rect))
-            && near(self.clip, old.clip)
+            && near(self.clip, old_clip)
             && self.whole_scope == old.whole_scope
             && self.outline == old.outline
     }
@@ -440,7 +443,15 @@ fn axis_rect(poly: &[P]) -> Option<[f64; 4]> {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         (dx == 0.0) != (dy == 0.0)
     });
-    let area = (0..4).map(|i| points[i].0 * points[(i + 1) % 4].1 - points[(i + 1) % 4].0 * points[i].1).sum::<f64>() / 2.0;
+    let (ox, oy) = points[0];
+    let area = (0..4)
+        .map(|i| {
+            let (ax, ay) = (points[i].0 - ox, points[i].1 - oy);
+            let (bx, by) = (points[(i + 1) % 4].0 - ox, points[(i + 1) % 4].1 - oy);
+            ax * by - bx * ay
+        })
+        .sum::<f64>()
+        / 2.0;
     (distinct && straight && area != 0.0).then(|| {
         let xs = points.iter().map(|p| p.0);
         let ys = points.iter().map(|p| p.1);
@@ -2052,16 +2063,28 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     let mut polygons = None;
                     let mut listed_fill = true;
                     let mut visible_rect = rect;
-                    let mut dash_extent = None;
-                    if painted && stroking && !dash.is_empty() {
-                        let Some(extent) =
-                            dashed_stroke_bounds(&segments.segs, &dash, dash_phase, matches!(keyword, b"s"), reach, &path_matrix, &mut work)
-                        else {
-                            return Err(EditError::Invalid("a dashed stroke on this page can't be measured, so its graphics can't be listed".into()));
+                    let mut stroke_extent = None;
+                    if painted && stroking {
+                        let extent = if dash.is_empty() {
+                            Some(rect)
+                        } else {
+                            let Some(extent) = dashed_stroke_bounds(
+                                &segments.segs,
+                                &dash,
+                                dash_phase,
+                                matches!(keyword, b"s" | b"b" | b"b*"),
+                                reach,
+                                &path_matrix,
+                                &mut work,
+                            ) else {
+                                return Err(EditError::Invalid(
+                                    "a dashed stroke on this page can't be measured, so its graphics can't be listed".into(),
+                                ));
+                            };
+                            extent.and_then(|extent| intersection(extent, rect))
                         };
-                        let extent = extent.and_then(|extent| intersection(extent, rect));
                         if combined {
-                            dash_extent = extent;
+                            stroke_extent = extent;
                         } else {
                             match extent {
                                 Some(extent) => visible_rect = extent,
@@ -2099,10 +2122,10 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                         };
                         if let Some(bounds) = fill_bounds {
                             if combined {
-                                match (bounds, dash_extent) {
-                                    (Some(fill), Some(dash)) => visible_rect = union(fill, dash),
+                                match (bounds, stroke_extent) {
+                                    (Some(fill), Some(stroke)) => visible_rect = union(fill, stroke),
                                     (Some(fill), None) => visible_rect = fill,
-                                    (None, Some(dash)) => visible_rect = dash,
+                                    (None, Some(stroke)) => visible_rect = stroke,
                                     (None, None) => listed_fill = false,
                                 }
                             } else {
@@ -2293,6 +2316,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                         run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                         matrix: runs[i].matrix,
                         outline: runs[i].outline,
+                        own_clip: false,
                         members_cut: false,
                     });
                 }
@@ -2316,6 +2340,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                 run_boxes,
                 matrix: s.matrix,
                 outline: members.iter().any(|i| runs[*i].outline),
+                own_clip: ops.get(s.start..s.end).is_some_and(|slice| slice.iter().any(|op| op.is("W") || op.is("W*"))),
                 members_cut: scope_members_cut(scope),
             });
         }
@@ -2335,6 +2360,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                 run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                 matrix: runs[i].matrix,
                 outline: runs[i].outline,
+                own_clip: false,
                 members_cut: false,
             });
         }

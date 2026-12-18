@@ -276,7 +276,6 @@ pub fn move_objects_with_layers(
     }
     let before = object_inventory_with_layers(doc, page, layers)?;
     let graphics_listed = !before.graphics_omitted;
-    let old_graphics = if graphics_listed { Some(crate::graphics::page_graphics_with_layers(doc, page, layers)?) } else { None };
     let inventory: BTreeMap<_, _> = before.objects.into_iter().map(|o| (o.target, o)).collect();
     let mut unique = BTreeSet::new();
     for target in targets {
@@ -291,11 +290,13 @@ pub fn move_objects_with_layers(
         }
     }
     let indexes = |kind| targets.iter().filter(|t| t.kind == kind).map(|t| t.index).collect::<Vec<_>>();
+    let graphic_indexes = indexes(ObjectKind::Graphic);
+    let old_graphics =
+        if graphics_listed && !graphic_indexes.is_empty() { Some(crate::graphics::page_graphics_with_layers(doc, page, layers)?) } else { None };
     let mut work = doc.clone();
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
-    let graphic_indexes = indexes(ObjectKind::Graphic);
     crate::graphics::translate_graphics_with_layers(&mut work, page, &graphic_indexes, offset, layers)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
@@ -324,6 +325,12 @@ fn map_moved_graphics(
 ) -> Vec<(usize, Option<usize>)> {
     let moved: BTreeSet<usize> = moved.iter().copied().collect();
     let (n, m) = (old.len(), new.len());
+    // Bound the alignment table: on very large inventories an unverifiable selection is cleared
+    // rather than allocating a quadratic table; the post-move inventory is still checked above.
+    const MAX_ALIGNMENT_CELLS: usize = 1_000_000;
+    if n.saturating_add(1).saturating_mul(m.saturating_add(1)) > MAX_ALIGNMENT_CELLS {
+        return moved.into_iter().map(|index| (index, None)).collect();
+    }
     let mut best = vec![vec![0usize; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {

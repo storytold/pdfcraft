@@ -461,6 +461,7 @@ impl EditCtx {
             prepared: None,
             permissions: None,
             layers: Vec::new(),
+            moved_graphics: None,
         }
     }
 
@@ -1429,6 +1430,9 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
     let deferred = cx.defer_reset_callbacks;
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        // A later batch edit can change graphic indexes or page content, so an earlier move's
+        // mapping is no longer verified for the final document.
+        cx.moved_graphics = None;
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
         result?;

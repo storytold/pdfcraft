@@ -2458,6 +2458,22 @@ fn save_depth(ops: &[Op], before: usize) -> usize {
     depth
 }
 
+/// The deepest graphics-state stack reached while running `start..end`, including the depth
+/// already open before `start`.
+fn max_save_depth(ops: &[Op], start: usize, end: usize) -> usize {
+    let mut depth = save_depth(ops, start);
+    let mut max = depth;
+    for op in ops.iter().take(end.min(ops.len())).skip(start) {
+        if op.is("q") {
+            depth = depth.saturating_add(1);
+            max = max.max(depth);
+        } else if op.is("Q") {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    max
+}
+
 fn app_crop_ranges(ops: &[Op], start: usize, target: usize) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     for (index, op) in ops.iter().enumerate().take(target).skip(start) {
@@ -2649,7 +2665,7 @@ fn transform_image(
         return Ok(());
     }
     let scope_at = if start == end { target } else { start };
-    if save_depth(&ops, scope_at) >= 4096 {
+    if save_depth(&ops, scope_at) >= 4096 || (start != end && max_save_depth(&ops, start, end) >= 4096) {
         return Err(EditError::Invalid("the image is nested too deeply to add another isolation scope".into()));
     }
     let changed = crate::text::splice(&pieces, &ops, |index| {
