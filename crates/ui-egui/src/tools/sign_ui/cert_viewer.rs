@@ -118,13 +118,16 @@ enum TrustNote {
     Own,
     /// In the named trust list the user loaded.
     Listed(String),
-    /// Not trusted itself, but a certificate above it in the chain is.
+    /// Not trusted itself, but a certificate above it in the chain is, from the user's own list.
     Above,
+    /// Not trusted itself, but a certificate above it in the chain is in the named trust list the user loaded.
+    AboveListed(String),
     Untrusted,
 }
 
 /// The note for `chain[selected]` against everything signature validation anchors on. Only the entries above the
-/// selection count: a trusted certificate below it vouches for nothing here. A document timestamp's chain is judged
+/// selection count: a trusted certificate below it vouches for nothing here, and the nearest trusted one above names
+/// the source. A document timestamp's chain is judged
 /// against the user's own certificates alone, as validation does: loaded lists never vouch for a time-stamp authority.
 fn trust_note(store: &TrustStore, chain: &[Certificate], selected: usize, timestamp: bool) -> TrustNote {
     let Some(c) = chain.get(selected) else { return TrustNote::Untrusted };
@@ -135,8 +138,11 @@ fn trust_note(store: &TrustStore, chain: &[Certificate], selected: usize, timest
     match source(c) {
         Some(TrustSource::User) => TrustNote::Own,
         Some(TrustSource::List(name)) => TrustNote::Listed(name),
-        None if chain.get(selected + 1..).unwrap_or_default().iter().any(|x| source(x).is_some()) => TrustNote::Above,
-        None => TrustNote::Untrusted,
+        None => match chain.get(selected + 1..).unwrap_or_default().iter().find_map(source) {
+            Some(TrustSource::User) => TrustNote::Above,
+            Some(TrustSource::List(name)) => TrustNote::AboveListed(name),
+            None => TrustNote::Untrusted,
+        },
     }
 }
 
@@ -186,6 +192,10 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &TrustStore, trust: &mut
                             crate::i18n::fmt(tl!("This certificate is trusted by the trust list “{name}”."), &[("name", name)])
                         }
                         TrustNote::Above => tl!("This certificate is trusted through a certificate above it in the chain.").to_string(),
+                        TrustNote::AboveListed(name) => crate::i18n::fmt(
+                            tl!("This certificate is trusted through a certificate above it in the chain, which the trust list “{name}” holds."),
+                            &[("name", name)],
+                        ),
                         TrustNote::Untrusted => tl!("This certificate is not trusted. Signatures made with it show an unknown identity.").to_string(),
                     })
                     .show(ui);
@@ -246,16 +256,20 @@ mod tests {
     #[test]
     fn the_trust_tab_follows_the_anchors_validation_uses() {
         let (signer, ca, root) = (cert("signer"), cert("ca"), cert("root"));
-        let chain = [signer.clone(), ca, root.clone()];
+        let chain = [signer.clone(), ca.clone(), root.clone()];
         let mut store = TrustStore::default();
         assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Untrusted);
-        // A loaded list that holds the root vouches for the root, and for what is below it.
+        // A loaded list that holds the root vouches for the root, and, by name, for what is below it.
         store.add_list(TrustList { name: "EU".into(), certs: std::sync::Arc::new(vec![root]) });
         assert_eq!(trust_note(&store, &chain, 2, false), TrustNote::Listed("EU".into()));
-        assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Above);
+        assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::AboveListed("EU".into()));
         // ...but never for a time-stamp authority: its row stays untrusted, so the Add button shows.
         assert_eq!(trust_note(&store, &chain, 2, true), TrustNote::Untrusted);
         assert_eq!(trust_note(&store, &chain, 0, true), TrustNote::Untrusted);
+        // The nearest trusted certificate above names the source: the user's own CA, here.
+        store.certs.push(ca);
+        assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Above);
+        store.certs.clear();
         // A trusted signer below the selection vouches for nothing above it.
         store.certs.push(signer);
         assert_eq!(trust_note(&store, &chain, 0, false), TrustNote::Own);
