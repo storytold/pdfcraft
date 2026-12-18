@@ -223,10 +223,6 @@ impl OptimizeJob {
 /// Unembed every font that can be; fonts that can't keep their programs, and none qualifying is
 /// not an error. Returns how many were unembedded.
 fn unembed_substitutable(cos: &mut pdfcraft_cos::Document) -> Result<usize, EditError> {
-    let request = optimize::unembed::Request::default();
-    if optimize::unembed::plan(cos, &request).unembedded() == 0 {
-        return Ok(0);
-    }
-    let plan = optimize::unembed::unembed(cos, &request).map_err(|e| EditError::Optimize(e.to_string()))?;
+    let plan = optimize::unembed::unembed(cos, &optimize::unembed::Request::default()).map_err(|e| EditError::Optimize(e.to_string()))?;
     Ok(plan.unembedded())
 }

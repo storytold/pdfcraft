@@ -669,14 +669,14 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
 /// go only on a full rewrite, so the document asks for one.
 fn unembed_fonts(doc: &mut pdfcraft_cos::Document, fonts: &Option<Vec<String>>, keep_subset_tag: bool) -> Result<(), EditError> {
     let request = pdfcraft_optimize::unembed::Request { fonts: fonts.clone(), keep_subset_tag };
-    let preview = pdfcraft_optimize::unembed::plan(doc, &request);
-    if !preview.unmatched.is_empty() {
-        return Err(EditError::Invalid(format!("no font is named {}", preview.unmatched.join(", "))));
+    // One pass plans and edits; the caller discards the copy when this refuses.
+    let done = pdfcraft_optimize::unembed::unembed(doc, &request).map_err(|e| EditError::Invalid(e.to_string()))?;
+    if !done.unmatched.is_empty() {
+        return Err(EditError::Invalid(format!("no font is named {}", done.unmatched.join(", "))));
     }
-    if preview.unembedded() == 0 {
+    if done.unembedded() == 0 {
         return Err(EditError::Invalid("no font can be unembedded".into()));
     }
-    pdfcraft_optimize::unembed::unembed(doc, &request).map_err(|e| EditError::Invalid(e.to_string()))?;
     doc.require_full_save();
     Ok(())
 }

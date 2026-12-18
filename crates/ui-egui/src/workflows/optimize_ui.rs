@@ -684,8 +684,10 @@ fn stage_counts(stage: OptimizeStage) -> (usize, usize) {
     }
 }
 
-/// What the saved notice adds after the size: images optimized and items discarded.
-fn summary(r: &OptimizeReport) -> String {
+/// What the saved notice adds after the size: images optimized and items discarded. `lost` is
+/// what the copy may no longer meet, the standards the document declares that need its fonts
+/// (only when fonts were unembedded).
+fn summary(r: &OptimizeReport, lost: &[String]) -> String {
     let o = &r.optimize;
     let lang = crate::i18n::current();
     let mut parts = Vec::new();
@@ -700,7 +702,12 @@ fn summary(r: &OptimizeReport) -> String {
     if r.unembedded_fonts > 0 {
         parts.push(crate::i18n::trn(lang, r.unembedded_fonts as u64, "{n} font unembedded", "{n} fonts unembedded"));
     }
-    if parts.is_empty() { String::new() } else { format!("; {}", parts.join(", ")) }
+    let mut text = if parts.is_empty() { String::new() } else { format!("; {}", parts.join(", ")) };
+    if r.unembedded_fonts > 0 && !lost.is_empty() {
+        let note = crate::i18n::fmt(tl!("the copy may no longer meet {standards}, which need embedded fonts"), &[("standards", &lost.join(", "))]);
+        text.push_str(&format!("; {note}"));
+    }
+    text
 }
 
 impl PdfCraftApp {
@@ -830,7 +837,12 @@ impl PdfCraftApp {
                 Ok((bytes, _)) if kind == OptimizeKind::Reduce && bytes.len() >= source_len => self.notify_not_smaller(source_len),
                 result => {
                     let result = result.map(|(b, r)| {
-                        let detail = if kind == OptimizeKind::Advanced { summary(&r) } else { String::new() };
+                        let lost = if r.unembedded_fonts > 0 {
+                            self.session.get(doc).map(|d| d.standards_needing_fonts()).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let detail = if kind == OptimizeKind::Advanced { summary(&r, &lost) } else { String::new() };
                         (b, detail)
                     });
                     self.save_optimized(doc, kind, result, destination);
@@ -861,6 +873,17 @@ mod tests {
         assert!(back.unembed_fonts, "the choice was lost between the dialog and the draft");
         assert_eq!(back.settings, on.settings, "the switch must not move any optimizer setting");
         assert_eq!(back.discard, on.discard);
+    }
+
+    #[test]
+    fn the_saved_notice_names_the_standards_unembedding_may_break() {
+        let report = OptimizeReport { unembedded_fonts: 2, ..OptimizeReport::default() };
+        let lost = ["PDF/A-2b".to_string(), "PDF/UA-1".to_string()];
+        let told = summary(&report, &lost);
+        assert!(lost.iter().all(|l| told.contains(l.as_str())), "{told}");
+        assert!(!summary(&report, &[]).contains("PDF/"), "no declared standard, nothing to warn about");
+        let none = OptimizeReport::default();
+        assert!(!summary(&none, &lost).contains("PDF/"), "nothing was unembedded, so nothing is lost");
     }
 
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.

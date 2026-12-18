@@ -294,7 +294,6 @@ fn differences_naming_glyphs_outside_the_latin_set_keep_the_program() {
         assert_eq!(got, Some(*want), "{name}");
         assert_eq!(dict(&doc, *fd).contains(b"FontFile"), *want != Outcome::Unembed, "{name}");
     }
-    assert!(!Refusal::NonstandardGlyphNames.reason().is_empty());
 }
 
 /// A program that doesn't decode stays: nothing shows a substitute could replace it.
@@ -346,4 +345,108 @@ fn a_composite_font_reports_its_descendant_program_size() {
     assert_eq!(size(t0), Some((Outcome::Refused(Refusal::Composite), unembedded)));
     // A Type0 font's program is only reached through its descendant.
     assert_eq!(size(stray), Some((Outcome::Refused(Refusal::Composite), 0)));
+}
+
+/// A name that isn't UTF-8 (a Latin-1 byte after the tag) loses its tag and nothing else.
+#[test]
+fn a_subset_tag_comes_off_a_name_that_is_not_utf8_without_damaging_the_rest() {
+    let mut doc = Document::new_empty();
+    let (f, fd) = simple(&mut doc, "ABCDEF+Placeholder", 2000);
+    let tagged = b"ABCDEF+Caf\xE9".to_vec();
+    doc.update_dict(f, |d| d.set(b"BaseFont".to_vec(), Object::Name(tagged.clone()))).unwrap();
+    doc.update_dict(fd, |d| d.set(b"FontName".to_vec(), Object::Name(tagged.clone()))).unwrap();
+    text_page(&mut doc, &[("F1", f)]);
+    assert_eq!(unembed(&mut doc, &Request::default()).unwrap().unembedded(), 1);
+    assert_eq!(dict(&doc, f).name(b"BaseFont"), Some(&b"Caf\xE9"[..]));
+    assert_eq!(dict(&doc, fd).name(b"FontName"), Some(&b"Caf\xE9"[..]));
+}
+
+/// A /Differences that isn't an array of codes and glyph names is malformed, which is not the same
+/// as naming a glyph outside the Latin set.
+#[test]
+fn a_malformed_differences_keeps_the_program_with_its_own_reason() {
+    let mut doc = Document::new_empty();
+    let broken: [(&str, Object); 2] =
+        [("NotAnArray", Object::Int(7)), ("OddEntry", Object::Array(vec![Object::Int(32), Object::name("space"), Object::Real(1.5)]))];
+    let mut fonts = Vec::new();
+    for (name, differences) in broken {
+        let (f, fd) = simple(&mut doc, name, 1000);
+        let mut enc = Dict::new();
+        enc.set(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"));
+        enc.set(b"Differences".to_vec(), differences);
+        doc.update_dict(f, |d| d.set(b"Encoding".to_vec(), Object::Dict(enc))).unwrap();
+        fonts.push((name, f, fd));
+    }
+    let named: Vec<(&str, ObjRef)> = fonts.iter().map(|(n, f, _)| (*n, *f)).collect();
+    text_page(&mut doc, &named);
+    let report = unembed(&mut doc, &Request::default()).unwrap();
+    for (name, f, fd) in &fonts {
+        let got = report.fonts.iter().find(|p| p.font == Some(*f)).map(|p| p.outcome);
+        assert_eq!(got, Some(Outcome::Refused(Refusal::MalformedDifferences)), "{name}");
+        assert!(dict(&doc, *fd).contains(b"FontFile2"), "{name}");
+    }
+}
+
+/// A descriptor with two program keys, which unembedding removes both of: both are looked at and
+/// both are counted.
+#[test]
+fn every_program_key_of_a_descriptor_is_checked_and_counted() {
+    let mut doc = Document::new_empty();
+    let (f, fd) = simple(&mut doc, "Twice", 3000);
+    let second = program(&mut doc, 5000);
+    doc.update_dict(fd, |d| d.set(b"FontFile3".to_vec(), Object::Ref(second))).unwrap();
+    text_page(&mut doc, &[("F1", f)]);
+    let kept = plan(&doc, &Request::default());
+    assert!(kept.fonts[0].program_bytes >= 8000, "{}", kept.fonts[0].program_bytes);
+    let done = unembed(&mut doc, &Request::default()).unwrap();
+    assert!(done.bytes_freed >= 8000, "the second program was dropped without being counted: {}", done.bytes_freed);
+    assert!(!dict(&doc, fd).contains(b"FontFile2") && !dict(&doc, fd).contains(b"FontFile3"));
+
+    // The second program can't be read, so the font keeps both.
+    let mut doc = Document::new_empty();
+    let (f, fd) = simple(&mut doc, "Twice", 3000);
+    let mut sd = Dict::new();
+    sd.set(b"Filter".to_vec(), Object::name("NoSuchDecode"));
+    let odd = doc.add(Object::Stream(Stream::from_raw(sd, b"behind a filter nothing reads".to_vec())));
+    doc.update_dict(fd, |d| d.set(b"FontFile3".to_vec(), Object::Ref(odd))).unwrap();
+    text_page(&mut doc, &[("F1", f)]);
+    let report = unembed(&mut doc, &Request::default()).unwrap();
+    assert_eq!(report.fonts[0].outcome, Outcome::Refused(Refusal::ProgramUnreadable));
+    assert!(dict(&doc, fd).contains(b"FontFile2") && dict(&doc, fd).contains(b"FontFile3"));
+}
+
+/// A program that stops short is damaged, not just short: a substitute isn't shown to replace it.
+#[test]
+fn a_truncated_program_keeps_its_place() {
+    let mut doc = Document::new_empty();
+    let noise: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    let whole = Stream::flate(Dict::new(), &noise);
+    let cut = whole.raw[..whole.raw.len() / 2].to_vec();
+    let p = doc.add(Object::Stream(Stream::from_raw(whole.dict.clone(), cut)));
+    let fd = descriptor(&mut doc, "Cut", 32, "FontFile2", p);
+    let f = font(&mut doc, "TrueType", "Cut", Some("WinAnsiEncoding"), true, fd);
+    text_page(&mut doc, &[("F0", f)]);
+    let report = unembed(&mut doc, &Request::default()).unwrap();
+    assert_eq!(report.fonts[0].outcome, Outcome::Refused(Refusal::ProgramUnreadable));
+    assert!(dict(&doc, fd).contains(b"FontFile2"));
+}
+
+/// A font refused for its type, or for a descriptor written in the font, still has its program,
+/// and says how big it is.
+#[test]
+fn a_font_refused_before_its_program_is_read_still_reports_its_size() {
+    let mut doc = Document::new_empty();
+    let (kept, _) = simple(&mut doc, "Kept", 3000);
+    let (odd, _) = simple(&mut doc, "Odd", 3000);
+    doc.update_dict(odd, |d| d.set(b"Subtype".to_vec(), Object::name("Type9"))).unwrap();
+    let (inline, fd) = simple(&mut doc, "Inline", 3000);
+    let written = dict(&doc, fd);
+    doc.update_dict(inline, |d| d.set(b"FontDescriptor".to_vec(), Object::Dict(written))).unwrap();
+    text_page(&mut doc, &[("F1", kept), ("F2", odd), ("F3", inline)]);
+    let report = plan(&doc, &Request::default());
+    let size = |r: ObjRef| report.fonts.iter().find(|f| f.font == Some(r)).map(|f| (f.outcome, f.program_bytes));
+    let (_, unembedded) = size(kept).unwrap();
+    assert!(unembedded > 0);
+    assert_eq!(size(odd), Some((Outcome::Refused(Refusal::UnknownSubtype), unembedded)));
+    assert_eq!(size(inline), Some((Outcome::Refused(Refusal::DescriptorNotIndirect), unembedded)));
 }

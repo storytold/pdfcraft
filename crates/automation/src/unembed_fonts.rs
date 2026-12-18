@@ -7,14 +7,6 @@ use serde_json::{Value, json};
 
 use crate::{Args, Automation, Result, ToolError};
 
-/// The PDF/A level and output intents `doc` declares. Both need every font embedded: PDF/X
-/// always carries an output intent.
-pub(crate) fn declared_conformance(doc: &crate::Document) -> Vec<String> {
-    let declared = doc.standards();
-    let pdfa = declared.pdfa.map(|(part, level)| format!("PDF/A-{part}{}", level.to_lowercase()));
-    pdfa.into_iter().chain(declared.output_intents.iter().map(|i| format!("output intent {i}"))).collect()
-}
-
 fn fonts(plan: &Plan) -> Vec<Value> {
     plan.fonts
         .iter()
@@ -51,9 +43,9 @@ impl Automation {
         let keep_subset_tag = a.opt_bool("keep_subset_tag")?.unwrap_or(false);
         let dry_run = a.opt_bool("dry_run")?.unwrap_or(false);
         let doc = self.doc(a)?;
-        let plan = doc.unembed_fonts_plan(&Request { fonts: names.clone(), keep_subset_tag });
+        let plan = doc.unembed_fonts_plan(&Request { fonts: names.clone(), keep_subset_tag })?;
         // A plan that unembeds nothing keeps the declared conformance.
-        let loses = if plan.unembedded() == 0 { Vec::new() } else { declared_conformance(doc) };
+        let loses = if plan.unembedded() == 0 { Vec::new() } else { doc.standards_needing_fonts() };
         let mut out = json!({
             "dry_run": dry_run,
             "unembedded": plan.unembedded(),
