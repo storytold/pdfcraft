@@ -25,6 +25,8 @@ impl PdfCraftApp {
         if self.session.set_overprint_preview(id, !on) {
             // The rasters drawn so far have the old look.
             self.views[i].invalidate_content();
+            // A dismissed note was about the old look: a fallback of the new one must be named.
+            self.views[i].forget_warn_dismissals();
         }
     }
 }

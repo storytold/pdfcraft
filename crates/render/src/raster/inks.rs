@@ -320,6 +320,19 @@ fn look(memo: &Memo, key: Key, waited: u128) -> Look {
     Look::Start
 }
 
+/// What a request that has waited out [`SLOT_WAIT`] finds once nothing of `key` is running: its
+/// own separation may have just finished, kept or failed, between the two looks, unless the page
+/// is already marked slow. Otherwise the pool is busy.
+fn late(state: &MemoState, key: Key) -> Result<Arc<Composite>, InkFallback> {
+    if state.slow.contains(&key.page) {
+        return Err(InkFallback::Busy);
+    }
+    if let Some(done) = state.kept.iter().find(|c| c.key == key) {
+        return Ok(done.clone());
+    }
+    Err(state.failed.get(&key).copied().unwrap_or(InkFallback::Busy))
+}
+
 /// The composite for `key`: kept, separated by another request, or separated now on a thread
 /// of its own. Waits up to [`DEADLINE`] for its separation, [`SLOT_WAIT`] for a slot to start
 /// one in, or until the request is cancelled.
@@ -344,9 +357,7 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
         let mut state = lock(&memo.0);
         if !state.running.contains(&key) {
             if waited >= SLOT_WAIT.as_millis() {
-                // Its own separation may have just finished, unless the page is already marked slow.
-                let late = state.kept.iter().find(|c| c.key == key && !state.slow.contains(&key.page)).cloned();
-                return Ok(late.ok_or(InkFallback::Busy));
+                return Ok(late(&state, key));
             }
         } else if waited >= DEADLINE.as_millis() {
             state.slow.insert(key.page);
@@ -505,6 +516,17 @@ mod tests {
         assert!(lock(&memo.0).running.is_empty());
         lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
         assert!(matches!(look(&memo, key, late), Look::Done(_)), "but it still finds a kept composite");
+    }
+
+    #[test]
+    fn a_failure_filed_after_the_first_look_is_named_not_reported_as_busy() {
+        let memo = Memo::default();
+        let key = Key { page: 0, asked: 72 };
+        assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::Busy)), "nothing filed: the pool is busy");
+        lock(&memo.0).failed.insert(key, InkFallback::TooManyInks);
+        assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::TooManyInks)));
+        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+        assert!(late(&lock(&memo.0), key).is_ok(), "a kept composite still wins");
     }
 
     #[test]

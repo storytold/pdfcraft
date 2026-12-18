@@ -70,6 +70,15 @@ fn the_preview_mixes_overprinting_inks_and_switching_it_redraws_the_page() {
 }
 
 #[test]
+fn the_switch_is_reachable_as_the_command_view_overprint_preview() {
+    let (dir, mut a) = setup("command");
+    let doc = ok(&mut a, "doc_open", json!({ "path": "plain.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "command_run", json!({ "id": "view.overprint_preview", "params": { "doc": doc, "on": true } }));
+    assert_eq!(ok(&mut a, "view_overprint_preview", json!({ "doc": doc }))["on"], true);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn pdfx_files_open_with_the_preview_unless_the_default_says_otherwise() {
     let (dir, mut a) = setup("pdfx");
     let pdfx = ok(&mut a, "doc_open", json!({ "path": "pdfx.pdf" }))["doc"].as_u64().unwrap();

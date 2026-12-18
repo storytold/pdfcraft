@@ -60,6 +60,9 @@ struct Reports {
     /// and why. A later render that drew the preview takes the earlier ones' notes away, and
     /// they come back only if that render, or a newer one, falls back again.
     preview_off: BTreeMap<usize, Vec<(u64, RenderWarning)>>,
+    /// The newest render that drew a page's preview: a fallback from an older render that
+    /// reports after it is stale and writes nothing.
+    preview_drawn: BTreeMap<usize, u64>,
     /// Bumped by [`RenderReports::clear`]: a job that began before it writes nothing.
     epoch: u64,
     /// Bumped per page by [`RenderReports::forget`], the same way.
@@ -114,6 +117,7 @@ impl RenderReports {
         let epoch = reports.page_epochs.entry(page).or_insert(0);
         *epoch = epoch.wrapping_add(1);
         reports.preview_off.remove(&page);
+        reports.preview_drawn.remove(&page);
         reports.errors.remove(&page);
         reports.cut.remove(&page);
         reports.warned.remove(&page);
@@ -126,6 +130,7 @@ impl RenderReports {
         reports.cut.clear();
         reports.warned.clear();
         reports.preview_off.clear();
+        reports.preview_drawn.clear();
         reports.epoch = reports.epoch.wrapping_add(1);
     }
 
@@ -213,6 +218,14 @@ impl PageReports {
     /// or `None` when it was. A drawn preview takes away the notes of renders that began before it.
     pub fn preview(&self, off: Option<RenderWarning>) {
         self.write(|r| {
+            let drawn = r.preview_drawn.get(&self.page).copied().unwrap_or(0);
+            if off.is_some() && drawn > self.serial {
+                return;
+            }
+            if off.is_none() {
+                let newest = r.preview_drawn.entry(self.page).or_insert(0);
+                *newest = (*newest).max(self.serial);
+            }
             let notes = r.preview_off.entry(self.page).or_default();
             notes.retain(|(serial, _)| *serial > self.serial);
             if let Some(warning) = off {
@@ -491,6 +504,19 @@ mod tests {
         newer.preview(Some(busy()));
         older.preview(None);
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])]);
+    }
+
+    /// A render that drew the preview after a newer-started one but before an older one reports its
+    /// fallback: the older report arrives last and must not bring the warning back.
+    #[test]
+    fn an_older_fallback_that_reports_after_a_newer_render_drew_writes_nothing() {
+        let reports = RenderReports::default();
+        let (older, newer) = (reports.at(0), reports.at(0));
+        newer.preview(None);
+        older.preview(Some(busy()));
+        assert!(reports.warned_pages().is_empty());
+        reports.at(0).preview(Some(busy()));
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "a render newer than the drawn one still reports");
     }
 
     /// Turning the preview off clears the reports; a render that began before that and ends

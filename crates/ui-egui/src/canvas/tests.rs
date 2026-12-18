@@ -474,6 +474,35 @@ fn a_warning_after_an_edit_on_a_dismissed_page_is_named() {
     h.get_by_label_contains("spaced by their procedures");
 }
 
+/// Switching the overprint preview re-renders every page: a dismissed warning bar doesn't hide the
+/// fallback note of the new look.
+#[test]
+fn switching_the_overprint_preview_names_a_fallback_the_reader_had_dismissed() {
+    use egui_kittest::kittest::Queryable;
+    use pdfcraft_render::RenderWarning;
+
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            let bytes = app.session.create_blank(300.0, 400.0, 2).unwrap();
+            app.open_bytes(&egui::Context::default(), "blank.pdf", None, bytes.as_ref().clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(3);
+    h.state_mut().views[0].reports.warn(0, RenderWarning::ColourFallback);
+    h.run_steps(2);
+    h.get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("painted in a fallback colour").is_none());
+    h.state_mut().toggle_overprint_preview();
+    h.state_mut().views[0].reports.warn(0, RenderWarning::Type3WidthsMissing);
+    h.run_steps(2);
+    h.get_by_label_contains("spaced by their procedures");
+}
+
 /// Dismissing another notice doesn't hide a page found cut later (#623), and dismissing the
 /// cut-page notice lasts until another page is found cut (review on #2113).
 #[test]
