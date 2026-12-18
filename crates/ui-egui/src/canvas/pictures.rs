@@ -215,7 +215,8 @@ impl PageReports {
     }
 
     /// This render asked for the overprint preview: `off` is the warning that it was not drawn,
-    /// or `None` when it was. A drawn preview takes away the notes of renders that began before it.
+    /// or `None` when it was. A drawn preview takes away the notes of renders that began before it, and
+    /// a fallback reported by a render older than the newest drawn one is ignored.
     pub fn preview(&self, off: Option<RenderWarning>) {
         self.write(|r| {
             let drawn = r.preview_drawn.get(&self.page).copied().unwrap_or(0);
@@ -506,8 +507,8 @@ mod tests {
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])]);
     }
 
-    /// A render that drew the preview after a newer-started one but before an older one reports its
-    /// fallback: the older report arrives last and must not bring the warning back.
+    /// Two renders start; the newer one draws the preview, then the older one reports a fallback:
+    /// that late report must not bring the warning back.
     #[test]
     fn an_older_fallback_that_reports_after_a_newer_render_drew_writes_nothing() {
         let reports = RenderReports::default();

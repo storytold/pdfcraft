@@ -322,10 +322,10 @@ fn look(memo: &Memo, key: Key, waited: u128) -> Look {
 
 /// What a request that has waited out [`SLOT_WAIT`] finds once nothing of `key` is running: its
 /// own separation may have just finished, kept or failed, between the two looks, unless the page
-/// is already marked slow. Otherwise the pool is busy.
+/// is already marked slow (then it is `TooSlow`, as for [`look`]). Otherwise the pool is busy.
 fn late(state: &MemoState, key: Key) -> Result<Arc<Composite>, InkFallback> {
     if state.slow.contains(&key.page) {
-        return Err(InkFallback::Busy);
+        return Err(InkFallback::TooSlow);
     }
     if let Some(done) = state.kept.iter().find(|c| c.key == key) {
         return Ok(done.clone());
@@ -527,6 +527,8 @@ mod tests {
         assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::TooManyInks)));
         lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
         assert!(late(&lock(&memo.0), key).is_ok(), "a kept composite still wins");
+        lock(&memo.0).slow.insert(0);
+        assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::TooSlow)), "a slow page says so, as look does");
     }
 
     #[test]
