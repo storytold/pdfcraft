@@ -1558,7 +1558,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
         n(rect[2] - rect[0]),
         n(rect[3] - rect[1]),
         crate::text_style::resource_name(face),
-        n(size),
+        crate::modify::size_n(size),
         rg(text_color)
     ));
     let mut out = c.into_bytes();

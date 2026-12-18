@@ -2812,6 +2812,31 @@ fn font_sizes_below_one_user_unit_are_kept_on_a_user_unit_page() {
     assert!(da.ends_with(" 0.8 Tf"), "{da}");
 }
 
+/// #7277: on a `/UserUnit 4096` page 1 pt is 0.000244 user units. `/DA`, `/DS` and `/RC` keep that
+/// size rather than rounding it to 0, so the size read back (and kept by a later restyle) is it.
+#[test]
+fn tiny_font_sizes_keep_their_precision_on_a_huge_user_unit_page() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 4096 >>",
+    ]);
+    let size = 1.0 / 4096.0;
+    let shape = Shape::TextBox { rect: [1.0, 1.0, 8.0, 4.0], font_size: size };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| ((g - want) / want).abs() < 1e-4);
+    assert!(near(props(&doc, 0, index).unwrap().font_size, size), "created");
+    set_border_color(&mut doc, 0, index, Some([1.0, 0.0, 0.0]), &meta("")).unwrap();
+    assert!(near(props(&doc, 0, index).unwrap().font_size, size), "kept by a restyle");
+    set_font_size(&mut doc, 0, index, 3.0 * size, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[index];
+    assert!(near(props(&doc, 0, index).unwrap().font_size, 3.0 * size), "edited");
+    for key in [&b"DA"[..], b"DS", b"RC"] {
+        assert!(text(d, key).contains("0.000732422"), "{}: {}", String::from_utf8_lossy(key), text(d, key));
+    }
+}
+
 #[test]
 fn text_boxes_and_callouts_can_change_fill_and_border() {
     let mut doc = fixture();

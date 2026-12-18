@@ -2702,6 +2702,34 @@ fn comment_font_sizes_are_points_on_a_user_unit_page() {
         assert!(close(&got, &[1.0 / unit]), "UserUnit {unit}, narrow page: {got:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    // On a /UserUnit 4096 page 1 pt is 0.000244 user units: `/DA` and `/DS` keep it rather than
+    // rounding it to 0 (which readers take as no size, so a later edit would restyle at 12 units).
+    let unit = 4096.0;
+    let dir = workdir("comment-font-huge-unit");
+    // Shown as 8192×8192 pt; a text box is at least 1 user unit (4096 pt) each way.
+    std::fs::write(dir.join("h.pdf"), page(2.0, 2.0, unit)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "h.pdf" }))["doc"].as_u64().unwrap();
+    let text_box = ok(
+        &mut a,
+        "comment_add",
+        json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [100, 100, 7000, 7000], "font_size": 1, "contents": "H" }),
+    );
+    let index = &text_box["comment"]["index"];
+    let near = |got: &[f64], want: f64| got.len() == 1 && ((got[0] - want) / want).abs() < 1e-3;
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
+    let got = sizes(&dir, "added.pdf");
+    assert!(near(&got, 1.0 / unit), "added at {got:?}");
+    // A later edit that keeps the size reads it back from the comment.
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "border_color": "#ff0000" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "restyled.pdf" }));
+    let got = sizes(&dir, "restyled.pdf");
+    assert!(near(&got, 1.0 / unit), "kept by a border edit at {got:?}");
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "font_size": 3 }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+    let got = sizes(&dir, "edited.pdf");
+    assert!(near(&got, 3.0 / unit), "edited to {got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A rectangle's fill and a text box's text each take an opacity of their own through the tools

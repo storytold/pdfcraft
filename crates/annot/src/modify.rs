@@ -44,6 +44,19 @@ pub(crate) fn n(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// Format a font size for `/DA`, `/DS`, `/RC` and `Tf`: like [`n`], but with six significant
+/// digits, so a size that `/UserUnit` made small (1 pt on a page whose unit is 4096 is
+/// 0.000244 user units) is not rounded to 0, which readers take as "no size".
+pub(crate) fn size_n(v: f64) -> String {
+    if !v.is_finite() || v <= 0.0 {
+        return n(v);
+    }
+    // Sizes are capped at 400 units and `/UserUnit` at 75000, so this needs at most 10 decimals.
+    let decimals = (5 - v.log10().floor() as i64).clamp(3, 12) as usize;
+    let s = format!("{v:.decimals$}");
+    s.trim_end_matches('0').trim_end_matches('.').into()
+}
+
 // ── edits ───────────────────────────────────────────────────────────────────────────────────
 
 /// [`rich_text_in`] for a text box whose `/DA` was just written (in Helvetica, as PdfCraft writes it).
@@ -66,7 +79,7 @@ fn restyle_text_bordered(d: &mut Dict, style: TextStyle, border: Option<crate::R
     let font = text_style::da_font_name(d).unwrap_or_else(|| "Helv".into());
     let [r, g, b] = style.color.map(|x| x.clamp(0.0, 1.0));
     let stroke = border.map(|c| c.map(|x| x.clamp(0.0, 1.0))).map(|[r, g, b]| format!("{} {} {} RG ", n(r), n(g), n(b))).unwrap_or_default();
-    d.set(b"DA".to_vec(), PdfString::literal(format!("{} {} {} rg {stroke}/{font} {} Tf", n(r), n(g), n(b), n(style.size)).into_bytes()));
+    d.set(b"DA".to_vec(), PdfString::literal(format!("{} {} {} rg {stroke}/{font} {} Tf", n(r), n(g), n(b), size_n(style.size)).into_bytes()));
     rich_text_in(d, TextStyle { color: [r, g, b], ..style });
 }
 
@@ -91,14 +104,14 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
     let body: String = text.split('\n').map(|line| format!("<p dir=\"ltr\">{}</p>", esc(line.trim_end_matches('\r')))).collect();
     let style = format!(
         "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family};font-stretch:normal",
-        n(size)
+        size_n(size)
     );
     let rc = format!(
         "<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xfa:spec=\"2.0.2\" style=\"{style}\">{body}</body>"
     );
     // "font: Helvetica 12pt" for PdfCraft's own boxes; other faces add their slant and weight.
     let keywords = format!("{}{}", if slant == "normal" { "" } else { "italic " }, if weight == "normal" { "" } else { "bold " });
-    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", n(size))));
+    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", size_n(size))));
     d.set(b"RC".to_vec(), PdfString::text(&rc));
 }
 
@@ -1230,7 +1243,7 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
 pub(crate) fn free_text_da(text: Rgb, border: Option<Rgb>, size: f64) -> PdfString {
     let [r, g, b] = text.map(|x| x.clamp(0.0, 1.0));
     let stroke = border.map(|c| c.map(|x| x.clamp(0.0, 1.0))).map(|[r, g, b]| format!("{} {} {} RG ", n(r), n(g), n(b))).unwrap_or_default();
-    PdfString::literal(format!("{} {} {} rg {stroke}/Helv {} Tf", n(r), n(g), n(b), n(size)).into_bytes())
+    PdfString::literal(format!("{} {} {} rg {stroke}/Helv {} Tf", n(r), n(g), n(b), size_n(size)).into_bytes())
 }
 
 /// Give a text box, typewriter text or callout a border colour of its own (`None`: the text's
