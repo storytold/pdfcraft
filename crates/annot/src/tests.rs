@@ -1195,6 +1195,48 @@ fn a_page_two_only_transform_leaves_a_shared_unlisted_parentless_popup_alone() {
 }
 
 #[test]
+fn a_link_does_not_claim_a_popup_the_comment_reader_gives_to_a_note() {
+    // Page 1's link names the same unlisted, parentless pop-up as page 2's text note. The comment
+    // reader only accepts pop-ups of comments, so the link cannot take ownership of the pop-up.
+    let document = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            b"<< /Type /Annot /Subtype /Link /Rect [10 10 40 40] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+        ])
+    };
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    for batch in [false, true] {
+        let mut doc = document();
+        let owners = batch.then(|| annotation_owners(&doc).unwrap());
+        if let Some(owners) = &owners {
+            assert!(transform_annotations_with_owners(&mut doc, 0, m, owners).unwrap());
+        } else {
+            assert!(transform_annotations(&mut doc, 0, m).unwrap());
+        }
+        let doc = reopen(&doc);
+        assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 50.0, 60.0], "the link's own rectangle still follows its page");
+        let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+        assert_eq!(rect(&popup), [326.0, 296.0, 506.0, 396.0], "page 1's link claimed nothing (batch={batch})");
+        let mut doc = doc;
+        if let Some(owners) = &owners {
+            assert!(transform_annotations_with_owners(&mut doc, 1, m, owners).unwrap());
+        } else {
+            assert!(transform_annotations(&mut doc, 1, m).unwrap());
+        }
+        let doc = reopen(&doc);
+        assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0], "page 2's text moved (batch={batch})");
+        let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the moved pop-up");
+        assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0], "page 2's text moved its pop-up (batch={batch})");
+        let owner = summaries(&doc).into_iter().find(|s| s.page == 1).and_then(|s| s.popup);
+        assert_eq!(owner.map(|p| p.rect), Some([336.0, 316.0, 516.0, 416.0]), "the reader still shows it with page 2's note");
+    }
+}
+#[test]
 fn an_unreadable_linked_popup_leaves_the_whole_page_unchanged() {
     let mut doc = document_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",

@@ -72,6 +72,13 @@ pub struct PopupInfo {
 /// comment, isn't. ISO 32000-2:2020 §12.5.6.14, Table 186: `/Parent` is "(Optional; shall be
 /// an indirect reference)".
 pub(crate) fn own_popup(doc: &Document, own: Option<ObjRef>, annot: &Dict) -> Option<ObjRef> {
+    // The comment listing only reads pop-ups of comments (`is_comment_subtype`). A link, widget
+    // or other non-comment annotation must not claim a pop-up the reader gives to a comment on
+    // another page; a link's own rectangle still moves with its page.
+    let subtype = annot.name(b"Subtype")?;
+    if !is_comment_subtype(&String::from_utf8_lossy(subtype)) {
+        return None;
+    }
     let pr = annot.reference(b"Popup")?;
     let is_own = doc.get(pr).as_dict().is_some_and(|pd| {
         pd.name(b"Subtype") == Some(b"Popup")
