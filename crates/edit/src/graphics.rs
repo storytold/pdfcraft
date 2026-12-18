@@ -367,17 +367,16 @@ fn subpaths(segs: &[Seg], points: &mut usize) -> Option<Vec<Vec<P>>> {
 /// chord lies within [`CURVE_TOLERANCE`] of the curve in page space. `None` past
 /// [`MAX_PATH_POINTS`] points.
 fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, points: &mut usize) -> Option<()> {
-    let flat = if depth >= MAX_CURVE_DEPTH {
-        true
-    } else {
-        // The distance of each control point from the chord bounds the curve's own distance.
-        let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
-        let length = dx.hypot(dy);
-        let off = |p: P| {
-            if length == 0.0 { (p.0 - p0.0).hypot(p.1 - p0.1) } else { ((p.0 - p0.0) * dy - (p.1 - p0.1) * dx).abs() / length }
-        };
-        off(p1).max(off(p2)) <= CURVE_TOLERANCE
+    // The distance of each control point from the chord segment bounds the curve's own
+    // distance, including overshoot past either end of the chord.
+    let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
+    let length_sq = dx * dx + dy * dy;
+    let off = |p: P| {
+        let (px, py) = (p.0 - p0.0, p.1 - p0.1);
+        let t = if length_sq == 0.0 { 0.0 } else { ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0) };
+        (px - t * dx).hypot(py - t * dy)
     };
+    let flat = off(p1).max(off(p2)) <= CURVE_TOLERANCE;
     if flat {
         if !(*points <= MAX_PATH_POINTS) {
             return None;
@@ -385,6 +384,9 @@ fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, point
         *points += 1;
         out.push(p3);
         return Some(());
+    }
+    if depth >= MAX_CURVE_DEPTH {
+        return None;
     }
     // de Casteljau at the midpoint, each half flattened on its own.
     let mid = |a: P, b: P| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
@@ -2664,17 +2666,19 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
         let (sy, bottom) = fit_stroke_extent(&graphic.run_boxes, 1, 3, y0, rect[1], rect[3] - rect[1])?;
         (sx, sy, Matrix([sx, 0.0, 0.0, sy, left - sx * x0, bottom - sy * y0]))
     } else {
-        // The transform moves the whole painted geometry, not the part the crop box shows: where
-        // the crop cuts the graphic, fit its painted edge. A clip inside a whole scope moves with
-        // it, so elsewhere the visible box is the one that scales.
-        // Only the fixed page box limits an edge that way: a clip inside the drawing moves with it,
-        // so its edge is the one that has to fill the requested box.
+        // The transform moves the whole painted geometry, not the part fixed boundaries show:
+        // where the crop or a clip that stays put cuts the graphic, fit its painted edge. A clip
+        // that moves with the artwork, like the scope's own clip, keeps using its visible edge.
+        let moving_clip =
+            graphic.whole_scope && transformed_own_clip(&ops, graphic.start, graphic.rect, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])).is_some();
         let mut fit = graphic.rect;
-        if graphic.clip == crop {
+        if !moving_clip {
             for i in 0..4 {
-                let beyond = if i < 2 { graphic.painted_rect[i] < crop[i] } else { graphic.painted_rect[i] > crop[i] };
-                if graphic.rect[i] == crop[i] && beyond {
-                    fit[i] = graphic.painted_rect[i];
+                for boundary in [crop, graphic.clip] {
+                    let beyond = if i < 2 { graphic.painted_rect[i] < boundary[i] } else { graphic.painted_rect[i] > boundary[i] };
+                    if graphic.rect[i] == boundary[i] && beyond {
+                        fit[i] = graphic.painted_rect[i];
+                    }
                 }
             }
         }
