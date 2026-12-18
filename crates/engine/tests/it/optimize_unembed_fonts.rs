@@ -103,3 +103,16 @@ fn cancelling_before_the_font_pass_stops_ahead_of_it() {
     assert_eq!(r.err(), Some(EditError::Cancelled));
     assert_eq!(seen, [OptimizeStage::Fonts], "the first check comes before the fonts are planned");
 }
+
+#[test]
+fn unembedding_through_the_session_reports_the_plan_it_applied() {
+    let mut s = Session::new();
+    let id = s.open("fonts.pdf", None, Arc::new(fixture(true)), None).expect("opens");
+    let plan = s.unembed_fonts(id, None, false).expect("unembeds");
+    assert!(plan.unembedded() > 0, "{plan:?}");
+    let left = s.get(id).expect("open").unembed_fonts_plan(&optimize::unembed::Request::default()).expect("plans");
+    assert!(left.unembedded() < plan.unembedded(), "the edit did not change the document");
+    assert!(s.undo(id).is_ok(), "the edit is one undo step");
+    let again = s.get(id).expect("open").unembed_fonts_plan(&optimize::unembed::Request::default()).expect("plans");
+    assert_eq!(again.unembedded(), plan.unembedded(), "undo did not bring the programs back");
+}

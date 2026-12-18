@@ -225,6 +225,22 @@ impl Session {
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
+    /// Unembed fonts as one undoable [`Edit::UnembedFonts`], and say what it did to each font. The
+    /// plan is this edit's own, made in the one pass that changed the document, not a preview's.
+    pub fn unembed_fonts(
+        &mut self,
+        id: DocId,
+        fonts: Option<Vec<String>>,
+        keep_subset_tag: bool,
+    ) -> Result<pdfcraft_optimize::unembed::Plan, EditError> {
+        let nothing = || EditError::Invalid("unembedding fonts gave no result; the document was not changed".into());
+        let mut begun = self.begin_edit(id, Edit::UnembedFonts { fonts, keep_subset_tag })?.ok_or_else(nothing)?;
+        let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
+        let plan = begun.cx.unembedded.take();
+        self.finish_edit(id, begun, checked)?;
+        plan.ok_or_else(nothing)
+    }
+
     /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
     fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
         let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };

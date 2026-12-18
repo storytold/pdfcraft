@@ -756,7 +756,7 @@ impl Automation {
     }
 
     /// The document's summary after an edit, with what it stored as typed but drew with `?`.
-    fn applied(&mut self, a: &Args) -> Result<Value> {
+    pub(crate) fn applied(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
         let errors = self.session.take_js_errors(id);
         let doc = self.doc(a)?;

@@ -1,7 +1,6 @@
 //! `doc_unembed_fonts`: take the programs out of fonts a reader can substitute, or report what
 //! that would do.
 
-use pdfcraft_engine::Edit;
 use pdfcraft_engine::optimize::unembed::{Outcome, Plan, Request};
 use serde_json::{Value, json};
 
@@ -42,10 +41,16 @@ impl Automation {
         }
         let keep_subset_tag = a.opt_bool("keep_subset_tag")?.unwrap_or(false);
         let dry_run = a.opt_bool("dry_run")?.unwrap_or(false);
-        let doc = self.doc(a)?;
-        let plan = doc.unembed_fonts_plan(&Request { fonts: names.clone(), keep_subset_tag })?;
+        // Applied, the one pass that changes the document is also the plan reported.
+        let (plan, applied) = if dry_run {
+            (self.doc(a)?.unembed_fonts_plan(&Request { fonts: names, keep_subset_tag })?, None)
+        } else {
+            let id = self.doc(a)?.id;
+            let plan = self.session.unembed_fonts(id, names, keep_subset_tag)?;
+            (plan, Some(self.applied(a)?))
+        };
         // A plan that unembeds nothing keeps the declared conformance.
-        let loses = if plan.unembedded() == 0 { Vec::new() } else { doc.standards_needing_fonts() };
+        let loses = if plan.unembedded() == 0 { Vec::new() } else { self.doc(a)?.standards_needing_fonts() };
         let mut out = json!({
             "dry_run": dry_run,
             "unembedded": plan.unembedded(),
@@ -54,12 +59,11 @@ impl Automation {
             "fonts": fonts(&plan),
             "loses_conformance": loses,
         });
-        if !dry_run {
-            let r = self.apply(a, Edit::UnembedFonts { fonts: names, keep_subset_tag })?;
-            if let (Some(o), Some(summary)) = (out.as_object_mut(), r.as_object()) {
-                for (k, v) in summary {
-                    o.entry(k.clone()).or_insert_with(|| v.clone());
-                }
+        if let Some(r) = applied
+            && let (Some(o), Some(summary)) = (out.as_object_mut(), r.as_object())
+        {
+            for (k, v) in summary {
+                o.entry(k.clone()).or_insert_with(|| v.clone());
             }
         }
         Ok(out)
