@@ -516,7 +516,7 @@ impl Automation {
             return Err(failed(format!("page {} omits graphics from object_list; call object_list again before resizing by index", page + 1)));
         }
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
-        let user = crate::comments::rect_to_user(info, rect);
+        let user = crate::comments::rect_to_user_f64(info, rect);
         let mut out = self.apply(a, Edit::ResizePageGraphic { page, index, rect: user })?;
         // Report where the graphic actually is now (clipped to the page), not the requested box.
         let doc = self.doc(a)?;
@@ -524,7 +524,7 @@ impl Automation {
         let placed = doc.page_graphics(page).get(index).map(|g| g.rect);
         out["index"] = json!(index + 1);
         out["rect"] = match placed {
-            Some(rect) => json!(crate::comments::rect_to_view(info, rect.map(|v| v as f32)).map(|v| (f64::from(v) * 100.0).round() / 100.0)),
+            Some(rect) => json!(crate::comments::rect_to_view_f64(info, rect).map(|v| (v * 100.0).round() / 100.0)),
             None => json!(null),
         };
         Ok(out)

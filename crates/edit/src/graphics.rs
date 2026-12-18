@@ -1159,6 +1159,9 @@ fn dash_operator(op: &Op) -> Option<(Vec<f64>, f64)> {
         dash.push(v);
     }
     let phase = op.operands.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if dash.iter().all(|v| *v == 0.0) {
+        dash.clear();
+    }
     (phase.is_finite() && phase >= 0.0 && phase <= MAX_COORDINATE).then_some((dash, phase))
 }
 
@@ -1196,6 +1199,9 @@ fn dash_state_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op:
                 dash.push(v);
             }
         }
+    }
+    if dash.iter().all(|v| *v == 0.0) {
+        dash.clear();
     }
     (phase.is_finite() && phase >= 0.0 && phase <= MAX_COORDINATE).then_some((dash, phase))
 }

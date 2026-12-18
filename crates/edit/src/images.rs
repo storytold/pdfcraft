@@ -2444,6 +2444,20 @@ fn crop_marker() -> Op {
     Op::new("MP", vec![Object::Name(b"PdfCraftImageCrop".to_vec())])
 }
 
+/// How many graphics-state scopes (`q` without its `Q`) are open before operator `before`; the
+/// output scanner's nesting budget is 4096.
+fn save_depth(ops: &[Op], before: usize) -> usize {
+    let mut depth = 0usize;
+    for op in ops.iter().take(before) {
+        if op.is("q") {
+            depth = depth.saturating_add(1);
+        } else if op.is("Q") {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    depth
+}
+
 fn app_crop_ranges(ops: &[Op], start: usize, target: usize) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     for (index, op) in ops.iter().enumerate().take(target).skip(start) {
@@ -2634,6 +2648,10 @@ fn transform_image(
         doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), contents))?;
         return Ok(());
     }
+    let scope_at = if start == end { target } else { start };
+    if save_depth(&ops, scope_at) >= 4096 {
+        return Err(EditError::Invalid("the image is nested too deeply to add another isolation scope".into()));
+    }
     let changed = crate::text::splice(&pieces, &ops, |index| {
         if index == start {
             let mut out = vec![Op::new("q", vec![]), Op::new("cm", local.0.map(Object::Real).to_vec())];
@@ -2690,6 +2708,9 @@ fn crop_image_impl(
     let (start, end, placement) = image_scopes(&ops, target, "cropped", crate::text::first_op_after_damage(streams, &pieces, &ops))?
         .transform_scope(target)
         .unwrap_or((target, target, Matrix(image.draw_matrix)));
+    if start == end && save_depth(&ops, target) >= 4096 {
+        return Err(EditError::Invalid("the image is nested too deeply to add a crop scope".into()));
+    }
     let inverse = placement.invert().ok_or_else(|| EditError::Invalid("the image has no area".into()))?;
     let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| inverse.apply(x, y));
     if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite() && x.abs() <= 1e12 && y.abs() <= 1e12) {

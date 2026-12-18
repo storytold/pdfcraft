@@ -1034,7 +1034,7 @@ impl Session {
             Trigger::OnBlur => "Blur",
             other => other.label(),
         };
-        let before = doc.generation;
+        let before = doc.content_generation;
         let mut out = JsOutput::default();
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
@@ -1060,7 +1060,7 @@ impl Session {
         }
         let doc = self.doc_mut(id)?;
         doc.js_output.append(out);
-        Ok(doc.generation != before)
+        Ok(doc.content_generation != before)
     }
 
     /// Run signature field `field`'s XFA signing scripts for `event` in document `id`: `preSign`

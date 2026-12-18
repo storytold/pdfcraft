@@ -39,10 +39,9 @@ pub(crate) struct ObjectSelection {
     /// The pending graphic is found again by its place in the drawing order, not by its box: a
     /// resize past the crop box is listed clipped to it.
     pending_by_index: bool,
-    /// The pending objects come from a move: a graphic is found again only by identity.
+    /// The pending objects come from a move: `MoveObjects` reports no new graphic indexes, so a
+    /// moved graphic clears the selection instead of guessing by listed order.
     pending_move: bool,
-    /// How many graphics the page listed before that move (`None`: they couldn't be listed).
-    graphics_before: Option<usize>,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -135,7 +134,6 @@ impl ObjectSelection {
         self.pending = None;
         self.pending_by_index = false;
         self.pending_move = false;
-        self.graphics_before = None;
         self.select_paragraph = None;
     }
 
@@ -158,10 +156,8 @@ impl ObjectSelection {
             let expected = self.pending.take();
             let by_index = std::mem::take(&mut self.pending_by_index);
             let moved = std::mem::take(&mut self.pending_move);
-            let before = self.graphics_before.take();
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
-                let graphics_now = inventory.iter().filter(|o| o.target.kind == ObjectKind::Graphic).count();
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
@@ -178,12 +174,9 @@ impl ObjectSelection {
                                 && o.rect[3] <= old.rect[3] + 0.01;
                         }
                         if moved && old.target.kind == ObjectKind::Graphic {
-                            // A move keeps every graphic's drawing order, so with as many graphics
-                            // listed as before it the moved one keeps its index; a different count
-                            // means one left the list (a clip hid it, or it split or merged) and
-                            // that index may now name another graphic. The box is not compared: a
-                            // move can reveal an edge the crop hid, or hide one it did not.
-                            return before == Some(graphics_now) && o.target == old.target;
+                            // The move reports no new index for the moved graphic, so no guess is
+                            // made: the selection clears rather than risking another graphic.
+                            return false;
                         }
                         o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
@@ -206,7 +199,6 @@ impl ObjectSelection {
             self.pending = None;
             self.pending_by_index = false;
             self.pending_move = false;
-            self.graphics_before = None;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)
@@ -220,7 +212,6 @@ impl ObjectSelection {
 
     /// The move of the whole selection by `offset` (user space). The selection follows it.
     fn move_by(&mut self, doc: &Document, page: usize, offset: [f64; 2]) -> Edit {
-        self.graphics_before = self.inventory(doc, page).ok().map(|o| o.iter().filter(|o| o.target.kind == ObjectKind::Graphic).count());
         let crop = doc.info.pages.get(page).map(|p| p.crop.map(f64::from));
         let mut expected = self.selected.clone();
         for object in &mut expected {
