@@ -71,26 +71,23 @@ fn transform_page_content_with(
             "the page has added items, which need an invertible placement; this matrix has a singular linear part".into(),
         ));
     }
-    let existing: Vec<ObjRef> = entries.iter().map(|(r, _)| *r).collect();
-    // The wrapper saves a graphics state before it applies the matrix. Existing content that pops
-    // more states than it has pushed (a stray leading `Q` is common in scans from older producers)
-    // would pop that saved state, restore the matrix to the identity and leave the page where it
-    // was while the run reported it straightened. Count the deepest prefix underflow of `Q` over
-    // `q` from the parsed operators, so strings and inline image bytes are not mistaken for
-    // operators; a stream that could not be read whole might hide one, so refuse rather than
-    // report a placement that may not apply.
-    let underflow = {
-        let streams = crate::text::content_streams(doc, &p.dict).map_err(|e| {
-            EditError::Invalid(format!("the content of page {} could not be read to check its graphics state: {e}", page.saturating_add(1)))
-        })?;
-        if streams.iter().any(|s| s.read != crate::text::Read::Whole) {
-            return Err(EditError::Invalid(format!(
-                "a content stream of page {} could not be read whole, so the page transform cannot tell whether it leaves a saved graphics state to restore",
-                page.saturating_add(1)
-            )));
-        }
-        graphics_state_underflow(&streams)
-    };
+    // The wrapper saves a graphics state before it applies the matrix. An existing `Q` with no
+    // matching `q` is a no-op in the original page, but after the wrapper saves a state that same
+    // `Q` would restore the pre-`cm` state and drop the matrix. Removing those unmatched `Q`
+    // operators keeps their original no-op meaning while the wrapper's own `Q` still closes it.
+    // The scan parses the streams in `/Contents` order so strings, comments and inline images are
+    // not mistaken for operators; a stream that could not be read or parsed whole might hide one,
+    // so refuse rather than report a placement that may not apply.
+    let streams = crate::text::content_streams(doc, &p.dict).map_err(|e| {
+        EditError::Invalid(format!("the content of page {} could not be read to check its graphics state: {e}", page.saturating_add(1)))
+    })?;
+    if streams.iter().any(|s| s.read != crate::text::Read::Whole) {
+        return Err(EditError::Invalid(format!(
+            "a content stream of page {} could not be read whole, so the page transform cannot tell whether it has an unmatched Q",
+            page.saturating_add(1)
+        )));
+    }
+    let rewritten = balanced_content(&streams, page)?;
     // Plan the added items' new records before writing anything. A box that cannot be read or
     // placed, or a recorded view that cannot be inverted, would otherwise leave the page wrapped
     // while the item's record still described its old place. Each stream is handled once, even
@@ -129,15 +126,12 @@ fn transform_page_content_with(
     // first or last (`added::store::write`), and deleting that item deletes its whole stream
     // (`added::store::delete_content`), which would take the matrix with it and leave the rest of
     // the page where it was.
-    // One extra saved state per level the content pops below its start keeps the matrix in force
-    // through the deepest `Q`: each padding `q` comes after `cm`, so it saves the placed state,
-    // and the first `Q` restores that placed state instead of the wrapper's. The closer pops the
-    // wrapper and every padding state. Balanced content has no padding and gets exactly the
-    // opener and closer it always had. Content may leave its own `q`s open; those are not
-    // compensated, as a reader restores the graphics state stack at the end of the page.
-    let padding = "q\n".repeat(underflow);
+    // The unmatched `Q`s were removed from the existing content, so the wrapper is the plain pair
+    // it always was: one saved state before the matrix and one restore after the content. Content
+    // may leave its own `q`s open; those are not compensated, as a reader restores the graphics
+    // state stack at the end of the page.
     let open = format!(
-        "q\n{} {} {} {} {} {} cm\n{padding}",
+        "q\n{} {} {} {} {} {} cm\n",
         matrix_number(a),
         matrix_number(b),
         matrix_number(c),
@@ -148,47 +142,89 @@ fn transform_page_content_with(
     let opener = doc.add(Object::Stream(Stream::flate(Dict::new(), open.as_bytes())));
     // A newline first: the stream before it need not end with one, and `Q` may not run into its
     // last token.
-    let close = format!("\n{}", "Q\n".repeat(underflow + 1));
+    let close = "\nQ\n";
     let closer = doc.add(Object::Stream(Stream::flate(Dict::new(), close.as_bytes())));
     // A marked stream may be shared with another page (import keeps the reference shared), so
     // writing `/PCAdded` or `/PCPlacement` on it would move that page's item too. Each one the
     // page lists becomes a page-local copy first: the same dictionary and bytes, reached only
     // from this page's `/Contents`.
-    let mut local: BTreeMap<ObjRef, ObjRef> = BTreeMap::new();
-    for (stream, dict, data) in planned {
-        local.insert(stream, doc.add(Object::Stream(Stream::flate(dict, &data))));
-    }
-    let mut contents: Vec<Object> = Vec::with_capacity(existing.len() + 2);
+    // A marked added-item stream gets a page-local copy with its moved `/PCAdded`. A plain stream
+    // is rewritten only when it contained an unmatched `Q`; every other stream keeps its original
+    // object and bytes. Both kinds of new object are cached per original stream and rewritten
+    // bytes, so a stream `/Contents` lists twice still draws from one object when its bytes agree.
+    let placed: BTreeMap<ObjRef, Dict> = planned.into_iter().map(|(stream, dict, _)| (stream, dict)).collect();
+    let mut local: BTreeMap<ObjRef, Vec<(Vec<u8>, ObjRef)>> = BTreeMap::new();
+    let mut rewritten_copies: BTreeMap<ObjRef, Vec<(Vec<u8>, ObjRef)>> = BTreeMap::new();
+    let mut contents: Vec<Object> = Vec::with_capacity(entries.len() + 2);
     contents.push(Object::Ref(opener));
-    contents.extend(existing.iter().map(|stream| Object::Ref(local.get(stream).copied().unwrap_or(*stream))));
+    for (i, (stream, dict)) in entries.iter().enumerate() {
+        let original = streams[i].data.as_slice();
+        let data = rewritten.as_ref().map_or(original, |new| new[i].as_slice());
+        if let Some(placed_dict) = placed.get(stream) {
+            let copies = local.entry(*stream).or_default();
+            if let Some((_, copy)) = copies.iter().find(|(bytes, _)| bytes.as_slice() == data) {
+                contents.push(Object::Ref(*copy));
+            } else {
+                let copy = doc.add(Object::Stream(Stream::flate(placed_dict.clone(), data)));
+                copies.push((data.to_vec(), copy));
+                contents.push(Object::Ref(copy));
+            }
+        } else if data != original {
+            let copies = rewritten_copies.entry(*stream).or_default();
+            if let Some((_, copy)) = copies.iter().find(|(bytes, _)| bytes.as_slice() == data) {
+                contents.push(Object::Ref(*copy));
+            } else {
+                let mut dict = dict.clone();
+                for k in [&b"Length"[..], b"Filter", b"DecodeParms", b"DL"] {
+                    dict.remove(k);
+                }
+                let copy = doc.add(Object::Stream(Stream::flate(dict, data)));
+                copies.push((data.to_vec(), copy));
+                contents.push(Object::Ref(copy));
+            }
+        } else {
+            contents.push(Object::Ref(*stream));
+        }
+    }
     contents.push(Object::Ref(closer));
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents)))?;
     transform_patterns(doc, &p, m)?;
     Ok(true)
 }
 
-/// The deepest a page's content pops the graphics state below the depth it starts at: the largest
-/// prefix excess of `Q` over `q`. A `Q` with nothing saved is ignored by readers, so the running
-/// depth is clamped at zero, while every such pop is remembered as one level the wrapper has to
-/// supply. The page's streams are joined first because an operator may span two of them, and the
-/// content parser is used so text strings and inline image data are never read as operators.
-fn graphics_state_underflow(streams: &[crate::text::ContentStream]) -> usize {
+/// Scan the page's existing content in `/Contents` order. Returns the rewritten bytes of the
+/// streams when any `Q` had no saved state to pop. A `Q` at depth zero is a no-op in the original
+/// page, so removing it preserves what the page draws; keeping it would let it pop the wrapper's
+/// saved state instead.
+/// The page's streams are joined first because an operator may span two of them, and the content
+/// parser is used so text strings, comments and inline image data are never read as operators.
+/// A parse that skipped bytes or could not place an inline image cannot prove where its operators
+/// end, so refuse instead of removing the wrong bytes or trusting an underflow-free reading.
+fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Result<Option<Vec<Vec<u8>>>, EditError> {
     let pieces = crate::text::joined(streams);
-    let ops = pieces.parse().ops;
+    let parsed = pieces.parse();
+    if parsed.skipped != 0 || parsed.ambiguous_images != 0 {
+        return Err(EditError::Invalid(format!(
+            "a content stream of page {} could not be parsed whole, so the page transform cannot find every unmatched Q",
+            page.saturating_add(1)
+        )));
+    }
+    let ops = parsed.ops;
     let mut depth = 0usize;
-    let mut underflow = 0usize;
-    for op in &ops {
+    let mut unmatched = vec![false; ops.len()];
+    for (i, op) in ops.iter().enumerate() {
         if op.is("q") {
             depth += 1;
         } else if op.is("Q") {
             if depth == 0 {
-                underflow += 1;
+                unmatched[i] = true;
             } else {
                 depth -= 1;
             }
         }
     }
-    underflow
+    let rewritten = unmatched.iter().any(|&u| u).then(|| crate::text::splice(&pieces, &ops, |i| (Vec::new(), !unmatched[i])));
+    Ok(rewritten)
 }
 
 /// `first` composed with `then` (`first × then`, the PDF row-vector convention): a point is

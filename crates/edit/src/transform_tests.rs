@@ -285,43 +285,60 @@ fn a_quarter_turn_wraps_the_page_and_its_comment() {
     assert_eq!(annotation_rect(&doc), [-60.0, 10.0, -10.0, 60.0]);
 }
 
-/// A leading `Q` used to pop the wrapper's saved state, losing the `cm` and drawing the
-/// supposedly straightened page where it was. The opener supplies one extra `q` after the
-/// matrix and the closer one extra `Q`, so the matrix stays in force and the content really
-/// moves. The extracted line box is the placement the content parser sees through the wrapper.
+/// A leading `Q` is an unmatched pop: in the original page it restores nothing and leaves the
+/// state alone. Keeping it under the wrapper would make it pop the wrapper's saved state and
+/// lose the `cm`, so the transform removes it from the stream instead. The matrix then stays in
+/// force and the content really moves. The extracted line box is the placement the content
+/// parser sees through the wrapper.
 #[test]
 fn a_leading_q_does_not_pop_the_page_transform() {
-    let mut doc = drawing_page("Q BT /F1 24 Tf 20 150 Td (Lead) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let body = "Q BT /F1 24 Tf 20 150 Td (Lead) Tj ET";
+    let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
     let before = line_box(&doc, 0, "Lead");
+    let original = content_entries(&doc, 0)[0].0;
     let (sin, cos) = 3.0_f64.to_radians().sin_cos();
     let m = [cos, sin, -sin, cos, 0.0, 0.0];
     assert!(transform_page_content(&mut doc, 0, m).unwrap());
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
     assert_eq!(s.len(), 3, "{s:?}");
-    assert!(s[0].ends_with(" cm\nq\n"), "the opener carries the extra q after cm: {:?}", s[0]);
-    assert_eq!(s[2].lines().filter(|line| !line.is_empty()).collect::<Vec<_>>(), ["Q", "Q"], "the closer pops both states: {:?}", s[2]);
+    assert!(s[0].ends_with(" cm\n"), "the opener has no padding q: {:?}", s[0]);
+    assert_eq!(s[2], "\nQ\n", "the closer is the plain single Q: {:?}", s[2]);
+    assert_eq!(s[1].trim(), "BT /F1 24 Tf 20 150 Td (Lead) Tj ET", "the unmatched Q is removed and the rest of the stream is kept");
+    let entries = content_entries(&doc, 0);
+    assert_ne!(entries[1].0, original, "the rewritten stream is a new object");
+    assert_eq!(content_bytes(&doc, original), body.as_bytes(), "the original stream is left untouched");
     let after = line_box(&doc, 0, "Lead");
     let expected = pdfcraft_content::Matrix(m).bbox(before);
     close_to(&after, &expected, "the text turns with the page instead of staying put");
     assert!(after.iter().zip(before).any(|(a, b)| (a - b).abs() > 1.0), "{after:?} did not move from {before:?}");
 }
 
-/// Balanced content needs no padding: the wrapper is exactly the opener and closer it has always
-/// been, so existing documents draw and serialize as before.
+/// Balanced content needs no rewrite: the wrapper is exactly the opener and closer it has always
+/// been, and the page's stream keeps its object and bytes.
 #[test]
 fn balanced_content_keeps_the_plain_wrapper() {
-    let mut doc = drawing_page("BT /F1 24 Tf 20 150 Td (Page) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    let body = "q 1 0 0 1 5 5 cm BT /F1 24 Tf 20 150 Td (Page) Tj ET Q";
+    let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    let before = content_entries(&doc, 0);
+    let original = before[0].0;
+    let bytes_before = content_bytes(&doc, original);
     assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), before.len() + 2, "only the opener and closer are new streams");
+    assert_eq!(entries[1], before[0], "balanced content keeps its original stream object and dictionary");
+    assert_eq!(content_bytes(&doc, original), bytes_before, "balanced content keeps its original bytes");
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
     assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "no padding is added to a balanced page");
     assert_eq!(s[2], "\nQ\n", "the closer stays one Q");
+    assert_eq!(s[1], body, "the balanced stream is not rewritten");
+    assert_eq!(content_entries(&doc, 0)[1].0, original, "the original stream object survives the save");
 }
 
 /// `Q q` has no net deficit, but its `Q` still arrives before the matching `q` and would pop the
-/// wrapper. The deepest prefix underflow (one) supplies one padding state, and both pieces of
-/// text after it are placed by the matrix.
+/// wrapper. That `Q` has nothing saved in the original page, so it is removed from the stream
+/// instead of adding a state for it to pop, and both pieces of text are placed by the matrix.
 #[test]
 fn a_q_q_pair_in_the_middle_keeps_the_wrapper_attached() {
     let body = "BT /F1 12 Tf 20 200 Td (Alpha) Tj ET Q q BT /F1 12 Tf 20 100 Td (Beta) Tj ET";
@@ -331,14 +348,37 @@ fn a_q_q_pair_in_the_middle_keeps_the_wrapper_attached() {
     assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
-    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\nq\n", "a prefix underflow of one pads the opener");
-    assert_eq!(s[2], "\nQ\nQ\n", "the closer pops the wrapper and the padding state");
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "the wrapper has no padding");
+    assert_eq!(s[2], "\nQ\n", "the closer is the plain single Q");
+    let tokens: Vec<&str> = s[1].split_whitespace().collect();
+    assert!(!tokens.contains(&"Q"), "the unmatched Q is removed: {:?}", s[1]);
+    assert_eq!(tokens.iter().filter(|t| **t == "q").count(), 1, "the content's own q remains: {:?}", s[1]);
     assert_moved(line_box(&doc, 0, "Alpha"), alpha, [10.0, 20.0], "the text before the pair");
     assert_moved(line_box(&doc, 0, "Beta"), beta, [10.0, 20.0], "the text after the pair");
 }
 
+/// `Q q Q Q` has two unmatched pops: the leading `Q` and the one after the matched pair. Both
+/// are removed, leaving the matched `q Q` untouched, so the wrapper stays in force and the text
+/// moves with the page.
+#[test]
+fn unmatched_qs_around_a_matched_pair_are_removed() {
+    let body = "Q q Q Q BT /F1 12 Tf 20 150 Td (Center) Tj ET";
+    let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let before = line_box(&doc, 0, "Center");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n");
+    assert_eq!(s[2], "\nQ\n");
+    let tokens: Vec<&str> = s[1].split_whitespace().collect();
+    assert_eq!(tokens.iter().filter(|t| **t == "q").count(), 1, "the matched q stays: {:?}", s[1]);
+    assert_eq!(tokens.iter().filter(|t| **t == "Q").count(), 1, "only the matched Q stays: {:?}", s[1]);
+    assert!(tokens.iter().position(|t| *t == "q") < tokens.iter().position(|t| *t == "Q"), "the matched pair keeps its order");
+    assert_moved(line_box(&doc, 0, "Center"), before, [10.0, 20.0], "the text with the unmatched Qs removed");
+}
+
 /// Content that only pushes states leaves more open than it closes; it never pops the wrapper,
-/// so no padding is added and the closer stays the single `Q` it always had.
+/// so no rewrite is needed and the closer stays the single `Q` it always had.
 #[test]
 fn unmatched_qs_in_the_content_need_no_extra_closers() {
     let mut doc = drawing_page("q BT /F1 12 Tf 20 150 Td (Nested) Tj ET", "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
@@ -346,22 +386,121 @@ fn unmatched_qs_in_the_content_need_no_extra_closers() {
     assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
-    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "q's with nothing to pop need no padding");
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "q's with nothing to pop need no rewrite");
     assert_eq!(s[2], "\nQ\n", "an open content q is not compensated in the closer");
     assert_moved(line_box(&doc, 0, "Nested"), before, [10.0, 20.0], "the nested text moves with the page");
 }
 
-/// `Q` inside a text string or an inline image's data is not an operator: the content parser
-/// ignores both, so the page is treated as balanced and gets no padding.
+/// `Q` inside a text string, a comment or an inline image's data is not an operator: the content
+/// parser ignores all three, so the page is treated as balanced and its stream is not rewritten.
 #[test]
 fn q_and_q_inside_strings_and_inline_images_are_not_operators() {
-    let body = "BT /F1 12 Tf 20 150 Td (Q Q Q) Tj ET BI /W 1 /H 1 /CS /G /BPC 8 ID Q EI";
+    let body = "% Q Q\nBT /F1 12 Tf 20 150 Td (Q Q Q) Tj ET BI /W 1 /H 1 /CS /G /BPC 8 ID Q EI";
     let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let original = content_entries(&doc, 0)[0].0;
     assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
     let doc = reopen(&doc);
     let s = streams(&doc, 0);
     assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n", "non-operator Q bytes do not cause padding");
     assert_eq!(s[2], "\nQ\n", "the closer is the plain one");
+    assert_eq!(s[1], body, "the stream with only string, comment and inline-image Q bytes is not rewritten");
+    assert_eq!(content_entries(&doc, 0)[1].0, original, "and it keeps its original object");
+}
+
+/// An unmatched `Q` in the original page with a 2× scale is a no-op: the text keeps the scale.
+/// Under the old padding it restored the saved pre-scale state and the text came out at half
+/// size. Removing the `Q` preserves the scale while the wrapper's translation still places it.
+#[test]
+fn an_unmatched_q_does_not_discard_the_original_content_scale() {
+    let body = "2 0 0 2 0 0 cm Q BT /F1 12 Tf 20 150 Td (Scaled) Tj ET";
+    let mut doc = drawing_page(body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let before = crate::text::text_lines(&doc, 0).unwrap();
+    let before = before.iter().find(|l| l.text == "Scaled").expect("the scaled line");
+    let m = [1.0, 0.0, 0.0, 1.0, 100.0, 30.0];
+    assert!(transform_page_content(&mut doc, 0, m).unwrap());
+    let doc = reopen(&doc);
+    let lines = crate::text::text_lines(&doc, 0).unwrap();
+    let after = lines.iter().find(|l| l.text == "Scaled").expect("the scaled line after the transform");
+    assert_eq!(after.size, before.size, "the text keeps its 2× effective size after the unmatched Q is removed");
+    close_to(&after.rect, &pdfcraft_content::Matrix(m).bbox(before.rect), "the scaled line keeps its size and is moved by the page translation");
+    assert_eq!(streams(&doc, 0)[1].split_whitespace().collect::<Vec<_>>().join(" "), "2 0 0 2 0 0 cm BT /F1 12 Tf 20 150 Td (Scaled) Tj ET");
+}
+
+/// A stray `Q` can be the whole of its own stream. Only that stream is rewritten: the streams
+/// around it keep their objects and bytes, the rest of the offending stream survives, and the
+/// text on the page is still placed by the matrix.
+#[test]
+fn a_stray_q_in_its_own_stream_is_removed_without_rewriting_the_other_streams() {
+    let first = "BT /F1 12 Tf 20 200 Td (Alpha) Tj ET";
+    let stray = "Q\n0 0 m 10 10 l S\n";
+    let last = "BT /F1 12 Tf 20 100 Td (Beta) Tj ET";
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents [5 0 R 6 0 R 7 0 R] /Resources << /Font << /F1 4 0 R >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{first}\nendstream", first.len()).into_bytes(),
+        format!("<< /Length {} >>\nstream\n{stray}\nendstream", stray.len()).into_bytes(),
+        format!("<< /Length {} >>\nstream\n{last}\nendstream", last.len()).into_bytes(),
+    ]);
+    let alpha = line_box(&doc, 0, "Alpha");
+    let beta = line_box(&doc, 0, "Beta");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 5, "opener, three original entries, closer");
+    assert_eq!(entries[1].0, ObjRef::new(5, 0), "the first stream keeps its object");
+    assert_ne!(entries[2].0, ObjRef::new(6, 0), "only the stream with the unmatched Q is replaced");
+    assert_eq!(entries[3].0, ObjRef::new(7, 0), "the last stream keeps its object");
+    assert_eq!(content_bytes(&doc, ObjRef::new(5, 0)), first.as_bytes());
+    assert_eq!(content_bytes(&doc, ObjRef::new(6, 0)), stray.as_bytes(), "the original stray-Q stream is left untouched");
+    assert_eq!(content_bytes(&doc, ObjRef::new(7, 0)), last.as_bytes());
+    let s = streams(&doc, 0);
+    assert_eq!(s[2].trim(), "0 0 m 10 10 l S", "the rest of the rewritten stream is kept and only the Q is spliced out");
+    assert_moved(line_box(&doc, 0, "Alpha"), alpha, [10.0, 20.0], "the text in the first stream");
+    assert_moved(line_box(&doc, 0, "Beta"), beta, [10.0, 20.0], "the text in the last stream");
+}
+
+/// A stream shared with another page is copied before its unmatched `Q` is removed, so only the
+/// transformed page's copy changes and the other page still draws from the original bytes.
+#[test]
+fn a_stream_shared_with_another_page_is_copied_before_its_unmatched_q_is_removed() {
+    let body = "Q BT /F1 12 Tf 20 150 Td (Shared) Tj ET";
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let pages = pdfcraft_model::pages(&doc);
+    assert_eq!(pages[1].dict.get(b"Contents").and_then(Object::as_ref), Some(ObjRef::new(5, 0)), "the other page keeps the original stream");
+    assert_eq!(content_bytes(&doc, ObjRef::new(5, 0)), body.as_bytes(), "the shared original keeps its Q bytes");
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 3);
+    assert_ne!(entries[1].0, ObjRef::new(5, 0), "the transformed page gets its own rewritten stream");
+    assert_eq!(content_bytes(&doc, entries[1].0), b" BT /F1 12 Tf 20 150 Td (Shared) Tj ET");
+}
+
+/// A stream whose bytes the parser skips cannot prove where its operators are, so an underflow
+/// `Q` could be hidden among them. The transform refuses that page before writing anything.
+#[test]
+fn a_content_stream_that_cannot_be_parsed_whole_is_refused_without_writing() {
+    let mut doc = drawing_page("Q BT /F1 12 Tf 20 150 Td (Broken) Tj ET ) ]", "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    let entries_before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    let rect_before = annotation_rect(&doc);
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "{refused:?}");
+    assert!(!doc.is_modified(), "a page whose content cannot be proven whole writes nothing");
+    assert_eq!(content_entries(&doc, 0), entries_before);
+    assert_eq!(streams(&doc, 0), streams_before);
+    assert_eq!(annotation_rect(&doc), rect_before);
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no stream or annotation object was added");
 }
 
 #[test]
