@@ -647,6 +647,9 @@ pub struct OptimizeRun {
     /// when it is smaller than this, so a copy that isn't is never saved, whatever the document
     /// has become since.
     pub source_len: usize,
+    /// The standards the document declared when the job copied it, which need embedded fonts.
+    /// Read at the start, so editing the document while the job runs doesn't change the notice.
+    pub standards: Vec<String>,
 }
 
 /// The queue of optimization runs, keyed by document: one run per document, and one at a time by the app's own rule.
@@ -763,6 +766,7 @@ impl PdfCraftApp {
             Err(e) => return self.save_optimized(id, kind, Err(e), destination),
         };
         let check = job.copy_check();
+        let standards = if draft.unembed_fonts { self.session.get(id).map(|d| d.standards_needing_fonts()).unwrap_or_default() } else { Vec::new() };
         let source_len = self.session.get(id).map_or(0, |d| d.bytes.len());
         let of = match kind {
             OptimizeKind::Reduce => CopyOf::Reduce,
@@ -793,7 +797,7 @@ impl PdfCraftApp {
             }
             Ok((bytes, report))
         });
-        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage, source_len });
+        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage, source_len, standards });
         self.show_optimize_stage();
     }
 
@@ -825,6 +829,7 @@ impl PdfCraftApp {
         while let Some(done) = self.optimize_jobs.try_recv() {
             let Some(run) = self.optimize_run.as_ref().filter(|run| run.doc == done.key) else { continue };
             let (doc, kind, destination, source_len) = (run.doc, run.kind, run.destination.clone(), run.source_len);
+            let standards = run.standards.clone();
             let cancelled = run.progress.cancelled();
             self.optimize_run = None;
             notices::end_progress(self, ProgressKey::Optimize);
@@ -837,11 +842,7 @@ impl PdfCraftApp {
                 Ok((bytes, _)) if kind == OptimizeKind::Reduce && bytes.len() >= source_len => self.notify_not_smaller(source_len),
                 result => {
                     let result = result.map(|(b, r)| {
-                        let lost = if r.unembedded_fonts > 0 {
-                            self.session.get(doc).map(|d| d.standards_needing_fonts()).unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
+                        let lost = if r.unembedded_fonts > 0 { standards } else { Vec::new() };
                         let detail = if kind == OptimizeKind::Advanced { summary(&r, &lost) } else { String::new() };
                         (b, detail)
                     });
@@ -884,6 +885,44 @@ mod tests {
         assert!(!summary(&report, &[]).contains("PDF/"), "no declared standard, nothing to warn about");
         let none = OptimizeReport::default();
         assert!(!summary(&none, &lost).contains("PDF/"), "nothing was unembedded, so nothing is lost");
+    }
+
+    /// The notice names the standards the document declared when the job started, even if the
+    /// document's metadata is removed while the job runs.
+    #[test]
+    fn the_notice_uses_the_standards_declared_when_the_job_started() {
+        let xmp = concat!(
+            r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">"#,
+            r#"<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#
+        );
+        let widths = format!("[{}]", vec!["500"; 95].join(" "));
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /Metadata 7 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>")
+            .stream("", "BT /F1 24 Tf 72 700 Td (Searchable words) Tj ET")
+            .obj(format!("<< /Type /Font /Subtype /TrueType /BaseFont /KLMNOP+Bookish /FirstChar 32 /LastChar 126 /Widths {widths} /Encoding /WinAnsiEncoding /FontDescriptor 6 0 R >>"))
+            .obj("<< /Type /FontDescriptor /FontName /KLMNOP+Bookish /Flags 32 /FontBBox [0 -200 1000 900] /ItalicAngle 0 /Ascent 900 /Descent -200 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>")
+            .stream("/Type /Metadata /Subtype /XML", xmp)
+            .stream("", "stand-in font program, never parsed")
+            .build();
+        let dest = std::env::temp_dir().join(format!("pdfcraft-standards-{}.pdf", std::process::id()));
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "doc.pdf", None, pdf).unwrap();
+        let (_, id) = app.active_ids().unwrap();
+        app.posted_notices.clear();
+        let draft = OptimizeDraft { unembed_fonts: true, ..OptimizeDraft::default() };
+        app.run_optimize(&ctx, id, OptimizeKind::Advanced, &draft, Some(dest.to_string_lossy().into_owned()));
+        // The metadata goes while the job is queued.
+        app.session.apply(id, pdfcraft_engine::Edit::RemoveHidden { which: vec![Hidden::Metadata] }).unwrap();
+        jobs.run_all();
+        app.poll_optimize();
+        let said = format!("{:?}", app.posted_notices);
+        let _ = std::fs::remove_file(&dest);
+        assert!(said.contains("PDF/A-2b"), "{said}");
     }
 
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.
@@ -999,7 +1038,15 @@ mod tests {
                 app.open_bytes(&egui::Context::default(), "notes.txt", None, b"hello".to_vec()).unwrap();
                 let (_, doc) = app.active_ids().unwrap();
                 app.optimize_jobs.submit(doc, Priority::BACKGROUND, |_| Err(EditError::Cancelled));
-                app.optimize_run = Some(OptimizeRun { doc, kind: OptimizeKind::Advanced, destination: None, progress: p, stage: s, source_len: 0 });
+                app.optimize_run = Some(OptimizeRun {
+                    doc,
+                    kind: OptimizeKind::Advanced,
+                    destination: None,
+                    progress: p,
+                    stage: s,
+                    source_len: 0,
+                    standards: Vec::new(),
+                });
                 app
             }
         });

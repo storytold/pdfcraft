@@ -101,7 +101,7 @@ impl Refusal {
                 "it names no standard encoding, as /Encoding or its /BaseEncoding, so its codes start from the program's own"
             }
             Self::NonstandardGlyphNames => "its /Differences names glyphs outside the standard Latin set, which only its program can resolve",
-            Self::MalformedDifferences => "its /Differences is not an array of character codes and glyph names",
+            Self::MalformedDifferences => "its /Differences is not an array of character codes (0-255) with glyph names after them",
             Self::NoWidths => "without /Widths the text would take the substitute's widths",
             Self::ProgramUnreadable => "its font program or descriptor can't be decoded in full within the decoding limit",
             Self::UnknownSubtype => "its font type isn't one that can be substituted",
@@ -488,10 +488,19 @@ fn bad_differences(doc: &Document, encoding: Option<&Object>) -> Option<Refusal>
     let differences = doc.resolve(e.as_dict()?.get(b"Differences")?);
     let Some(items) = differences.as_array() else { return Some(Refusal::MalformedDifferences) };
     let mut nonstandard = false;
+    // The code the next name takes (§9.6.5.1): an integer sets it, each name moves it on by one.
+    let mut code: Option<u8> = None;
     for item in items {
         match &*doc.resolve(item) {
-            Object::Int(_) => {}
-            Object::Name(n) => nonstandard |= !pdfcraft_model::encodings::is_standard_latin_glyph(n),
+            Object::Int(n) => match u8::try_from(*n) {
+                Ok(n) => code = Some(n),
+                Err(_) => return Some(Refusal::MalformedDifferences),
+            },
+            Object::Name(n) => {
+                let Some(c) = code else { return Some(Refusal::MalformedDifferences) };
+                code = c.checked_add(1);
+                nonstandard |= !pdfcraft_model::encodings::is_standard_latin_glyph(n);
+            }
             _ => return Some(Refusal::MalformedDifferences),
         }
     }

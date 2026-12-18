@@ -366,8 +366,15 @@ fn a_subset_tag_comes_off_a_name_that_is_not_utf8_without_damaging_the_rest() {
 #[test]
 fn a_malformed_differences_keeps_the_program_with_its_own_reason() {
     let mut doc = Document::new_empty();
-    let broken: [(&str, Object); 2] =
-        [("NotAnArray", Object::Int(7)), ("OddEntry", Object::Array(vec![Object::Int(32), Object::name("space"), Object::Real(1.5)]))];
+    let n = Object::name;
+    let broken: [(&str, Object); 6] = [
+        ("NotAnArray", Object::Int(7)),
+        ("OddEntry", Object::Array(vec![Object::Int(32), n("space"), Object::Real(1.5)])),
+        ("NameFirst", Object::Array(vec![n("A")])),
+        ("NegativeCode", Object::Array(vec![Object::Int(-1), n("A")])),
+        ("CodeTooBig", Object::Array(vec![Object::Int(256), n("A")])),
+        ("RunsPast255", Object::Array(vec![Object::Int(255), n("A"), n("B")])),
+    ];
     let mut fonts = Vec::new();
     for (name, differences) in broken {
         let (f, fd) = simple(&mut doc, name, 1000);
