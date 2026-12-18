@@ -173,6 +173,40 @@ fn a_software_renderer_is_shown_to_the_user() {
 
 #[cfg(windows)]
 #[test]
+fn update_recovery_paths_stay_out_of_the_support_log() {
+    use craft::platform::{logs, temp::TempDir};
+
+    // Installing the application logger affects the whole process. Isolate it from other tests.
+    const CHILD: &str = "PDFCRAFT_TEST_UPDATE_LOG";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::update_recovery_paths_stay_out_of_the_support_log"])
+            .env(CHILD, "1")
+            .env("RUST_LOG", "error,pdfcraft=warn")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated update log test exited with {status}");
+        return;
+    }
+
+    let root = TempDir::new("pdfcraft-update").unwrap();
+    let paths = craft_update::Paths::under(root.path());
+    let logger = logs::install(logs::LogNames::new("pdfcraft")).unwrap();
+    let log = logger.attach_dir(&paths.logs()).unwrap();
+    let recovery = r"C:\PdfCraft\private-recovery-folder";
+    let record = format!("Could not install {} The previous files are in {recovery}", "x".repeat(10_000));
+    std::fs::write(paths.logs().join("self-update-error.txt"), record).unwrap();
+    let mut app = crate::startup::test_app();
+    super::notify_failed_update(&mut app, &paths);
+    assert!(shown_notices(app).iter().any(|notice| notice.contains(recovery)));
+    logger.stderr_only();
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(logged.contains("didn't install"));
+    assert!(!logged.contains("private-recovery-folder"));
+}
+
+#[cfg(windows)]
+#[test]
 fn a_failed_update_says_why_at_the_next_start() {
     // Issue #5546: the Windows update helper failed, started the old copy again, and left its
     // reason in `self-update-error.txt` in the logs.

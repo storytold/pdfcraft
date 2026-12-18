@@ -8,6 +8,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use winsafe::co;
 
 const RECORD: &str = "self-update-error.txt";
+const WINDOW: usize = 4096;
 
 pub(super) fn take(paths: &Paths) -> Option<String> {
     match claim(paths).and_then(message) {
@@ -36,19 +37,22 @@ fn claim(paths: &Paths) -> io::Result<TempDir> {
     Ok(dir)
 }
 
-/// A long record can end with the only copy of the recovery path. Read at most 4 KiB from
-/// each end of the same file, then limit the notice and log entry by Unicode characters.
 fn message(dir: TempDir) -> io::Result<String> {
-    const KEEP: usize = 300;
-    const WINDOW: usize = 4096;
     // The helper finishes writing before publication, but its write handle can still be open.
-    let mut file = File::options().read(true).custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw()).open(dir.path().join(RECORD))?;
+    let file = File::options().read(true).custom_flags(co::FILE_FLAG::OPEN_REPARSE_POINT.raw()).open(dir.path().join(RECORD))?;
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::other("expected a regular update failure record"));
     }
-    let oversized = meta.len() > WINDOW as u64;
-    let mut bytes = vec![0; meta.len().min(WINDOW as u64) as usize];
+    read_message(file, meta.len())
+}
+
+/// A long record can end with the only copy of the recovery path. Read at most 4 KiB from
+/// each end of the same file, then limit the notice by Unicode characters.
+fn read_message(mut file: impl Read + Seek, len: u64) -> io::Result<String> {
+    const KEEP: usize = 300;
+    let oversized = len > WINDOW as u64;
+    let mut bytes = vec![0; len.min(WINDOW as u64) as usize];
     file.read_exact(&mut bytes)?;
     let first = String::from_utf8_lossy(&bytes);
     let text = first.trim();
@@ -56,9 +60,9 @@ fn message(dir: TempDir) -> io::Result<String> {
         return Ok(text.to_owned());
     }
     let head: String = text.chars().take(KEEP).collect();
-    if oversized {
-        file.seek(SeekFrom::End(-(WINDOW as i64)))?;
-        file.read_exact(&mut bytes)?;
+    // A failed read can partially overwrite the buffer. Keep the original reason, never a partial path.
+    if oversized && file.seek(SeekFrom::Start(len - WINDOW as u64)).and_then(|_| file.read_exact(&mut bytes)).is_err() {
+        return Ok(format!("{head} …"));
     }
     let last = String::from_utf8_lossy(&bytes);
     let end = last.trim_end();
@@ -68,9 +72,21 @@ fn message(dir: TempDir) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{claim, message, take};
+    use super::{WINDOW, claim, message, read_message, take};
     use craft::platform::temp::TempDir;
     use craft_update::paths::write_atomic;
+
+    #[test]
+    fn a_short_tail_read_still_shows_the_installation_error() {
+        let reason = "Could not replace pdfcraft.exe";
+        let prefix = format!("{reason} {}", "é".repeat(WINDOW));
+        // The record was shortened after its length was read. Only part of the last window remains.
+        let len = prefix.len() + WINDOW;
+        let shortened = format!("{prefix}incomplete recovery path");
+        let shown = read_message(std::io::Cursor::new(shortened), len as u64).unwrap();
+        assert!(shown.starts_with(reason) && shown.ends_with('…'), "{shown}");
+        assert!(!shown.contains("incomplete recovery path"));
+    }
 
     #[test]
     fn a_directory_at_the_record_path_is_left_intact() {
