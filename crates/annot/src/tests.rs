@@ -1358,6 +1358,40 @@ fn translating_a_callout_keeps_its_text_box_inset_exactly() {
 }
 
 #[test]
+fn a_callout_whose_final_rounded_text_box_is_under_one_point_is_refused() {
+    // The mapped inner box is exactly 1.0 wide, but the reader reconstructs it from the stored
+    // `/Rect` and the recomputed `/RD` as about 0.9999999999999999 wide, so it would drop the box.
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [-5 0 1 4] /RD [3 0 1 0] /CL [0 2 2 2] >>"]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [0.5, 0.0, 0.0, 0.5, 0.1, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the callout kept its original rectangle and inset");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [-5.0, 0.0, 1.0, 4.0]);
+    assert_eq!(nums_of(d, b"RD"), [3.0, 0.0, 1.0, 0.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([-2.0, 0.0, 0.0, 4.0]), "the reader still gets the original text box");
+}
+
+#[test]
+fn a_translation_that_rounds_a_one_point_callout_below_one_point_is_refused() {
+    // `/RD [1 0 2 0]` leaves exactly a one-point-wide text box. Translating by 0.1 keeps `/RD`
+    // but rounds `(4 + 0.1) - 2` to 2.0999999999999996, leaving the reconstructed box under 1 wide.
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [0 0 4 2] /RD [1 0 2 0] /CL [0 1 3 1] >>"]);
+    assert_eq!(super::modify::callout_text_box(&doc, &list(&doc, 0)[0]), Some([1.0, 0.0, 2.0, 2.0]));
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 0.1, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the callout kept its original rectangle and inset");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [0.0, 0.0, 4.0, 2.0]);
+    assert_eq!(nums_of(d, b"RD"), [1.0, 0.0, 2.0, 0.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([1.0, 0.0, 2.0, 2.0]), "the reader still gets the original text box");
+}
+#[test]
 fn a_callout_without_an_inset_does_not_gain_one() {
     let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /CL [10 45 150 100] >>"]);
     transform_annotations(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();

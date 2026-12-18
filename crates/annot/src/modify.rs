@@ -1043,22 +1043,29 @@ fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6], ink_points: &mut usiz
                 return Err(unreadable_geometry("callout text box inset"));
             }
             let inner = callout_text_box(doc, d).ok_or_else(|| unreadable_geometry("callout text box"))?;
-            if !is_translation {
+            let final_rd = if is_translation {
+                rd
+            } else {
                 let inner = mapped_rect_values(inner, m)?;
-                // `callout_text_box` and the annotation listing only accept a text box at least
-                // one point wide and high. Committing a smaller inset would make the reader drop
-                // the callout's text box and `set_points` refuse to edit its leader, and a later
-                // scale could not restore it because the stored box would be rejected first.
-                if inner[2] - inner[0] < 1.0 || inner[3] - inner[1] < 1.0 {
-                    return Err(AnnotError::Invalid("the transformed callout's text box is smaller than one point in a direction".into()));
-                }
                 let [ox0, oy0, ox1, oy1] = rect;
                 let [ix0, iy0, ix1, iy1] = inner;
                 let rd = [ix0 - ox0, iy0 - oy0, ox1 - ix1, oy1 - iy1].map(|v| v.max(0.0));
                 if !finite(&rd) {
                     return Err(outside_annotation_range());
                 }
-                d.set(b"RD".to_vec(), num_array(&rd));
+                rd
+            };
+            // Check the text box the reader reconstructs from the values that would actually be
+            // stored, not the mapped inner box: floating-point rounding in the new `/Rect` (even
+            // from a translation, which keeps `/RD`) can leave it just under one point. Committing
+            // that would make `callout_text_box` drop the box and `set_points` refuse further
+            // leader edits, and a later scale could not restore it because the stored box would
+            // be rejected first.
+            if inset_text_box(rect, final_rd).is_none() {
+                return Err(AnnotError::Invalid("the transformed callout's text box is smaller than one point in a direction".into()));
+            }
+            if !is_translation {
+                d.set(b"RD".to_vec(), num_array(&final_rd));
             }
         }
         d.set(b"Rect".to_vec(), num_array(&rect));
@@ -1505,14 +1512,22 @@ pub(crate) fn callout_line(doc: &Document, d: &Dict) -> Option<Vec<[f64; 2]>> {
     (matches!(l.len(), 4 | 6) && finite(&l)).then(|| l.as_chunks::<2>().0.to_vec())
 }
 
+/// The text box `callout_text_box` reads from `/Rect` and `/RD`: the rectangle inset by the
+/// offsets, once the corners are put in order, accepted only when both directions are at least
+/// one point. Shared with the page transform so it validates the same box from the final values
+/// it stages, rounding included.
+fn inset_text_box(rect: [f64; 4], rd: [f64; 4]) -> Option<[f64; 4]> {
+    let r = normalize(rect);
+    let tb = [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]];
+    (tb[2] - tb[0] >= 1.0 && tb[3] - tb[1] >= 1.0).then_some(tb)
+}
+
 /// A callout's text box: `/Rect` inset by `/RD` (ISO 32000-2 Table 177). `None` without both.
 pub(crate) fn callout_text_box(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
     let nums = |key: &[u8]| -> Option<Vec<f64>> { doc.resolve(d.get(key)?).as_array()?.iter().map(|o| doc.resolve(o).as_f64()).collect() };
     let r = nums(b"Rect").filter(|v| v.len() == 4 && finite(v))?;
     let rd = nums(b"RD").filter(|v| v.len() == 4 && finite(v) && v.iter().all(|x| *x >= 0.0))?;
-    let r = normalize([r[0], r[1], r[2], r[3]]);
-    let tb = [r[0] + rd[0], r[1] + rd[1], r[2] - rd[2], r[3] - rd[3]];
-    (tb[2] - tb[0] >= 1.0 && tb[3] - tb[1] >= 1.0).then_some(tb)
+    inset_text_box([r[0], r[1], r[2], r[3]], [rd[0], rd[1], rd[2], rd[3]])
 }
 
 /// As [`apply_text_box`]. For a callout, `lead` (its arrow point and optional knee, dragged by
