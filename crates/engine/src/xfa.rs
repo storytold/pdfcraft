@@ -152,6 +152,8 @@ pub(crate) struct XfaRun<'a> {
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
     /// must rebuild the document's page and field lists, not only refresh their values.
     pub relaid: bool,
+    /// A script removed a repeat instance, so one of its SOM paths may now name another instance.
+    pub instances_removed: &'a mut Vec<String>,
 }
 
 /// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
@@ -434,8 +436,18 @@ fn indexed_som_tail(som: &str) -> Option<(&str, usize)> {
     Some((prefix, index.parse().ok()?))
 }
 
-/// Adjust a pending focus when a sibling is deleted and its later instances are renumbered.
-fn shift_focus_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
+/// Keep a queued SOM target on the same occurrence after each preceding removal.
+pub(crate) fn som_after_removals(som: &str, removals: impl IntoIterator<Item = impl AsRef<str>>) -> Option<String> {
+    let mut target = Some(som.to_owned());
+    for removed in removals {
+        let (prefix, index) = indexed_som_tail(removed.as_ref())?;
+        shift_som_after_removal(&mut target, prefix, index);
+    }
+    target
+}
+
+/// Adjust a pending target when a sibling is deleted and its later instances are renumbered.
+fn shift_som_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
     let Some((index, suffix)) = target
         .as_deref()
         .and_then(|som| som.strip_prefix(prefix)?.strip_prefix('[')?.split_once(']'))
@@ -590,6 +602,7 @@ struct Runner<'a, 'b> {
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
+    pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -642,6 +655,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov,
             ov_dirty: false,
             pending: Vec::new(),
+            pending_removals: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -860,6 +874,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             if r.stream.is_some() {
                 self.run.datasets = r.stream;
             }
+            let mut candidates = std::mem::take(&mut self.pending_removals).into_iter();
+            for path in r.removed {
+                if let Some((_, som)) = candidates.find(|(candidate, _)| *candidate == path) {
+                    self.run.instances_removed.push(som);
+                }
+            }
             self.console(r.warnings);
             wrote = true;
         }
@@ -1068,11 +1088,12 @@ impl<'a, 'b> Runner<'a, 'b> {
                         // the deleted instance itself must never reach its replacement.
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
                             for (_, target) in &mut self.focus_requests {
-                                shift_focus_after_removal(target, prefix, removed);
+                                shift_som_after_removal(target, prefix, removed);
                             }
                         }
                         let mut path = parent;
                         path.push((name, index));
+                        self.pending_removals.push((path.clone(), som.clone()));
                         self.data_op(pdfcraft_xfa::DataOp::Remove(path));
                     }
                     self.changes.rows += 1;
@@ -1855,7 +1876,7 @@ mod tests {
             ("form[0].row[2].amount[0]", Some("form[0].row[1].amount[0]")),
         ] {
             let mut target = Some(before.to_owned());
-            shift_focus_after_removal(&mut target, prefix, index);
+            shift_som_after_removal(&mut target, prefix, index);
             assert_eq!(target.as_deref(), after);
         }
         assert!(indexed_som_tail("form[0].row[bad]").is_none());
