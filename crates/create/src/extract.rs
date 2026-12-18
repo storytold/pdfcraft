@@ -98,17 +98,27 @@ pub fn image_file_within(doc: &Document, image: ObjRef, budget: &mut ImageBudget
 }
 
 /// Forms, and resource and XObject dictionaries given by reference, gone through so far, each
-/// with the shallowest depth it was read at.
-pub(crate) type Visited = std::collections::HashMap<ObjRef, usize>;
+/// with the role it was read in and the shallowest depth it was read at. One object read as a
+/// resource dictionary (only its `/XObject` entry) is still read as an XObject dictionary (all its
+/// entries), so the role is part of the key.
+pub(crate) type Visited = std::collections::HashMap<(ObjRef, Role), usize>;
+
+/// What an object in [`Visited`] was read as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Role {
+    Form,
+    Resources,
+    XObjects,
+}
 
 /// Whether `r` is to be gone through at `depth`: never yet, or only deeper. One first met near
 /// the depth limit, where its subtree was cut, is gone through again from a shallower path, so
 /// its images are still found; each is read at most once per depth, so the work stays bounded.
-fn first_at(visited: &mut Visited, r: ObjRef, depth: usize) -> bool {
-    match visited.get(&r) {
+fn first_at(visited: &mut Visited, r: ObjRef, role: Role, depth: usize) -> bool {
+    match visited.get(&(r, role)) {
         Some(&d) if d <= depth => false,
         _ => {
-            visited.insert(r, depth);
+            visited.insert((r, role), depth);
             true
         }
     }
@@ -124,13 +134,13 @@ pub(crate) fn collect(doc: &Document, res: &Object, depth: usize, visited: &mut 
     if depth > 12 {
         return;
     }
-    let Some(res) = dict_once(doc, res, visited, depth) else { return };
-    let Some(xobjects) = res.get(b"XObject").and_then(|x| dict_once(doc, x, visited, depth)) else { return };
+    let Some(res) = dict_once(doc, res, Role::Resources, visited, depth) else { return };
+    let Some(xobjects) = res.get(b"XObject").and_then(|x| dict_once(doc, x, Role::XObjects, visited, depth)) else { return };
     #[cfg(test)]
     XOBJECT_DICTS_READ.with(|n| n.set(n.get() + 1));
     for (_, v) in xobjects.iter() {
         let Some(r) = v.as_ref() else { continue };
-        if images.contains(&r) || visited.get(&r).is_some_and(|&d| d <= depth + 1) {
+        if images.contains(&r) || visited.get(&(r, Role::Form)).is_some_and(|&d| d <= depth + 1) {
             continue;
         }
         let obj = doc.get(r);
@@ -140,7 +150,7 @@ pub(crate) fn collect(doc: &Document, res: &Object, depth: usize, visited: &mut 
                 images.insert(r);
                 out.push(r);
             }
-            Some(b"Form") if first_at(visited, r, depth + 1) => {
+            Some(b"Form") if first_at(visited, r, Role::Form, depth + 1) => {
                 if let Some(inner) = s.dict.get(b"Resources") {
                     collect(doc, inner, depth + 1, visited, images, out);
                 }
@@ -157,11 +167,11 @@ thread_local! {
     pub(crate) static XOBJECT_DICTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// `value` as a dictionary, unless it is a reference already gone through at `depth` or
-/// shallower ([`first_at`]).
-fn dict_once(doc: &Document, value: &Object, visited: &mut Visited, depth: usize) -> Option<Dict> {
+/// `value` as a dictionary, unless it is a reference already gone through as `role` at `depth`
+/// or shallower ([`first_at`]).
+fn dict_once(doc: &Document, value: &Object, role: Role, visited: &mut Visited, depth: usize) -> Option<Dict> {
     if let Some(r) = value.as_ref()
-        && !first_at(visited, r, depth)
+        && !first_at(visited, r, role, depth)
     {
         return None;
     }
