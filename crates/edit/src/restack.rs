@@ -81,6 +81,9 @@ struct Level {
     first: usize,
     end: usize,
     unit: Unit,
+    /// Paint operators that belong to this level, even when another object's paint lies inside
+    /// its bounds or the level is blocked.
+    paints: Vec<usize>,
 }
 
 /// Whether `op` puts paint on the page, as opposed to setting state or building a path.
@@ -506,6 +509,11 @@ fn same_clip(a: &Clip, b: &Clip) -> bool {
         && a.bad == b.bad
         && a.path.len() == b.path.len()
         && a.path.iter().zip(&b.path).all(|(x, y)| same_op(x, y))
+}
+
+/// The clips of `frame` not already active in `insert`; only those need replaying.
+fn replayed_clips<'a>(frame: &'a Frame, insert: &Frame) -> Vec<&'a Rc<Clip>> {
+    frame.clips.iter().filter(|clip| !insert.clips.iter().any(|active| same_clip(clip, active))).collect()
 }
 
 /// Whether two operators are the same setter (their source positions do not matter).
@@ -1098,6 +1106,13 @@ impl Sheet {
         let start = self.paint_positions.partition_point(|&i| i < range.start.min(end));
         let end = self.paint_positions.partition_point(|&i| i < end);
         self.paint_positions[start..end].iter().all(|i| owned.contains(i))
+    }
+
+    fn paints_in(&self, range: Range<usize>) -> Vec<usize> {
+        let end = range.end.min(self.ops.len());
+        let start = self.paint_positions.partition_point(|&i| i < range.start.min(end));
+        let end = self.paint_positions.partition_point(|&i| i < end);
+        self.paint_positions[start..end].to_vec()
     }
 
     /// Whether `range` closes every `q` and `BT` it opens and closes none it did not open.
@@ -1701,7 +1716,8 @@ impl Sheet {
             } else {
                 Unit::Entry(entry)
             };
-            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Added, index: i }, first, end, unit });
+            let paints = self.paints_in(first..end);
+            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Added, index: i }, first, end, unit, paints });
         }
         for (real, _, show_ops) in selectable_paragraphs(doc, index, &excluded)? {
             let owned: BTreeSet<usize> = show_ops.iter().copied().collect();
@@ -1714,7 +1730,8 @@ impl Sheet {
             // A paragraph that can't be moved stays a level of its own: the page's other objects
             // are still restacked around it.
             let (first, end, unit) = found.unwrap_or_else(|e| (own_bounds.0, own_bounds.1, Unit::Blocked(e.to_string())));
-            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Text, index: real }, first, end, unit });
+            let paints: Vec<usize> = owned.iter().copied().filter(|i| self.ops.get(*i).is_some_and(is_paint)).collect();
+            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Text, index: real }, first, end, unit, paints });
         }
         for (real, image) in crate::images::selectable_images(doc, index, &excluded)? {
             let op = image.paint_op();
@@ -1726,7 +1743,7 @@ impl Sheet {
             // An image that can't move stays a level of its own: the others around it can still
             // be restacked, and asking to move it still fails.
             let (first, end, unit) = found.unwrap_or_else(|e| (op, op.saturating_add(1), Unit::Blocked(e.to_string())));
-            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Image, index: real }, first, end, unit });
+            levels.push(Level { target: ObjectTarget { kind: ObjectKind::Image, index: real }, first, end, unit, paints: vec![op] });
         }
         levels.sort_by_key(|l| (l.first, l.end));
         Ok(levels)
@@ -1871,10 +1888,10 @@ impl Sheet {
     /// What opens a moved object at its new level: `q`, the clips it was drawn under, its paint
     /// state and the `cm` that restores its page-space transform from `insert` (the transform
     /// at the new level).
-    fn opening(&self, frame: &Frame, insert: Matrix) -> Result<Vec<u8>, EditError> {
+    fn opening(&self, frame: &Frame, insert: &Frame) -> Result<Vec<u8>, EditError> {
         let degenerate = || EditError::Invalid("the page's content has a transform that can't be restacked".into());
         let mut bytes = b"q\n".to_vec();
-        let mut current = insert;
+        let mut current = insert.ctm;
         let cm = |from: Matrix, to: Matrix| -> Result<Vec<u8>, EditError> {
             // Only equal transforms need no step: a tolerance on the step would drop a small local
             // offset under a large scale, which is a real shift on the page.
@@ -1884,7 +1901,7 @@ impl Sheet {
             let step = to.then(&from.invert().ok_or_else(degenerate)?);
             Ok(serialize_ops(&[Op::new("cm", step.0.map(Object::Real).to_vec())]))
         };
-        for clip in &frame.clips {
+        for clip in replayed_clips(frame, insert) {
             bytes.extend(cm(current, clip.ctm)?);
             bytes.extend(serialize_ops(&clip.path));
             bytes.extend(serialize_ops(&[Op::new(if clip.even_odd { "W*" } else { "W" }, vec![]), Op::new("n", vec![])]));
@@ -1919,17 +1936,17 @@ impl Sheet {
             bytes.push(b'\n');
             return Ok(bytes);
         }
-        let mut bytes = self.opening(frame, insert.ctm)?;
+        let mut bytes = self.opening(frame, insert)?;
         bytes.extend_from_slice(&data[start..end]);
         bytes.extend_from_slice(b"\nQ\n");
         Ok(bytes)
     }
 
     /// How many operators [`Self::opening`] adds for `frame`.
-    fn opening_ops(&self, frame: &Frame, insert: Matrix) -> usize {
+    fn opening_ops(&self, frame: &Frame, insert: &Frame) -> usize {
         let mut count = 1usize;
-        let mut current = insert;
-        for clip in &frame.clips {
+        let mut current = insert.ctm;
+        for clip in replayed_clips(frame, insert) {
             if current.0 != clip.ctm.0 {
                 count += 1;
             }
@@ -1952,10 +1969,10 @@ impl Sheet {
     }
 
     /// Estimate the bytes [`Self::opening`] writes for `frame`, without serializing them.
-    fn opening_bytes(&self, frame: &Frame, insert: Matrix) -> usize {
+    fn opening_bytes(&self, frame: &Frame, insert: &Frame) -> usize {
         let mut bytes = 4usize;
-        let mut current = insert;
-        for clip in &frame.clips {
+        let mut current = insert.ctm;
+        for clip in replayed_clips(frame, insert) {
             if current.0 != clip.ctm.0 {
                 bytes = bytes.saturating_add(128);
             }
@@ -2015,7 +2032,7 @@ impl Sheet {
                         frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
                     let bare = frame.same_as(insert) && self.self_contained(&(first..end));
                     if !bare {
-                        replay_bytes = replay_bytes.saturating_add(self.opening_bytes(frame, insert.ctm)).saturating_add(3);
+                        replay_bytes = replay_bytes.saturating_add(self.opening_bytes(frame, insert)).saturating_add(3);
                         if replay_bytes > MAX_REPLAY_BYTES {
                             return Err(too_big());
                         }
@@ -2027,7 +2044,7 @@ impl Sheet {
                             .get(&range.start)
                             .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
                         if !(bare && frame.same_as(insert)) {
-                            replay_bytes = replay_bytes.saturating_add(self.opening_bytes(frame, insert.ctm)).saturating_add(3);
+                            replay_bytes = replay_bytes.saturating_add(self.opening_bytes(frame, insert)).saturating_add(3);
                             if replay_bytes > MAX_REPLAY_BYTES {
                                 return Err(too_big());
                             }
@@ -2047,7 +2064,7 @@ impl Sheet {
                         frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
                     let bare = frame.same_as(insert) && self.self_contained(&(first..end));
                     if !bare {
-                        output_ops = output_ops.saturating_add(self.opening_ops(frame, insert.ctm).saturating_add(1));
+                        output_ops = output_ops.saturating_add(self.opening_ops(frame, insert).saturating_add(1));
                         if output_ops > MAX_OPERATIONS {
                             return Err(too_many());
                         }
@@ -2055,7 +2072,7 @@ impl Sheet {
                     let parts = if bare {
                         vec![Part::Entry(*e)]
                     } else {
-                        let opening = self.opening(frame, insert.ctm)?;
+                        let opening = self.opening(frame, insert)?;
                         match self.entries.get(*e).filter(|entry| matches!(entry, Object::Ref(_))).cloned() {
                             Some(owner) => vec![
                                 Part::OwnedBytes { bytes: opening, owner: owner.clone(), owner_entry: *e },
@@ -2073,7 +2090,7 @@ impl Sheet {
                             .get(&range.start)
                             .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
                         if !(bare && frame.same_as(insert)) {
-                            output_ops = output_ops.saturating_add(self.opening_ops(frame, insert.ctm).saturating_add(1));
+                            output_ops = output_ops.saturating_add(self.opening_ops(frame, insert).saturating_add(1));
                             if output_ops > MAX_OPERATIONS {
                                 return Err(too_many());
                             }
@@ -2314,7 +2331,7 @@ pub(crate) fn added_preview_opening(doc: &Document, page: usize, index: usize) -
     if frame.same_as(&initial) {
         return Ok(Some(Vec::new()));
     }
-    Ok(Some(sheet.opening(frame, Matrix::IDENTITY)?))
+    Ok(Some(sheet.opening(frame, &initial)?))
 }
 
 /// Restack objects on `page` (0-based) as one undoable rewrite. The group keeps its own paint
@@ -2396,13 +2413,11 @@ fn restack_inner(
         }
     }
     let selected_op = |i: usize| moved_mask.get(i).copied().unwrap_or(false);
-    let mut selected_paint_mask = moved_mask.clone();
+    let mut selected_paint_mask = vec![false; sheet.ops.len()];
     for level in &selected {
-        let start = level.first.min(level.end).min(sheet.ops.len());
-        let end = level.end.min(sheet.ops.len());
-        for (i, op) in sheet.ops.iter().enumerate().take(end).skip(start) {
-            if is_paint(op) {
-                selected_paint_mask[i] = true;
+        for &i in &level.paints {
+            if let Some(chosen) = selected_paint_mask.get_mut(i) {
+                *chosen = true;
             }
         }
     }
@@ -2707,27 +2722,32 @@ fn restack_inner(
     let leaves_path_alone = selected.iter().all(|level| match &level.unit {
         Unit::Ops(ranges) => ranges.iter().all(|r| {
             !sheet.ops[r.clone()].iter().any(is_path_op)
-                && frames.get(&r.start).is_some_and(|frame| (group_bare && frame.same_as(insert_frame)) || frame.clips.is_empty())
+                && frames
+                    .get(&r.start)
+                    .is_some_and(|frame| (group_bare && frame.same_as(insert_frame)) || replayed_clips(frame, insert_frame).is_empty())
         }),
         Unit::Entry(e) => {
             let first = sheet.entry_ops[*e];
             let end = sheet.entry_ops.get(e + 1).copied().unwrap_or(sheet.ops.len());
-            frames.get(&first).is_some_and(|frame| (frame.same_as(insert_frame) && sheet.self_contained(&(first..end))) || frame.clips.is_empty())
-                && !sheet.ops[first..end.min(sheet.ops.len())].iter().any(is_path_op)
+            frames.get(&first).is_some_and(|frame| {
+                (frame.same_as(insert_frame) && sheet.self_contained(&(first..end))) || replayed_clips(frame, insert_frame).is_empty()
+            }) && !sheet.ops[first..end.min(sheet.ops.len())].iter().any(is_path_op)
         }
         _ => false,
     });
     if sheet.path_across_ranges(&moved_ranges) {
         let breaks_path = selected.iter().any(|level| match &level.unit {
-            Unit::Ops(ranges) => ranges
-                .iter()
-                .any(|r| frames.get(&r.start).is_some_and(|frame| !(group_bare && frame.same_as(insert_frame)) && !frame.clips.is_empty())),
+            Unit::Ops(ranges) => ranges.iter().any(|r| {
+                frames
+                    .get(&r.start)
+                    .is_some_and(|frame| !(group_bare && frame.same_as(insert_frame)) && !replayed_clips(frame, insert_frame).is_empty())
+            }),
             Unit::Entry(e) => {
                 let first = sheet.entry_ops[*e];
                 let end = sheet.entry_ops.get(e + 1).copied().unwrap_or(sheet.ops.len());
-                frames
-                    .get(&first)
-                    .is_some_and(|frame| !(frame.same_as(insert_frame) && sheet.self_contained(&(first..end))) && !frame.clips.is_empty())
+                frames.get(&first).is_some_and(|frame| {
+                    !(frame.same_as(insert_frame) && sheet.self_contained(&(first..end))) && !replayed_clips(frame, insert_frame).is_empty()
+                })
             }
             _ => false,
         });
