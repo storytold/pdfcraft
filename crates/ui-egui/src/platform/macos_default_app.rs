@@ -6,6 +6,7 @@
 //! asks the user to confirm (#2363 is about an app taking over the default unasked).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use super::macos_association::BUNDLE_ID;
@@ -47,6 +48,10 @@ pub(crate) struct Status {
 }
 
 static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+
+/// Set when macOS answers and cleared once Preferences announces that answer. The completion
+/// handler runs outside any frame, so it can't announce itself.
+static ANSWER_UNREAD: AtomicBool = AtomicBool::new(false);
 
 /// This running bundle, when it is the PdfCraft app.
 fn this_bundle() -> Option<PathBuf> {
@@ -103,6 +108,13 @@ pub(crate) fn reread() {
         _ => Request::Idle,
     };
     *slot = Some(Status { opener, request, can_set });
+    // An answer that came while Preferences was closed is old news by the time it opens again.
+    ANSWER_UNREAD.store(false, Ordering::Release);
+}
+
+/// Whether macOS answered since the last call: true once per answer, for the one announcement.
+pub(crate) fn take_answer() -> bool {
+    ANSWER_UNREAD.swap(false, Ordering::AcqRel)
 }
 
 /// The last status read, reading it the first time.
@@ -139,6 +151,7 @@ pub(crate) fn make_default(ctx: &egui::Context) -> bool {
             log::info!("macOS kept the app that opens PDFs");
         }
         refresh(Request::Answered);
+        ANSWER_UNREAD.store(true, Ordering::Release);
         ctx.request_repaint();
     });
     NSWorkspace::sharedWorkspace().setDefaultApplicationAtURL_toOpenContentType_completionHandler(&app_url, &pdf, Some(&completion));

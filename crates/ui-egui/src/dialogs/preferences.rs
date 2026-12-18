@@ -425,6 +425,13 @@ impl PdfCraftApp {
         let output = {
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
+            // The row's help text isn't a live region: say macOS's answer once, when it comes (#8573).
+            // Not in a measuring pass, where the announcement is dropped and the answer would be lost.
+            #[cfg(target_os = "macos")]
+            if !craft::ui::runtime::measure::active(&ctx) && crate::platform::macos_default_app::take_answer() {
+                use craft::ui::runtime::access::{Politeness, announce};
+                announce(&ctx, prefs.texts.default_app.status.clone(), Politeness::Polite);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 prefs.agents = agents.as_mut();
