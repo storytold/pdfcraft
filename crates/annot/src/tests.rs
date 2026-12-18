@@ -712,15 +712,19 @@ fn urls_are_found_in_text() {
 }
 
 /// A run of "http://" prefixes with no dot holds no address. It is passed over once, not scanned
-/// again from each prefix in it (quadratic: minutes for this text), and what follows is found.
+/// again from each prefix in it (quadratic: minutes for this text, past the test timeout), and what
+/// follows is found.
 #[test]
 fn a_long_run_without_an_address_is_scanned_once() {
     let text = format!("{} www.example.org", "http://".repeat(200_000));
     let chars: Vec<char> = text.chars().collect();
-    let start = std::time::Instant::now();
     let found: Vec<String> = crate::links::find_urls(&chars).into_iter().map(|(_, u)| u).collect();
     assert_eq!(found, ["http://www.example.org"]);
-    assert!(start.elapsed() < std::time::Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
+/// Skipping past a dotless run still finds an e-mail address after it.
+#[test]
+fn an_email_address_after_a_dotless_run_is_found() {
     let t: Vec<char> = "http://x.. or http://nodot, then a@b.cd".chars().collect();
     let found: Vec<String> = crate::links::find_urls(&t).into_iter().map(|(_, u)| u).collect();
     assert_eq!(found, ["mailto:a@b.cd"]);
@@ -1829,7 +1833,8 @@ fn link_listing_describes_short_and_wide_action_names() {
     assert_eq!(all.len(), 3);
     assert_eq!(all[0].action, links::LinkAction::Other("Launch".into()));
     assert!(matches!(&all[1].action, links::LinkAction::Other(n) if n == &"N".repeat(64)), "{:?}", all[1].action);
-    assert!(matches!(&all[2].action, links::LinkAction::Other(n) if n.len() <= 64), "{:?}", all[2].action);
+    // 64 invalid bytes widen to 64 replacement characters; 21 of them (63 bytes) fit the cap.
+    assert_eq!(all[2].action, links::LinkAction::Other("\u{FFFD}".repeat(21)));
 }
 
 /// A name of stray continuation bytes past the cap is invalid text, replaced by the lossy
@@ -1837,17 +1842,48 @@ fn link_listing_describes_short_and_wide_action_names() {
 #[test]
 fn link_listing_keeps_invalid_bytes_of_a_cut_action_name() {
     let strays = "#80".repeat(65);
-    let split = format!("{}é", "N".repeat(63));
+    let hex = |s: &str| s.bytes().map(|b| format!("#{b:02X}")).collect::<String>();
+    // A two-byte, a three-byte and a four-byte character, each starting before byte 64 and
+    // ending past it.
+    let (two, three, four) = (format!("{}é", "N".repeat(63)), format!("{}€", "N".repeat(62)), format!("{}😀", "N".repeat(61)));
     let doc = doc_of(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>".into(),
         format!("<< /Subtype /Link /Rect [0 0 1 1] /A << /S /{strays} >> >>"),
-        format!("<< /Subtype /Link /Rect [0 0 1 1] /A << /S /{} >> >>", split.bytes().map(|b| format!("#{b:02X}")).collect::<String>()),
+        format!("<< /Subtype /Link /Rect [0 0 1 1] /A << /S /{} >> >>", hex(&two)),
+        format!("<< /Subtype /Link /Rect [0 0 1 1] /A << /S /{} >> >>", hex(&three)),
+        format!("<< /Subtype /Link /Rect [0 0 1 1] /A << /S /{} >> >>", hex(&four)),
     ]);
     let all = links::list(&doc);
-    assert!(matches!(&all[0].action, links::LinkAction::Other(n) if !n.is_empty() && n.len() <= 64), "{:?}", all[0].action);
-    assert!(matches!(&all[1].action, links::LinkAction::Other(n) if n == &"N".repeat(63)), "{:?}", all[1].action);
+    // 64 of the 65 stray bytes are read; each widens to a replacement character, 21 of which fit.
+    assert_eq!(all[0].action, links::LinkAction::Other("\u{FFFD}".repeat(21)));
+    assert_eq!(all[1].action, links::LinkAction::Other("N".repeat(63)));
+    assert_eq!(all[2].action, links::LinkAction::Other("N".repeat(62)));
+    assert_eq!(all[3].action, links::LinkAction::Other("N".repeat(61)));
+}
+
+/// An address whose converted text does not fit still pays for the bytes it read: three links
+/// sharing a 6 MiB address of invalid UTF-8 (18 MiB once converted) use up the budget, so a short
+/// address after them lists as too long instead of the big one being converted again for free.
+#[test]
+fn a_rejected_web_address_still_charges_the_budget() {
+    let annots = format!(
+        "{}<< /Subtype /Link /Rect [0 0 1 1] /A << /S /URI /URI (http://x.org) >> >>",
+        "<< /Subtype /Link /Rect [0 0 1 1] /A 4 0 R >>".repeat(3)
+    );
+    let doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{annots}] >>"),
+        "<< /S /URI /URI 5 0 R >>".into(),
+        format!("<{}>", "FF".repeat(6 << 20)),
+    ]);
+    let all = links::list(&doc);
+    assert_eq!(all.len(), 4);
+    for l in &all {
+        assert_eq!(l.action, links::LinkAction::Other("web address too long".into()));
+    }
 }
 
 #[test]
