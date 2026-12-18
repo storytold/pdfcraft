@@ -144,11 +144,12 @@ fn copying_fields_needs_fields_that_exist() {
     let doc = s.get(a).unwrap();
     assert!(doc.copy_fields(vec![("nope".into(), Vec::new())]).is_err());
     assert!(doc.copy_fields(Vec::new()).is_err());
-    let clip = doc.copy_fields(vec![("name".into(), vec![3])]).unwrap();
+    assert!(doc.copy_fields(vec![("name".into(), vec![3])]).is_err(), "a widget the field doesn't have");
+    let clip = doc.copy_fields(vec![("name".into(), vec![0])]).unwrap();
     let b = s.open("b.pdf", None, target(), None).unwrap();
     let before = s.get(b).unwrap().bytes.clone();
-    let paste = FieldClipboard::new(clip).paste(s.get(b).unwrap(), 0).unwrap();
-    assert!(s.apply(b, paste).is_err(), "a widget the field doesn't have");
+    let paste = Edit::PasteFields { page: 5, clip: Arc::new(clip), offset: [0.0, 0.0] };
+    assert!(s.apply(b, paste).is_err(), "a page the target doesn't have");
     assert_eq!(s.get(b).unwrap().bytes, before, "nothing changed");
 }
 
@@ -192,7 +193,7 @@ fn a_pasted_field_keeps_its_calculation_defaults_and_buttons_but_not_its_layer()
     let a = s.open("a.pdf", None, calculated_source(), None).unwrap();
     let b = s.open("b.pdf", None, blank(), None).unwrap();
     let clip = s.get(a).unwrap().copy_fields(vec![("total".into(), Vec::new()), ("choice".into(), Vec::new())]).unwrap();
-    assert_eq!(clip.left_out(), crate::PasteLeftOut { actions: 0, layer: true }, "the layer is reported, the script kept");
+    assert_eq!(clip.left_out().unwrap(), crate::PasteLeftOut { actions: 0, layer: true, scripts: 1 }, "the layer is reported, the script kept");
     let paste = FieldClipboard::new(clip).paste(s.get(b).unwrap(), 0).unwrap();
     s.apply(b, paste).unwrap();
     let doc = cos(&s, b);
@@ -338,9 +339,9 @@ fn only_the_copied_widgets_count_as_left_out() {
     ]);
     let mut s = Session::new();
     let a = s.open("a.pdf", None, source, None).unwrap();
-    let left_out = |widget: usize| s.get(a).unwrap().copy_fields(vec![("name".into(), vec![widget])]).unwrap().left_out();
+    let left_out = |widget: usize| s.get(a).unwrap().copy_fields(vec![("name".into(), vec![widget])]).unwrap().left_out().unwrap();
     assert_eq!(left_out(0), crate::PasteLeftOut::default());
-    assert_eq!(left_out(1), crate::PasteLeftOut { actions: 1, layer: true });
+    assert_eq!(left_out(1), crate::PasteLeftOut { actions: 1, layer: true, scripts: 0 });
 }
 
 /// A button that hides itself still hides itself where its name was taken, not the field there
@@ -366,4 +367,59 @@ fn a_pasted_button_that_acts_on_itself_acts_on_the_pasted_one() {
     let targets = doc.resolve(hide.get(b"T").unwrap()).as_array().cloned().unwrap();
     let targets: Vec<String> = targets.iter().filter_map(|t| t.as_string().map(|t| t.to_text())).collect();
     assert_eq!(targets, [pasted.name.as_str()]);
+}
+
+#[test]
+fn a_paste_onto_the_page_the_fields_came_from_steps_the_first_time() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, source(), None).unwrap();
+    let b = s.open("b.pdf", None, target(), None).unwrap();
+    let mut clipboard = FieldClipboard::new(s.get(a).unwrap().copy_fields(vec![("name".into(), Vec::new())]).unwrap());
+    let offset = |e: &Edit| match e {
+        Edit::PasteFields { offset, .. } => *offset,
+        other => panic!("{other:?}"),
+    };
+    let elsewhere = clipboard.paste(s.get(b).unwrap(), 0).unwrap();
+    assert_eq!(offset(&elsewhere), [0.0, 0.0], "into another document: where it was");
+    let own = clipboard.paste(s.get(a).unwrap(), 0).unwrap();
+    let o = offset(&own);
+    assert!(o[0] > 0.0 && o[1] < 0.0, "onto its own page: right and down, off the original: {o:?}");
+}
+
+#[test]
+fn a_copy_made_after_an_edit_is_another_copy() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, source(), None).unwrap();
+    let copy = |s: &Session| s.get(a).unwrap().copy_fields(vec![("name".into(), Vec::new())]).unwrap();
+    let first = copy(&s);
+    assert_eq!(first, copy(&s), "the same fields of the document as it is");
+    s.apply(a, Edit::PasteField { name: "name".into(), widgets: Vec::new(), page: 0, offset: [0.0, -40.0] }).unwrap();
+    assert_ne!(first, copy(&s));
+}
+
+/// A field whose two widgets share one default appearance, held in an object, naming /F1 as
+/// Courier Oblique.
+fn shared_da_source() -> Arc<Vec<u8>> {
+    pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /F1 5 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>",
+        "<< /FT /Tx /T (name) /V (Ada) /Kids [6 0 R 7 0 R] >>",
+        OBLIQUE,
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 250 180 270] /P 3 0 R /DA 8 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 200 180 220] /P 3 0 R /DA 8 0 R >>",
+        "(/F1 10 Tf 0 g)",
+    ])
+}
+
+#[test]
+fn widgets_sharing_a_default_appearance_share_one_copy_of_it() {
+    let (doc, pasted) = pasted_into_target(shared_da_source());
+    let das: Vec<Object> = pasted.widgets.iter().map(|w| dict(&doc, &Object::Ref(w.obj)).get(b"DA").cloned().unwrap()).collect();
+    assert!(das[0].as_ref().is_some() && das[0] == das[1], "one object, not a copy per widget: {das:?}");
+    let da = doc.resolve(&das[0]).as_string().map(pdfcraft_cos::PdfString::to_text).unwrap();
+    let form = dict(&doc, doc.get(doc.root().unwrap()).as_dict().unwrap().get(b"AcroForm").unwrap());
+    let dr = dict(&doc, form.get(b"DR").unwrap());
+    assert_eq!(base_font(&doc, &dr, &da_font(&da)).as_deref(), Some(&b"Courier-Oblique"[..]), "renamed where it is held: {da}");
+    assert_eq!(base_font(&doc, &dr, b"F1").as_deref(), Some(&b"Helvetica"[..]));
 }

@@ -17015,7 +17015,7 @@ fn copying_a_field_into_another_document_through_tools() {
     ok(&mut a, "form_fill", json!({ "doc": from, "values": { "Dropdown1": "Green" } }));
     let r = ok(&mut a, "form_copy_field", json!({ "doc": to, "from": from, "field": "Dropdown1", "page": 2, "dx": 10, "dy": 30 }));
     assert_eq!(r["field"], "Dropdown2", "doc already has a Dropdown1");
-    assert_eq!(r["left_out"], json!({ "actions": 0, "layer": false }), "a plain combo loses nothing");
+    assert_eq!(r["left_out"], json!({ "actions": 0, "layer": false, "scripts": 0 }), "a plain combo loses nothing");
     let fields = |a: &mut Automation, doc| ok(a, "form_fields", json!({ "doc": doc }))["fields"].as_array().unwrap().clone();
     let (src, dst) = (fields(&mut a, from), fields(&mut a, to));
     assert_eq!(src.len(), 1, "the source is unchanged");

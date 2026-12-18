@@ -2,7 +2,7 @@
 //!
 //! A copy ([`FieldClip`]) names the fields and holds a snapshot of the document they came from,
 //! so it can be pasted into any open document, also after the original changes or closes. A
-//! paste ([`pdfcraft_forms::paste_field_from`]) carries what the fields refer to across
+//! paste ([`pdfcraft_forms::paste_fields_from`]) carries what the fields refer to across
 //! ([`pdfcraft_organize::import_value`]) within a size limit.
 
 use std::sync::Arc;
@@ -26,11 +26,15 @@ pub struct FieldClip {
     /// The document as it was when copied.
     source: pdfcraft_cos::Document,
     doc: DocId,
+    /// The pages (0-based) the copied widgets are on.
+    pages: Vec<usize>,
 }
 
 impl PartialEq for FieldClip {
+    /// The same fields of the same document as it read then: a copy made after an edit is
+    /// another copy.
     fn eq(&self, other: &Self) -> bool {
-        self.fields == other.fields && self.doc == other.doc && self.source.source_identity() == other.source.source_identity()
+        self.fields == other.fields && self.doc == other.doc && self.pages == other.pages && self.source.read_state().matches(&other.source)
     }
 }
 
@@ -52,33 +56,34 @@ impl FieldClip {
     }
 
     /// What pasting these fields into another document leaves out, over all of them: the action
-    /// chains cut and whether a layer is dropped.
-    pub fn left_out(&self) -> crate::PasteLeftOut {
-        let mut all = crate::PasteLeftOut::default();
-        for (name, widgets) in &self.fields {
-            if let Ok(l) = pdfcraft_forms::left_out(&self.source, name, widgets) {
-                all.actions = all.actions.saturating_add(l.actions);
-                all.layer |= l.layer;
-            }
-        }
-        all
+    /// chains cut and whether a layer is dropped, and how many scripts are carried unchanged.
+    pub fn left_out(&self) -> Result<crate::PasteLeftOut, EditError> {
+        Ok(pdfcraft_forms::left_out(&self.source, &self.fields)?)
     }
 }
 
 impl Document {
     /// Copy of fields `fields` (each by name, with the widgets taken; all when empty) for Paste
-    /// into another document. Refused when the document doesn't allow copying or a field doesn't
-    /// exist. Changes nothing.
+    /// into another document. Refused when the document doesn't allow copying, or a field or a
+    /// widget doesn't exist. Changes nothing.
     pub fn copy_fields(&self, fields: Vec<(String, Vec<usize>)>) -> Result<FieldClip, EditError> {
         self.check_copying()?;
         let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly("the document can't be read".into()))?;
-        if let Some((missing, _)) = fields.iter().find(|(name, _)| !self.form.iter().any(|f| &f.name == name)) {
-            return Err(EditError::Form(pdfcraft_forms::FormError::NoSuchField(missing.clone())));
-        }
         if fields.is_empty() {
             return Err(EditError::Form(pdfcraft_forms::FormError::Invalid("no field to copy".into())));
         }
-        Ok(FieldClip { fields, source: editor.cos.clone(), doc: self.id })
+        let mut pages = Vec::new();
+        for (name, widgets) in &fields {
+            let f = self.form.iter().find(|f| &f.name == name).ok_or_else(|| pdfcraft_forms::FormError::NoSuchField(name.clone()))?;
+            if let Some(i) = widgets.iter().find(|i| **i >= f.widgets.len()) {
+                return Err(EditError::Form(pdfcraft_forms::FormError::Invalid(format!("{name} has no widget {i}"))));
+            }
+            let taken = f.widgets.iter().enumerate().filter(|(i, _)| widgets.is_empty() || widgets.contains(i));
+            pages.extend(taken.filter_map(|(_, w)| w.page));
+        }
+        pages.sort_unstable();
+        pages.dedup();
+        Ok(FieldClip { fields, source: editor.cos.clone(), doc: self.id, pages })
     }
 }
 
@@ -99,12 +104,14 @@ impl FieldClipboard {
         &self.clip
     }
 
-    /// The edit that pastes the copied fields onto `page` of `doc`: where they were the first
-    /// time, one step down and to the right as displayed for each earlier paste onto that page.
+    /// The edit that pastes the copied fields onto `page` of `doc`: where they were, or on a
+    /// page they came from one step down and to the right as displayed (as a paste of objects
+    /// there steps), and one step further for each earlier paste onto that page.
     pub fn paste(&mut self, doc: &Document, page: usize) -> Result<Edit, String> {
         let at = self.pastes.iter().position(|(d, p, _)| *d == doc.id && *p == page);
         let earlier = at.and_then(|i| self.pastes.get(i)).map_or(0, |(_, _, n)| *n);
-        let step = STEP * f64::from(earlier);
+        let own = u32::from(self.clip.doc == doc.id && self.clip.pages.contains(&page));
+        let step = STEP * f64::from(earlier.saturating_add(own));
         let offset = doc.object_move_offset(page, [step, step])?;
         match at.and_then(|i| self.pastes.get_mut(i)) {
             Some(entry) => entry.2 = entry.2.saturating_add(1),
@@ -122,9 +129,7 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &FieldC
         pdfcraft_organize::reachable(src, value, MAX_IMPORT_OBJECTS, MAX_IMPORT_BYTES).map_err(refused)?;
         pdfcraft_organize::import_value(dst, src, value).map_err(refused)
     };
-    for (name, widgets) in &clip.fields {
-        pdfcraft_forms::paste_field_from(doc, src, name, widgets, page, offset, &mut carry)?;
-    }
+    pdfcraft_forms::paste_fields_from(doc, src, &clip.fields, page, offset, &mut carry)?;
     Ok(())
 }
 

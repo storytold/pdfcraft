@@ -902,7 +902,7 @@ impl Automation {
         let (o, m) = (p.view_to_user_f64(0.0, 0.0), p.view_to_user_f64(dx, dy));
         let offset = [m[0] - o[0], m[1] - o[1]];
         let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
-        let left_out = clip.as_ref().map(|c| c.left_out());
+        let left_out = clip.as_ref().map(|c| c.left_out()).transpose().map_err(|e| failed(e.to_string()))?;
         let edit = match clip {
             Some(clip) => Edit::PasteFields { page, clip: std::sync::Arc::new(clip), offset },
             None => Edit::PasteField { name, widgets: Vec::new(), page, offset },
@@ -910,7 +910,7 @@ impl Automation {
         let mut out = self.apply(a, edit)?;
         out["field"] = json!(self.doc(a)?.form.iter().map(|f| &f.name).find(|n| !before.contains(n)));
         if let Some(l) = left_out {
-            out["left_out"] = json!({ "actions": l.actions, "layer": l.layer });
+            out["left_out"] = json!({ "actions": l.actions, "layer": l.layer, "scripts": l.scripts });
         }
         Ok(out)
     }
