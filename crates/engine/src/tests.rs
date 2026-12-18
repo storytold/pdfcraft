@@ -12166,6 +12166,544 @@ fn enhance_camera_page_straightens_the_sheet() {
     assert_eq!((p.width, p.height), (400.0, 300.0));
 }
 
+/// A 600 × 800 px page of horizontal rules on white paper, rotated by `deg` degrees about its
+/// centre (what a skewed scan of a ruled page looks like), as a PNG.
+fn ruled_scan(deg: f64) -> Vec<u8> {
+    let (w, h) = (600u32, 800u32);
+    let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+    let (cos, sin) = (deg.to_radians().cos(), deg.to_radians().sin());
+    let img = image::RgbImage::from_fn(w, h, |x, y| {
+        let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
+        // Inverse rotation: which pixel of the upright page this one came from.
+        let sx = (cos * dx + sin * dy + cx).round();
+        let sy = (-sin * dx + cos * dy + cy).round();
+        if sx < 0.0 || sy < 0.0 || sx >= f64::from(w) || sy >= f64::from(h) {
+            return image::Rgb([255, 255, 255]);
+        }
+        if (sy as u32) % 40 < 3 { image::Rgb([20, 20, 20]) } else { image::Rgb([255, 255, 255]) }
+    });
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    png
+}
+
+fn open_ruled(s: &mut Session, deg: f64) -> DocId {
+    let bytes = s.create_from_images_with_resolution(&[("scan.png".into(), ruled_scan(deg))], ImageResolution::Dpi(72.0)).unwrap();
+    s.open("scan.pdf", None, bytes, None).unwrap()
+}
+
+#[test]
+fn deskew_page_straightens_a_skewed_scan_and_keeps_the_page() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 2.0);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    match s.deskew_page(id, 0, 0.15).unwrap() {
+        crate::deskew::Deskewed::Straightened(angle) => {
+            assert!((angle - 2.0).abs() < 0.8, "measured {angle}");
+        }
+        other => panic!("expected a straightened page, got {other:?}"),
+    }
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages.len(), 1);
+    assert_eq!(doc.can_undo(), Some("Deskew page"));
+    assert_eq!(doc.undo_depth(), 1, "straightening one page is still one undo step");
+    // The page keeps its size: the picture is rotated, not rebuilt.
+    let after = &doc.info.pages[0];
+    assert!(
+        (after.width - before.width).abs() < 0.01 && (after.height - before.height).abs() < 0.01,
+        "{:?} → {:?}",
+        (before.width, before.height),
+        (after.width, after.height)
+    );
+
+    // Straightening it again finds nothing left to do.
+    assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
+
+    s.undo(id).unwrap();
+    let p = &s.get(id).unwrap().info.pages[0];
+    assert!((p.width - before.width).abs() < 0.01);
+}
+
+/// A one-page document whose page has `crop` in user space and is turned by `rotate` degrees,
+/// drawing one line of text.
+fn page_with_crop_and_turn(crop: [i64; 4], rotate: i64) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    objs.push(
+        format!(
+            "<< /Type /Page /Parent 2 0 R /CropBox [{} {} {} {}] /Rotate {rotate} /Contents 5 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+            crop[0], crop[1], crop[2], crop[3]
+        )
+        .into_bytes(),
+    );
+    let body = "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET";
+    objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// The matrix the page's content was wrapped in, read from its first content stream.
+fn wrapped_matrix(bytes: Arc<Vec<u8>>) -> [f64; 6] {
+    let doc = pdfcraft_cos::Document::open(bytes).expect("opens");
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let contents = page.dict.get(b"Contents").map(|c| doc.resolve(c)).expect("contents");
+    let first = contents.as_array().expect("an array").first().and_then(pdfcraft_cos::Object::as_ref).expect("a stream");
+    let data = match &*doc.get(first) {
+        pdfcraft_cos::Object::Stream(s) => s.decoded().expect("decodes"),
+        _ => panic!("the wrapper is a stream"),
+    };
+    let text = String::from_utf8_lossy(&data);
+    let line = text.lines().nth(1).expect("the matrix line");
+    let values: Vec<f64> = line.split_whitespace().take(6).map(|v| v.parse().expect("a number")).collect();
+    values.try_into().expect("six numbers")
+}
+
+#[test]
+fn deskew_turns_a_page_about_the_centre_of_its_crop_box() {
+    // A page turned by a quarter, whose displayed size differs from its user-space one, and a
+    // crop box that does not start at the origin: the matrix must turn about the crop box centre
+    // in user space, or the page jumps while it straightens.
+    for (crop, rotate) in [([0, 0, 400, 200], 90), ([50, 60, 250, 360], 0)] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("turned.pdf", None, Arc::new(page_with_crop_and_turn(crop, rotate)), None).unwrap();
+        s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None }).unwrap();
+        let m = wrapped_matrix(s.get(id).unwrap().bytes.clone());
+        let [x0, y0, x1, y1] = crop.map(|v| v as f64);
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let (x, y) = (m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5]);
+        assert!((x - cx).abs() < 0.01 && (y - cy).abs() < 0.01, "{crop:?} turned {rotate}: the centre moved to ({x}, {y})");
+    }
+}
+
+#[test]
+fn a_page_with_recognised_text_is_straightened_and_keeps_it() {
+    use crate::ocr::{OcrPage, PlacedWord};
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 2.0);
+    // A searchable scan: the invisible words are part of what the page draws, so turning the
+    // page turns them too. Straightening it used to be refused for exactly this reason.
+    let word =
+        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    let words = page_texts(&s, id);
+    assert!(words[0].contains("HELLO"), "{words:?}");
+    match s.deskew_page(id, 0, 0.15).unwrap() {
+        crate::deskew::Deskewed::Straightened(angle) => assert!((angle - 2.0).abs() < 0.8, "measured {angle}"),
+        other => panic!("expected a straightened page, got {other:?}"),
+    }
+    assert_eq!(page_texts(&s, id), words, "the words turn with the scan and stay searchable");
+    let after = &s.get(id).unwrap().info.pages[0];
+    assert!((f64::from(after.width) - f64::from(before.width)).abs() < 0.01, "{:?} → {:?}", before, after);
+}
+
+#[test]
+fn deskew_page_leaves_a_straight_page_alone() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = open_ruled(&mut s, 0.0);
+    assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
+fn deskew_page_does_not_guess_on_a_blank_page() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let blank = image::RgbImage::from_pixel(600, 800, image::Rgb([255, 255, 255]));
+    let mut png = Vec::new();
+    blank.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    let bytes = s.create_from_images_with_resolution(&[("blank.png".into(), png)], ImageResolution::Dpi(72.0)).unwrap();
+    let id = s.open("blank.pdf", None, bytes, None).unwrap();
+    // Nothing to measure is not a guess: the page is left alone, and nothing is undoable.
+    assert_eq!(s.deskew_page(id, 0, 0.15).unwrap(), crate::deskew::Deskewed::AlreadyStraight);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert!(matches!(s.deskew_page(DocId(999), 0, 0.15), Err(EditError::NoDocument)));
+}
+
+/// Applying a run's pages one at a time inside its undo group leaves one history entry: one undo
+/// restores all five pages and one redo puts all five back.
+#[test]
+fn a_deskew_run_of_five_pages_is_one_undo_step() {
+    let (mut s, id) = session_with(5);
+    let before: Vec<_> = (0..5).map(|page| content_streams(&s, id, page)).collect();
+    let prepared = |page| crate::deskew::Prepared { page, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None };
+    s.begin_undo_group(id);
+    for page in 0..5 {
+        assert_eq!(s.apply_prepared(id, prepared(page)).unwrap(), crate::deskew::Deskewed::Straightened(2.0));
+    }
+    s.end_undo_group(id);
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.undo_depth(), 1, "the five applied pages share one undo step");
+    assert_eq!(doc.can_undo(), Some("Deskew page"));
+    assert_eq!(doc.can_redo(), None);
+    let after: Vec<_> = (0..5).map(|page| content_streams(&s, id, page)).collect();
+    for (page, (old, new)) in before.iter().zip(&after).enumerate() {
+        assert_ne!(old, new, "page {page} draws through its straightening matrix");
+    }
+    s.undo(id).unwrap();
+    for (page, expected) in before.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "one undo restores page {page}");
+    }
+    assert_eq!(s.get(id).unwrap().undo_depth(), 0, "no second undo step is left for the run");
+    assert_eq!(s.get(id).unwrap().can_redo(), Some("Deskew page"), "the whole run is one redoable step");
+    s.redo(id).unwrap();
+    for (page, expected) in after.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "one redo puts page {page} back as it was");
+    }
+}
+
+/// A run interrupted after two pages (the report closed, or a page error) closes its group cleanly:
+/// the two pages already applied undo together as one step, and the untouched pages stay untouched.
+#[test]
+fn a_deskew_run_stopped_after_two_pages_leaves_one_undo_step() {
+    let (mut s, id) = session_with(4);
+    let before: Vec<_> = (0..4).map(|page| content_streams(&s, id, page)).collect();
+    let prepared = |page| crate::deskew::Prepared { page, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None };
+    s.begin_undo_group(id);
+    for page in 0..2 {
+        s.apply_prepared(id, prepared(page)).unwrap();
+    }
+    let applied: Vec<_> = (0..2).map(|page| content_streams(&s, id, page)).collect();
+    // A later page that cannot be placed is the error that stops the run; the group closes as the
+    // application does when the report is dismissed.
+    assert!(matches!(s.apply_prepared(id, prepared(99)), Err(EditError::Invalid(_))));
+    s.end_undo_group(id);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1, "the two applied pages are one undo entry");
+    for (page, expected) in before.iter().enumerate().skip(2) {
+        assert_eq!(&content_streams(&s, id, page), expected, "page {page} was never applied");
+    }
+    s.undo(id).unwrap();
+    for (page, expected) in before.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "one undo restores page {page}");
+    }
+    s.redo(id).unwrap();
+    for (page, expected) in applied.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "the stopped run's two pages redo together");
+    }
+    for (page, expected) in before.iter().enumerate().skip(2) {
+        assert_eq!(&content_streams(&s, id, page), expected, "page {page} is still untouched after redo");
+    }
+}
+
+/// A run that applies nothing (every page already straight) opens no undo entry, and an edit
+/// applied after its group ended gets its own step again.
+#[test]
+fn a_group_with_no_applied_page_leaves_no_history() {
+    let (mut s, id) = session_with(3);
+    s.begin_undo_group(id);
+    assert_eq!(
+        s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::AlreadyStraight, error: None }).unwrap(),
+        crate::deskew::Deskewed::AlreadyStraight
+    );
+    s.end_undo_group(id);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 0);
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert!(!s.get(id).unwrap().dirty);
+    // Without a group the same page is again one ordinary step.
+    s.apply_prepared(id, crate::deskew::Prepared { page: 0, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None }).unwrap();
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1);
+}
+
+/// An ordinary edit made while a run's undo group is open is not part of the run's step: it ends
+/// the group and gets its own entry. The pages already applied stay one undo step underneath it,
+/// which is the consistent history the job's guard leaves when it stops on that edit.
+#[test]
+fn a_plain_edit_under_an_open_group_ends_the_group_with_its_own_step() {
+    let (mut s, id) = session_with(4);
+    let before: Vec<_> = (0..4).map(|page| content_streams(&s, id, page)).collect();
+    let prepared = |page| crate::deskew::Prepared { page, outcome: crate::deskew::Deskewed::Straightened(2.0), error: None };
+    s.begin_undo_group(id);
+    for page in 0..2 {
+        s.apply_prepared(id, prepared(page)).unwrap();
+    }
+    assert_eq!(s.get(id).unwrap().undo_depth(), 1);
+    let applied: Vec<_> = (0..2).map(|page| content_streams(&s, id, page)).collect();
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Edited under the run".into() }).unwrap();
+    s.end_undo_group(id);
+    assert_eq!(s.get(id).unwrap().undo_depth(), 2, "the plain edit did not merge into the run's step");
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.title.as_deref(), None, "the first undo takes back only the plain edit");
+    for (page, expected) in applied.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "page {page} stays straightened under the plain edit");
+    }
+    s.undo(id).unwrap();
+    for (page, expected) in before.iter().enumerate() {
+        assert_eq!(&content_streams(&s, id, page), expected, "the second undo restores page {page}");
+    }
+    assert_eq!(s.get(id).unwrap().undo_depth(), 0);
+}
+
+/// The decoded content streams of a page as the editor holds them.
+fn content_streams(s: &Session, id: DocId, page: usize) -> Vec<Vec<u8>> {
+    let doc = s.get(id).unwrap();
+    let cos = &doc.editor.as_ref().unwrap().cos;
+    let p = pdfcraft_model::pages(cos).swap_remove(page);
+    let refs: Vec<pdfcraft_cos::Object> = match p.dict.get(b"Contents") {
+        Some(c) => match &*cos.resolve(c) {
+            pdfcraft_cos::Object::Array(a) => a.clone(),
+            other => vec![other.clone()],
+        },
+        None => Vec::new(),
+    };
+    refs.iter()
+        .filter_map(|o| match &*cos.resolve(o) {
+            pdfcraft_cos::Object::Stream(st) => st.decoded().ok(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The matrix that turns points `degrees` about `(cx, cy)`.
+fn turn(degrees: f64, cx: f64, cy: f64) -> [f64; 6] {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    [cos, sin, -sin, cos, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy]
+}
+
+#[test]
+fn transform_page_content_keeps_the_words_after_a_slight_turn() {
+    use crate::ocr::{OcrPage, PlacedWord};
+    let (mut s, id) = session_with(1);
+    // Recognized text is invisible text over the page's picture: turning the page must carry
+    // both, or the scan is straight and its searchable words are not.
+    let word =
+        PlacedWord { text: "HELLO".into(), origin: [40.0, 40.0], across: [60.0, 0.0], up: [0.0, 20.0], confidence: None, source: "ocrs".into() };
+    assert_eq!(s.apply_ocr(id, &[OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() }]).unwrap(), 1);
+    let before = s.get(id).unwrap().info.pages[0].clone();
+    let words = page_texts(&s, id);
+    assert!(words[0].contains("HELLO"), "{words:?}");
+    s.transform_page_content(id, &[0], turn(2.0, 0.0, 0.0)).unwrap();
+    let after = s.get(id).unwrap().info.pages[0].clone();
+    assert_eq!(page_texts(&s, id), words, "the same characters come out of the turned page");
+    assert!((f64::from(after.width) - f64::from(before.width)).abs() < 0.01, "{:?} → {:?}", before, after);
+    assert!((f64::from(after.height) - f64::from(before.height)).abs() < 0.01, "{:?} → {:?}", before, after);
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+}
+
+#[test]
+fn transform_page_content_is_one_undo_step() {
+    let (mut s, id) = session_with(1);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let annotation =
+        NewAnnotation { page: 0, style: Style::default_for(&shape), shape: shape.clone(), contents: String::new(), author: "Test".into() };
+    s.apply(id, Edit::AddAnnotation(annotation)).unwrap();
+    let content = content_streams(&s, id, 0);
+    let rect = s.get(id).unwrap().info.annotations[0].rect;
+    assert!(!content.is_empty());
+    s.transform_page_content(id, &[0], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_ne!(content_streams(&s, id, 0), content, "the page draws through the matrix now");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    s.undo(id).unwrap();
+    assert_eq!(content_streams(&s, id, 0), content, "the content is back as it was");
+    assert_eq!(s.get(id).unwrap().info.annotations[0].rect, rect, "and the comment too");
+}
+
+#[test]
+fn transform_page_content_turns_a_comment_about_the_page_centre() {
+    let (mut s, id) = session_with(1);
+    let shape = Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let annotation =
+        NewAnnotation { page: 0, style: Style::default_for(&shape), shape: shape.clone(), contents: String::new(), author: "Test".into() };
+    s.apply(id, Edit::AddAnnotation(annotation)).unwrap();
+    let before = s.get(id).unwrap().info.annotations[0].rect;
+    let page = s.get(id).unwrap().info.pages[0].clone();
+    let (cx, cy) = (f64::from(page.width) / 2.0, f64::from(page.height) / 2.0);
+    s.transform_page_content(id, &[0], turn(30.0, cx, cy)).unwrap();
+    let after = s.get(id).unwrap().info.annotations[0].rect;
+    let centre = |r: [f32; 4]| ((f64::from(r[0]) + f64::from(r[2])) / 2.0, (f64::from(r[1]) + f64::from(r[3])) / 2.0);
+    let (x, y) = centre(before);
+    let (sin, cos) = 30.0f64.to_radians().sin_cos();
+    let (dx, dy) = (x - cx, y - cy);
+    let want = (cx + cos * dx - sin * dy, cy + sin * dx + cos * dy);
+    let (got_x, got_y) = centre(after);
+    assert!((got_x - want.0).abs() < 0.01 && (got_y - want.1).abs() < 0.01, "{:?} vs {:?}", (got_x, got_y), want);
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), 1, "the comment still exists");
+}
+
+#[test]
+fn transforming_a_page_needs_the_comment_permission_too() {
+    // Bit 4 lets the page's content change and bit 6 (comments) is withheld: a page transform
+    // moves the page's comments, so it must be refused, with the page left as it was.
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: (1 << 3) | (1 << 8), // modify contents, and fill in form fields
+        encrypt_metadata: true,
+        seed: [11; 32],
+    })
+    .unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap());
+    let mut s = Session::new();
+    let id = s.open("restricted.pdf", None, bytes, None).unwrap();
+    let permissions = s.get(id).unwrap().permissions().unwrap();
+    assert!(permissions.modify() && !permissions.annotate(), "/P={:#x}", permissions.bits);
+    let before = s.get(id).unwrap().bytes.clone();
+    let transform = turn(2.0, 100.0, 150.0);
+    assert_eq!(s.apply(id, Edit::TransformPageContent { page: 0, transform }), Err(EditError::NotPermitted("comments")));
+    assert_eq!(s.get(id).unwrap().bytes, before, "a refused transform leaves the page unchanged");
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+#[test]
+fn a_batch_of_page_transforms_prepares_annotation_ownership_once() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [6 0 R 7 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [6 0 R 8 0 R] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 10 0 R /Annots [8 0 R 9 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [100 100 150 150] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [200 200 250 250] >>")
+        .obj("<< /Type /Annot /Subtype /Square /Rect [300 300 350 350] >>")
+        .stream("", "0 0 100 100 re f")
+        .build();
+    let bytes = Arc::new(pdf);
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    let rects = |s: &Session, id: DocId| -> Vec<Vec<f64>> {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        (6..=9)
+            .map(|number| {
+                let obj = cos.get(pdfcraft_cos::ObjRef::new(number, 0));
+                let dict = obj.as_dict().expect("an annotation dictionary");
+                let array = dict.get(b"Rect").and_then(pdfcraft_cos::Object::as_array).expect("a /Rect");
+                array.iter().map(|v| v.as_f64().expect("a number")).collect()
+            })
+            .collect()
+    };
+    let mut batch = Session::new().with_clock(|| 1_700_000_000);
+    let id = batch.open("shared.pdf", None, bytes.clone(), None).unwrap();
+    crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(|c| c.set(0));
+    batch.transform_page_content(id, &[0, 1, 2], m).unwrap();
+    assert_eq!(
+        crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(std::cell::Cell::get),
+        1,
+        "the three-page batch prepared annotation ownership once"
+    );
+    assert_eq!(
+        rects(&batch, id),
+        vec![vec![20.0, 30.0, 70.0, 80.0], vec![110.0, 120.0, 160.0, 170.0], vec![210.0, 220.0, 260.0, 270.0], vec![310.0, 320.0, 360.0, 370.0],],
+        "each shared annotation moved once, on the first page that listed it"
+    );
+    // The same pages transformed one at a time give the same geometry. Each standalone edit has
+    // its own context, so it prepares ownership for itself.
+    let mut singly = Session::new().with_clock(|| 1_700_000_000);
+    let id2 = singly.open("shared.pdf", None, bytes, None).unwrap();
+    crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(|c| c.set(0));
+    for page in 0..3 {
+        singly.transform_page_content(id2, &[page], m).unwrap();
+    }
+    assert_eq!(crate::edit::ANNOTATION_OWNERSHIP_PREPARATIONS.with(std::cell::Cell::get), 3);
+    assert_eq!(rects(&singly, id2), rects(&batch, id));
+}
+
+#[test]
+fn transform_page_content_with_no_pages_does_nothing() {
+    let (mut s, id) = session_with(1);
+    let pages = format!("{:?}", s.get(id).unwrap().info.pages);
+    s.transform_page_content(id, &[], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), None);
+    assert_eq!(format!("{:?}", s.get(id).unwrap().info.pages), pages);
+}
+
+/// A one-page PDF whose page carries no `/Contents`.
+fn blank_pdf() -> Vec<u8> {
+    let objs: Vec<&[u8]> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+        b"<< /Type /Page /Parent 2 0 R >>",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn transforming_a_blank_page_is_not_a_history_step() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("blank.pdf", None, Arc::new(blank_pdf()), None).unwrap();
+    let before = s.get(id).unwrap().bytes.clone();
+    // Leave a redo step in place: a no-op transform must neither add undo nor clear redo.
+    s.apply(id, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+    s.undo(id).unwrap();
+    let (undo, redo) = (s.get(id).unwrap().can_undo().map(String::from), s.get(id).unwrap().can_redo().map(String::from));
+    assert!(undo.is_none() && redo.is_some(), "{undo:?} {redo:?}");
+    assert!(!s.get(id).unwrap().dirty);
+    let pages = format!("{:?}", s.get(id).unwrap().info.pages);
+    s.transform_page_content(id, &[0], turn(10.0, 0.0, 0.0)).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.can_undo().map(String::from), undo, "no undo step for a page with no content");
+    assert_eq!(d.can_redo().map(String::from), redo, "the redo that was there is still there");
+    assert!(!d.dirty, "a transform that changed nothing leaves the document clean");
+    assert_eq!(d.bytes, before, "and its bytes as they were");
+    assert_eq!(format!("{:?}", d.info.pages), pages);
+}
+
+#[test]
+fn a_mixed_selection_of_blank_and_drawn_pages_still_commits() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::InsertBlankPage { at: 0, width: 200.0, height: 300.0 }).unwrap();
+    let before = content_streams(&s, id, 1);
+    s.transform_page_content(id, &[0, 1], turn(10.0, 0.0, 0.0)).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    assert_ne!(content_streams(&s, id, 1), before, "the drawn page moved");
+    assert!(content_streams(&s, id, 0).is_empty(), "the blank page still has no content");
+    assert!(s.get(id).unwrap().dirty);
+}
+
+/// Reviewer finding: a page whose `/Contents` is a literal or indirect null is blank, not invalid.
+/// Selecting it with a drawn page commits the drawn page's transform and leaves both null pages
+/// without content.
+#[test]
+fn a_mixed_selection_with_null_contents_pages_still_commits_the_drawn_one() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 100 100] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents null >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>")
+        .obj("null")
+        .stream("", "0 0 100 100 re f")
+        .build();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("null-contents.pdf", None, Arc::new(pdf), None).unwrap();
+    let before = content_streams(&s, id, 2);
+    s.transform_page_content(id, &[0, 1, 2], [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Transform page content"));
+    assert_ne!(content_streams(&s, id, 2), before, "the drawn page moved");
+    assert!(content_streams(&s, id, 0).is_empty(), "the literal-null page is still blank");
+    assert!(content_streams(&s, id, 1).is_empty(), "the indirect-null page is still blank");
+    assert!(s.get(id).unwrap().dirty);
+}
+
 #[test]
 fn detect_camera_corners_finds_the_sheet_in_user_space() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -18142,4 +18680,72 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     let planned = s.get(id).unwrap().untagged_artifacts(&[]);
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
+}
+
+/// CodeRabbit finding: ReplaceImage regenerates an added image's stream. After a quarter-turn
+/// page transform, the fresh picture must still be turned, not drawn upright in the mapped box.
+/// This goes through the engine edit entry point and checks the file saved and reopened.
+#[test]
+fn replacing_an_image_after_a_quarter_turn_keeps_the_turn() {
+    let make_png = |left: [u8; 3], right: [u8; 3]| -> Arc<Vec<u8>> {
+        let mut data = Vec::new();
+        for _y in 0..4 {
+            for x in 0..8 {
+                data.extend_from_slice(if x < 4 { &left } else { &right });
+            }
+        }
+        let img = craft_image_codecs::Image::from_u8(8, 4, craft_image_codecs::ChannelLayout::Rgb, data).unwrap();
+        Arc::new(craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap())
+    };
+    let first = make_png([255, 0, 0], [0, 0, 255]);
+    let second = make_png([0, 255, 0], [255, 255, 0]);
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::AddImage { page: 0, rect: Some([20.0, 20.0, 60.0, 40.0]), name: "first.png".into(), bytes: first }).unwrap();
+    let first_image = match &s.get(id).unwrap().added()[0].content {
+        AddedContent::Image(ai) => ai.image,
+        _ => panic!("an added image"),
+    };
+    let turn = [0.0, 1.0, -1.0, 0.0, 200.0, 0.0];
+    s.apply(id, Edit::TransformPageContent { page: 0, transform: turn }).unwrap();
+    s.apply(id, Edit::ReplaceImage { page: 0, index: 0, name: "second.png".into(), bytes: second }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let mut reopened = Session::new();
+    let id = reopened.open("turned.pdf", None, saved.clone(), None).unwrap();
+    let added = reopened.get(id).unwrap().added();
+    assert_eq!(added.len(), 1, "the replaced picture is still an editable added item");
+    let AddedContent::Image(ai) = &added[0].content else { panic!("an added image") };
+    assert_ne!(ai.image, first_image, "the new picture was embedded in place of the old one");
+    assert_eq!(ai.rotation, 0, "the item record itself was not turned");
+    let close = |got: &[f64], want: &[f64]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6);
+    assert!(close(&ai.rect, &[160.0, 20.0, 180.0, 60.0]), "the mapped box: {:?}", ai.rect);
+    // Read the saved file again: the item's own box matrix and the recorded page wrapper compose
+    // to the quarter turn composed with the picture's original box matrix.
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let listed = pdfcraft_edit::list_added(&cos);
+    assert_eq!(listed.len(), 1);
+    let pdfcraft_cos::Object::Stream(stream) = &*cos.get(listed[0].obj) else { panic!("an added item stream") };
+    let data = String::from_utf8_lossy(&stream.decoded_within(1 << 20).unwrap()).into_owned();
+    let params = stream.dict.get(b"PCAdded").and_then(pdfcraft_cos::Object::as_dict).expect("parameters");
+    let numbers = |key: &[u8]| -> Vec<f64> {
+        params.get(key).and_then(pdfcraft_cos::Object::as_array).expect("an array").iter().map(|v| v.as_f64().expect("a number")).collect()
+    };
+    let rect = numbers(b"Rect");
+    assert!(close(&rect, &[160.0, 20.0, 180.0, 60.0]), "the stored /Rect: {rect:?}");
+    let placement: [f64; 6] = numbers(b"PCPlacement").try_into().expect("six numbers");
+    assert_eq!(placement, turn, "the page wrapper stays recorded");
+    let ops = pdfcraft_content::parse(data.as_bytes()).ops;
+    let cms: Vec<[f64; 6]> = ops.iter().filter(|op| op.is("cm")).map(|op| op.nums::<6>().expect("six operands")).collect();
+    assert_eq!(cms[0], [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], "the regenerated stream keeps the item's display basis");
+    let original = [40.0, 0.0, 0.0, 20.0, 20.0, 20.0];
+    let compose = |first: [f64; 6], then: [f64; 6]| -> [f64; 6] {
+        let [a, b, c, d, e, f] = first;
+        let [a2, b2, c2, d2, e2, f2] = then;
+        [a * a2 + b * c2, a * b2 + b * d2, c * a2 + d * c2, c * b2 + d * d2, e * a2 + f * c2 + e2, e * b2 + f * d2 + f2]
+    };
+    let effective = compose(*cms.last().expect("the picture's box matrix"), placement);
+    let want = compose(original, turn);
+    assert!(close(&effective, &want), "the effective drawing matrix {effective:?} is not the turn composed with the original {want:?}");
+    assert_eq!([effective[0], effective[1], effective[2], effective[3]], [0.0, 40.0, -20.0, 0.0], "the linear part keeps the picture turned");
+    let corners = pdfcraft_content::Matrix(effective).bbox([0.0, 0.0, 1.0, 1.0]);
+    assert!(close(&corners, &[160.0, 20.0, 180.0, 60.0]), "the picture's drawn box {corners:?} is not the record");
 }

@@ -354,6 +354,7 @@ impl Session {
     }
 
     pub fn close(&mut self, id: DocId) {
+        self.undo_groups.remove(&id);
         self.docs.retain(|d| d.id != id);
     }
 

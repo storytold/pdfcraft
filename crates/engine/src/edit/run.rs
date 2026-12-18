@@ -196,6 +196,17 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("changes to the document"))
             }
         }
+        // A page transform moves the page's comments too (their `/Rect` and points), so it needs
+        // the annotation permission on top of changing the document.
+        Edit::TransformPageContent { .. } => {
+            if !p.modify() {
+                Err(EditError::NotPermitted("changes to the document"))
+            } else if !p.annotate() {
+                Err(EditError::NotPermitted("comments"))
+            } else {
+                Ok(())
+            }
+        }
         Edit::Batch { edits, .. } => edits.iter().try_for_each(|e| check_permission(e, p)),
     }
 }
@@ -347,6 +358,12 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_ran_away: bool,
     /// An XFA enter or exit event whose scripts changed nothing: no edit to keep.
     pub(crate) xfa_unchanged: bool,
+    /// Whether a page-content transform in this edit actually wrapped a page. A batch of
+    /// placements that only met pages without content changed nothing and gets no undo step.
+    pub(crate) page_content_changed: bool,
+    /// Which page owns each shared annotation, prepared the first time this edit places a page so
+    /// a batch of page transforms walks the whole document's annotations once, not once per page.
+    pub(crate) annotation_owners: Option<pdfcraft_annot::AnnotationOwners>,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
     pub(crate) xfa_time_scale: u32,
     /// The answers the edit's XFA event takes ([`Session::xfa_answers`](crate::Session)).
@@ -426,6 +443,8 @@ impl EditCtx {
             xfa_datasets: None,
             xfa_ran_away: false,
             xfa_unchanged: false,
+            page_content_changed: false,
+            annotation_owners: None,
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
@@ -664,6 +683,32 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread prepared annotation ownership for a page transform. A batch
+    /// prepares it once, on its first transformed page.
+    pub(crate) static ANNOTATION_OWNERSHIP_PREPARATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Place one page and remember whether its content was wrapped, so a batch of only placements
+/// that changed nothing can skip the history step.
+fn place_page_content(doc: &mut pdfcraft_cos::Document, page: usize, transform: [f64; 6], cx: &mut EditCtx) -> Result<(), EditError> {
+    if cx.annotation_owners.is_none() {
+        #[cfg(test)]
+        ANNOTATION_OWNERSHIP_PREPARATIONS.with(|c| c.set(c.get() + 1));
+        let owners = pdfcraft_annot::annotation_owners(doc)
+            .map_err(|e| EditError::Invalid(format!("the annotations of the document could not be read: {e}")))?;
+        cx.annotation_owners = Some(owners);
+    }
+    let Some(owners) = cx.annotation_owners.as_ref() else {
+        return Err(EditError::Invalid("annotation ownership was not prepared".into()));
+    };
+    if pdfcraft_edit::transform_page_content_prepared(doc, page, transform, owners)? {
+        cx.page_content_changed = true;
+    }
+    Ok(())
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -696,6 +741,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
+        Edit::TransformPageContent { page, transform } => {
+            place_page_content(doc, *page, *transform, cx)?;
+        }
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             let pages = match pages {
@@ -1385,6 +1433,12 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
     let deferred = cx.defer_reset_callbacks;
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        // Any other edit may rewrite `/Annots` (an annotation can be removed from a list, or a
+        // page added or removed); the prepared ownership describes the document before it, so
+        // the next page transform prepares ownership again.
+        if !matches!(e, Edit::TransformPageContent { .. }) {
+            cx.annotation_owners = None;
+        }
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
         result?;

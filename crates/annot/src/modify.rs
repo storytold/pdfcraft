@@ -4,7 +4,7 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, page_refs, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -682,6 +682,428 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     Ok(())
 }
 
+/// The indirect object a reference ends at, following a chain of references as the inspector
+/// does. `None` for a direct object or a chain longer than the reader follows.
+fn resolved_ref(doc: &Document, o: &Object) -> Option<ObjRef> {
+    let mut r = o.as_ref()?;
+    for _ in 0..32 {
+        match &*doc.get(r) {
+            Object::Ref(next) => r = *next,
+            _ => return Some(r),
+        }
+    }
+    None
+}
+
+/// The first leaf page that owns each shared `/Annots` array object, each annotation object, and
+/// each pop-up that a listed comment validly links through `/Popup`. Build it once with
+/// [`annotation_owners`] and pass it to [`transform_annotations_with_owners`] for every page in a
+/// batch, instead of walking the whole document again for each page.
+#[derive(Clone, Debug)]
+pub struct AnnotationOwners {
+    arrays: HashMap<ObjRef, usize>,
+    objects: HashMap<ObjRef, usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a page transform walked the document to work out annotation ownership.
+    pub(crate) static ANNOTATION_OWNERS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Which page owns each listed annotation, using the rule the annotation listing applies: a
+/// shared `/Annots` array object belongs to the first leaf page that names it, and an annotation
+/// object belongs to the first page whose array was read that lists it. A pop-up named in a listed
+/// comment's `/Popup` follows the same reader rule as the comment listing (`own_popup`): when the
+/// subtype is `/Popup` and `/Parent` is absent or resolves to that comment, the first comment in
+/// document order that links it owns it. That owner may be a comment on an earlier page, and a
+/// pop-up no page lists can be linked by several comments on different pages; giving it one owner
+/// keeps a later page from moving a window the reader shows on an earlier one, and a batch from
+/// moving the same rectangle twice. This is what a reader reports on that page, so moving it from
+/// any later page would move a comment the reader shows on an earlier one.
+pub fn annotation_owners(doc: &Document) -> Result<AnnotationOwners, AnnotError> {
+    #[cfg(test)]
+    ANNOTATION_OWNERS_BUILT.with(|c| c.set(c.get() + 1));
+    let mut arrays: HashMap<ObjRef, usize> = HashMap::new();
+    let mut objects: HashMap<ObjRef, usize> = HashMap::new();
+    for (number, page) in page_refs(doc)?.into_iter().enumerate() {
+        let Some(d) = doc.get(page).as_dict().cloned() else { continue };
+        let Some(annots) = d.get(b"Annots") else { continue };
+        if let Some(id) = resolved_ref(doc, annots) {
+            if arrays.contains_key(&id) {
+                // The inspector skips a later page's sighting of a shared array object whole.
+                continue;
+            }
+            arrays.insert(id, number);
+        }
+        let Some(list) = doc.resolve(annots).as_array().cloned() else { continue };
+        for entry in &list {
+            let (own, annot) = match entry {
+                Object::Ref(_) => {
+                    let Some(id) = resolved_ref(doc, entry) else { continue };
+                    objects.entry(id).or_insert(number);
+                    let Some(d) = doc.get(id).as_dict().cloned() else { continue };
+                    (Some(id), d)
+                }
+                Object::Dict(d) => (None, d.clone()),
+                _ => continue,
+            };
+            // Only a link the reader accepts makes the pop-up this comment's: a stale `/Parent`
+            // naming another comment leaves it to that comment, and a non-pop-up stays unowned.
+            if let Some(popup) = own_popup(doc, own, &annot) {
+                objects.entry(popup).or_insert(number);
+            }
+        }
+    }
+    Ok(AnnotationOwners { arrays, objects })
+}
+
+/// Map one page's annotations through `m` (a PDF matrix `[a b c d e f]`), geometry only: a
+/// comment stays where the thing it marks now is. No `/M` is written: turning a page is not a
+/// comment edit.
+///
+/// Returns whether any geometry was moved: `Ok(false)` means the page holds no annotation geometry
+/// this function acts on. Every piece of geometry on the page is mapped before any dictionary is
+/// written. An annotation whose geometry cannot be read, or whose mapped coordinates cannot be
+/// represented, fails the whole call with `AnnotError::Invalid` and no object is changed: a
+/// comment left in place while the page moved would point at something else.
+///
+/// This single-page entry point builds ownership for its one call. A batch that places several
+/// pages builds [`AnnotationOwners`] once with [`annotation_owners`] and calls
+/// [`transform_annotations_with_owners`] for each page, so the document is not walked once per
+/// page.
+pub fn transform_annotations(doc: &mut Document, page: usize, m: [f64; 6]) -> Result<bool, AnnotError> {
+    let owners = annotation_owners(doc)?;
+    transform_annotations_with_owners(doc, page, m, &owners)
+}
+
+/// [`transform_annotations`] with ownership prepared once for a batch by [`annotation_owners`].
+/// The prepared maps hold object identities, not copies of the `/Annots` lists, so a page's own
+/// inline-list rewrite during the batch does not invalidate them, and a shared annotation still
+/// belongs to the first page that listed it.
+pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f64; 6], owners: &AnnotationOwners) -> Result<bool, AnnotError> {
+    if !finite(&m) {
+        return Err(AnnotError::Invalid("invalid transform".into()));
+    }
+    let p = page_ref(doc, page)?;
+    // A shared `/Annots` array object is listed on its first page only; a later page listing it
+    // owns none of its entries, so there is nothing here the reader places on this page to move.
+    if let Some(annots) = doc.get(p).as_dict().and_then(|d| d.get(b"Annots"))
+        && let Some(id) = resolved_ref(doc, annots)
+        && owners.arrays.get(&id).is_some_and(|&owner| owner != page)
+    {
+        return Ok(false);
+    }
+    // An annotation or pop-up object owned by an earlier page belongs there, not to this page's
+    // transform. A pop-up no page lists belongs to the first listed comment that validly links it
+    // (see `annotation_owners`), so only that comment's page moves it; another comment naming the
+    // same pop-up, on this page or a later one, leaves it alone.
+    let belongs_elsewhere = |r: ObjRef| owners.objects.get(&r).is_some_and(|&owner| owner != page);
+    let mut list = annots(doc, p);
+    let mut inline = false;
+    // A note PdfCraft makes lists its pop-up among the page's annotations and also names it in
+    // `/Popup` (`create::add_popup`); mapping each sighting would move the pop-up by the matrix
+    // twice. A pop-up that is only named in `/Popup` still moves once, when it is first seen.
+    let mut moved: HashSet<ObjRef> = HashSet::new();
+    // The writes wait until every entry has been mapped: a later entry that cannot be placed must
+    // not leave an earlier one moved while the page content stays where it was.
+    let mut pending: Vec<(ObjRef, Dict)> = Vec::new();
+    // Every `/InkList` point this page transform expands is charged here: a shared stroke listed
+    // again and again becomes a new output array each time, so the total, not just one stroke's
+    // length, bounds the work done before anything is written.
+    let mut ink_points = 0usize;
+    for entry in &mut list {
+        let popup = match entry {
+            Object::Ref(_) => {
+                let Some(r) = resolved_ref(doc, entry) else { continue };
+                if moved.contains(&r) || belongs_elsewhere(r) {
+                    continue;
+                }
+                let Some(mut d) = doc.get(r).as_dict().cloned() else { continue };
+                unlocked_geometry(doc, &d)?;
+                // Take the linked pop-up the reader accepts: a `/Popup` annotation whose `/Parent`
+                // (when present) resolves to this annotation. A stale link from one note must not
+                // move the pop-up of another note on a later page.
+                let popup = own_popup(doc, Some(r), &d);
+                if map_geometry(doc, &mut d, m, &mut ink_points)? {
+                    moved.insert(r);
+                    pending.push((r, d));
+                }
+                popup
+            }
+            Object::Dict(d) => {
+                unlocked_geometry(doc, d)?;
+                // An inline annotation has no reference a pop-up's `/Parent` can name, so only a
+                // pop-up without `/Parent` is its own, as the reader reads it.
+                let popup = own_popup(doc, None, d);
+                if map_geometry(doc, d, m, &mut ink_points)? {
+                    inline = true;
+                }
+                popup
+            }
+            _ => continue,
+        };
+        // A parent with no geometry of its own (a note whose `/Rect` is missing) can still have a
+        // readable pop-up: place the pop-up's rectangle independently of the parent's geometry.
+        if let Some(r) = popup
+            && !belongs_elsewhere(r)
+            && moved.insert(r)
+            && let Some(mut d) = doc.get(r).as_dict().cloned()
+            && let Some(rect) = d.get(b"Rect").filter(|o| !resolved_null(doc, o))
+        {
+            unlocked_geometry(doc, &d)?;
+            let rect = mapped_rect(doc, rect, m)?;
+            d.set(b"Rect".to_vec(), rect);
+            pending.push((r, d));
+        }
+    }
+    let changed = !pending.is_empty() || inline;
+    for (r, d) in pending {
+        doc.set(r, Object::Dict(d));
+    }
+    // An inline dictionary has no object of its own to change: its page's `/Annots` is written.
+    if inline {
+        change_annots(doc, p, list)?;
+    }
+    Ok(changed)
+}
+
+/// Refuse to map a locked annotation's geometry. The ordinary comment edits refuse a locked
+/// comment ([`unlocked`]), and a page transform moves the same geometry, so it refuses the whole
+/// page rather than leaving the locked comment behind while the page turns. A pop-up follows its
+/// annotation, so the lock also keeps its linked pop-up where it is.
+fn unlocked_geometry(doc: &Document, d: &Dict) -> Result<(), AnnotError> {
+    if annotation_flags(doc, d) & FLAG_LOCKED != 0 { Err(AnnotError::Invalid("the comment is locked".into())) } else { Ok(()) }
+}
+
+/// A point through the PDF matrix `m`.
+fn placed(m: [f64; 6], x: f64, y: f64) -> (f64, f64) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+/// The numbers of `o`, an array whose numbers may be references, as the readers take them
+/// (`render::inspect::annotations`): the array object itself is resolved, and so is each entry.
+fn numbers_of(doc: &Document, o: &Object) -> Option<Vec<f64>> {
+    let a = doc.resolve(o);
+    a.as_array()?.iter().map(|v| doc.resolve(v).as_f64()).collect()
+}
+
+/// Whether `o` is the PDF null object, which the standard reads as an absent entry.
+fn resolved_null(doc: &Document, o: &Object) -> bool {
+    matches!(&*doc.resolve(o), Object::Null)
+}
+
+/// Geometry that is present but not in the form the readers take: it cannot be placed with the
+/// page, and leaving it behind would make the comment mark the wrong place.
+fn unreadable_geometry(what: &str) -> AnnotError {
+    AnnotError::Invalid(format!("an annotation's {what} could not be read, so it cannot be moved with the page"))
+}
+
+/// A mapped coordinate outside the range [`finite`] accepts (the same `< 1e7` limit every other
+/// annotation writer uses): the annotation cannot follow the page there, so the page placement
+/// stops rather than leaving it behind.
+fn outside_annotation_range() -> AnnotError {
+    AnnotError::Invalid("a mapped annotation coordinate is outside the supported range (each must be under 1e7)".into())
+}
+
+/// `o`'s four corners through `m`, as the axis-aligned box around them. A rotation or a shear
+/// turns the rectangle into a parallelogram, so the box around all four corners is the smallest
+/// one a reader can put it in: mapping only the two diagonal corners can make it vanish.
+fn mapped_rect(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotError> {
+    let values = numbers_of(doc, o).ok_or_else(|| unreadable_geometry("rectangle"))?;
+    let values = <[f64; 4]>::try_from(values).map_err(|_| unreadable_geometry("rectangle"))?;
+    Ok(num_array(&mapped_rect_values(values, m)?))
+}
+
+/// The axis-aligned box around the four corners of `values` through `m`; a mapped coordinate
+/// outside the range [`finite`] accepts is an error for the whole transform.
+///
+/// Annotations record no source geometry: `/Rect` itself is replaced by these bounds, so a 2°
+/// turn grows a wide square's box and every further turn bounds the previously bounded box again,
+/// accumulating growth rather than returning to the original source. A later change that wants
+/// source geometry for annotations needs its own baseline; the test
+/// `repeated_small_turns_grow_a_square_rect_to_the_bounds_of_its_turned_corners` records today's
+/// behaviour.
+fn mapped_rect_values(values: [f64; 4], m: [f64; 6]) -> Result<[f64; 4], AnnotError> {
+    let [x0, y0, x1, y1] = values;
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| placed(m, x, y));
+    let xs = corners.map(|p| p.0);
+    let ys = corners.map(|p| p.1);
+    let r = [
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ];
+    if finite(&r) { Ok(r) } else { Err(outside_annotation_range()) }
+}
+
+/// `o`, an array of point coordinates, with every pair through `m`. A trailing unpaired number is
+/// kept as it is. An entry that is not a number, or a mapped point outside the representable
+/// range, is an error: the array is geometry the comment is drawn from, so a silently unmoved
+/// point would show it somewhere other than what it annotates.
+fn mapped_points(doc: &Document, o: &Object, m: [f64; 6]) -> Result<Object, AnnotError> {
+    let a = doc.resolve(o);
+    let a = a.as_array().ok_or_else(|| unreadable_geometry("points"))?;
+    let mut out = Vec::with_capacity(a.len());
+    for pair in a.chunks(2) {
+        let [x, y] = match pair {
+            [x, y] => match (doc.resolve(x).as_f64(), doc.resolve(y).as_f64()) {
+                (Some(x), Some(y)) => [x, y],
+                _ => return Err(unreadable_geometry("points")),
+            },
+            _ => {
+                out.extend(pair.iter().cloned());
+                continue;
+            }
+        };
+        let (x, y) = placed(m, x, y);
+        if !finite(&[x, y]) {
+            return Err(outside_annotation_range());
+        }
+        out.push(Object::Real(x));
+        out.push(Object::Real(y));
+    }
+    Ok(Object::Array(out))
+}
+
+/// `/QuadPoints` is a sequence of quadrilaterals, eight numbers each. A group with an entry that
+/// is not a number is not a quadrilateral any reader can use: `pdfcraft_geom::usable_quads` drops
+/// that group and keeps the others, so this maps the valid groups and leaves a malformed one as
+/// it was instead of abandoning the whole array. The second value says whether any group moved.
+/// A readable group whose mapped coordinates cannot be represented is an error for the whole call.
+fn mapped_quads(doc: &Document, o: &Object, m: [f64; 6]) -> Result<(Object, bool), AnnotError> {
+    let a = doc.resolve(o);
+    let a = a.as_array().ok_or_else(|| unreadable_geometry("quadrilateral points"))?;
+    let mut out = Vec::with_capacity(a.len());
+    let mut moved = false;
+    for group in a.chunks(8) {
+        if group.len() < 8 {
+            // A trailing partial group is not a quadrilateral: `usable_quads` drops it too.
+            out.extend(group.iter().cloned());
+            continue;
+        }
+        let mut quad = [0.0; 8];
+        let readable = group.iter().zip(quad.iter_mut()).all(|(v, slot)| {
+            match doc.resolve(v).as_f64() {
+                // The shared reader keeps only values that survive an `f32`: anything else drops
+                // the group as malformed, not the page.
+                Some(n) if n.is_finite() && (n as f32).is_finite() => {
+                    *slot = n;
+                    true
+                }
+                _ => false,
+            }
+        });
+        if !readable {
+            out.extend(group.iter().cloned());
+            continue;
+        }
+        for pair in quad.chunks(2) {
+            let (x, y) = placed(m, pair[0], pair[1]);
+            if !finite(&[x, y]) {
+                return Err(outside_annotation_range());
+            }
+            out.push(Object::Real(x));
+            out.push(Object::Real(y));
+        }
+        moved = true;
+    }
+    Ok((Object::Array(out), moved))
+}
+
+/// Map the geometry keys [`move_annotation`] moves and [`PCMeasurePoints`]; returns whether
+/// anything was written. Geometry that is present must map completely: an error leaves the whole
+/// annotation, and the whole page transform, unchanged.
+fn map_geometry(doc: &Document, d: &mut Dict, m: [f64; 6], ink_points: &mut usize) -> Result<bool, AnnotError> {
+    let mut changed = false;
+    if let Some(o) = d.get(b"Rect")
+        && !resolved_null(doc, o)
+    {
+        let values = numbers_of(doc, o).ok_or_else(|| unreadable_geometry("rectangle"))?;
+        let values = <[f64; 4]>::try_from(values).map_err(|_| unreadable_geometry("rectangle"))?;
+        let rect = mapped_rect_values(values, m)?;
+        // A callout's editable text box is `/Rect` inset by `/RD`, and the leader's `/CL` points
+        // are already mapped. Map both boxes: the inner one's image gives the new inset from the
+        // mapped outer bounds, so the reader's `Rect - RD` recovers the placed text box. A
+        // translation keeps the stored inset exactly instead of recomputing it with rounding.
+        let is_callout = d.name(b"Subtype") == Some(b"FreeText".as_slice()) && callout_line(doc, d).is_some();
+        let is_translation = m[0] == 1.0 && m[1] == 0.0 && m[2] == 0.0 && m[3] == 1.0;
+        if is_callout && let Some(rd_o) = d.get(b"RD").filter(|o| !resolved_null(doc, o)) {
+            let rd_values = numbers_of(doc, rd_o).ok_or_else(|| unreadable_geometry("callout text box inset"))?;
+            let rd = <[f64; 4]>::try_from(rd_values).map_err(|_| unreadable_geometry("callout text box inset"))?;
+            if !rd.iter().all(|x| x.is_finite() && *x >= 0.0) {
+                return Err(unreadable_geometry("callout text box inset"));
+            }
+            let inner = callout_text_box(doc, d).ok_or_else(|| unreadable_geometry("callout text box"))?;
+            if !is_translation {
+                let inner = mapped_rect_values(inner, m)?;
+                // `callout_text_box` and the annotation listing only accept a text box at least
+                // one point wide and high. Committing a smaller inset would make the reader drop
+                // the callout's text box and `set_points` refuse to edit its leader, and a later
+                // scale could not restore it because the stored box would be rejected first.
+                if inner[2] - inner[0] < 1.0 || inner[3] - inner[1] < 1.0 {
+                    return Err(AnnotError::Invalid("the transformed callout's text box is smaller than one point in a direction".into()));
+                }
+                let [ox0, oy0, ox1, oy1] = rect;
+                let [ix0, iy0, ix1, iy1] = inner;
+                let rd = [ix0 - ox0, iy0 - oy0, ox1 - ix1, oy1 - iy1].map(|v| v.max(0.0));
+                if !finite(&rd) {
+                    return Err(outside_annotation_range());
+                }
+                d.set(b"RD".to_vec(), num_array(&rd));
+            }
+        }
+        d.set(b"Rect".to_vec(), num_array(&rect));
+        changed = true;
+    }
+    if let Some(o) = d.get(b"QuadPoints")
+        && !resolved_null(doc, o)
+    {
+        let (points, any) = mapped_quads(doc, o, m)?;
+        if any {
+            d.set(b"QuadPoints".to_vec(), points);
+            changed = true;
+        }
+    }
+    // `/PCMeasurePoints` holds the points a radius or diameter was fitted to: the measurement
+    // reader fits the circle from them and only uses `/Rect` to place the caption, so leaving
+    // them behind would measure a circle on the page the page no longer draws.
+    for k in [&b"L"[..], b"CL", b"Vertices", b"PCMeasurePoints"] {
+        if let Some(o) = d.get(k)
+            && !resolved_null(doc, o)
+        {
+            let points = mapped_points(doc, o, m)?;
+            d.set(k.to_vec(), points);
+            changed = true;
+        }
+    }
+    let ink = d.get(b"InkList").map(|o| doc.resolve(o));
+    if let Some(ink) = ink.as_deref()
+        && !matches!(ink, Object::Null)
+    {
+        let strokes = ink.as_array().ok_or_else(|| unreadable_geometry("ink list"))?;
+        // Charge every listed occurrence before mapping any of them: each reference to a shared
+        // stroke builds a new output array of the full stroke length, so the cumulative count
+        // must be checked before that expansion starts. Count each resolved stroke the way
+        // `ink_strokes` does (its numbers in pairs, `len / 2` points); a non-array stroke is
+        // left to `mapped_points` to reject as unreadable geometry.
+        for s in strokes {
+            let stroke = doc.resolve(s);
+            let Some(a) = stroke.as_array() else { continue };
+            charge_ink_points(ink_points, a.len())?;
+        }
+        let mut mapped = Vec::with_capacity(strokes.len());
+        for s in strokes {
+            mapped.push(mapped_points(doc, s, m)?);
+        }
+        if !mapped.is_empty() {
+            d.set(b"InkList".to_vec(), Object::Array(mapped));
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
 /// Resize a rectangle, oval, text box, stamp or drawing to `rect`. Stamps keep their appearance,
 /// which PDF viewers scale from its bounding box into the new rectangle; drawings scale their
 /// strokes and get a new one.
@@ -993,13 +1415,23 @@ fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
 /// the line width and a little more) stays the same on each side, so the line isn't clipped.
 /// Most stroke points a stored drawing may have for resizing or erasing it. Counted as each
 /// stroke is resolved, so one stroke array referenced again and again can't expand past it.
-const MAX_STORED_INK_POINTS: usize = 1_000_000;
+pub(crate) const MAX_STORED_INK_POINTS: usize = 1_000_000;
 /// Most points the eraser densifies a drawing into before testing them against its path.
 const MAX_ERASE_SAMPLES: usize = 4_000_000;
 
+/// Charge one resolved `/InkList` stroke, whose array has `stroke_len` entries, against `points`:
+/// every two numbers are a point, as [`ink_strokes`] counts them. Every listing of a shared stroke
+/// is charged again. Past [`MAX_STORED_INK_POINTS`] the caller stops before expanding the stroke.
+pub(crate) fn charge_ink_points(points: &mut usize, stroke_len: usize) -> Result<(), AnnotError> {
+    *points = points.saturating_add(stroke_len / 2);
+    if *points > MAX_STORED_INK_POINTS {
+        return Err(AnnotError::Invalid(format!("the drawing has more than {MAX_STORED_INK_POINTS} points")));
+    }
+    Ok(())
+}
+
 /// The strokes of an ink annotation's `/InkList`, at most [`MAX_STORED_INK_POINTS`] points.
-fn ink_strokes(doc: &Document, d: &Dict) -> Result<Vec<Vec<[f64; 2]>>, AnnotError> {
-    let too_many = || AnnotError::Invalid(format!("the drawing has more than {MAX_STORED_INK_POINTS} points"));
+pub(crate) fn ink_strokes(doc: &Document, d: &Dict) -> Result<Vec<Vec<[f64; 2]>>, AnnotError> {
     let list = d.get(b"InkList").map(|l| doc.resolve(l));
     let mut points = 0usize;
     let mut strokes = Vec::new();
@@ -1010,10 +1442,7 @@ fn ink_strokes(doc: &Document, d: &Dict) -> Result<Vec<Vec<[f64; 2]>>, AnnotErro
             continue;
         };
         // Charged before the coordinates are read: a shared array costs each time it is listed.
-        points = points.saturating_add(a.len() / 2);
-        if points > MAX_STORED_INK_POINTS {
-            return Err(too_many());
-        }
+        charge_ink_points(&mut points, a.len())?;
         let v: Vec<f64> = a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
         strokes.push(v.as_chunks::<2>().0.iter().map(|p| [p[0], p[1]]).collect());
     }
