@@ -80,3 +80,5 @@ winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 craft-update = { workspace = true }
+# Keep the identity of an open update record across an atomic helper replacement.
+winapi-util = "0.1.11"
