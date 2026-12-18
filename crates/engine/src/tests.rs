@@ -17669,8 +17669,24 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
 
+/// The edit's label is a wording the catalogues translate, and it is the label the undo step is
+/// left under once the edit is applied to a tagged page with content nothing claims.
 #[test]
 fn the_untagged_artifact_edit_label_is_in_the_translated_wordings() {
-    let label = Edit::MarkUntaggedArtifact { pages: Vec::new() }.label();
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> /Contents 4 0 R /StructParents 0 >>")
+        .stream("", "0 0 20 20 re f")
+        .obj("<< /Type /StructTreeRoot /K 6 0 R /ParentTree 7 0 R >>")
+        .obj("<< /Type /StructElem /S /Document /P 5 0 R >>")
+        .obj("<< /Nums [] >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("tagged.pdf", None, Arc::new(pdf), None).expect("opens");
+    let edit = Edit::MarkUntaggedArtifact { pages: Vec::new() };
+    let label = edit.label();
+    s.apply(id, edit).expect("the edit applies");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some(label.as_str()));
     assert!(crate::EDIT_LABELS.contains(&label.wording), "{}", label.wording);
 }
