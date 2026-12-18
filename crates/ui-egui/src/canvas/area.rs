@@ -193,7 +193,7 @@ pub(super) fn run_button(
                 (false, false) => Some(all.iter().filter(|n| listed(n)).cloned().collect()),
                 (false, true) => Some(all.iter().filter(|n| !listed(n)).cloned().collect()),
             };
-            app.views[index].session.forms.focus = None;
+            app.discard_form_typing(app.views[index].id, names.as_deref());
             app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::ResetForm { names });
         }
         B::Named(n) => match n.as_str() {
@@ -271,5 +271,68 @@ pub(super) fn set_layers(app: &mut PdfCraftApp, index: usize, changes: &[(LayerO
     let id = app.views[index].id;
     if app.session.set_layer_state(id, changes, preserve_rb) {
         app.views[index].invalidate_content();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_engine::form_scripts::ButtonAction;
+
+    /// A reset button resets the fields it names: typing queued for another field (a scroll-out commit) stays.
+    #[test]
+    fn a_partial_reset_keeps_the_scroll_commit_of_another_field() {
+        for (fields, kept) in [("city", true), ("name", false)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let ctx = egui::Context::default();
+            app.open_bytes(&ctx, "source.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+            let form = app.session.get(app.views[0].id).unwrap().form.clone();
+            app.views[0].session.forms.focus = Some(crate::forms_ui::Focus {
+                name: "name".into(),
+                obj: None,
+                widget: 0,
+                text: "Typed".into(),
+                picked: Vec::new(),
+                selection: Default::default(),
+                list_open: false,
+                calendar_open: false,
+            });
+            crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
+            assert!(app.views[0].session.forms.scroll_commit.is_some());
+            run_button(&mut app, &ctx, 0, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
+            assert_eq!(app.views[0].session.forms.scroll_commit.is_some(), kept, "resetting {fields}");
+        }
+    }
+
+    /// A refused draft and its hold survive a reset that covers another field.
+    #[test]
+    fn a_partial_reset_keeps_the_refused_draft_of_another_field() {
+        for (fields, kept, split) in [("city", true, false), ("name", false, false), ("city", true, true), ("name", false, true)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let ctx = egui::Context::default();
+            app.open_bytes(&ctx, "source.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+            let (button, other) = if split {
+                app.split_tab(&ctx, 0, false);
+                let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+                (1 - other, other)
+            } else {
+                (0, 0)
+            };
+            app.views[other].session.forms.focus = Some(crate::forms_ui::Focus {
+                name: "name".into(),
+                obj: None,
+                widget: 0,
+                text: "Typed".into(),
+                picked: Vec::new(),
+                selection: Default::default(),
+                list_open: false,
+                calendar_open: false,
+            });
+            app.views[other].session.forms.refused_off_screen = Some(("name".into(), None, 0, "Typed".into()));
+            run_button(&mut app, &ctx, button, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
+            let forms = &app.views[other].session.forms;
+            assert_eq!(forms.focus.is_some(), kept, "resetting {fields}");
+            assert_eq!(forms.refused_off_screen.is_some(), kept, "resetting {fields}");
+        }
     }
 }
