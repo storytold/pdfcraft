@@ -1802,6 +1802,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut path_start: Option<usize> = None;
     let mut path_matrix = Matrix::IDENTITY;
     let mut path_bad = false;
+    let mut path_ctm_bad = false;
     let mut pending_clip = false;
     let mut pending_even_odd = false;
     let mut segments = PathSegs::default();
@@ -1909,6 +1910,8 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             path_bad |= add_path_points(op, keyword, &mut add);
             if matrix_ok {
                 segments.record(op, keyword, &matrix);
+            } else {
+                path_ctm_bad = true;
             }
         } else if keyword == b"W" || keyword == b"W*" {
             pending_clip = true;
@@ -1959,7 +1962,13 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             }
         } else if keyword == b"cm" {
             apply_matrix(&mut matrix, &mut matrix_ok, op);
+            if path_start.is_some() && !matrix_ok {
+                path_ctm_bad = true;
+            }
         } else if keyword == b"n" || paint_operator(keyword) {
+            if paint_operator(keyword) && !in_text && path_ctm_bad {
+                return Err(EditError::Invalid("a path on this page uses a transform that can't be read, so its graphics can't be listed".into()));
+            }
             let painted = paint_operator(keyword) && !in_text && !path_bad;
             if painted && segments.bad {
                 return Err(EditError::Invalid("a path on this page can't be read, so its graphics can't be listed".into()));
@@ -2192,7 +2201,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                 }
                 // A clip is the path, not the area a stroke paints over it.
                 if pending_clip {
-                    if path_bad || segments.bad {
+                    if path_bad || segments.bad || path_ctm_bad {
                         return Err(EditError::Invalid("a clip on this page can't be read, so its graphics can't be listed".into()));
                     }
                     // Anything but one axis-aligned rectangle is also kept as an outline, so what
@@ -2225,7 +2234,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     }
                 }
             } else if pending_clip {
-                if path_bad || segments.bad {
+                if path_bad || segments.bad || path_ctm_bad {
                     return Err(EditError::Invalid("a clip on this page can't be read, so its graphics can't be listed".into()));
                 }
                 clip = [0.0; 4];
@@ -2234,6 +2243,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             path = Bounds::new();
             path_start = None;
             path_bad = false;
+            path_ctm_bad = false;
             segments.clear();
         } else if keyword == b"Do" || keyword == b"sh" || keyword == b"BI" {
             // The parser reads an inline image as one `BI` operator (data included), like a `Do`.
@@ -2242,6 +2252,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             path = Bounds::new();
             path_start = None;
             path_bad = false;
+            path_ctm_bad = false;
             segments.clear();
         } else if !graphics_operator(keyword) {
             scopes[current(&stack)].other = true;
@@ -2251,7 +2262,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
         }
     }
 
-    let mut out = collect_graphics(&runs, &scopes, crop, &all_paths);
+    let mut out = collect_graphics(&ops, &runs, &scopes, crop, &all_paths);
     out.sort_by_key(|g| (g.start, g.end));
     out.dedup_by(|a, b| (a.start, a.end) == (b.start, b.end));
     Ok(out)
@@ -2260,7 +2271,13 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
 /// One graphic per outermost pure scope, its runs merged; runs outside any pure scope stay
 /// separate. Page-spanning artwork is split back into its paths so the icons printed into it
 /// stay selectable, while its background path is skipped.
-fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &[(usize, usize, Matrix, usize, [f64; 4])]) -> Vec<PageGraphic> {
+fn collect_graphics(
+    ops: &[Op],
+    runs: &[Run],
+    scopes: &[Scope],
+    crop: [f64; 4],
+    all_paths: &[(usize, usize, Matrix, usize, [f64; 4])],
+) -> Vec<PageGraphic> {
     // all_paths is recorded in operator order, so its path ranges are already sorted: a scope's
     // members are the painted paths whose start lies between the scope's own start and end.
     let scope_members = |scope: usize| -> Vec<(usize, usize, Matrix)> {
@@ -2340,7 +2357,8 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                 run_boxes,
                 matrix: s.matrix,
                 outline: members.iter().any(|i| runs[*i].outline),
-                own_clip: ops.get(s.start..s.end).is_some_and(|slice| slice.iter().any(|op| op.is("W") || op.is("W*"))),
+                own_clip: ops.get(s.start..s.end).is_some_and(|slice| slice.iter().any(|op| op.is("W") || op.is("W*")))
+                    || transformed_own_clip(ops, s.start, rect, Matrix::IDENTITY).is_some(),
                 members_cut: scope_members_cut(scope),
             });
         }

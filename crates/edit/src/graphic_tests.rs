@@ -395,7 +395,7 @@ fn resizing_a_graphic_maps_its_box_and_keeps_stroke_widths() {
 /// moved far enough, vanish completely.
 #[test]
 fn moving_a_clipped_graphic_takes_its_clip_box_along() {
-    let mut doc = text_page("q 50 50 40 40 re W n q 2 0 0 2 55 55 cm 0 0 10 10 re f Q Q BT /F1 12 Tf 50 600 Td (Keep) Tj ET");
+    let mut doc = text_page("q 50 50 30 30 re W n q 2 0 0 2 55 55 cm 0 0 10 10 re f Q Q BT /F1 12 Tf 50 600 Td (Keep) Tj ET");
     let before = page_graphics(&doc, 0).unwrap();
     assert_eq!(before.len(), 1, "{before:?}");
     assert!(close(before[0].rect, [55.0, 55.0, 75.0, 75.0]), "{:?}", before[0].rect);
@@ -412,7 +412,7 @@ fn moving_a_clipped_graphic_takes_its_clip_box_along() {
 /// cut off at the old square.
 #[test]
 fn resizing_a_clipped_graphic_grows_past_its_old_clip_box() {
-    let mut doc = text_page("q 50 50 40 40 re W n q 2 0 0 2 55 55 cm 0 0 10 10 re f Q Q");
+    let mut doc = text_page("q 50 50 30 30 re W n q 2 0 0 2 55 55 cm 0 0 10 10 re f Q Q");
     assert_eq!(page_graphics(&doc, 0).unwrap().len(), 1);
     resize_graphic(&mut doc, 0, 0, [55.0, 55.0, 110.0, 120.0]).unwrap();
     let doc = reopen(&doc);

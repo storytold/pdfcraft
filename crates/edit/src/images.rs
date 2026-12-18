@@ -2384,6 +2384,7 @@ fn image_scopes_of(
                         && targets.contains(&first_paint)
                         && !scope.other_paint
                         && !scope.inherited_path
+                        && !path
                     {
                         let found = (scope.start, index, scope.matrix);
                         if !scope.inherited_clip {
