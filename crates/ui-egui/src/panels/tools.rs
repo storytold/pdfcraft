@@ -195,13 +195,16 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         edit_panel(app, ui, g);
         return;
     }
-    // Overprint preview works today: it comes before the milestone banner, which is about the list below.
+    // Overprint preview works today: it comes before the "coming soon" banner, which is about the list below.
     if g.id == "print_production" {
         caption_row(ui, tl!("Preview"), true);
         super::overprint::switch(app, ui);
     }
-    if let Availability::Planned(m) = g.availability {
-        Notice::new(Tone::Info, format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today."))).show(ui);
+    if let Availability::Planned(_) = g.availability {
+        // The sentence names the chip rows show, from the chip's own translation, so the two
+        // cannot drift apart in a language that translates one but not the other (#9961).
+        let chip = tl!("Coming soon");
+        Notice::new(Tone::Info, crate::i18n::fmt(tl!("Items marked {chip} are not available yet."), &[("chip", chip)])).show(ui);
     }
     if g.id == "measure" {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));

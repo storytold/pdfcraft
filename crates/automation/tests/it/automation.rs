@@ -7346,6 +7346,27 @@ fn auditing_faux_redactions_through_tools() {
     assert_eq!(ok(&mut a, "doc_audit_redactions", json!({ "doc": clean }))["count"], 0);
 }
 
+/// #9975: covers whose finite edges exceed f32 or the f32 x100 rounding used for display still
+/// report four finite, ordered page-edge coordinates through the automation tool.
+#[test]
+fn auditing_huge_finite_cover_edges_reports_finite_rect() {
+    let dir = workdir("faux-redaction-huge-finite");
+    let cases =
+        [("huge.pdf", "q 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q"), ("rounding.pdf", "q 4e36 0 0 1 0 0 cm 0 690 1 30 re f Q")];
+    let mut a = auto(&dir);
+    for (name, cover) in cases {
+        let body = format!("BT /F1 24 Tf 100 700 Td (SAMPLE) Tj ET\n0 g\n{cover}");
+        std::fs::write(dir.join(name), helvetica_page(&body)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "doc_audit_redactions", json!({ "doc": doc }));
+        assert_eq!(r["count"], 1, "{name}: {r}");
+        let rect = r["findings"][0]["rect"].as_array().expect("rect array");
+        assert_eq!(rect.len(), 4, "{name}: {r}");
+        assert!(rect.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{name}: finite numbers: {r}");
+        assert_eq!(r["findings"][0]["rect"], json!([0.0, 72.0, 612.0, 102.0]), "{name}: {r}");
+    }
+}
+
 /// An applied redaction at the end of a line leaves the words before it, then a gap the text
 /// matrix jumps over and the redaction box: nothing is under the box any more, so the audit must
 /// not report the words beside it as covered. In the middle of a line it never did.
@@ -13795,6 +13816,44 @@ fn table_pdf() -> Vec<u8> {
         "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents 6 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
         &stream,
     ])
+}
+
+/// #7867: a stale widget appearance can differ from what the viewer draws.
+#[test]
+fn text_extract_reads_displayed_form_text() {
+    let dir = workdir("displayed-form-text");
+    let stored = "BT /Helv 12 Tf 2 10 Td (OLD MARK) Tj ET\n";
+    let appearance = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 180 30] /Resources << /Font << /Helv 6 0 R >> >> /Length {} >>\nstream\n{stored}endstream",
+        stored.len()
+    );
+    let mut a = auto(&dir);
+    for (flag, expected) in [("false", "OLD MARK"), ("true", "NEW LABEL")] {
+        let form = format!("<< /Fields [5 0 R] /NeedAppearances {flag} /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>");
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R] >>",
+            &form,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (label) /V (NEW LABEL) /Rect [20 200 200 230] /F 4 /P 3 0 R /AP << /N 7 0 R >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            &appearance,
+        ]);
+        let path = format!("form-{flag}.pdf");
+        std::fs::write(dir.join(&path), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        // Interleave the two tools: Find continues to read the stored glyphs, even with
+        // the display extraction cached for this same page.
+        for _ in 0..2 {
+            let found = ok(&mut a, "text_find", json!({ "doc": doc, "query": "OLD MARK" }));
+            assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+            assert_eq!(page_text(&mut a, doc), [expected], "NeedAppearances = {flag}");
+            let html = ok(&mut a, "text_extract", json!({ "doc": doc, "format": "html" }));
+            let page = &html["pages"][0];
+            assert_eq!(page["text"], expected);
+            assert!(page["html"].as_str().unwrap().contains(expected), "{page}");
+        }
+    }
 }
 
 /// Issue #740: `text_extract` with `rect` takes what Column select takes, in the displayed-page
