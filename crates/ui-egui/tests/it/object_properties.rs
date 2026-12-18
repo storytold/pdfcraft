@@ -219,3 +219,28 @@ fn the_panel_measures_the_frame_the_canvas_selects_of_a_cropped_picture() {
     assert!((frame[0] - 10.0).abs() < 0.01, "the selected frame's left edge is the typed X: {frame:?}");
     assert!(((frame[2] - frame[0]) - w * 0.5).abs() < 0.01, "the frame keeps its size: {frame:?}");
 }
+
+#[test]
+fn a_typed_value_commits_when_the_selection_moves_to_another_picture_as_the_field_blurs() {
+    // Two pictures side by side: the first at the page's centre, selected; the second to its left.
+    let content = "q 40 0 0 40 80 30 cm /Im0 Do Q q 40 0 0 40 20 30 cm /Im0 Do Q";
+    let mut h = with_selected("two.pdf", pdf_with_picture(content));
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Points;
+    h.run_steps(2);
+    let id = h.state().views[0].id;
+    let before = h.state().session.get(id).unwrap().page_images(0);
+    assert_eq!(before.len(), 2, "two pictures");
+    h.get_by_role_and_label(Role::SpinButton, "X").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("120".into()));
+    h.run_steps(1);
+    // The click that ends the typing selects the second picture in the frame the field loses the keyboard.
+    h.state_mut().views[0].session.image_selection = Some(pdfcraft_ui_egui::ImageSelection::at(0, 1));
+    let focused = h.ctx.memory(|m| m.focused()).expect("the field has the keyboard");
+    h.ctx.memory_mut(|m| m.surrender_focus(focused));
+    h.run_steps(5);
+    let after = h.state().session.get(id).unwrap().page_images(0);
+    assert!((after[0].rect[0] - 120.0).abs() < 0.01, "the first picture got the typed value: {:?}", after[0].rect);
+    assert_eq!(after[1].rect, before[1].rect, "the second picture was not moved");
+}

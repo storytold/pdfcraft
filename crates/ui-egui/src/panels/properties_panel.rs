@@ -96,8 +96,10 @@ const FAR: f64 = 100_000.0;
 pub(crate) fn show(ui: &mut egui::Ui, cx: &Context<'_>) -> Output {
     let mut out = Output::default();
     let live = cx.selection.filter(|_| cx.objects < 2);
-    let held = if live.is_none() { held_image(ui, cx) } else { None };
-    let image = live.or(held.as_ref()).and_then(|s| Some((s, page_read(ui, cx, s.page).images.get(s.index)?.clone())));
+    // A picture a field still has the keyboard in is drawn until the blur has committed, whether the click that ends the
+    // typing clears the selection or selects another picture (whose fields have other ids).
+    let held = held_image(ui, cx).filter(|h| live.is_none_or(|s| (s.page, s.index) != (h.page, h.index)));
+    let image = held.as_ref().or(live).and_then(|s| Some((s, page_read(ui, cx, s.page).images.get(s.index)?.clone())));
     let Some((sel, img)) = image else {
         let empty = if cx.objects >= 2 {
             crate::i18n::trn(crate::i18n::current(), cx.objects as u64, "{n} object selected", "{n} objects selected")
