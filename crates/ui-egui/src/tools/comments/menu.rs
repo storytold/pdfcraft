@@ -290,13 +290,18 @@ pub(crate) fn popover_from(
     ui.memory_mut(|m| m.data.insert_temp(key, open));
 }
 
+/// The shared pin for Add text and the comment tools.
+pub(crate) fn pin_button(ui: &mut egui::Ui, prefs: &mut CommentPrefs) {
+    let mut pinned = prefs.pinned;
+    ToggleButton::new(tl!("Keep tool selected"), Bind::bound(&mut pinned)).icon(IconId::new("pin")).icon_only().show(ui);
+    prefs.pinned = pinned;
+}
+
 /// The comment tools' extra quick-bar controls: pin, colour, fill, opacity and thickness.
 pub(crate) fn quick_bar_controls(ui: &mut egui::Ui, tool: CommentTool, prefs: &mut CommentPrefs, recent: &RecentColours) -> QuickBarPick {
     let style = prefs.style(tool);
     let mut out = QuickBarPick::default();
-    let mut pinned = prefs.pinned;
-    ToggleButton::new(tl!("Keep tool selected"), Bind::bound(&mut pinned)).icon(IconId::new("pin")).icon_only().show(ui);
-    prefs.pinned = pinned;
+    pin_button(ui, prefs);
     popover_from(
         ui,
         tl!("Colour"),

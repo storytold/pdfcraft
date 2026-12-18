@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use crate::support::AppHarness as _;
 use craft::host::{ManualJobs, Picked, ScriptedFiles};
 use craft::ui::shell::PINNED_FILES_SHOWN;
 use egui_kittest::Harness;
@@ -106,8 +105,10 @@ fn a_pinned_folder_lists_its_newest_pdfs_on_home() {
     let folder = dir.path();
     let picked = Picked::Paths(vec![PathBuf::from(&folder)]);
     let mut s = session(ScriptedFiles::answering([picked]), |_| {});
-    s.h.get_by_label("Pin Folder…");
-    assert!(s.h.execute("file.pin_folder"));
+    let hint = s.h.get_by_label_contains("such as where your scanner").rect();
+    let heading = s.h.get_by_role_and_label(egui::accesskit::Role::Heading, "Folders").rect();
+    assert!((hint.left() - heading.left()).abs() <= 1.0, "the instructions align with the heading: {hint:?}, {heading:?}");
+    s.h.get_by_role_and_label(egui::accesskit::Role::Button, "Pin a folder…").click();
     s.settle();
     assert_eq!(s.h.state().pinned.folders, std::slice::from_ref(&folder));
     assert_eq!(listed(&s, &folder), ["newer.PDF", "older.pdf"], "newest first; no text files, hidden files or folders");
@@ -148,12 +149,35 @@ fn new_scans_appear_without_reopening_home() {
         app.pin_folder(&pin);
     });
     s.settle();
-    assert_eq!(listed(&s, &folder), ["first.pdf"]);
+    s.h.get_by_label_contains("first.pdf");
     dir.file("second.pdf", FIXTURE, Duration::from_secs(5));
-    // The listing is refreshed every few seconds while Home shows.
-    s.h.state_mut().refresh_pinned(1.0e6);
-    s.settle();
+
+    // Model an idle event loop: only process frames the app requests, with no input.
+    let deadline = s.h.ctx.input(|i| i.time) + 12.0;
+    while listed(&s, &folder).len() < 2 {
+        let delay = s.h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        let next = s.h.ctx.input(|i| i.time) + delay.as_secs_f64().max(1.0 / 60.0);
+        assert!(next <= deadline, "idle Home has no repaint scheduled to show the new PDF: {delay:?}");
+        s.h.input_mut().time = Some(next);
+        s.settle();
+    }
     assert_eq!(listed(&s, &folder), ["second.pdf", "first.pdf"]);
+}
+
+#[test]
+fn an_unfocused_window_schedules_no_rescan() {
+    let dir = TempFolder::new("unfocused");
+    dir.file("first.pdf", FIXTURE, Duration::from_secs(600));
+    let pin = dir.path();
+    let mut s = plain(move |app| {
+        app.pin_folder(&pin);
+    });
+    s.settle();
+    s.h.input_mut().focused = false;
+    // A wake-up requested while focused may still be pending: step past its deadline.
+    s.h.run_steps(40);
+    let delay = s.h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay >= Duration::from_secs(3600), "an unfocused Home must not wake to rescan: {delay:?}");
 }
 
 #[test]

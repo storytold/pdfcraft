@@ -120,6 +120,12 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             if MenuItem::new(tl!("Paste after")).enabled(editable).show(ui).ran {
                 view.pending_action = Some(crate::canvas::ViewAction::PastePages);
             }
+            if MenuItem::new(tl!("Duplicate & insert before").replace('&', "&&")).enabled(editable).show(ui).ran {
+                result.command = Some("page.duplicate_before");
+            }
+            if MenuItem::new(tl!("Duplicate & insert after").replace('&', "&&")).enabled(editable).show(ui).ran {
+                result.command = Some("page.duplicate");
+            }
             // Never every page: a document keeps at least one.
             let some_left = view.target_pages().len() < count;
             if MenuItem::new(tl!("Delete pages")).enabled(editable && some_left).show(ui).ran {
@@ -148,4 +154,115 @@ fn delete_pages(view: &mut crate::DocView, n: usize, generation: u64) {
         return;
     }
     view.pending_action = Some(crate::canvas::ViewAction::ConfirmDeletePages { pages, generation });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::PdfCraftApp;
+    use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+
+    #[test]
+    fn copied_page_creates_new_pdf_from_clipboard() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&ctx, "language", "en")?;
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        let bytes = app.session.create_blank(300.0, 500.0, 2)?;
+        app.open_bytes(&ctx, "source.pdf", None, (*bytes).clone())?;
+
+        // Select Page 2 and copy it while the clipboard held prior text.
+        let _ = app.clipboard.write_text("Prior clipboard text")?;
+        app.views[0].select_pages(&[1]);
+        assert!(app.execute(&ctx, "page.copy"));
+        assert_eq!(app.page_clipboard.as_ref().map(|c| c.pages.clone()), Some(vec![1]));
+
+        // Create PDF from clipboard opens a new document with the copied page, including when the
+        // system clipboard holds the page-copy marker line ("1 page from source.pdf").
+        let _ = app.clipboard.write_text("1 page from source.pdf")?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 2);
+        let created_id = app.views[1].id;
+        let created = app.session.get(created_id).ok_or("missing created PDF")?;
+        assert_eq!(created.name, "Clipboard.pdf");
+        assert_eq!(created.info.pages.len(), 1);
+        assert!((created.info.pages[0].width - 300.0).abs() < 0.5);
+        assert!((created.info.pages[0].height - 500.0).abs() < 0.5);
+
+        // An empty clipboard read (`None`) still creates the PDF from copied pages.
+        let _ = app.clipboard.write(&[])?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 3);
+        let fallback_doc = app.session.get(app.views[2].id).ok_or("missing fallback PDF")?;
+        assert!((fallback_doc.info.pages[0].width - 300.0).abs() < 0.5);
+
+        // When newer content arrives on the clipboard after copying pages, Create ▸ Clipboard uses it.
+        let _ = app.clipboard.write_text("Newer clipboard text")?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 4);
+        let text_doc = app.session.get(app.views[3].id).ok_or("missing text PDF")?;
+        assert!((text_doc.info.pages[0].width - 612.0).abs() < 0.5, "newer text clipboard creates US Letter page");
+
+        // So is the text held before the pages were copied, when it is copied again.
+        let _ = app.clipboard.write_text("Prior clipboard text")?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 5);
+        let again_doc = app.session.get(app.views[4].id).ok_or("missing recopied text PDF")?;
+        assert!((again_doc.info.pages[0].width - 612.0).abs() < 0.5, "text copied again is newer than the pages");
+
+        // Authenticated snapshots preserve credentials and enforce assembly permissions.
+        let _ = app.clipboard.write(&[])?;
+        let src_id = app.views[0].id;
+        app.session.apply(
+            src_id,
+            pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+                open_password: Some("user".into()),
+                permissions_password: Some("owner".into()),
+                ..Default::default()
+            }),
+        )?;
+        let protected = app.session.save_bytes(src_id)?;
+        assert!(app.session.extract_from_bytes("secret.pdf", &protected, None, &[0]).is_err());
+        assert!(app.session.extract_from_bytes("secret.pdf", &protected, Some("user"), &[0]).is_err());
+        assert!(app.session.extract_from_bytes("secret.pdf", &protected, Some("owner"), &[0]).is_ok());
+        Ok(())
+    }
+
+    /// #10239: pages copied from a PDF opened with its password keep that password for
+    /// Create ▸ Clipboard, but the clip's `Debug` form doesn't show it.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copied_pages_debug_leaves_out_the_password() -> Result<(), Box<dyn std::error::Error>> {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        let blank = app.session.create_blank(300.0, 500.0, 1)?;
+        app.open_bytes(&ctx, "plain.pdf", None, (*blank).clone())?;
+        let plain = app.views[0].id;
+        let protection = pdfcraft_engine::Protection { open_password: Some("open-pw-10239".into()), ..Default::default() };
+        app.session.apply(plain, pdfcraft_engine::Edit::Protect(protection))?;
+        let protected = app.session.save_bytes(plain)?;
+
+        app.open_bytes(&ctx, "secret.pdf", None, (*protected).clone())?;
+        app.submit_password(&ctx, Some("open-pw-10239".into()));
+        // The unlocked document opens through the open queue, which the host's threads run.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.views.len() < 2 && std::time::Instant::now() < deadline {
+            app.poll_pending_opens(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.views.len(), 2, "the protected document is open");
+        app.active = Some(1);
+        app.views[1].select_pages(&[0]);
+        assert!(app.execute(&ctx, "page.copy"));
+
+        let clip = app.page_clipboard.as_ref().ok_or("no page clip")?;
+        assert!(clip.password.is_some(), "the clip keeps the password it reads its pages with");
+        assert!(!format!("{clip:?}").contains("open-pw-10239"), "the clip's Debug form shows the password");
+
+        // Create ▸ Clipboard still opens the copied page with it.
+        let _ = app.clipboard.write(&[])?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 3, "a new PDF was created from the copied page");
+        Ok(())
+    }
 }
