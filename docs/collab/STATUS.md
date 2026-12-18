@@ -7839,3 +7839,26 @@ clippy under stable 1.99.x. Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `c247655bf` merged (2026-12-18)
+
+`origin/main` moved two commits past `bcb25e3ca` to `c247655bf` (#10197: `d3c1b0dbd`
+reports accurate disabled document command reasons, `crates/ui-egui/src/commands.rs`
+and its it test; 2 files +28). `merge-tree` rc 0 for both branches; merged `--no-ff`
+as `6364cc98f` (`feat/collab-adapter-projection`) and `02601c711`
+(`collab/integration`). Both heads are 0 behind `origin/main` and their trees match;
+`.github` (fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin
+`copoka/craft-libs@83724dbd` are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `6364cc98f`: `cargo xtask ci` 9/11 —
+fmt, pdf-deps, cli-no-default-features, layers 41, wasm, i18n-report, license-check,
+deny and parity green; nextest 10822 run, 10821 passed (10 slow), 1 failed, 33
+skipped — the one failure is the known load-bounded timing (sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 24.3 s under parallel load),
+which passes isolated on the same tree in 11.1 s; the other red is the known host-env
+upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x. Both
+branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
