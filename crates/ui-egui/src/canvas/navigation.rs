@@ -397,7 +397,11 @@ pub(crate) fn resolve_typed(typed: &str, labels: &[String], count: usize) -> Typ
         return if p < count { Typed::Page(p) } else { Typed::Unknown };
     }
     let number = pdfcraft_engine::print::position(t).or_else(|| {
-        let (negative, digits) = t.strip_prefix('-').map_or((false, t.strip_prefix('+').unwrap_or(t)), |d| (true, d));
+        // A position in parentheses that `position` could not parse is one too long for a `usize`.
+        let (negative, digits) = match t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            Some(inner) => (false, inner.trim()),
+            None => t.strip_prefix('-').map_or((false, t.strip_prefix('+').unwrap_or(t)), |d| (true, d)),
+        };
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
@@ -425,6 +429,10 @@ mod tests {
         assert_eq!(resolve_typed("0", &none, 4), Typed::Page(0));
         assert_eq!(resolve_typed("-3", &none, 4), Typed::Page(0));
         assert_eq!(resolve_typed("(0)", &none, 4), Typed::Page(0));
+        assert_eq!(resolve_typed("(99999999999999999999)", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("( 99999999999999999999 )", &none, 4), Typed::Page(3));
+        assert_eq!(resolve_typed("(-3)", &none, 4), Typed::Unknown);
+        assert_eq!(resolve_typed("()", &none, 4), Typed::Unknown);
     }
 
     #[test]
