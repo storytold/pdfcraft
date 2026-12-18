@@ -33,6 +33,7 @@ pub use combine_ui::{Columns as CombineColumns, CombineView, Lock as CombineLock
 mod commands;
 pub mod control;
 mod menus;
+pub use chrome::TAB_DEFAULT_WIDTH;
 pub use menus::MENU_ROW_PADDING;
 mod properties_session;
 /// Header & footer / watermark / background dialog types (tests and automation).

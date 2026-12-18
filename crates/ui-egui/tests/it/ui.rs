@@ -632,6 +632,22 @@ fn enabled(h: &Harness<'static, PiDFApp>, label: &str) -> Option<bool> {
     Some(h.query_by(|n| n.label().as_deref() == Some(label) && n.is_disabled()).is_none())
 }
 
+/// Every tab has the default width whatever its file name, while the strip has room: a short
+/// name doesn't make a small tab, and a long one ends in "…" instead of widening it.
+#[test]
+fn tabs_have_the_default_width_whatever_the_name() {
+    let long = "Statement for the office records, scanned twice.pdf";
+    let h = harness(move |app| {
+        app.open_bytes("a.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.open_bytes(long, None, FIXTURE.to_vec()).unwrap();
+    });
+    let tab = |label: &str| h.get_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().as_deref() == Some(label)).rect();
+    for name in ["a.pdf", long] {
+        let r = tab(name);
+        assert!((r.width() - pidf_ui_egui::TAB_DEFAULT_WIDTH).abs() < 0.5, "{name}: {r:?}");
+    }
+}
+
 #[test]
 fn tabs_shrink_to_fit_then_arrows_step_through_them_and_open_stays_in_sight() {
     // Five long names are wider than the strip: the tabs shrink instead of running under the

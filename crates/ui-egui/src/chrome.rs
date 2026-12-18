@@ -82,12 +82,12 @@ pub fn tab_strip(app: &mut PiDFApp, ui: &mut egui::Ui) {
                 let mut natural: Vec<f32> = Vec::with_capacity(app.views.len() + 1);
                 // (The main pane's tabs: split view's second pane has a strip of its own.)
                 for i in app.tabs_in(Place::Main) {
-                    if let Some(name) = crate::canvas::tab_label(app, i) {
-                        natural.push(tab_natural_width(ui, &t, &name));
+                    if crate::canvas::tab_label(app, i).is_some() {
+                        natural.push(TAB_DEFAULT_WIDTH);
                     }
                 }
                 if app.combine_tab.open {
-                    natural.push(tab_natural_width(ui, &t, tl!("Combine files")));
+                    natural.push(TAB_DEFAULT_WIDTH);
                 }
                 let gap = ui.spacing().item_spacing.x;
                 let overflow = tabs_overflow(&natural, tabs_width, gap, TAB_MIN_WIDTH);
@@ -371,7 +371,7 @@ pub(crate) fn pane_tab_strip(app: &mut PiDFApp, ui: &mut egui::Ui, strip: Rect, 
     let inner = Rect::from_min_max(strip.min + vec2(6.0, 2.0), strip.max - vec2(6.0, 0.0));
     let mut row = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Max)).id_salt(("tab-row", place)));
     row.spacing_mut().item_spacing.x = 4.0;
-    let natural: Vec<f32> = tabs.iter().filter_map(|&i| crate::canvas::tab_label(app, i)).map(|name| tab_natural_width(&row, &t, &name)).collect();
+    let natural: Vec<f32> = tabs.iter().filter_map(|&i| crate::canvas::tab_label(app, i)).map(|_| TAB_DEFAULT_WIDTH).collect();
     let cap = tab_cap(&natural, row.available_width(), 4.0, TAB_MIN_WIDTH);
     let mut close = None;
     let mut action = None;
@@ -427,6 +427,9 @@ pub(crate) fn pane_tab_strip(app: &mut PiDFApp, ui: &mut egui::Ui, strip: Rect, 
 const TAB_CHROME: f32 = 64.0;
 /// The narrowest a tab shrinks to before the strip scrolls: room for most of a name.
 const TAB_MIN_WIDTH: f32 = 180.0;
+/// Every tab's width, whatever its name (a long one ends in "…"; the tooltip has all of it),
+/// until there are more tabs than the strip holds: then they share it, down to [`TAB_MIN_WIDTH`].
+pub const TAB_DEFAULT_WIDTH: f32 = 220.0;
 /// The arrows either side of tabs that don't fit.
 const TAB_ARROW: f32 = 24.0;
 
@@ -467,12 +470,6 @@ fn arrow(ui: &mut egui::Ui, icon: &str, enabled: bool, tip: &str) -> bool {
 /// A tab name, at most 28 characters (longer names end in "…").
 fn tab_name(name: &str) -> String {
     if name.chars().count() > 28 { format!("{}…", name.chars().take(27).collect::<String>()) } else { name.to_string() }
-}
-
-/// The width a tab takes when nothing has to shrink.
-fn tab_natural_width(ui: &egui::Ui, t: &Tokens, name: &str) -> f32 {
-    let label = tab_name(name);
-    ui.fonts_mut(|f| f.layout_no_wrap(label, theme::regular(13.0), t.text).size().x) + TAB_CHROME
 }
 
 /// The widest any tab may be so that tabs of `natural` widths, `gap` apart, fit in `budget`:
@@ -518,18 +515,16 @@ struct TabSpec<'a> {
 fn tab(ui: &mut egui::Ui, spec: TabSpec<'_>, close: &mut Option<usize>) -> egui::Response {
     let TabSpec { id, theme: t, icon, name, file, dirty, active, index, cap, height, draggable } = spec;
     let font = theme::regular(13.0);
-    let mut label = tab_name(name);
-    // A shrunk tab shows as much of its name as fits (the tooltip has all of it).
-    if let Some(cap) = cap {
-        let room = (cap - TAB_CHROME).max(0.0);
-        label = crate::panels::ellipsized_prefix(&label, |s| crate::bidi::layout_ltr(ui, s.to_owned(), font.clone(), t.text).size().x <= room);
-    }
+    // The default width, or less once many tabs share the strip; the name shows as much of
+    // itself as fits (the tooltip has all of it).
+    let width = cap.map_or(TAB_DEFAULT_WIDTH, |cap| TAB_DEFAULT_WIDTH.min(cap));
+    let room = (width - TAB_CHROME).max(0.0);
+    let label =
+        crate::panels::ellipsized_prefix(&tab_name(name), |s| crate::bidi::layout_ltr(ui, s.to_owned(), font.clone(), t.text).size().x <= room);
     // Logical text, laid out explicitly left to right: the fork shapes and reorders it once,
     // and an Arabic file name keeps its extension at the visual end. AccessKit names stay logical.
     let label_color = if active { t.text } else { t.text_muted };
     let label_galley = crate::bidi::layout_ltr(ui, label.clone(), font.clone(), label_color);
-    let text_w = label_galley.size().x;
-    let width = cap.map_or(text_w + TAB_CHROME, |cap| (text_w + TAB_CHROME).min(cap));
     // Full strip height so the active tab sits on the mode bar instead of floating in the title bar.
     let height = ui.available_height().max(height);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
