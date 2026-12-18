@@ -8024,3 +8024,29 @@ to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `2f6c42be2` merged (2026-12-18)
+
+`origin/main` moved twelve commits past `191fa21bd` to `2f6c42be2` (the `fix/sec-xfa-reset-bounds`
+series: `320e5b918` bound XFA `resetData` matching and skip resets past the event budget, review
+fixes on the deadline/count caps and reset reports, `2f6c42be2` reset-count message; 2 files
++150/−2: `crates/engine/src/xfa.rs`, `crates/engine/src/tests.rs`). `merge-tree` rc 0 for both
+branches; merged `--no-ff` as `5da86f3fb` (`feat/collab-adapter-projection`) and `59a22f5fe`
+(`collab/integration`). Both heads are 0 behind `origin/main` and their trees match; `.github`
+(fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin `copoka/craft-libs@83724dbd`
+are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `59a22f5fe`: `cargo xtask ci` 9/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check,
+deny and parity green; nextest 10859 run, 10855 passed (23 slow), 4 failed, 33 skipped — the
+four failures are known timing cases (forms `many_options_and_values_match_in_linear_time`
+3.7 s, edit `forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so` 77.7 s, sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 23.4 s, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 160.6 s) and each passes
+isolated on the same tree (0.92 s / 16.44 s / 11.37 s / 36.65 s); the other red is the known
+host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x. Both
+branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
