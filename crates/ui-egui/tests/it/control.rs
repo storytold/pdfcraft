@@ -211,21 +211,22 @@ fn control_resize_reports_observed_dimensions_and_rejects_invalid_sizes() {
 #[test]
 fn control_focus_traverses_real_widgets_and_keyboard_activates() {
     let (mut h, c) = harness();
-    ok(&mut h, &c, "ui.focus", json!({"label": "Convert"}));
-    let convert = ok(&mut h, &c, "ui.inspect", json!({"query": "Convert", "role": "Button"}));
+    // The navigation rail's buttons: Bookmarks, then Page thumbnails.
+    ok(&mut h, &c, "ui.focus", json!({"label": "Bookmarks"}));
+    let bookmarks = ok(&mut h, &c, "ui.inspect", json!({"query": "Bookmarks", "role": "Button"}));
     let focused =
         |found: &serde_json::Value, label: &str| found["widgets"].as_array().unwrap().iter().any(|w| w["label"] == label && w["focused"] == true);
-    assert!(focused(&convert, "Convert"), "{convert}");
-    assert!(convert["widgets"].as_array().unwrap().iter().any(|w| w["label"] == "Convert" && w["focusable"] == true));
+    assert!(focused(&bookmarks, "Bookmarks"), "{bookmarks}");
+    assert!(bookmarks["widgets"].as_array().unwrap().iter().any(|w| w["label"] == "Bookmarks" && w["focusable"] == true));
     ok(&mut h, &c, "ui.key", json!({"key": "Tab"}));
-    let sign = ok(&mut h, &c, "ui.inspect", json!({"query": "E-Sign", "role": "Button"}));
-    assert!(focused(&sign, "E-Sign"), "{sign}");
+    let pages = ok(&mut h, &c, "ui.inspect", json!({"query": "Page thumbnails", "role": "Button"}));
+    assert!(focused(&pages, "Page thumbnails"), "{pages}");
     ok(&mut h, &c, "ui.key", json!({"key": "Tab", "modifiers": ["shift"]}));
-    let convert = ok(&mut h, &c, "ui.inspect", json!({"query": "Convert", "role": "Button"}));
-    assert!(focused(&convert, "Convert"), "{convert}");
+    let bookmarks = ok(&mut h, &c, "ui.inspect", json!({"query": "Bookmarks", "role": "Button"}));
+    assert!(focused(&bookmarks, "Bookmarks"), "{bookmarks}");
     ok(&mut h, &c, "ui.key", json!({"key": "Enter"}));
     let state = ok(&mut h, &c, "ui.state", json!({}));
-    assert_eq!(state["mode"], "Convert");
+    assert_eq!(state["right_panel"], "Bookmarks");
     assert_eq!(state["documents"][0]["dirty"], false);
 }
 
@@ -254,11 +255,14 @@ fn call_production(h: &mut Harness<'static, PiDFApp>, c: &ControlClient, method:
 #[test]
 fn production_key_release_survives_the_focus_change_its_press_causes() {
     let (mut h, c) = harness();
-    ok(&mut h, &c, "ui.focus", json!({"label": "Convert"}));
+    ok(&mut h, &c, "ui.focus", json!({"label": "Bookmarks"}));
     let reply = call_production(&mut h, &c, "ui.key", json!({"key": "Tab"}));
     reply.unwrap_or_else(|e| panic!("a Tab press that moves focus must not leave its release unapplied: {e}"));
-    let sign = ok(&mut h, &c, "ui.inspect", json!({"query": "E-Sign", "role": "Button"}));
-    assert!(sign["widgets"].as_array().unwrap().iter().any(|w| w["label"] == "E-Sign" && w["focused"] == true), "focus moved on the press: {sign}");
+    let pages = ok(&mut h, &c, "ui.inspect", json!({"query": "Page thumbnails", "role": "Button"}));
+    assert!(
+        pages["widgets"].as_array().unwrap().iter().any(|w| w["label"] == "Page thumbnails" && w["focused"] == true),
+        "focus moved on the press: {pages}"
+    );
     assert!(!h.ctx.input(|i| i.keys_down.contains(&egui::Key::Tab)), "the release reached egui: no stuck Tab");
 }
 
@@ -281,10 +285,10 @@ fn production_drag_releases_the_button_after_the_press_moves_focus() {
 #[test]
 fn control_button_focus_preserves_document_undo_redo_shortcuts() {
     let (mut h, c) = harness_pages(2);
-    ok(&mut h, &c, "ui.focus", json!({"label": "Convert"}));
+    ok(&mut h, &c, "ui.focus", json!({"label": "Bookmarks"}));
     ok(&mut h, &c, "ui.key", json!({"key": "Enter"}));
-    // A click on the chosen tab puts the workspace away.
-    ok(&mut h, &c, "ui.click", json!({"label": "Convert"}));
+    // A click on the chosen rail button puts the panel away.
+    ok(&mut h, &c, "ui.click", json!({"label": "Bookmarks"}));
     assert!(h.ctx.egui_wants_keyboard_input());
     assert!(!h.ctx.text_edit_focused());
     ok(&mut h, &c, "ui.command", json!({"id": "page.insert_blank"}));
@@ -320,9 +324,9 @@ fn control_focus_rejects_missing_ambiguous_disabled_and_nonfocusable_targets() {
         json!({"label": "does not exist"}),
         json!({"id": "not a number"}),
         json!({"id": 0}),
-        json!({"id": 1, "label": "Convert"}),
+        json!({"id": 1, "label": "Bookmarks"}),
         json!({"label": false}),
-        json!({"label": "Convert", "force": true}),
+        json!({"label": "Bookmarks", "force": true}),
         json!([]),
     ] {
         assert!(call(&mut h, &c, "ui.focus", params).is_err());
@@ -330,10 +334,10 @@ fn control_focus_rejects_missing_ambiguous_disabled_and_nonfocusable_targets() {
     let widgets = ok(&mut h, &c, "ui.inspect", json!({}));
     let nonfocusable = widgets["widgets"].as_array().unwrap().iter().find(|w| w["focusable"] == false).unwrap();
     assert!(call(&mut h, &c, "ui.focus", json!({"id": nonfocusable["id"]})).is_err());
-    let convert = widgets["widgets"].as_array().unwrap().iter().find(|w| w["label"] == "Convert").unwrap();
-    ok(&mut h, &c, "ui.focus", json!({"id": convert["id"]}));
-    let found = ok(&mut h, &c, "ui.inspect", json!({"query": "Convert", "role": "Button"}));
-    assert!(found["widgets"].as_array().unwrap().iter().any(|w| w["label"] == "Convert" && w["focused"] == true), "{found}");
+    let bookmarks = widgets["widgets"].as_array().unwrap().iter().find(|w| w["label"] == "Bookmarks").unwrap();
+    ok(&mut h, &c, "ui.focus", json!({"id": bookmarks["id"]}));
+    let found = ok(&mut h, &c, "ui.inspect", json!({"query": "Bookmarks", "role": "Button"}));
+    assert!(found["widgets"].as_array().unwrap().iter().any(|w| w["label"] == "Bookmarks" && w["focused"] == true), "{found}");
     // Home has no active document, so its document-only toolbar controls are disabled.
     ok(&mut h, &c, "ui.click", json!({"label": "Home"}));
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["home"], true);
@@ -2086,10 +2090,10 @@ fn click_and_drag_refuse_coordinates_that_overflow_like_move() {
         let e = call(&mut h, &c, method, params.clone()).expect_err(&format!("{method} {params} is refused"));
         assert!(e.starts_with(&format!("{method}: ")) && e.contains("finite"), "{e}");
         h.run_steps(4);
-        assert_eq!(ok(&mut h, &c, "ui.inspect", json!({ "query": "Convert", "role": "Button" }))["count"], 1);
+        assert_eq!(ok(&mut h, &c, "ui.inspect", json!({ "query": "Page thumbnails", "role": "Button" }))["count"], 1);
     }
-    let convert = ok(&mut h, &c, "ui.inspect", json!({ "query": "Convert", "role": "Button" }))["widgets"][0]["rect"].clone();
-    let (x, y) = (convert[0].as_f64().unwrap() + 4.0, convert[1].as_f64().unwrap() + 4.0);
+    let target = ok(&mut h, &c, "ui.inspect", json!({ "query": "Page thumbnails", "role": "Button" }))["widgets"][0]["rect"].clone();
+    let (x, y) = (target[0].as_f64().unwrap() + 4.0, target[1].as_f64().unwrap() + 4.0);
     assert_eq!(ok(&mut h, &c, "ui.click", json!({ "x": x, "y": y }))["clicked"], json!([x, y]));
     ok(&mut h, &c, "ui.drag", json!({ "from": [x, y], "to": [x + 10.0, y], "steps": 2 }));
 }

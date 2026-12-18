@@ -2712,8 +2712,18 @@ fn long_view_menu_fits_a_short_window() {
     crate::support::open_menu(&mut h, "View");
     h.run_steps(2);
     crate::support::menu_row(&h, "Rotate view").hover();
-    h.event(wheel(MouseWheelUnit::Point, -1000.0, TouchPhase::Move));
-    h.run_steps(6);
+    // Scroll a little at a time until Side panels is in view (the menu's rows are taller than egui's).
+    let in_view = |h: &Harness<'static, PiDFApp>| {
+        h.query_by(|n| n.role() == egui::accesskit::Role::MenuItem && n.label().as_deref() == Some("Side panels"))
+            .is_some_and(|n| n.rect().bottom() <= 400.0)
+    };
+    for _ in 0..20 {
+        if in_view(&h) {
+            break;
+        }
+        h.event(wheel(MouseWheelUnit::Point, -60.0, TouchPhase::Move));
+        h.run_steps(3);
+    }
     let after = crate::support::menu_row(&h, "Side panels").rect().bottom();
     assert!(after <= 400.0, "the menu scrolls Side panels into view: {after}");
     crate::support::menu_row(&h, "Side panels").hover();
