@@ -44,6 +44,9 @@ struct Retag<'a> {
     role_map: Dict,
     /// Indirect elements under the table still to look at.
     queue: Vec<ObjRef>,
+    /// Indirect arrays of children already walked: one listed again, or listing itself, is not
+    /// walked again, so a shared array costs one walk instead of one per listing (#10460).
+    arrays: HashSet<ObjRef>,
     /// How many elements changed.
     changed: usize,
 }
@@ -54,16 +57,16 @@ impl Retag<'_> {
     }
 
     /// Whether children `k` include structure elements (indirect or direct, also in an indirect
-    /// array of children).
-    fn has_tags(&self, k: &Object, depth: usize) -> bool {
+    /// array of children). `seen`: the indirect arrays already looked at, which held none.
+    fn has_tags(&self, k: &Object, depth: usize, seen: &mut HashSet<ObjRef>) -> bool {
         if depth > MAX_DEPTH {
             return false;
         }
         match k {
-            Object::Array(items) => items.iter().any(|i| self.has_tags(i, depth + 1)),
+            Object::Array(items) => items.iter().any(|i| self.has_tags(i, depth + 1, seen)),
             Object::Ref(r) => match &*self.doc.get(*r) {
                 Object::Dict(d) => d.contains(b"S"),
-                array @ Object::Array(_) => self.has_tags(array, depth + 1),
+                array @ Object::Array(_) => seen.insert(*r) && self.has_tags(array, depth + 1, seen),
                 _ => false,
             },
             Object::Dict(d) => d.contains(b"S"),
@@ -80,7 +83,7 @@ impl Retag<'_> {
         let Some(ty) = self.standard(d) else { return Ok(None) };
         // As written: a single child is often a reference to it, which must stay one.
         let kids = d.get(b"K").cloned();
-        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k, 0));
+        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k, 0, &mut HashSet::new()));
         let Some(block) = block_type(&ty, has_tags, root) else { return Ok(None) };
         let mut out = d.clone();
         out.set(b"S".to_vec(), Object::name(block));
@@ -95,7 +98,7 @@ impl Retag<'_> {
 
     /// Children `k` with direct table parts converted and indirect elements queued (references
     /// stay references; an indirect array of children is written out only when a direct table
-    /// part in it changed).
+    /// part in it changed, and only where it is first listed).
     fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<Object, LayoutTableError> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
@@ -107,7 +110,7 @@ impl Retag<'_> {
                     self.queue.push(*r);
                     k.clone()
                 }
-                array @ Object::Array(_) => {
+                array @ Object::Array(_) if self.arrays.insert(*r) => {
                     let converted = self.convert_kids(array, depth + 1)?;
                     if converted == *array { k.clone() } else { converted }
                 }
@@ -165,7 +168,7 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
         return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
     };
     let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), changed: 0 };
+    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashSet::new(), changed: 0 };
     if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
@@ -359,5 +362,26 @@ mod tests {
             doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K [5 0 R 5 0 R] >>", "<< /S /TR /K [6 0 R] >>", "<< /S /TD /K [5 0 R] >>"]);
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
         assert_eq!((ty(&d, 5), ty(&d, 6)), (b"Div".to_vec(), b"Div".to_vec()));
+    }
+
+    #[test]
+    fn children_arrays_listed_twice_at_every_level_are_walked_once() {
+        // #10460: an array that lists itself twice, and a chain of 64 arrays each listing the
+        // next twice above a row: walked once per listing, either took about 2^depth steps.
+        let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K 5 0 R >>", "[5 0 R 5 0 R]"]);
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(1));
+        assert_eq!(&*d.get(r(5)), &Object::Array(vec![Object::Ref(r(5)), Object::Ref(r(5))]), "the array is kept as written");
+
+        let levels = 64u32;
+        let mut objects = vec!["<< /S /Document /K [4 0 R] >>".to_string(), "<< /S /Table /K 5 0 R >>".to_string()];
+        objects.extend((5..5 + levels).map(|n| format!("[{0} 0 R {0} 0 R]", n + 1)));
+        let row = 5 + levels;
+        objects.push(format!("<< /S /TR /K [{} 0 R] >>", row + 1));
+        objects.push("<< /S /TD /K 0 >>".to_string());
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
+        for (n, want) in [(4, "Div"), (row, "Div"), (row + 1, "P")] {
+            assert_eq!(ty(&d, n), want.as_bytes(), "object {n}");
+        }
     }
 }
