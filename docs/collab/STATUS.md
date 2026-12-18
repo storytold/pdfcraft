@@ -8128,3 +8128,27 @@ the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `a05f4d973` merged (2026-12-18)
+
+`origin/main` moved 64 commits past `e483b4f51` to `4797be205` (merges #8881 and #10448:
+26 files +1692/−107) and then one more merge #9591 (`a05f4d973`, 44 commits: Scale pages —
+`scale_pages`/shared scales, UI panel and tests; 43 files +4637/−19). `merge-tree` was rc 0
+for `4797be205` against `7009720ba`; `a05f4d973` conflicted in
+`crates/organize/src/lib.rs` (kept the `Scale` re-exports beside `extract_template`/
+`revise_template`) and `crates/ui-egui/tests/it/main.rs` (kept `page_client` beside
+`page_scale`/`page_scale_shared`). Merged `--no-ff` as `c10d6a835` (`collab/integration`)
+and `193a1894c` (`feat/collab-adapter-projection`); both heads are 0 behind `origin/main`
+and their trees match; `.github` (fork base), `Cargo.toml`/`Cargo.lock` and pins
+`copoka/craft-libs@83724dbd` and `craft-crdt c87184c6` are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `193a1894c`: `cargo xtask ci` 10/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check,
+deny and parity green; nextest 11098 run, 11098 passed (7 slow), 33 skipped, 0 failed; the
+one red is the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy
+under stable 1.99.x. Both branches pushed to the fork; PR #9753's conflict (from #9591)
+is resolved and #9753/#9770 stay MERGEABLE.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
