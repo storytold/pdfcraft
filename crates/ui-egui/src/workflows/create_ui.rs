@@ -183,11 +183,12 @@ impl PdfCraftApp {
     /// size) or the text on the clipboard, as Acrobat does.
     pub(crate) fn create_from_clipboard(&mut self) {
         let sys_clip = self.read_clipboard();
-        if let Some(clip) = self.page_clipboard.clone()
+        if let Some(clip) = self.page_clipboard.as_ref()
             && clip.superseded_by_clip.is_none()
             && clip.matches_system_clip(&sys_clip)
         {
-            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, clip.password.as_deref(), &clip.pages).map_err(|e| e.to_string());
+            let password = clip.password.as_deref().map(String::as_str);
+            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, password, &clip.pages).map_err(|e| e.to_string());
             if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
                 self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
             }

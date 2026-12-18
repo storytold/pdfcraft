@@ -270,24 +270,29 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
 }
 
 /// The rectangle a finding reports for a cover at `rect`: an edge that overflowed to infinity (a fill under a huge
-/// scale) is the page's `crop` edge on that side, so the finding keeps numbers JSON can carry (#9530). Which text the
-/// cover hides is still decided on `rect` itself.
+/// scale), or is finite but too large to survive the consumers' f32 narrowing and x100 rounding, is the page's `crop`
+/// edge on that side, so the finding keeps numbers JSON can carry (#9530, #9975). Which text the cover hides is still
+/// decided on `rect` itself.
 fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
-    // An infinite low edge becomes the crop's low edge, but no higher than the finite high edge (a cover wholly left of
-    // or below the page); an infinite high edge likewise no lower than the finite low edge. The box stays ordered.
+    // An unusable low edge becomes the crop's low edge, but no higher than the usable high edge (a cover wholly left
+    // of or below the page); an unusable high edge likewise no lower than the usable low edge. The box stays ordered.
+    let fits = |v: f64| {
+        let f = v as f32;
+        f.is_finite() && (f * 100.0).is_finite()
+    };
     let low = |lo: f64, hi: f64, c: f64| {
-        if lo.is_finite() {
+        if fits(lo) {
             lo
-        } else if hi.is_finite() {
+        } else if fits(hi) {
             c.min(hi)
         } else {
             c
         }
     };
     let high = |lo: f64, hi: f64, c: f64| {
-        if hi.is_finite() {
+        if fits(hi) {
             hi
-        } else if lo.is_finite() {
+        } else if fits(lo) {
             c.max(lo)
         } else {
             c
