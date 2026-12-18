@@ -49,14 +49,26 @@ fn check(path: &Path, use_: FileUse) -> Result<(), FileError> {
 /// panel opens inside it), and the check is a snapshot: a file created before the panel opens
 /// can still fail, as only the panel decides then. `last` is the folder the service remembers
 /// for the request's purpose, used when the request names none; `joins` is whether this
-/// platform's panel joins the two (true for rfd on macOS, the panel for fewer than two types;
-/// the in-app chooser a `fallback` request asks for sets them apart everywhere).
+/// platform's panel joins the two (true for rfd on macOS). Fewer than two types are assumed to
+/// be rfd's joining panel; two or more are assumed to go to craft-dialogs' own panel, which sets
+/// folder and name apart - an assumption that every filter is listable (a real file type), so a
+/// Save with two filters where one is a wildcard still goes to rfd (no PdfCraft save has such
+/// filters today). A `fallback` request goes to the in-app chooser, which sets them apart
+/// everywhere and keeps the name; a request that is not a `fallback` one may still end in that
+/// chooser when the native panel answers `Unavailable`, and it opens with whatever name is left
+/// here. The probe of the joined path is a read of the folder, so it follows the agent folders in
+/// force like every other read.
 fn without_joined_save_name(mut request: PickRequest, last: Option<&Path>, joins: bool) -> PickRequest {
     if !joins || request.kind != PickKind::Save || request.filters.len() >= 2 || request.fallback {
         return request;
     }
     let collides = request.file_name.as_deref().is_some_and(|name| {
-        request.directory.as_deref().or(last).or(request.default_directory.as_deref()).is_some_and(|dir| dir.join(name).is_file())
+        request
+            .directory
+            .as_deref()
+            .or(last)
+            .or(request.default_directory.as_deref())
+            .is_some_and(|dir| check(dir, FileUse::Read).is_ok() && dir.join(name).is_file())
     });
     if collides {
         request.file_name = None;
@@ -112,6 +124,9 @@ impl Files for ConfinedFiles {
     }
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
+        // The save settles the request's own path, so it gets the same rule as a pick.
+        let last = self.inner.last_folder(&request.purpose);
+        let request = without_joined_save_name(request, last.as_deref(), self.joins_save_name);
         self.inner.save(request, bytes)
     }
 
@@ -183,6 +198,99 @@ mod tests {
     /// A Save request as the save flow builds it: the folder (when known) and a suggested name.
     fn save_request(directory: Option<&Path>, name: &str) -> PickRequest {
         PickRequest { directory: directory.map(Path::to_path_buf), ..PickRequest::save("document.save-as").file_name(name) }
+    }
+
+    // The existence probe is a read of a path an agent's request controls: outside the agent
+    // folders nothing is probed, so the name stays; inside them a collision still drops it.
+    #[test]
+    fn the_existence_probe_follows_the_agent_folders() {
+        let base = temp("probe-scope");
+        let (inside, outside) = (base.join("agents"), base.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(inside.join("contract.pdf"), b"%PDF").unwrap();
+        std::fs::write(outside.join("contract.pdf"), b"%PDF").unwrap();
+        let allowed = inside.clone();
+        let guard: agent_scope::Guard =
+            Arc::new(move |path, _| if path.starts_with(&allowed) { Ok(()) } else { Err(format!("outside: {}", path.display())) });
+
+        agent_scope::confine(Some(&guard), || {
+            let outside_request = without_joined_save_name(save_request(Some(&outside), "contract.pdf"), None, true);
+            assert_eq!(
+                outside_request.file_name.as_deref(),
+                Some("contract.pdf"),
+                "a folder outside the agent folders is not the request's to probe"
+            );
+            let inside_request = without_joined_save_name(save_request(Some(&inside), "contract.pdf"), None, true);
+            assert_eq!(inside_request.file_name, None, "inside them the collision is still found");
+        });
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// Records what the window's service forwards, for the Save path.
+    #[derive(Default)]
+    struct Recording {
+        saves: std::sync::Mutex<Vec<PickRequest>>,
+    }
+
+    impl Files for Recording {
+        fn pick(&self, _request: PickRequest) -> PickId {
+            PickId(0)
+        }
+
+        fn take_answer(&self, _id: PickId) -> Option<Picked> {
+            None
+        }
+
+        fn forget(&self, _id: PickId) {}
+
+        fn pending_pick(&self) -> Option<PendingPick> {
+            None
+        }
+
+        fn read(&self, _path: &Path) -> Result<Vec<u8>, FileError> {
+            Err(FileError::Unsupported)
+        }
+
+        fn write(&self, _path: &Path, _bytes: &[u8], _intent: WriteIntent) -> Result<bool, FileError> {
+            Err(FileError::Unsupported)
+        }
+
+        fn last_folder(&self, _purpose: &str) -> Option<PathBuf> {
+            None
+        }
+
+        fn save(&self, request: PickRequest, _bytes: Vec<u8>) -> PickId {
+            self.saves.lock().unwrap().push(request);
+            PickId(1)
+        }
+
+        fn can_pick(&self) -> bool {
+            false
+        }
+
+        fn browser_saves(&self) -> bool {
+            false
+        }
+    }
+
+    /// `Files::save` gets the same rule as `pick`: the forwarded Save request has no suggested
+    /// name the macOS panel would join to an existing file.
+    #[test]
+    fn a_save_through_the_service_leaves_off_a_colliding_name() {
+        let dir = temp("save-forward");
+        std::fs::write(dir.join("contract.pdf"), b"%PDF").unwrap();
+        let inner = Arc::new(Recording::default());
+        let files = ConfinedFiles::with_save_panel(inner.clone(), true);
+
+        files.save(save_request(Some(&dir), "contract.pdf"), b"%PDF".to_vec());
+        files.save(save_request(Some(&dir), "copy.pdf"), b"%PDF".to_vec());
+
+        let saves = inner.saves.lock().unwrap();
+        assert_eq!(saves.len(), 2);
+        assert_eq!(saves[0].file_name, None, "contract.pdf is a file in the folder, and a save joins the name too");
+        assert_eq!(saves[1].file_name.as_deref(), Some("copy.pdf"), "a name that names nothing is kept");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

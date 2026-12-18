@@ -345,6 +345,24 @@ fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
     assert_eq!(pending.request.directory.as_deref(), Some(dir.as_path()), "the panel starts beside the document");
     assert_eq!(pending.request.file_name, None, "contract.pdf exists, so NSSavePanel must not be told it is a folder");
 
+    // The same name first: the panel answers the document's own file, which is written and
+    // stays clean.
+    let before = std::fs::read(&source).unwrap();
+    app.host.files().answer_next(Picked::Saved { path: source.clone(), file_type: None }).unwrap();
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert_ne!(std::fs::read(&source).unwrap(), before, "the Save As wrote the document's own file");
+    {
+        let doc = app.session.get(id).unwrap();
+        assert!(!doc.dirty, "the document stays clean after being saved over itself");
+        let source_text = source.to_string_lossy().into_owned();
+        assert_eq!(doc.path.as_deref(), Some(source_text.as_str()));
+    }
+
+    // Then a new name: another edit makes the document dirty, and Save As asks again.
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    assert!(!app.save_active(&ctx, SaveTarget::As), "the picker holds the second Save As");
+
     // The panel answers the chosen path: the save writes it and the document takes it.
     app.host.files().answer_next(Picked::Saved { path: chosen.clone(), file_type: None }).unwrap();
     panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
