@@ -11,8 +11,6 @@ use std::{
 const MAX_VISIBILITY_WORK: usize = 1_048_576;
 
 const MAX_GROUPS: usize = 65_536;
-// Only paragraph/ActualText metadata is capped; visibility uses constant space at any depth.
-const MAX_MARKED_METADATA_DEPTH: usize = 256;
 const MAX_EXPRESSION_DEPTH: usize = 32;
 const MAX_EXPRESSION_WORK: usize = 4096;
 
@@ -27,7 +25,6 @@ pub(crate) struct Visibility {
     exhausted: Rc<Cell<bool>>,
     depth: usize,
     first_hidden: Option<usize>,
-    include_hidden: bool,
 }
 
 impl Visibility {
@@ -41,20 +38,6 @@ impl Visibility {
             exhausted: Rc::new(Cell::new(false)),
             depth: 0,
             first_hidden: None,
-            include_hidden: false,
-        }
-    }
-
-    /// Audit retained glyphs regardless of the document's default layer configuration.
-    pub(crate) fn including_hidden() -> Self {
-        Self {
-            inactive: Rc::new(Some(HashSet::new())),
-            memo: Rc::new(RefCell::new(HashMap::new())),
-            work: Rc::new(Cell::new(MAX_VISIBILITY_WORK)),
-            exhausted: Rc::new(Cell::new(false)),
-            depth: 0,
-            first_hidden: None,
-            include_hidden: true,
         }
     }
 
@@ -100,18 +83,12 @@ impl Visibility {
             exhausted: self.exhausted.clone(),
             depth: 0,
             first_hidden: None,
-            include_hidden: self.include_hidden,
         }
     }
 
     /// Report cumulative visibility without suppressing deeply nested ordinary content.
     pub(crate) fn visible(&self) -> bool {
         self.first_hidden.is_none()
-    }
-
-    /// Tell the text reader whether this close belongs to an untracked excess scope.
-    pub(crate) fn overflowing(&self) -> bool {
-        self.depth > MAX_MARKED_METADATA_DEPTH
     }
 
     /// Update BMC/BDC/EMC scopes, resolving named OC properties in the current resources.
@@ -156,7 +133,12 @@ impl Visibility {
     pub(crate) fn xobject_visible(&self, doc: &Document, xobjects: Option<&Dict>, name: &[u8]) -> bool {
         xobjects.and_then(|d| d.get(name)).is_none_or(|o| {
             let object = doc.resolve(o);
-            object.as_dict().and_then(|d| d.get(b"OC")).is_none_or(|oc| self.object_visible(doc, oc))
+            match &*object {
+                Object::Stream(stream) => stream.dict.get(b"OC"),
+                Object::Dict(dict) => dict.get(b"OC"),
+                _ => None,
+            }
+            .is_none_or(|oc| self.object_visible(doc, oc))
         })
     }
 
@@ -179,9 +161,6 @@ impl Visibility {
 
     /// Evaluate an OCG or OCMD; a valid VE overrides membership policy.
     pub(crate) fn object_visible(&self, doc: &Document, value: &Object) -> bool {
-        if self.include_hidden {
-            return true;
-        }
         let reference = value.as_ref();
         if let Some(reference) = reference
             && let Ok(memo) = self.memo.try_borrow()
@@ -288,8 +267,11 @@ mod tests {
         }
         assert!(visibility.check_budget().is_err());
         assert!(!visibility.object_visible(&doc, &member));
-        assert!(Visibility::new(&doc).check_budget().is_ok());
-        assert!(Visibility::including_hidden().object_visible(&doc, &member));
+        let next_read = Visibility::new(&doc);
+        assert!(next_read.check_budget().is_ok());
+        assert!(next_read.object_visible(&doc, &member));
+        // Audit extraction does not instantiate this evaluator; its retained-glyph behavior
+        // is covered through the reader in optional_content_tests.
     }
 
     /// Checks that membership cache reuses results across marked scopes and form visits.
