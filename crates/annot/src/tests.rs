@@ -6929,3 +6929,77 @@ endstream",
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
+
+/// Two pages list the same Apple Markup stamp and each also has an inline annotation whose page
+/// transform writes `/Annots`. The stamp belongs to page 1: moving page 2 must not drop the
+/// stamp's private editable-ink data, while moving its owner page still does.
+fn shared_apple_markup_document() -> Document {
+    document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R << /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>] /AAPL:PPK 6 0 R /AAPL:PPKHash 6 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R << /Type /Annot /Subtype /Square /Rect [200 200 250 250] >>] /AAPL:PPK 6 0 R /AAPL:PPKHash 6 0 R >>",
+        b"<< /Type /Annot /Subtype /Stamp /Rect [100 100 200 150] /F 4 /AAPL:AKExtras << /PPKType (draw) >> >>",
+        b"<< /Length 0 >>
+stream
+
+endstream",
+    ])
+}
+
+#[test]
+fn an_unowned_shared_annotations_apple_private_copy_survives_another_pages_inline_transform() {
+    let mut doc = shared_apple_markup_document();
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    assert!(transform_annotations(&mut doc, 1, m).unwrap());
+    assert!(doc.repair_log().iter().any(|l| l.contains("Apple Markup")), "{:?}", doc.repair_log());
+    let doc = reopen(&doc);
+    let page1 = doc.get(page_refs(&doc).unwrap()[0]);
+    let page1 = page1.as_dict().unwrap();
+    assert!(page1.contains(b"AAPL:PPK") && page1.contains(b"AAPL:PPKHash"), "page 1's private page copy stays");
+    let shared = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the shared stamp");
+    assert!(shared.contains(b"AAPL:AKExtras"), "the page that does not own the stamp kept its private editable-ink data");
+    assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"), "the owner page still lists the stamp with its private data");
+    let page2 = doc.get(page_refs(&doc).unwrap()[1]);
+    let page2 = page2.as_dict().unwrap();
+    assert!(!page2.contains(b"AAPL:PPK") && !page2.contains(b"AAPL:PPKHash"), "page 2's own stale copy is dropped");
+    assert_eq!(rect(&list(&doc, 1)[1]), [210.0, 220.0, 260.0, 270.0], "page 2's inline annotation moved");
+    assert_eq!(rect(&shared), [100.0, 100.0, 200.0, 150.0], "the page that does not own the stamp did not move it");
+
+    let mut doc = doc;
+    assert!(transform_annotations(&mut doc, 0, m).unwrap());
+    assert!(doc.repair_log().iter().any(|l| l.contains("Apple Markup")), "{:?}", doc.repair_log());
+    let doc = reopen(&doc);
+    let shared = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the moved shared stamp");
+    assert_eq!(rect(&shared), [110.0, 120.0, 210.0, 170.0], "the owner page moved the shared stamp");
+    assert!(!shared.contains(b"AAPL:AKExtras"), "the owner page's inline write still drops the stamp's stale Apple copy");
+    assert!(!list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
+    let page1 = doc.get(page_refs(&doc).unwrap()[0]);
+    let page1 = page1.as_dict().unwrap();
+    assert!(!page1.contains(b"AAPL:PPK") && !page1.contains(b"AAPL:PPKHash"));
+    assert_eq!(rect(&list(&doc, 0)[1]), [20.0, 30.0, 70.0, 80.0], "page 1's inline annotation moved");
+}
+
+#[test]
+fn a_locked_annotations_apple_private_copy_survives_a_refused_transform() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R << /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>] /AAPL:PPK 5 0 R /AAPL:PPKHash 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Stamp /Rect [100 100 200 150] /F 132 /AAPL:AKExtras << /PPKType (draw) >> >>",
+        b"<< /Length 0 >>
+stream
+
+endstream",
+    ]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before);
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"), "the locked stamp keeps its private editable-ink data");
+    let page = doc.get(page_refs(&doc).unwrap()[0]);
+    let page = page.as_dict().unwrap();
+    assert!(page.contains(b"AAPL:PPK") && page.contains(b"AAPL:PPKHash"));
+    assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
+}

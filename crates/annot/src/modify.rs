@@ -4,7 +4,9 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, page_refs, set_annots};
+use super::lookup::{
+    annot_dict, annot_ref, annotation_flags, annots, change_annots, change_annots_with, is_fill_sign, page_ref, page_refs, set_annots,
+};
 use super::text_style::{self, TextStyle};
 use super::types::{
     BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
@@ -863,7 +865,12 @@ pub fn transform_annotations_with_owners(doc: &mut Document, page: usize, m: [f6
     }
     // An inline dictionary has no object of its own to change: its page's `/Annots` is written.
     if inline {
-        change_annots(doc, p, list)?;
+        // Only this page's own, unlocked annotations were written here. Apple Markup's private
+        // editable-ink copy on a shared annotation belongs to the page that owns it: dropping it
+        // from an unselected owner (or a locked annotation) would change what that page shows.
+        change_annots_with(doc, p, list, |doc, owner, d| {
+            annotation_flags(doc, d) & FLAG_LOCKED == 0 && owner.is_none_or(|r| owners.objects.get(&r) == Some(&page))
+        })?;
     }
     Ok(changed)
 }
