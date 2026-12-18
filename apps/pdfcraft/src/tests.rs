@@ -175,7 +175,7 @@ fn a_software_renderer_is_shown_to_the_user() {
 #[test]
 fn a_failed_update_says_why_at_the_next_start() {
     // Issue #5546: the Windows update helper failed, started the old copy again, and left its
-    // reason where craft-update's `take_failure` reads it (`self-update-error.txt` in the logs).
+    // reason in `self-update-error.txt` in the logs.
     let root = std::env::temp_dir().join(format!("pdfcraft-update-failure-{}", std::process::id()));
     let paths = craft_update::Paths::under(&root);
     std::fs::create_dir_all(paths.logs()).unwrap();
