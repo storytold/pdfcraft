@@ -381,20 +381,18 @@ pub(crate) fn precheck_untagged(doc: &pdfcraft_engine::Document, edit: &mut Opti
             Some(Untagged::Nothing(left_untouched(&plan, &crate::i18n::words)))
         }
         Err(e) => {
-            *edit = None;
-            Some(Untagged::Failed(e.to_string()))
+            // Said as a refused edit is, with the action's name, so the sentence tells which one failed.
+            let label = edit.take().map(|edit| crate::i18n::edit_label(&edit.label())).unwrap_or_default();
+            Some(Untagged::Failed(crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &label), ("e", &e.to_string())])))
         }
     }
 }
 
-/// The plan's notes, said through `words`, then each tagged page it skipped and why (the reasons
-/// are the engine's own and stay as they are).
+/// The plan's notes, then each tagged page it skipped and why, all said through `words`.
 fn left_untouched(plan: &pdfcraft_engine::a11y::UntaggedArtifacts, words: pdfcraft_engine::a11y::Words) -> Vec<String> {
-    let skipped = plan
-        .skipped
-        .iter()
-        .filter(|s| s.reason != pdfcraft_engine::a11y::NO_TAGS)
-        .map(|s| crate::i18n::fmt(tl!("Page {p} was skipped: {reason}"), &[("p", &s.page.saturating_add(1).to_string()), ("reason", &s.reason)]));
+    let skipped = plan.skipped.iter().filter(|s| s.reason != pdfcraft_engine::a11y::NO_TAGS).map(|s| {
+        crate::i18n::fmt(tl!("Page {p} was skipped: {reason}"), &[("p", &s.page.saturating_add(1).to_string()), ("reason", &words(&s.reason))])
+    });
     plan.notes.iter().map(|n| n.said(words)).chain(skipped).collect()
 }
 
@@ -427,7 +425,7 @@ fn post(app: &mut crate::PdfCraftApp, head: String, details: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use pdfcraft_engine::a11y::{UntaggedArtifacts, UntaggedNote, WORDINGS};
+    use pdfcraft_engine::a11y::{SkippedPage, UntaggedArtifacts, UntaggedNote, WORDINGS};
 
     /// The plan's notes reach the notice through the interface's translation, count and all.
     #[test]
@@ -436,5 +434,15 @@ mod tests {
         let plan = UntaggedArtifacts { notes: vec![UntaggedNote { pattern, n: 3 }], ..UntaggedArtifacts::default() };
         let said = super::left_untouched(&plan, &|w: &str| if w == pattern { "{n} formulaires illisibles.".into() } else { w.into() });
         assert_eq!(said, ["3 formulaires illisibles."]);
+    }
+
+    /// The reason a page was skipped is said in the interface's language too.
+    #[test]
+    fn skipped_page_reasons_are_said_in_the_interface_language() {
+        let reason = WORDINGS.iter().copied().find(|w| w.contains("missing, damaged")).expect("listed");
+        let plan = UntaggedArtifacts { skipped: vec![SkippedPage { page: 1, reason: reason.into() }], ..UntaggedArtifacts::default() };
+        let said = super::left_untouched(&plan, &|w: &str| if w == reason { "illisible".into() } else { w.into() });
+        assert_eq!(said.len(), 1);
+        assert!(said.iter().all(|s| s.contains("illisible") && !s.contains("damaged")), "{said:?}");
     }
 }

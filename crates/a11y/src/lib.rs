@@ -599,6 +599,14 @@ pub const WORDINGS: &[&str] = &[
     untagged::NOTE_UNREAD,
     untagged::NOTE_SPLIT,
     untagged::NOTE_SPLIT_PATHS,
+    // Why a tagged page was left as it is.
+    untagged::DAMAGED,
+    untagged::REASON_TOO_MUCH,
+    untagged::REASON_UNRELIABLE,
+    untagged::REASON_NESTING,
+    untagged::REASON_UNPAIRED,
+    untagged::REASON_OPEN,
+    untagged::REASON_NO_ROOT,
 ];
 
 #[derive(Clone, Debug, PartialEq)]

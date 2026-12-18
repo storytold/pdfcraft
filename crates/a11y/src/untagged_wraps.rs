@@ -11,7 +11,7 @@ use std::ops::Range;
 use pdfcraft_content::{Op, Pieces};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
-use crate::untagged::Claims;
+use crate::untagged::{Claims, REASON_NESTING, REASON_NO_ROOT, REASON_OPEN, REASON_UNPAIRED};
 
 const OPEN: &[u8] = b"/Artifact BMC\n";
 const CLOSE: &[u8] = b"\nEMC\n";
@@ -184,7 +184,7 @@ impl<'a> Planner<'a> {
     /// Why nothing can be planned: the pairs don't match, or nest deeper than this reads.
     pub(crate) fn plan(mut self, pieces: &Pieces, ops: &[Op]) -> Result<Wraps, String> {
         let frames = self.read(pieces, ops)?;
-        let root = frames.len().checked_sub(1).ok_or("its content has no root")?;
+        let root = frames.len().checked_sub(1).ok_or(REASON_NO_ROOT)?;
         let mut marks: Vec<(usize, u8, &'static [u8])> = Vec::new();
         wrap_frame(&frames, root, pieces, &mut marks, &mut self.wraps);
         marks.sort_by_key(|&(at, order, _)| (at, order));
@@ -207,7 +207,7 @@ impl<'a> Planner<'a> {
             };
             if let Some(kind) = opens {
                 if open.len() >= MAX_NESTING {
-                    return Err(format!("its content nests more than {MAX_NESTING} levels deep"));
+                    return Err(REASON_NESTING.into());
                 }
                 open.push(Frame::new(kind, start));
                 continue;
@@ -218,20 +218,20 @@ impl<'a> Planner<'a> {
                         close(&mut open, &mut done, end, &mut self.wraps)?;
                         continue;
                     }
-                    Some(false) => return Err(format!("its content operators don't pair up (an unmatched {})", String::from_utf8_lossy(&op.op))),
+                    Some(false) => return Err(REASON_UNPAIRED.into()),
                     None => {}
                 }
             }
             let leaf = self.leaf(op);
             let covered = PATH_ENDS.contains(&op.op.as_slice()) && open.iter().any(|f| !f.descends());
             let class = self.path(op, pieces, leaf, covered);
-            let top = open.last_mut().ok_or("its content has no root")?;
+            let top = open.last_mut().ok_or(REASON_NO_ROOT)?;
             top.items = top.items.saturating_add(usize::from(class == Leaf::Item));
             top.barrier |= class == Leaf::Barrier;
             top.units.push(Unit::Leaf { start, end, class });
         }
         if open.len() != 1 {
-            return Err("its content leaves a q, BT, BX or marked-content sequence open".into());
+            return Err(REASON_OPEN.into());
         }
         done.extend(open.pop());
         Ok(done)
@@ -373,12 +373,12 @@ impl<'a> Planner<'a> {
 
 /// Close the innermost pair at `end` and add it to its parent.
 fn close(open: &mut Vec<Frame>, done: &mut Vec<Frame>, end: usize, wraps: &mut Wraps) -> Result<(), String> {
-    let mut frame = open.pop().ok_or("its content has no root")?;
+    let mut frame = open.pop().ok_or(REASON_NO_ROOT)?;
     frame.end = end;
     if frame.kind == Kind::Mark(Mark::Orphan) {
         wraps.orphans = wraps.orphans.saturating_add(1);
     }
-    let parent = open.last_mut().ok_or("its content operators don't pair up")?;
+    let parent = open.last_mut().ok_or(REASON_UNPAIRED)?;
     parent.items = parent.items.saturating_add(frame.items);
     parent.barrier |= frame.barrier;
     parent.units.push(Unit::Frame(done.len()));
