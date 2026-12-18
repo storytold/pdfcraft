@@ -41,7 +41,7 @@ const MAX_RESTATED: usize = 256;
 const MAX_CLIPS: usize = 256;
 const MAX_CLIP_OPS: usize = 4_096;
 /// The most inherited operator bytes a restack may replay for moved objects.
-const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 /// The most operator ranges one object may move as.
 const MAX_RANGES: usize = 1_000;
 const MAX_COORDINATE: f64 = 1e12;
@@ -281,6 +281,64 @@ struct Marked {
     structure: bool,
 }
 
+/// Whether each marked range closes every `q` and `BT` it opens, and closes none it did not open.
+fn marked_balances(ops: &[Op], marked: &[Marked]) -> Vec<bool> {
+    let n = ops.len();
+    let mut q = vec![0i32; n + 1];
+    let mut text = vec![0i32; n + 1];
+    for (i, op) in ops.iter().enumerate() {
+        q[i + 1] = q[i]
+            + match op.op.as_slice() {
+                b"q" => 1,
+                b"Q" => -1,
+                _ => 0,
+            };
+        text[i + 1] = text[i]
+            + match op.op.as_slice() {
+                b"BT" => 1,
+                b"ET" => -1,
+                _ => 0,
+            };
+    }
+    let size = (n + 1).next_power_of_two();
+    let mut q_min = vec![i32::MAX; 2 * size];
+    let mut text_min = vec![i32::MAX; 2 * size];
+    for i in 0..=n {
+        q_min[size + i] = q[i];
+        text_min[size + i] = text[i];
+    }
+    for i in (1..size).rev() {
+        q_min[i] = q_min[2 * i].min(q_min[2 * i + 1]);
+        text_min[i] = text_min[2 * i].min(text_min[2 * i + 1]);
+    }
+    let range_min = |tree: &[i32], l: usize, r: usize| {
+        let (mut l, mut r, mut out) = (l + size, r + size, i32::MAX);
+        while l < r {
+            if l & 1 == 1 {
+                out = out.min(tree[l]);
+                l += 1;
+            }
+            if r & 1 == 1 {
+                r -= 1;
+                out = out.min(tree[r]);
+            }
+            l /= 2;
+            r /= 2;
+        }
+        out
+    };
+    marked
+        .iter()
+        .map(|m| {
+            if !m.closed || m.end > n || m.end < m.start {
+                return false;
+            }
+            let (s, e) = (m.start, m.end);
+            q[e] == q[s] && range_min(&q_min, s + 1, e + 1) >= q[s] && text[e] == text[s] && range_min(&text_min, s + 1, e + 1) >= text[s]
+        })
+        .collect()
+}
+
 /// The scopes of a page, and the innermost one holding each operator.
 struct Scopes {
     list: Vec<Scope>,
@@ -288,6 +346,8 @@ struct Scopes {
     marked: Vec<Marked>,
     /// The innermost marked-content sequence holding each operator.
     marked_of: Vec<Option<usize>>,
+    /// Whether each marked-content range is balanced in `q`/`BT` scopes.
+    marked_balanced: Vec<bool>,
 }
 
 impl Scopes {
@@ -354,7 +414,8 @@ impl Scopes {
                 of[i] = stack.last().copied();
             }
         }
-        Ok(Self { list, of, marked, marked_of })
+        let marked_balanced = marked_balances(ops, &marked);
+        Ok(Self { list, of, marked, marked_of, marked_balanced })
     }
 
     /// The innermost scope holding all of `min..=max`.
@@ -900,7 +961,8 @@ impl Sheet {
         let wrapper_meta: Vec<Option<(Object, Option<usize>)>> = entries
             .iter()
             .map(|entry| {
-                let dict = doc.resolve(entry).as_dict()?;
+                let resolved = doc.resolve(entry);
+                let dict = resolved.as_dict()?;
                 if dict.get(b"PCWrap").is_none() {
                     return None;
                 }
@@ -1450,7 +1512,7 @@ impl Sheet {
                     continue;
                 }
                 let encloses = m.closed && m.start <= range.start && m.end >= range.end;
-                let whole = encloses && self.clean_range(m.start..m.end, owned) && self.balanced(&(m.start..m.end));
+                let whole = encloses && self.scopes.marked_balanced.get(id).copied().unwrap_or(false) && self.clean_range(m.start..m.end, owned);
                 if whole {
                     range = m.start..m.end;
                 } else if m.oc {
@@ -2235,6 +2297,26 @@ impl Sheet {
     }
 }
 
+/// Replay header for an Added item's preview, reconstructed from the effective frame before its
+/// occurrence and applied from the page's initial state. `Some(empty)` means no header is needed.
+pub(crate) fn added_preview_opening(doc: &Document, page: usize, index: usize) -> Result<Option<Vec<u8>>, EditError> {
+    let sheet = Sheet::open(doc, page)?;
+    let levels = sheet.levels(doc, page)?;
+    let target = ObjectTarget { kind: ObjectKind::Added, index };
+    let Some(level) = levels.iter().find(|level| level.target == target) else { return Ok(None) };
+    let Unit::Entry(entry) = &level.unit else { return Ok(None) };
+    let pos = sheet.entry_ops.get(*entry).copied().unwrap_or(sheet.ops.len());
+    let mut positions = BTreeSet::new();
+    positions.insert(pos);
+    let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;
+    let Some(frame) = frames.get(&pos) else { return Ok(None) };
+    let initial = Frame { ctm: Matrix::IDENTITY, paint: PaintState::default(), clips: Vec::new(), unsupported: None, bad_matrix: false };
+    if frame.same_as(&initial) {
+        return Ok(Some(Vec::new()));
+    }
+    Ok(Some(sheet.opening(frame, Matrix::IDENTITY)?))
+}
+
 /// Restack objects on `page` (0-based) as one undoable rewrite. The group keeps its own paint
 /// order and moves above or below the object it is next to, or to the page's front or back.
 /// Returns whether anything moved: an object already at the end it is sent to changes nothing.
@@ -2314,6 +2396,17 @@ fn restack_inner(
         }
     }
     let selected_op = |i: usize| moved_mask.get(i).copied().unwrap_or(false);
+    let mut selected_paint_mask = moved_mask.clone();
+    for level in &selected {
+        let start = level.first.min(level.end).min(sheet.ops.len());
+        let end = level.end.min(sheet.ops.len());
+        for (i, op) in sheet.ops.iter().enumerate().take(end).skip(start) {
+            if is_paint(op) {
+                selected_paint_mask[i] = true;
+            }
+        }
+    }
+    let selected_paint = |i: usize| selected_paint_mask.get(i).copied().unwrap_or(false);
     let mut wrapper_mask = vec![false; sheet.ops.len()];
     for w in &discarded_wrappers {
         let first = sheet.entry_ops[*w];
@@ -2325,8 +2418,9 @@ fn restack_inner(
     let discarded_op = |i: usize| selected_op(i) || wrapper_mask.get(i).copied().unwrap_or(false);
     let paint_after = |end: usize| sheet.ops.iter().enumerate().skip(end).any(|(_, op)| is_paint(op));
     let paint_before = |start: usize| sheet.ops.iter().enumerate().take(start).skip(back_floor).any(|(_, op)| is_paint(op));
-    // Unselectable paint between two members is crossed by moving the group as one.
-    let paint_between = (min_start..max_end).any(|i| !selected_op(i) && sheet.ops.get(i).is_some_and(is_paint));
+    // Unselectable paint between two members is crossed by moving the group as one; paint of a
+    // selected blocked level is still part of the selection for this endpoint check.
+    let paint_between = (min_start..max_end).any(|i| !selected_paint(i) && sheet.ops.get(i).is_some_and(is_paint));
     let above_back_floor = levels[..first].iter().all(|level| level.end <= back_floor);
     let too_far = || {
         EditError::Invalid(

@@ -11,7 +11,7 @@ const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 const BLOCK_TOLERANCE: f64 = 0.01;
 
 fn block_buckets(blocks: &[TextBlock]) -> std::collections::HashMap<(&str, i64, i64, i64, i64), Vec<usize>> {
-    let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
+    let cell = |v: f64| v.is_finite().then(|| (v / (2.0 * BLOCK_TOLERANCE)).floor() as i64);
     let mut buckets: std::collections::HashMap<(&str, i64, i64, i64, i64), Vec<usize>> = std::collections::HashMap::new();
     for (i, b) in blocks.iter().enumerate() {
         if let (Some(x), Some(y), Some(w), Some(h)) = (cell(b.rect[0]), cell(b.rect[1]), cell(b.rect[2]), cell(b.rect[3])) {
@@ -23,7 +23,7 @@ fn block_buckets(blocks: &[TextBlock]) -> std::collections::HashMap<(&str, i64, 
 
 /// Whether more than one paragraph in `blocks` matches `key`, using a prebuilt bucket index.
 fn key_ambiguous(key: &BlockKey, blocks: &[TextBlock], buckets: &std::collections::HashMap<(&str, i64, i64, i64, i64), Vec<usize>>) -> bool {
-    let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
+    let cell = |v: f64| v.is_finite().then(|| (v / (2.0 * BLOCK_TOLERANCE)).floor() as i64);
     let rect = key.rect();
     let (Some(x), Some(y), Some(w), Some(h)) = (cell(rect[0]), cell(rect[1]), cell(rect[2]), cell(rect[3])) else { return false };
     let mut found = 0usize;
@@ -65,7 +65,7 @@ fn key_ambiguous(key: &BlockKey, blocks: &[TextBlock], buckets: &std::collection
 }
 
 fn ambiguous_blocks(blocks: &[TextBlock]) -> Vec<bool> {
-    let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
+    let cell = |v: f64| v.is_finite().then(|| (v / (2.0 * BLOCK_TOLERANCE)).floor() as i64);
     let buckets = block_buckets(blocks);
     let mut out = vec![false; blocks.len()];
     let matches = |i: usize, j: usize| {

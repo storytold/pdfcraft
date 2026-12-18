@@ -386,14 +386,15 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
 
 /// A restack replay wrapper around a content entry: `(owner, owner entry occurrence, closing)`.
 fn replay_wrapper(doc: &Document, entry: &Object) -> Option<(ObjRef, usize, bool)> {
-    let dict = doc.resolve(entry).as_dict()?;
+    let resolved = doc.resolve(entry);
+    let dict = resolved.as_dict()?;
     if dict.get(b"PCWrap").is_none() {
         return None;
     }
     let Object::Ref(owner) = dict.get(b"PCOwner")? else { return None };
     let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
-    let Object::Stream(stream) = &*doc.resolve(entry) else { return None };
-    let bytes = stream.decoded_within(64 * 1024).ok()?;
+    let Object::Stream(stream) = &*resolved else { return None };
+    let bytes = stream.decoded_within(crate::restack::MAX_REPLAY_BYTES).ok()?;
     let closing = if crate::restack::replay_opening_valid(&bytes, false) {
         false
     } else if crate::restack::replay_closing_valid(&bytes) {
@@ -487,7 +488,14 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
             && crate::restack::replay_owner_at(&entry_refs, &wrappers, open) == Some(pos)
             && crate::restack::replay_owner_at(&entry_refs, &wrappers, close) == Some(pos)
         {
-            isolated = vec![raw[open].clone(), raw[pos].clone(), raw[close].clone()];
+            match crate::restack::added_preview_opening(doc, page, index).ok().flatten() {
+                Some(bytes) if bytes.is_empty() => isolated = vec![raw[pos].clone()],
+                Some(bytes) => {
+                    let opener = doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)));
+                    isolated = vec![Object::Ref(opener), raw[pos].clone(), raw[close].clone()];
+                }
+                None => isolated = vec![raw[open].clone(), raw[pos].clone(), raw[close].clone()],
+            }
         }
     }
     // An unwrapped item's stream starts from the page's initial graphics state: `place_tagged`
