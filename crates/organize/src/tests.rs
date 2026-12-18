@@ -2017,7 +2017,7 @@ fn combine_keeps_the_first_target_of_a_shared_name_and_both_local_links() {
 }
 
 #[test]
-fn combine_keeps_the_first_destination_across_both_catalog_tables() {
+fn combine_keeps_first_destination_in_each_catalog_table() {
     let modern = doc_c();
     let mut legacy = modern.clone();
     let target_page = pages(&legacy).unwrap()[1].obj;
@@ -2035,7 +2035,7 @@ fn combine_keeps_the_first_destination_across_both_catalog_tables() {
         let out = full_roundtrip(&combine(&[("First", first), ("Second", second)]).unwrap());
         let ps = pages(&out).unwrap();
         assert_eq!(copied_destination(&out, b"chap2", first_is_legacy).unwrap()[0], Object::Ref(ps[1].obj));
-        assert!(copied_destination(&out, b"chap2", !first_is_legacy).is_none());
+        assert_eq!(copied_destination(&out, b"chap2", !first_is_legacy).unwrap()[0], Object::Ref(ps[3].obj));
         for (link_page, target_page) in [(0, 1), (2, 3)] {
             assert_eq!(annots(&out, link_page)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(ps[target_page].obj));
         }

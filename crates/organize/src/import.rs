@@ -469,17 +469,20 @@ fn resources_with_ancestors(src: &Document, page: &Dict) -> Option<Object> {
     merged.filter(|_| added).map(Object::Dict)
 }
 
-/// Look up a named destination in the source (`/Dests` dictionary or `/Names /Dests` tree).
-fn named_dest(src: &Document, name: &[u8]) -> Option<Object> {
+/// Prefer the destination's typed table. Accept the other table for a local malformed
+/// reference only when its typed table has no entry, matching the renderer.
+fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> {
     let catalog = src.get(src.root()?).as_dict().cloned()?;
-    if let Some(dests) = catalog.get(b"Dests").map(|d| src.resolve(d))
-        && let Some(v) = dests.as_dict().and_then(|d| d.get(name))
-    {
-        return Some(src.resolve(v).as_ref().clone());
-    }
-    let names = src.resolve(catalog.get(b"Names")?);
-    let tree = names.as_dict()?.get(b"Dests")?.clone();
-    name_tree_lookup(src, &tree, name, 0, &mut HashSet::new())
+    let legacy = || {
+        let dests = src.resolve(catalog.get(b"Dests")?);
+        Some(src.resolve(dests.as_dict()?.get(name)?).as_ref().clone())
+    };
+    let tree = || {
+        let names = src.resolve(catalog.get(b"Names")?);
+        let tree = names.as_dict()?.get(b"Dests")?;
+        name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
+    };
+    if legacy_name { legacy().or_else(tree) } else { tree().or_else(legacy) }
 }
 
 /// Name trees are read once per node: a node listed twice (or a cycle) is skipped.

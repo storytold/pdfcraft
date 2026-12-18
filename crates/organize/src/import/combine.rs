@@ -1,5 +1,5 @@
 use super::carry::{Mark, add_outline, collect_attachments, kept_bookmarks, set_attachments, source_outline, write_outline_level};
-use super::destinations::{DestinationIndex, Destinations};
+use super::destinations::{Destinations, SplitDestinations};
 use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
 
 /// A new document containing copies of `pages` from `src` (Extract Pages / Split).
@@ -18,18 +18,18 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
 /// catalog for each selection. Use this for Split and for its per-page size estimates.
 pub struct Extractor<'a> {
     src: &'a Document,
-    destinations: DestinationIndex,
+    destinations: SplitDestinations,
 }
 
 impl<'a> Extractor<'a> {
-    /// Index the source's named destinations once for this extraction job.
+    /// Share a bounded named-destination index for this extraction job.
     pub fn new(src: &'a Document) -> Result<Self, OrganizeError> {
-        Ok(Self { src, destinations: DestinationIndex::new(src)? })
+        Ok(Self { src, destinations: SplitDestinations::new(src)? })
     }
 
     /// Copy the selected pages, their applicable names and the other extractable document data.
     pub fn extract(&self, pages: &[usize]) -> Result<Document, OrganizeError> {
-        extract_using(self.src, pages, |copies| self.destinations.copied(copies))
+        extract_using(self.src, pages, |copies| self.destinations.copied(self.src, copies))
     }
 }
 

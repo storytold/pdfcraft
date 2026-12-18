@@ -1,6 +1,8 @@
 //! Carry catalog destinations (ISO 32000-2 §12.3.2.4) into a new document.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use pdfcraft_cos::{MAX_NAMED_DESTINATION_KEY_BYTES, PdfString};
 
@@ -13,11 +15,12 @@ enum Table {
     Legacy,
 }
 
-/// Collect into one lookup namespace even though the retained entries are written in their
-/// original table formats. The first copied target wins across input documents.
+/// The two destination namespaces are independent: PDF names refer to the legacy dictionary,
+/// strings to the name tree. The first copied target wins within each table.
 #[derive(Default)]
 pub(super) struct Destinations {
-    entries: BTreeMap<Vec<u8>, (Table, Object)>,
+    tree: BTreeMap<Vec<u8>, Object>,
+    legacy: BTreeMap<Vec<u8>, Object>,
     tree_bytes: usize,
     over_limit: bool,
 }
@@ -34,7 +37,7 @@ impl Destinations {
         let mut result = Ok(());
         visit(src, |table, key, value| {
             if result.is_ok()
-                && !self.entries.contains_key(key)
+                && !self.entries(table).contains_key(key)
                 && let Some(target) = Target::parse(src, value, |page| pages.contains_key(&page))
                 && let Some(&page) = pages.get(&target.page)
             {
@@ -44,8 +47,15 @@ impl Destinations {
         result
     }
 
+    fn entries(&self, table: Table) -> &BTreeMap<Vec<u8>, Object> {
+        match table {
+            Table::Tree => &self.tree,
+            Table::Legacy => &self.legacy,
+        }
+    }
+
     fn insert(&mut self, table: Table, key: &[u8], value: Object, budget: usize) -> Result<(), OrganizeError> {
-        if self.entries.contains_key(key) {
+        if self.entries(table).contains_key(key) {
             return Ok(());
         }
         if table == Table::Tree {
@@ -58,7 +68,11 @@ impl Destinations {
             }
             self.tree_bytes = bytes;
         }
-        self.entries.insert(key.to_vec(), (table, value));
+        let entries = match table {
+            Table::Tree => &mut self.tree,
+            Table::Legacy => &mut self.legacy,
+        };
+        entries.insert(key.to_vec(), value);
         Ok(())
     }
 
@@ -68,13 +82,10 @@ impl Destinations {
             return Err(name_limit_error());
         }
         let mut legacy = Dict::new();
-        let mut names = Vec::new();
-        for (key, (table, value)) in self.entries {
-            match table {
-                Table::Legacy => legacy.set(key, value),
-                Table::Tree => names.extend([Object::String(PdfString::literal(key)), value]),
-            }
+        for (key, value) in self.legacy {
+            legacy.set(key, value);
         }
+        let names: Vec<_> = self.tree.into_iter().flat_map(|(key, value)| [Object::String(PdfString::literal(key)), value]).collect();
         if !legacy.is_empty() {
             let root = dst.root().ok_or(OrganizeError::NoPageTree)?;
             let legacy = dst.add(legacy);
@@ -87,8 +98,7 @@ impl Destinations {
     }
 }
 
-/// Read the tree before the legacy dictionary, matching the reader's precedence within one
-/// source. Processing complete sources in order then makes the first copied target win.
+/// Visit each catalog table in its own traversal order.
 fn visit(src: &Document, mut entry: impl FnMut(Table, &[u8], &Object)) {
     let Some(root) = src.root() else { return };
     let catalog = src.get(root);
@@ -150,7 +160,7 @@ impl Target {
 
 /// Split (including its size pass) indexes the source once and retrieves only candidates
 /// belonging to copied pages, in source lookup order even when page order differs.
-pub(super) struct DestinationIndex(HashMap<ObjRef, Vec<Indexed>>);
+struct DestinationIndex(HashMap<ObjRef, Vec<Indexed>>);
 
 struct Indexed {
     order: usize,
@@ -162,13 +172,108 @@ struct Indexed {
 // Independent of the reader's key limit: this job-local budget charges retained entries,
 // keys and parsed views, including candidates that might be dropped later.
 const MAX_INDEX_BYTES: usize = 64 << 20;
+// Only the fallback for a source too large to index is subject to this limit.
+const MAX_FALLBACK_SCANS: usize = 128;
+
+pub(super) struct SplitDestinations {
+    mode: SplitMode,
+}
+
+enum SplitMode {
+    Whole(DestinationIndex),
+    Windowed(Windowed),
+}
+
+struct Windowed {
+    page_order: HashMap<ObjRef, usize>,
+    scan_budget: Cell<usize>,
+    index_budget: usize,
+    cache: RefCell<Option<(Range<usize>, DestinationIndex)>>,
+}
+
+impl SplitDestinations {
+    pub(super) fn new(src: &Document) -> Result<Self, OrganizeError> {
+        Self::with_budget(src, MAX_INDEX_BYTES, MAX_FALLBACK_SCANS)
+    }
+
+    pub(super) fn with_budget(src: &Document, index_budget: usize, scans: usize) -> Result<Self, OrganizeError> {
+        let mode = if let Some(full) = DestinationIndex::build(src, index_budget, |_| true) {
+            SplitMode::Whole(full)
+        } else {
+            SplitMode::Windowed(Windowed {
+                page_order: crate::pages(src)?.into_iter().enumerate().map(|(i, page)| (page.obj, i)).collect(),
+                scan_budget: Cell::new(scans),
+                index_budget,
+                cache: RefCell::new(None),
+            })
+        };
+        Ok(Self { mode })
+    }
+
+    pub(super) fn copied(&self, src: &Document, pages: &HashMap<ObjRef, ObjRef>) -> Result<Destinations, OrganizeError> {
+        match &self.mode {
+            SplitMode::Whole(full) => full.copied(pages),
+            SplitMode::Windowed(windowed) => windowed.copied(src, pages),
+        }
+    }
+}
+
+impl Windowed {
+    fn scan(&self) -> Result<(), OrganizeError> {
+        let next =
+            self.scan_budget.get().checked_sub(1).ok_or_else(|| {
+                OrganizeError::Invalid("the split exceeded the named-destination work allowance; try smaller groups of pages".into())
+            })?;
+        self.scan_budget.set(next);
+        Ok(())
+    }
+
+    fn copied(&self, src: &Document, pages: &HashMap<ObjRef, ObjRef>) -> Result<Destinations, OrganizeError> {
+        let mut wanted = pages.keys().filter_map(|obj| self.page_order.get(obj).copied());
+        let Some(first) = wanted.next() else { return Ok(Destinations::default()) };
+        let (lo, hi) = wanted.fold((first, first), |(lo, hi), n| (lo.min(n), hi.max(n)));
+        let mut cache = self.cache.borrow_mut();
+        if let Some((window, index)) = &*cache
+            && window.contains(&lo)
+            && window.contains(&hi)
+        {
+            return index.copied(pages);
+        }
+
+        // At most one page window is retained while building a replacement.
+        *cache = None;
+        // A sequential split or size-estimate pass can share an index for neighboring
+        // pages even when the complete document doesn't fit. Halve on pages dense with
+        // destinations; an individual selection can still be collected without an index.
+        let mut width = self.page_order.len().div_ceil(4).max(1);
+        while width > hi - lo {
+            let start = lo / width * width;
+            let window = start..start.saturating_add(width);
+            if window.contains(&hi) {
+                self.scan()?;
+                if let Some(index) =
+                    DestinationIndex::build(src, self.index_budget, |page| self.page_order.get(&page).is_some_and(|i| window.contains(i)))
+                {
+                    let result = index.copied(pages);
+                    *cache = Some((window, index));
+                    return result;
+                }
+            }
+            width /= 2;
+        }
+        self.scan()?;
+        let mut out = Destinations::default();
+        out.collect(src, pages)?;
+        Ok(out)
+    }
+}
 
 impl DestinationIndex {
-    pub(super) fn new(src: &Document) -> Result<Self, OrganizeError> {
+    fn build(src: &Document, budget: usize, keep: impl Fn(ObjRef) -> bool) -> Option<Self> {
         let mut pages: HashMap<_, Vec<_>> = HashMap::new();
-        let (mut order, mut left, mut exhausted) = (0, MAX_INDEX_BYTES, false);
+        let (mut order, mut left, mut exhausted) = (0, budget, false);
         visit(src, |table, key, value| {
-            if !exhausted && let Some(target) = Target::parse(src, value, |_| true) {
+            if !exhausted && let Some(target) = Target::parse(src, value, &keep) {
                 let bytes = key.len().saturating_add(size_of::<Indexed>()).saturating_add(target.view.capacity() * size_of::<Object>());
                 let Some(remaining) = left.checked_sub(bytes) else {
                     exhausted = true;
@@ -179,10 +284,7 @@ impl DestinationIndex {
                 order += 1;
             }
         });
-        if exhausted {
-            return Err(OrganizeError::Invalid("the source PDF has too many named destinations to plan a split".into()));
-        }
-        Ok(Self(pages))
+        (!exhausted).then_some(Self(pages))
     }
 
     pub(super) fn copied(&self, pages: &HashMap<ObjRef, ObjRef>) -> Result<Destinations, OrganizeError> {
@@ -190,7 +292,7 @@ impl DestinationIndex {
         entries.sort_unstable_by_key(|(d, _)| d.order);
         let mut out = Destinations::default();
         for (dest, page) in entries {
-            if !out.entries.contains_key(dest.key.as_slice()) {
+            if !out.entries(dest.table).contains_key(dest.key.as_slice()) {
                 out.insert(dest.table, &dest.key, dest.target.copied(page), MAX_NAMED_DESTINATION_KEY_BYTES)?;
             }
         }
@@ -213,6 +315,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn split_can_copy_names_without_admitting_the_whole_source_index() {
+        let mut src = Document::new_empty();
+        let cover = src.add(Dict::new());
+        let index = src.add(Dict::new());
+        let make = |page, name: &[u8]| [Object::String(PdfString::literal(name)), Object::Array(vec![Object::Ref(page), Object::name("Fit")])];
+        set_name_tree(&mut src, b"Dests", [make(cover, b"cover"), make(index, b"index")].concat()).unwrap();
+
+        // For this ordinary two-page catalog, one retained entry fits but two do not.
+        let one = super::DestinationIndex::build(&src, usize::MAX, |page| page == cover).unwrap();
+        assert_eq!(one.0.len(), 1);
+        let indexed = &one.0[&cover][0];
+        let budget = indexed.key.len() + size_of::<Indexed>() + indexed.target.view.capacity() * size_of::<Object>();
+        assert!(super::DestinationIndex::build(&src, budget, |_| true).is_none());
+
+        // Test the fallback using the source's physical page-order map; no on-disk fixture or large names are needed.
+        let windowed =
+            Windowed { page_order: [(cover, 0), (index, 1)].into(), scan_budget: Cell::new(4), index_budget: budget, cache: RefCell::new(None) };
+        let copies = [(cover, ObjRef::new(19, 0))].into();
+        assert!(windowed.copied(&src, &copies).unwrap().tree.contains_key(b"cover".as_slice()));
+        assert!(windowed.copied(&src, &copies).unwrap().tree.contains_key(b"cover".as_slice()));
+        assert_eq!(windowed.scan_budget.get(), 3, "the current window is cached for estimates/final output");
+        let copies = [(index, ObjRef::new(20, 0))].into();
+        let result = windowed.copied(&src, &copies).unwrap();
+        assert!(result.tree.contains_key(b"index".as_slice()));
+        assert!(!result.tree.contains_key(b"cover".as_slice()));
+        // A selection spanning windows is collected directly against its real output budget.
+        let copies = [(cover, ObjRef::new(19, 0)), (index, ObjRef::new(20, 0))].into();
+        assert_eq!(windowed.copied(&src, &copies).unwrap().tree.len(), 2);
+        // Existing cached windows still work; a new request cannot revive an exhausted scan allowance.
+        windowed.scan_budget.set(0);
+        assert!(matches!(windowed.copied(&src, &copies), Err(OrganizeError::Invalid(_))));
+    }
+
+    #[test]
     fn named_destination_budget_counts_unique_written_tree_keys() {
         let mut named = Destinations::default();
         // These are normal names tested with a small allowance, not a huge PDF.
@@ -224,7 +360,7 @@ mod tests {
         assert_eq!(named.tree_bytes, 9);
         let error = named.insert(Table::Tree, b"next", value(), 9).unwrap_err();
         assert!(matches!(error, OrganizeError::Invalid(_)));
-        assert!(!named.entries.contains_key(b"next".as_slice()));
+        assert!(!named.tree.contains_key(b"next".as_slice()));
         assert!(named.write(&mut Document::new_empty()).is_err(), "a refused catalog cannot be written partially");
     }
 }

@@ -219,8 +219,8 @@ impl<'a> Copier<'a> {
             return None;
         }
         match dest {
-            Object::Name(n) => self.map_dest_depth(&named_dest(self.src, n)?, depth + 1),
-            Object::String(s) => self.map_dest_depth(&named_dest(self.src, &s.bytes)?, depth + 1),
+            Object::Name(n) => self.map_dest_depth(&named_dest(self.src, n, true)?, depth + 1),
+            Object::String(s) => self.map_dest_depth(&named_dest(self.src, &s.bytes, false)?, depth + 1),
             Object::Ref(_) => self.map_dest_depth(&self.src.resolve(dest), depth + 1),
             Object::Dict(d) => self.map_dest_depth(d.get(b"D")?, depth + 1),
             Object::Array(a) => {

@@ -33,13 +33,13 @@ pub use core::{check_pages, inspect, page_count, pretty_date};
 #[cfg(test)]
 use core::{inspect_structure, spend};
 pub use model::{
-    Annotation, Attachment, AttachmentSource, DestView, Field, FieldKind, FontInfo, Layer, LayerItem, LayerOp, LayerRow, Link, LinkTarget,
-    MAX_GROUP_DEPTH, OutlineItem, PageInfo, PageTransition, Popup, Portfolio, PortfolioView, RemoteDestination, ReviewStates, TransitionStyle, Xfa,
-    fill_group_text, group_primaries, link_replies, thread_tops, upright_rect,
+    Annotation, Attachment, AttachmentSource, DestView, DestinationName, Field, FieldKind, FontInfo, Layer, LayerItem, LayerOp, LayerRow, Link,
+    LinkTarget, MAX_GROUP_DEPTH, OutlineItem, PageInfo, PageTransition, Popup, Portfolio, PortfolioView, RemoteDestination, ReviewStates,
+    TransitionStyle, Xfa, fill_group_text, group_primaries, link_replies, thread_tops, upright_rect,
 };
-pub use navigation::named_destination;
 #[cfg(test)]
 use navigation::{OUTLINE_DEPTH, OUTLINE_WINDOW};
+pub use navigation::{lookup_destination, named_destination};
 #[cfg(test)]
 use resources::LABEL_DECODES;
 #[cfg(test)]

@@ -7346,6 +7346,27 @@ fn auditing_faux_redactions_through_tools() {
     assert_eq!(ok(&mut a, "doc_audit_redactions", json!({ "doc": clean }))["count"], 0);
 }
 
+/// #9975: covers whose finite edges exceed f32 or the f32 x100 rounding used for display still
+/// report four finite, ordered page-edge coordinates through the automation tool.
+#[test]
+fn auditing_huge_finite_cover_edges_reports_finite_rect() {
+    let dir = workdir("faux-redaction-huge-finite");
+    let cases =
+        [("huge.pdf", "q 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q"), ("rounding.pdf", "q 4e36 0 0 1 0 0 cm 0 690 1 30 re f Q")];
+    let mut a = auto(&dir);
+    for (name, cover) in cases {
+        let body = format!("BT /F1 24 Tf 100 700 Td (SAMPLE) Tj ET\n0 g\n{cover}");
+        std::fs::write(dir.join(name), helvetica_page(&body)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "doc_audit_redactions", json!({ "doc": doc }));
+        assert_eq!(r["count"], 1, "{name}: {r}");
+        let rect = r["findings"][0]["rect"].as_array().expect("rect array");
+        assert_eq!(rect.len(), 4, "{name}: {r}");
+        assert!(rect.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{name}: finite numbers: {r}");
+        assert_eq!(r["findings"][0]["rect"], json!([0.0, 72.0, 612.0, 102.0]), "{name}: {r}");
+    }
+}
+
 /// An applied redaction at the end of a line leaves the words before it, then a gap the text
 /// matrix jumps over and the redaction box: nothing is under the box any more, so the audit must
 /// not report the words beside it as covered. In the middle of a line it never did.
@@ -8728,7 +8749,7 @@ fn local_gotor_fixtures() -> PathBuf {
     std::fs::write(root.join("sub/escape.pdf"), remote_link_pdf("../../outside/secret.pdf", Some("[0 /Fit]"))).unwrap();
     std::fs::write(root.join("named.pdf"), remote_link_pdf("target.pdf", Some("(chapter)"))).unwrap();
     std::fs::write(root.join("named-target.pdf"), fixture_with(3, NAMED_DESTS)).unwrap();
-    std::fs::write(root.join("named-found.pdf"), remote_link_pdf("named-target.pdf", Some("(chapter)"))).unwrap();
+    std::fs::write(root.join("named-found.pdf"), remote_link_pdf("named-target.pdf", Some("/chapter"))).unwrap();
     std::fs::write(root.join("range.pdf"), remote_link_pdf("target.pdf", Some("[99 /Fit]"))).unwrap();
     std::fs::write(root.join("url.pdf"), remote_link_pdf("https://example.org/target.pdf", Some("[0 /Fit]"))).unwrap();
     std::fs::write(root.join("missing-source.pdf"), remote_link_pdf("does-not-exist.pdf", Some("[0 /Fit]"))).unwrap();
@@ -8775,6 +8796,26 @@ fn assert_unapplied_gotor_destinations(a: &mut Automation) {
         assert_eq!(opened["destination_applied"], false);
         assert!(opened["warning"].as_str().unwrap().contains(warning), "{opened}");
     }
+}
+
+#[test]
+fn named_gotor_and_open_parameters_distinguish_catalog_collisions() {
+    let (base, root) = sandbox("named-gotor-catalogs");
+    let target = "/Dests << /chapter [6 0 R /Fit] >> /Names << /Dests << /Names [(chapter) [8 0 R /Fit]] >> >>";
+    std::fs::write(root.join("manual.pdf"), fixture_with(3, target)).unwrap();
+    let mut a = auto(&root);
+    for (number, token, page) in [(1, "/chapter", 2), (2, "(chapter)", 3)] {
+        let path = format!("source{number}.pdf");
+        std::fs::write(root.join(&path), remote_link_pdf("manual.pdf", Some(token))).unwrap();
+        let source = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+        assert_eq!(opened["destination_applied"], true, "{opened}");
+        assert_eq!(opened["destination"], json!({ "kind": "named", "name": "chapter", "page": page, "view": { "kind": "fit" } }));
+    }
+    let opened = ok(&mut a, "doc_open", json!({ "path": "manual.pdf#nameddest=chapter" }));
+    assert_eq!(opened["destination_applied"], false, "{opened}");
+    assert!(opened["warning"].as_str().unwrap().contains("named destination"), "{opened}");
+    let _ = std::fs::remove_dir_all(base);
 }
 
 fn assert_named_gotor_destination(a: &mut Automation) {
