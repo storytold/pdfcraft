@@ -17,8 +17,10 @@
 //! [`RenderWarning::OverprintPreviewOff`] saying why. The web has no threads: there a page is
 //! separated where it is asked for, bounded by the plates' own caps but not by the deadline.
 //!
-//! The plates carry no diagnostics, so a drawn preview reports none of the interpreter's own
-//! warnings (a Type 3 font without widths, content cut at a limit); those come with the usual raster.
+//! The plates' own passes report no warnings, so each separation also interprets the page once
+//! the usual way, at low resolution and with the plates' settings, and the preview reports what
+//! that pass found (a Type 3 font without widths, content cut at a limit, …) as the usual raster
+//! would. A page whose pass fails is drawn the usual way.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -92,7 +94,12 @@ struct Composite {
     width: u32,
     height: u32,
     rgb: Vec<u8>,
+    /// What the interpreter reported for the page ([`diagnosed`]), each once.
+    warnings: Vec<RenderWarning>,
 }
+
+/// The longer side, in pixels, of the pass that gathers a separated page's warnings.
+const DIAGNOSTIC_SIDE: f32 = 256.0;
 
 #[derive(Default)]
 struct MemoState {
@@ -190,7 +197,8 @@ pub(super) struct Route<'r> {
 }
 
 /// [`super::render_page`], ink by ink when [`wanted`]. When the ink route can't draw the page it
-/// is drawn the usual way, with the warning saying why. Never panics.
+/// is drawn the usual way, with the warning saying why. A page drawn ink by ink comes with the
+/// warnings its interpretation reported. Never panics.
 pub(super) fn render_page<'a>(
     bytes: &Arc<Vec<u8>>,
     pdf: &'a Pdf,
@@ -199,14 +207,14 @@ pub(super) fn render_page<'a>(
     config: &RenderConfig,
     req: RenderRequest,
     route: Route<'_>,
-) -> (Result<super::Output, (String, bool)>, Option<RenderWarning>) {
+) -> (Result<super::Output, (String, bool)>, Vec<RenderWarning>) {
     if !wanted(config, &req) {
-        return (super::render_page(pdf, cache, settings, config, req), None);
+        return (super::render_page(pdf, cache, settings, config, req), Vec::new());
     }
     match draw(bytes, pdf, config, &req, route.memo, route.cancelled) {
-        Ok(Ok((width, height, pixels))) => (Ok((width, height, pixels, None)), None),
-        Ok(Err(why)) => (super::render_page(pdf, cache, settings, config, req), Some(RenderWarning::OverprintPreviewOff(why))),
-        Err(e) => (Err(e), None),
+        Ok(Ok((width, height, pixels, warnings))) => (Ok((width, height, pixels, None)), warnings),
+        Ok(Err(why)) => (super::render_page(pdf, cache, settings, config, req), vec![RenderWarning::OverprintPreviewOff(why)]),
+        Err(e) => (Err(e), Vec::new()),
     }
 }
 
@@ -266,7 +274,7 @@ fn target(pdf: &Pdf, req: &RenderRequest) -> Result<Target, (String, bool)> {
     })
 }
 
-/// Draw `req` ink by ink. Never panics.
+/// Draw `req` ink by ink, with the page's warnings. Never panics.
 pub(super) fn draw(
     bytes: &Arc<Vec<u8>>,
     pdf: &Pdf,
@@ -274,7 +282,7 @@ pub(super) fn draw(
     req: &RenderRequest,
     memo: &Memo,
     cancelled: &dyn Fn() -> bool,
-) -> Attempt<(u32, u32, Pixels)> {
+) -> Attempt<(u32, u32, Pixels, Vec<RenderWarning>)> {
     if view_changed(config) {
         return Ok(Err(InkFallback::ViewSettings));
     }
@@ -286,7 +294,7 @@ pub(super) fn draw(
         Ok(c) => c,
         Err(why) => return Ok(Err(why)),
     };
-    Ok(resample(&composite, &target).map(|pixels| (target.width, target.height, pixels)).ok_or(InkFallback::Failed))
+    Ok(resample(&composite, &target).map(|pixels| (target.width, target.height, pixels, composite.warnings.clone())).ok_or(InkFallback::Failed))
 }
 
 /// What waiting for a composite found.
@@ -416,8 +424,8 @@ impl CmykConversion for Bundled {
 }
 
 /// The page's plates at `asked` dpi (reduced to the plate cap), composited to sRGB the way the
-/// usual raster converts CMYK.
-fn composite(bytes: &[u8], key: Key) -> Result<Composite, InkFallback> {
+/// usual raster converts CMYK, with the page's warnings.
+fn composite(bytes: &Arc<Vec<u8>>, key: Key) -> Result<Composite, InkFallback> {
     let (page, asked) = (key.page, f32::from_bits(key.asked));
     let opts = craft_prepress::Options::default();
     let plates = craft_prepress::plates(bytes, page, asked, &opts).map_err(|_| InkFallback::Failed)?;
@@ -425,12 +433,33 @@ fn composite(bytes: &[u8], key: Key) -> Result<Composite, InkFallback> {
     if !plates.unseparated.is_empty() {
         return Err(InkFallback::TooManyInks);
     }
+    let warnings = diagnosed(bytes, page).ok_or(InkFallback::Failed)?;
     let rgb = plates.composite(&[], &Bundled);
     let expected = usize::try_from(plates.width).ok().zip(usize::try_from(plates.height).ok()).and_then(|(w, h)| w.checked_mul(h)?.checked_mul(3));
     match expected {
-        Some(n) if n > 0 && rgb.len() == n => Ok(Composite { key, width: plates.width, height: plates.height, rgb }),
+        Some(n) if n > 0 && rgb.len() == n => Ok(Composite { key, width: plates.width, height: plates.height, rgb, warnings }),
         _ => Err(InkFallback::Failed),
     }
+}
+
+/// The warnings page `page` reports interpreted the usual way with the plates' settings (the
+/// defaults), from one pass at most [`DIAGNOSTIC_SIDE`] pixels across: the plates' own passes
+/// report none. Each warning once. `None` when the pass fails. The warnings don't depend on the
+/// pass's resolution while the raster's coverage cap is left unset, as it is on every route here.
+fn diagnosed(bytes: &Arc<Vec<u8>>, page: usize) -> Option<Vec<RenderWarning>> {
+    let pdf = super::load(bytes, None).ok()?;
+    let pages = pdf.pages();
+    let p = pages.get(page)?;
+    let (w, h) = p.render_dimensions();
+    let scale = (DIAGNOSTIC_SIDE / w.max(h)).min(1.0);
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let settings = super::warning_settings(&InterpreterSettings::default(), found.clone());
+    let options = shared_raster::Options { scale: [scale, scale], ..Default::default() };
+    shared_raster::render(p, &RenderCache::new(), &settings, &options).ok()?;
+    Some(super::take_warnings(&found))
 }
 
 /// Whether the device pixel starting at `at` covers any of a page `extent` pixels long.
@@ -509,7 +538,7 @@ mod tests {
         assert!(matches!(look(&memo, key, late), Look::Wait), "a late request starts nothing");
         assert_eq!(FREE.load(Ordering::Acquire), 0, "and takes no slot");
         assert!(lock(&memo.0).running.is_empty());
-        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
         assert!(matches!(look(&memo, key, late), Look::Done(_)), "but it still finds a kept composite");
     }
 
@@ -519,12 +548,12 @@ mod tests {
         let key = Key { page: 3, asked: 72 };
         {
             let mut state = lock(&memo.0);
-            state.kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+            state.kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
             state.slow.insert(3);
         }
         assert!(matches!(look(&memo, key, 0), Look::Refused(InkFallback::TooSlow)));
         let other = Key { page: 4, asked: 72 };
-        lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3] }));
+        lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
         assert!(matches!(look(&memo, other, 0), Look::Done(_)), "pages that did not time out reuse their composite");
     }
 
@@ -536,7 +565,7 @@ mod tests {
         lock(&memo.0).running.insert(key);
         let mut job = Running { memo: memo.clone(), key, made: Err(InkFallback::Failed) };
         memo.close();
-        job.finish(Ok(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+        job.finish(Ok(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
         drop(job);
         assert_eq!(memo.kept(), 0, "a closed memo holds no composite");
         assert_eq!(ONE.load(Ordering::Acquire), 0, "the slot is given back");

@@ -239,3 +239,50 @@ fn a_cancelled_render_stops_waiting_for_its_inks() {
     let page = PageRenderer::new(pdf(), preview()).render_cancellable(request(0, None, 1.0), &|| true);
     assert!(page.error.as_deref().is_some_and(|e| e.contains("cancelled")), "{:?}", page.error);
 }
+
+/// The overprint page with `a` shown at its bottom left in a Type 3 font without `/Widths`: a
+/// benign condition the interpreter reports ([`RenderWarning::Type3WidthsMissing`]).
+fn type3_pdf() -> Arc<Vec<u8>> {
+    let content = format!("{CONTENT} 0 0 0 1 k BT /F1 20 Tf 5 5 Td (a) Tj ET");
+    let glyph = "500 0 0 0 400 400 d1 0 0 400 400 re f";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /GS1 << /OP true /op true /OPM 1 >> >> \
+         /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+         /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> >> endobj\n\
+         6 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len(),
+        glyph.len()
+    );
+    Arc::new(pdf.into_bytes())
+}
+
+#[test]
+fn a_page_drawn_ink_by_ink_reports_the_interpreters_warnings_as_the_usual_raster_does() {
+    let bytes = type3_pdf();
+    let usual = PageRenderer::new(bytes.clone(), RenderConfig::default()).render(request(0, None, 1.0));
+    assert_eq!(usual.warnings, [RenderWarning::Type3WidthsMissing]);
+    let page = PageRenderer::new(bytes.clone(), preview()).render(request(0, None, 1.0));
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert!(mixed(at(&page, 100, 100)), "drawn ink by ink: {:?}", at(&page, 100, 100));
+    assert_eq!(page.warnings, [RenderWarning::Type3WidthsMissing]);
+    // A tile drawn from the same composite says so too, though the glyph is off the tile.
+    let tile = PageRenderer::new(bytes, preview()).render(request(0, Some(Tile { x: 300, y: 300, w: 200, h: 200 }), 4.0));
+    assert!(mixed(rgb_at(&tile.rgba, 200, 100, 100)), "{:?}", rgb_at(&tile.rgba, 200, 100, 100));
+    assert_eq!(tile.warnings, [RenderWarning::Type3WidthsMissing]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_pool_reports_a_drawn_previews_warnings_too() {
+    let pool = RenderPool::new(type3_pdf(), 1, preview());
+    pool.set_queue(vec![request(0, None, 1.0)]);
+    let page = super::receive_before_deadline(&pool);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert!(mixed(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
+    assert_eq!(page.warnings, [RenderWarning::Type3WidthsMissing]);
+}
