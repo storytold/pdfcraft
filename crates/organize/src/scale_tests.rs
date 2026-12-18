@@ -1,0 +1,576 @@
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
+
+use super::*;
+use crate::pages;
+
+const A4: (f64, f64) = (595.28, 841.89);
+
+/// A document from its objects (object 1 the catalog, 2 the page tree).
+fn build(objs: &[&str]) -> Document {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+const CONTENT: &str = "<< /Length 8 >>\nstream\n0 0 m S\nendstream";
+
+/// One Letter page holding `extra` in its dictionary.
+fn letter(extra: &str) -> Document {
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {extra} >>"),
+        CONTENT,
+    ])
+}
+
+fn request(width: f64, height: f64) -> ScaleRequest {
+    ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match }
+}
+
+fn page(doc: &Document, i: usize) -> Dict {
+    doc.get(pages(doc).unwrap()[i].obj).as_dict().cloned().unwrap()
+}
+
+fn rect_at(doc: &Document, d: &Dict, key: &[u8]) -> [f64; 4] {
+    rect(doc, d.get(key).unwrap()).unwrap()
+}
+
+fn size(r: [f64; 4]) -> (f64, f64) {
+    (r[2] - r[0], r[3] - r[1])
+}
+
+/// The scale and translation the page's first content stream applies.
+fn placement(doc: &Document, i: usize) -> (f64, f64, f64) {
+    let contents = page(doc, i).get(b"Contents").cloned().unwrap();
+    let first = doc.resolve(&contents).as_array().unwrap()[0].clone();
+    let Object::Stream(s) = &*doc.resolve(&first) else { panic!("a stream") };
+    let text = String::from_utf8(s.decoded().unwrap()).unwrap();
+    let cm: Vec<f64> = text.lines().find(|l| l.ends_with(" cm")).unwrap().split(' ').filter_map(|t| t.parse().ok()).collect();
+    (cm[0], cm[4], cm[5])
+}
+
+/// Where a point of the old page lands.
+fn mapped(doc: &Document, i: usize, x: f64, y: f64) -> (f64, f64) {
+    let (s, dx, dy) = placement(doc, i);
+    (s * x + dx, s * y + dy)
+}
+
+/// Within a thousandth of a point.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+#[test]
+fn fit_shrinks_the_whole_page_inside_the_new_size_and_centres_it() {
+    let mut doc = letter("/Annots [<< /Type /Annot /Subtype /Square /Rect [100 100 200 300] >>]");
+    let report = scale_pages(&mut doc, &[0], request(A4.0, A4.1)).unwrap();
+    let media = rect_at(&doc, &page(&doc, 0), b"MediaBox");
+    assert!(close(size(media).0, A4.0) && close(size(media).1, A4.1), "the page is the size asked for");
+    let (x0, y0) = mapped(&doc, 0, 0.0, 0.0);
+    let (x1, y1) = mapped(&doc, 0, 612.0, 792.0);
+    assert!(x0 >= -1e-3 && y0 >= -1e-3 && x1 <= A4.0 + 1e-3 && y1 <= A4.1 + 1e-3, "all of the old page shows");
+    assert!(close(x0, A4.0 - x1) && close(y0, A4.1 - y1), "the spare room is split evenly");
+    assert!(close(x1 - x0, A4.0) || close(y1 - y0, A4.1), "it touches two edges");
+    let annot = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap()[0].clone();
+    let r = rect_at(&doc, annot.as_dict().unwrap(), b"Rect");
+    let (ax, ay) = mapped(&doc, 0, 100.0, 100.0);
+    assert!(close(r[0], ax) && close(r[1], ay), "the comment moves with the content");
+    assert_eq!((report.pages.len(), report.annotations), (1, 1));
+}
+
+#[test]
+fn fill_covers_the_new_size_and_overflows_both_sides() {
+    let mut doc = letter("");
+    scale_pages(&mut doc, &[0], ScaleRequest { mode: ScaleMode::Fill, ..request(A4.0, A4.1) }).unwrap();
+    let (x0, y0) = mapped(&doc, 0, 0.0, 0.0);
+    let (x1, y1) = mapped(&doc, 0, 612.0, 792.0);
+    assert!(x0 <= 1e-3 && y0 <= 1e-3 && x1 >= A4.0 - 1e-3 && y1 >= A4.1 - 1e-3, "the content covers the page");
+    assert!(x0 < -1.0 && close(-x0, x1 - A4.0), "the overflow is split evenly");
+}
+
+#[test]
+fn the_size_follows_the_page_orientation_unless_exact() {
+    let landscape = (A4.1, A4.0);
+    let mut doc = letter("");
+    scale_pages(&mut doc, &[0], request(landscape.0, landscape.1)).unwrap();
+    let (w, h) = size(rect_at(&doc, &page(&doc, 0), b"MediaBox"));
+    assert!(w < h, "a portrait page stays portrait");
+    let mut doc = letter("");
+    scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(landscape.0, landscape.1) }).unwrap();
+    let (w, h) = size(rect_at(&doc, &page(&doc, 0), b"MediaBox"));
+    assert!(w > h, "exact keeps the size as given");
+}
+
+#[test]
+fn a_turned_page_gets_the_size_as_shown() {
+    let mut doc = letter("/Rotate 90");
+    scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(A4.1, A4.0) }).unwrap();
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
+    let (w, h) = pdf.pages()[0].render_dimensions();
+    assert!((f64::from(w) - A4.1).abs() < 0.01 && (f64::from(h) - A4.0).abs() < 0.01, "shown {w}×{h}");
+}
+
+#[test]
+fn a_user_unit_page_is_sized_in_points() {
+    let mut doc = letter("/UserUnit 2");
+    scale_pages(&mut doc, &[0], request(A4.0, A4.1)).unwrap();
+    let (w, h) = size(rect_at(&doc, &page(&doc, 0), b"MediaBox"));
+    assert!(close(w * 2.0, A4.0) && close(h * 2.0, A4.1));
+}
+
+#[test]
+fn a_user_unit_a_reader_ignores_or_caps_is_read_as_the_reader_reads_it() {
+    for (unit, read) in [("0.5", 1.0), ("100000", pdfcraft_model::MAX_USER_UNIT)] {
+        let mut doc = letter(&format!("/UserUnit {unit}"));
+        scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(400.0, 600.0) }).unwrap();
+        let (w, h) = size(rect_at(&doc, &page(&doc, 0), b"MediaBox"));
+        assert!(close(w * read, 400.0) && close(h * read, 600.0), "/UserUnit {unit}: {w}x{h}");
+    }
+}
+
+#[test]
+fn a_size_whose_boxes_a_reader_would_replace_with_letter_is_refused() {
+    let mut doc = letter("/UserUnit 75000");
+    let before = page(&doc, 0);
+    let refused = scale_pages(&mut doc, &[0], request(7.5, 7.5));
+    assert!(matches!(refused, Err(OrganizeError::InvalidBox(_))), "{refused:?}");
+    assert_eq!(page(&doc, 0), before);
+}
+
+#[test]
+fn every_box_present_becomes_the_new_page_and_an_offset_crop_is_what_scales() {
+    let pages_node = "<< /Type /Pages /Kids [3 0 R] /Count 1 /CropBox [100 100 400 500] >>";
+    let page_obj = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /TrimBox [10 10 600 780] /Contents 4 0 R >>";
+    let mut doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", pages_node, page_obj, CONTENT]);
+    scale_pages(&mut doc, &[0], request(600.0, 800.0)).unwrap();
+    let d = page(&doc, 0);
+    let media = rect_at(&doc, &d, b"MediaBox");
+    assert_eq!(rect_at(&doc, &d, b"CropBox"), media, "an inherited crop box is overridden");
+    assert_eq!(rect_at(&doc, &d, b"TrimBox"), media);
+    assert!(!d.contains(b"BleedBox"), "absent boxes stay absent");
+    let (x0, y0) = mapped(&doc, 0, 100.0, 100.0);
+    let (x1, y1) = mapped(&doc, 0, 400.0, 500.0);
+    assert!(close(x0, 600.0 - x1) && close(y0, 800.0 - y1), "the old visible area is centred");
+    assert!(close(x1 - x0, 600.0) || close(y1 - y0, 800.0), "and fills the page one way");
+}
+
+#[test]
+fn annotation_geometry_moves_and_no_zoom_keeps_its_size() {
+    let annots = "/Annots [<< /Subtype /Ink /Rect [0 0 100 100] /InkList [[0 0 100 100]] /RD [10 10 10 10] >> \
+                  << /Subtype /Text /F 8 /Rect [300 300 320 320] >> \
+                  << /Subtype /Ink /F 8 /Rect [400 400 440 440] /InkList [[400 400 440 440]] /RD [5 5 5 5] >>                   << /Subtype /Text /F 4 /Rect [500 500 524 524] >>                   << /Subtype /Square /F 4 /Rect [500 100 524 124] >>]";
+    let mut doc = letter(annots);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let ink = list[0].as_dict().unwrap();
+    let stroke = ink.get(b"InkList").unwrap().as_array().unwrap()[0].as_array().unwrap().clone();
+    let end = mapped(&doc, 0, 100.0, 100.0);
+    assert!(close(stroke[2].as_f64().unwrap(), end.0) && close(stroke[3].as_f64().unwrap(), end.1), "ink follows the content");
+    assert!(ink.get(b"RD").unwrap().as_array().unwrap()[0].as_f64().unwrap() < 10.0, "margins shrink with it");
+    let note = rect_at(&doc, list[1].as_dict().unwrap(), b"Rect");
+    assert_eq!(size(note), (20.0, 20.0), "a no-zoom note keeps its size");
+    let corner = mapped(&doc, 0, 300.0, 320.0);
+    assert!(close(note[0], corner.0) && close(note[3], corner.1), "its upper-left corner moves with the page");
+    // A no-zoom ink stroke stays where it was inside its rectangle, at its size.
+    let ink = list[2].as_dict().unwrap();
+    let r = rect_at(&doc, ink, b"Rect");
+    let stroke: Vec<f64> = ink.get(b"InkList").unwrap().as_array().unwrap()[0].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(close(stroke[0] - r[0], 0.0) && close(stroke[1] - r[3], -40.0) && close(stroke[2] - stroke[0], 40.0), "{stroke:?} in {r:?}");
+    assert_eq!(ink.get(b"RD").unwrap().as_array().unwrap()[0].as_f64(), Some(5.0), "its margins keep their size");
+    // A text note is no-zoom without the flag (§12.5.6.4); another kind with the same flags is not.
+    let sticky = rect_at(&doc, list[3].as_dict().unwrap(), b"Rect");
+    assert_eq!(size(sticky), (24.0, 24.0), "a text note keeps its size without the no-zoom flag");
+    let corner = mapped(&doc, 0, 500.0, 524.0);
+    assert!(close(sticky[0], corner.0) && close(sticky[3], corner.1), "its upper-left corner moves with the page");
+    let square = rect_at(&doc, list[4].as_dict().unwrap(), b"Rect");
+    assert!(size(square).0 < 24.0, "a square with the same flags shrinks with the page");
+}
+
+#[test]
+fn measurements_still_read_true_and_geospatial_ones_are_reported() {
+    // Points to feet, then feet to inches for distances and square inches for areas.
+    let measure = "<< /Type /Measure /Subtype /RL /R (1 in = 1 ft) /X [<< /U (ft) /C 0.1 >>] /D [<< /U (in) /C 12 >>] \
+                   /A [<< /U (sq in) /C 144 >>] /O [100 200] >>";
+    let annots = format!(
+        "/Annots [<< /Subtype /Line /Rect [0 0 100 100] /L [0 0 100 0] /Measure {measure} >>] /VP [<< /BBox [0 0 612 792] /Measure 5 0 R >>]"
+    );
+    let geo = "<< /Type /Measure /Subtype /GEO >>";
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R {annots} >>"),
+        CONTENT,
+        geo,
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let line = list[0].as_dict().unwrap();
+    let m = line.get(b"Measure").unwrap().as_dict().unwrap();
+    let c = |k: &[u8]| m.get(k).unwrap().as_array().unwrap()[0].as_dict().unwrap().get(b"C").unwrap().as_f64().unwrap();
+    let l = line.get(b"L").unwrap().as_array().unwrap().clone();
+    let length = l[2].as_f64().unwrap() - l[0].as_f64().unwrap();
+    // A reader converts with `/X` first, then with `/D` for a distance and `/A` for an area.
+    let side = length * c(b"X");
+    assert!(close(side * c(b"D"), 100.0 * 0.1 * 12.0), "the line measures as before");
+    assert!(close(side * side * c(b"A"), (100.0 * 0.1) * (100.0 * 0.1) * 144.0), "a square on it too");
+    let origin: Vec<f64> = m.get(b"O").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let at = mapped(&doc, 0, 100.0, 200.0);
+    assert!(close(origin[0], at.0) && close(origin[1], at.1), "the origin moves with the content");
+    assert_eq!(report.geo_measures_unchanged, 1, "a geospatial measure is not rescaled, and said");
+    assert_eq!(m.get(b"R").unwrap().as_string().unwrap().to_text(), "1 in = 2 ft", "the ratio says what an inch now stands for");
+}
+
+#[test]
+fn a_ratio_written_as_two_lengths_says_what_the_scaled_page_stands_for() {
+    assert_eq!(rescaled_ratio("1 in = 1 ft", 0.5).as_deref(), Some("1 in = 2 ft"));
+    assert_eq!(rescaled_ratio("1 cm = 1 m", 4.0).as_deref(), Some("1 cm = 0.25 m"));
+}
+
+/// A small real side keeps its precision: six decimal places would read 1e-6 / 1.5 back as 1e-6.
+#[test]
+fn a_small_ratio_keeps_its_significant_digits() {
+    let r = rescaled_ratio("1 pt = 0.000001 m", 1.5).unwrap();
+    assert_eq!(r, "1 pt = 0.000000666667 m");
+    let b: f64 = r.split_whitespace().nth(3).unwrap().parse().unwrap();
+    assert!((b * 1.5 / 1e-6 - 1.0).abs() < 1e-5, "{r}");
+}
+
+/// A `/R` that can't be parsed gets `None`, and the measure keeps it unchanged.
+#[test]
+fn a_ratio_not_written_as_two_lengths_is_kept() {
+    assert_eq!(rescaled_ratio("1 in = 1 ft 6 in", 0.5), None);
+    assert_eq!(rescaled_ratio("half size", 0.5), None);
+    assert_eq!(rescaled_ratio("1:50 = 1 m", 4.0), None, "the page side is not a length");
+}
+
+#[test]
+fn a_circle_measurement_keeps_its_fitted_points_on_its_leader() {
+    let annots = "/Annots [<< /Subtype /Line /Subj (Radius) /Rect [50 50 150 150] /L [100 100 150 100] /PCMeasurePoints [50 100 100 150 150 100] >>]";
+    let mut doc = letter(annots);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let points: Vec<f64> =
+        list[0].as_dict().unwrap().get(b"PCMeasurePoints").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    for (pair, (x, y)) in points.chunks(2).zip([(50.0, 100.0), (100.0, 150.0), (150.0, 100.0)]) {
+        let at = mapped(&doc, 0, x, y);
+        assert!(close(pair[0], at.0) && close(pair[1], at.1), "{points:?}");
+    }
+}
+
+#[test]
+fn a_crop_box_a_reader_ignores_is_not_what_scales() {
+    // Too narrow for a reader to show, so the page shows its media box, and that is placed.
+    let mut doc = letter("/CropBox [0 0 0.0001 792]");
+    scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(306.0, 396.0) }).unwrap();
+    let (s, dx, dy) = placement(&doc, 0);
+    assert!(close(s, 0.5) && close(dx, 0.0) && close(dy, 0.0), "{s} {dx} {dy}");
+    let contents = page(&doc, 0).get(b"Contents").cloned().unwrap();
+    let first = doc.resolve(&contents).as_array().unwrap()[0].clone();
+    let Object::Stream(pre) = &*doc.resolve(&first) else { panic!("a stream") };
+    assert!(String::from_utf8(pre.decoded().unwrap()).unwrap().contains("0 0 612 792 re W n"), "the clip is the whole page");
+}
+
+#[test]
+fn destinations_to_a_scaled_page_move_wherever_they_are() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction [3 0 R /XYZ 8 0 R 700 0] /Dests << /a [3 0 R /FitH 500] /b [4 0 R /FitH 500] /Limits [3 0 R /FitH 500] /c << /D [3 0 R /FitH 500] >> >> \
+         /Names << /Dests 9 0 R >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /PieceInfo << /App << /Private [3 0 R /XYZ 100 200 0] /D [3 0 R /XYZ 100 200 0] /Dest [3 0 R /XYZ 100 200 0] /Held 12 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [<< /Subtype /Link /Rect [0 0 9 9] /A << /S /GoTo /D [3 0 R /FitR 10 20 30 40] >> >>] >>",
+        CONTENT,
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+        "<< /Title (One) /Parent 6 0 R /Dest [3 0 R /XYZ null 600 null] >>",
+        "100",
+        "<< /Kids [10 0 R] >>",
+        "<< /Names [(c) 11 0 R] /Limits [(c) (c)] >>",
+        "[3 0 R /FitH 500]",
+        "<< /D [3 0 R /XYZ 100 200 0] >>",
+    ]);
+    let private = |doc: &Document| (page(doc, 0).get(b"PieceInfo").cloned(), doc.get(ObjRef::new(12, 0)));
+    let before = private(&doc);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 7);
+    assert_eq!(doc.get(ObjRef::new(8, 0)).as_f64(), Some(100.0), "a referenced coordinate is replaced, not changed");
+    let named = doc.get(ObjRef::new(11, 0)).as_array().unwrap().clone();
+    assert!(close(named[2].as_f64().unwrap(), mapped(&doc, 0, 0.0, 500.0).1), "a named destination in the name tree moves");
+    assert!(before.0.is_some() && private(&doc) == before, "an application's private data is left alone");
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    let open = catalog.get(b"OpenAction").unwrap().as_array().unwrap().clone();
+    let at = mapped(&doc, 0, 100.0, 700.0);
+    assert!(close(open[2].as_f64().unwrap(), at.0) && close(open[3].as_f64().unwrap(), at.1));
+    assert_eq!(open[4], Object::Int(0), "the zoom is kept");
+    let item = doc.get(ObjRef::new(7, 0)).as_dict().unwrap().get(b"Dest").unwrap().as_array().unwrap().clone();
+    assert_eq!(item[2], Object::Null, "a null coordinate stays unchanged");
+    assert!(close(item[3].as_f64().unwrap(), mapped(&doc, 0, 0.0, 600.0).1));
+    let dests = catalog.get(b"Dests").unwrap().as_dict().unwrap();
+    assert_eq!(dests.get(b"b").unwrap().as_array().unwrap()[2], Object::Int(500), "a destination on another page is left alone");
+    assert_eq!(dests.get(b"Limits"), dests.get(b"a"), "a destination may be named Limits");
+    assert_eq!(dests.get(b"c").unwrap().as_dict().unwrap().get(b"D"), dests.get(b"a"));
+}
+
+#[test]
+fn a_form_field_trigger_goto_moves_its_destination() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        CONTENT,
+        "<< /FT /Btn /T (go) /AA << /U << /S /GoTo /D [3 0 R /XYZ 100 200 0] >> >> >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let field = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
+    let up = field.get(b"AA").unwrap().as_dict().unwrap().get(b"U").unwrap().as_dict().unwrap().clone();
+    let dest = up.get(b"D").unwrap().as_array().unwrap().clone();
+    let at = mapped(&doc, 0, 100.0, 200.0);
+    assert!(close(dest[2].as_f64().unwrap(), at.0) && close(dest[3].as_f64().unwrap(), at.1), "{dest:?}");
+}
+
+#[test]
+fn what_would_land_past_the_real_range_stays() {
+    let doc = letter("");
+    let p = Placement { scale: 2.0, dx: 0.0, dy: 0.0, size: [1224.0, 1584.0] };
+    let annot = |rect: [f64; 4], flags: i64| {
+        Dict::from_iter([(b"Rect".to_vec(), reals(rect)), (b"F".to_vec(), Object::Int(flags)), (b"LL".to_vec(), Object::Real(3e38))])
+    };
+    let near = move_annotation(&doc, &annot([0.0, 0.0, 10.0, 10.0], 0), &p).unwrap();
+    assert_eq!((rect_at(&doc, &near, b"Rect"), near.get(b"LL")), ([0.0, 0.0, 20.0, 20.0], Some(&Object::Real(3e38))));
+    for flags in [0, 8] {
+        assert_eq!(move_annotation(&doc, &annot([3e38, 0.0, 3.1e38, 10.0], flags), &p), None, "{flags}");
+    }
+    let dest = [Object::Ref(ObjRef::new(3, 0)), Object::name("FitH"), Object::Real(3e38)];
+    assert_eq!(move_destination(&doc, &dest, &p), None);
+    let matrix = reals([1.0, 0.0, 0.0, 1.0, 3e38, 0.0]);
+    assert_eq!(placed_matrix(&doc, Some(&matrix), &p), None);
+}
+
+#[test]
+fn a_comment_shared_by_two_pages_moves_once() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        CONTENT,
+        "<< /Subtype /Square /Rect [100 100 200 200] >>",
+    ]);
+    scale_pages(&mut doc, &[0, 1], request(306.0, 396.0)).unwrap();
+    let r = rect_at(&doc, doc.get(ObjRef::new(6, 0)).as_dict().unwrap(), b"Rect");
+    let at = mapped(&doc, 0, 100.0, 100.0);
+    assert!(close(r[0], at.0) && close(r[1], at.1), "moved by one page's placement, not twice");
+}
+
+#[test]
+fn a_comment_shared_with_a_page_placed_otherwise_is_refused() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 792] /Contents 5 0 R /Annots [6 0 R] >>",
+        CONTENT,
+        "<< /Subtype /Square /Rect [100 100 200 200] >>",
+    ]);
+    let before = doc.get(ObjRef::new(6, 0));
+    for pages in [&[0][..], &[0, 1]] {
+        let refused = scale_pages(&mut doc, pages, request(306.0, 396.0));
+        assert!(matches!(&refused, Err(OrganizeError::Invalid(m)) if m.contains("share")), "{pages:?}: {refused:?}");
+        assert_eq!(doc.get(ObjRef::new(6, 0)), before, "{pages:?}: the other page's comment stays");
+    }
+}
+
+#[test]
+fn an_indirect_action_in_private_data_stays_and_one_a_link_holds_moves() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /PieceInfo << /App << /Private 6 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Annots [<< /Subtype /Link /Rect [0 0 9 9] /A 7 0 R >>] >>",
+        CONTENT,
+        "<< /S /GoTo /D [3 0 R /XYZ 100 200 0] >>",
+        "<< /S /GoTo /D [3 0 R /XYZ 100 200 0] >>",
+    ]);
+    let before = doc.get(ObjRef::new(6, 0));
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(doc.get(ObjRef::new(6, 0)), before, "an application's private action is left alone");
+    assert_eq!(report.destinations, 1);
+    let d = doc.get(ObjRef::new(7, 0)).as_dict().unwrap().get(b"D").unwrap().as_array().unwrap().clone();
+    let at = mapped(&doc, 0, 100.0, 200.0);
+    assert!(close(d[2].as_f64().unwrap(), at.0) && close(d[3].as_f64().unwrap(), at.1), "a link's GoTo moves: {d:?}");
+}
+
+#[test]
+fn a_local_destination_naming_its_page_by_index_moves_and_a_remote_one_stays() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /OpenAction << /S /GoToR /F (other.pdf) /D [0 /FitH 500] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R >>",
+        CONTENT,
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+        "<< /Title (One) /Parent 6 0 R /Dest [0 /FitH 500] /Next 8 0 R >>",
+        "<< /Title (Two) /Parent 6 0 R /Dest [1 /FitH 500] >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    assert_eq!(report.destinations, 1);
+    let top = |doc: &Document, n: u32| doc.get(ObjRef::new(n, 0)).as_dict().unwrap().get(b"Dest").unwrap().as_array().unwrap()[2].as_f64().unwrap();
+    assert!(close(top(&doc, 7), mapped(&doc, 0, 0.0, 500.0).1), "page index 0 is the scaled page");
+    assert_eq!(top(&doc, 8), 500.0, "page index 1 is not scaled");
+    let catalog = doc.get(doc.root().unwrap()).as_dict().cloned().unwrap();
+    let remote = catalog.get(b"OpenAction").unwrap().as_dict().unwrap().get(b"D").unwrap().as_array().unwrap().clone();
+    assert_eq!(remote[2], Object::Int(500), "a page number in another file stays");
+}
+
+#[test]
+fn shared_viewports_and_measures_read_true_on_every_page() {
+    let page_with = |size: u32| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {size} {}] /Contents 5 0 R /VP 6 0 R >>", size * 2);
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 9 0 R] /Count 3 >>",
+        &page_with(300),
+        &page_with(600),
+        CONTENT,
+        "[7 0 R << /BBox [0 0 100 100] /Measure 8 0 R >>]",
+        "<< /BBox [200 100 100 200] /Measure 8 0 R >>",
+        "<< /Type /Measure /Subtype /RL /X [<< /U (ft) /C 1 >>] >>",
+        &page_with(300),
+    ]);
+    // Halving the first page and quartering the second.
+    scale_pages(&mut doc, &[0, 1], request(150.0, 300.0)).unwrap();
+    let viewports = |i: usize| {
+        let vp = doc.resolve(page(&doc, i).get(b"VP").unwrap()).as_array().unwrap().clone();
+        vp.iter().map(|v| doc.resolve(v).as_dict().cloned().unwrap()).collect::<Vec<_>>()
+    };
+    let factor = |v: &Dict| {
+        let m = doc.resolve(v.get(b"Measure").unwrap()).as_dict().cloned().unwrap();
+        let x = doc.resolve(m.get(b"X").unwrap()).as_array().unwrap()[0].clone();
+        x.as_dict().unwrap().get(b"C").unwrap().as_f64().unwrap()
+    };
+    let bbox = |v: &Dict| v.get(b"BBox").unwrap().as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect::<Vec<_>>();
+    for i in [0, 1] {
+        let (scale, _, _) = placement(&doc, i);
+        for v in viewports(i) {
+            assert!(close(factor(&v) * scale, 1.0), "page {i}: a length reads as before");
+        }
+        let turned = bbox(&viewports(i)[0]);
+        assert!(turned[0] > turned[2] && turned[1] < turned[3], "page {i}: the corner order, so the axes, stay: {turned:?}");
+    }
+    // The page left alone still has the viewports and the measure as they were.
+    for v in viewports(2) {
+        assert_eq!(factor(&v), 1.0);
+    }
+    assert_eq!(bbox(&viewports(2)[0]), vec![200.0, 100.0, 100.0, 200.0]);
+}
+
+#[test]
+fn a_tiny_scale_is_written_in_full() {
+    let mut doc = letter("/UserUnit 1000");
+    scale_pages(&mut doc, &[0], ScaleRequest { orientation: ScaleOrientation::Exact, ..request(600.0, 600.0) }).unwrap();
+    let (w, h) = size(rect_at(&doc, &page(&doc, 0), b"MediaBox"));
+    let (x0, y0) = mapped(&doc, 0, 0.0, 0.0);
+    let (x1, y1) = mapped(&doc, 0, 612.0, 792.0);
+    let fits = |lo: f64, hi: f64, room: f64| lo >= -1e-9 && hi <= room + 1e-9;
+    assert!(fits(x0, x1, w) && fits(y0, y1, h), "the content stays inside the {w}×{h} page: {x0} {y0} {x1} {y1}");
+    assert!((y1 - y0 - h).abs() < 1e-9, "and touches its top and bottom");
+}
+
+#[test]
+fn bad_requests_change_nothing() {
+    let mut doc = letter("");
+    let before = page(&doc, 0);
+    // The last: a size past the range of a PDF real (Annex C), at a scale that is within it.
+    let huge = 2f64.powi(130);
+    for (w, h) in [(0.0, 100.0), (f64::NAN, 100.0), (100.0, f64::INFINITY), (0.5, 100.0), (huge, huge)] {
+        assert!(matches!(scale_pages(&mut doc, &[0], request(w, h)), Err(OrganizeError::InvalidBox(_))), "{w}×{h}");
+    }
+    assert_eq!(scale_pages(&mut doc, &[0, 3], request(100.0, 100.0)), Err(OrganizeError::NoSuchPage(3)));
+    assert!(matches!(scale_pages(&mut doc, &[], request(100.0, 100.0)), Err(OrganizeError::Invalid(_))), "no pages is no edit");
+    assert_eq!(page(&doc, 0), before);
+}
+
+#[test]
+fn patterns_move_with_the_content_and_a_page_sharing_them_keeps_its_own() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /Resources << /Pattern << /Shade 6 0 R /Tile 7 0 R /Bad 8 0 R >> >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        CONTENT,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>",
+        "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> /Matrix [2 0 0 2 10 20] >>",
+        "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] /XStep 5 /YStep 5 /Resources << >> /Length 8 >>\nstream\n0 0 m S\nendstream",
+        "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> /Matrix [1 0 0] >>",
+    ]);
+    let report = scale_pages(&mut doc, &[0], request(A4.0, A4.1)).unwrap();
+    // A pattern whose matrix can't be read is left as it was, and said.
+    assert_eq!(report.patterns_unplaced, 1);
+    let pattern = |i: usize, name: &[u8]| {
+        // The page's own resources, else those it inherits from the page tree.
+        let tree = doc.get(ObjRef::new(2, 0)).as_dict().cloned().unwrap();
+        let own = page(&doc, i);
+        let res = doc.resolve(own.get(b"Resources").or(tree.get(b"Resources")).unwrap()).as_dict().cloned().unwrap();
+        let pats = doc.resolve(res.get(b"Pattern").unwrap()).as_dict().cloned().unwrap();
+        let m = match &*doc.resolve(pats.get(name).unwrap()) {
+            Object::Stream(s) => s.dict.get(b"Matrix").cloned(),
+            Object::Dict(d) => d.get(b"Matrix").cloned(),
+            _ => None,
+        };
+        m.map(|m| doc.resolve(&m).as_array().unwrap().iter().map(|v| doc.resolve(v).as_f64().unwrap()).collect::<Vec<_>>())
+    };
+    let apply = |m: &[f64], x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    // A pattern point lands where the page content it was under went.
+    for (name, old) in [(&b"Shade"[..], vec![2.0, 0.0, 0.0, 2.0, 10.0, 20.0]), (b"Tile", vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0])] {
+        let new = pattern(0, name).unwrap();
+        let (ox, oy) = apply(&old, 3.0, 4.0);
+        let (nx, ny) = apply(&new, 3.0, 4.0);
+        let (ex, ey) = mapped(&doc, 0, ox, oy);
+        assert!(close(nx, ex) && close(ny, ey), "{}", String::from_utf8_lossy(name));
+    }
+    // The unscaled page still sees the patterns as they were.
+    assert_eq!(pattern(1, b"Shade").unwrap(), vec![2.0, 0.0, 0.0, 2.0, 10.0, 20.0]);
+    assert_eq!(pattern(1, b"Tile"), None);
+}
+
+#[test]
+fn a_text_note_whose_subtype_is_given_by_reference_keeps_its_size() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Annots [<< /Subtype 5 0 R /Rect [500 500 524 524] >>] >>",
+        CONTENT,
+        "/Text",
+    ]);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    assert_eq!(size(rect_at(&doc, list[0].as_dict().unwrap(), b"Rect")), (24.0, 24.0));
+}
+
+#[test]
+fn a_no_zoom_measurement_keeps_its_scale_and_its_origin_moves_with_it() {
+    let annots = "/Annots [<< /Subtype /Line /F 8 /Rect [0 0 100 100] /L [0 100 100 100]                   /Measure << /Type /Measure /Subtype /RL /X [<< /U (ft) /C 0.1 >>] /D [<< /U (in) /C 12 >>] /O [10 90] >> >>]";
+    let mut doc = letter(annots);
+    scale_pages(&mut doc, &[0], request(306.0, 396.0)).unwrap();
+    let list = doc.resolve(page(&doc, 0).get(b"Annots").unwrap()).as_array().unwrap().clone();
+    let line = list[0].as_dict().unwrap();
+    let l: Vec<f64> = line.get(b"L").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(close(l[2] - l[0], 100.0), "the line keeps its length: {l:?}");
+    let m = line.get(b"Measure").unwrap().as_dict().unwrap();
+    let x = m.get(b"X").unwrap().as_array().unwrap()[0].as_dict().unwrap().get(b"C").unwrap().as_f64().unwrap();
+    assert!(close(x, 0.1), "so it measures as before: {x}");
+    // The origin keeps its place against the line's start.
+    let o: Vec<f64> = m.get(b"O").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(close(o[0] - l[0], 10.0) && close(o[1] - l[1], -10.0), "{o:?} against {l:?}");
+}
