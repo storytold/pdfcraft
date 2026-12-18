@@ -45,7 +45,7 @@ pub use image::{CropMode, ImageAction, ImageSelection};
 pub(crate) use image::{PictureMenu, delete_picture, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen};
 pub(crate) use layout::editor_font;
 #[cfg(test)]
-use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job};
+use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
 use layout::{color32, editor_galley, look_of, source_look};
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
@@ -1818,6 +1818,49 @@ mod tests {
         small.prepare(&ctx, doc, Some(&ed), None, 8.0);
         assert_eq!(small.tag, Some(((2048.0 / page.width.max(page.height)) * 1000.0) as u64));
         ctx.end_pass().textures_delta.clear();
+    }
+
+    /// #9469: the document faces are one registry for every open document, so a face is found by
+    /// its key. Two documents' `F1` programs of one length are not one face: the second document's
+    /// editor drew the first one's glyphs, though its save keeps its own program.
+    #[test]
+    fn a_source_face_is_keyed_by_its_program_not_its_length() {
+        let key = |bytes: &[u8]| source_face_keys([("Calibri", "F1", bytes)]).remove(0).key;
+        let (first, second) = (b"first program".as_slice(), b"other program".as_slice());
+        assert_eq!(first.len(), second.len());
+        assert_ne!(key(first), key(second), "each document's program is its own face");
+        // The same program is the same face, so a document opened again finds it loaded.
+        let reopened = first.to_vec();
+        assert_eq!(key(first), key(&reopened));
+        // A subset chains the page's other subsets of its face: one chained to another face is another face.
+        let chained = |name: &'static str, sibling: &'static [u8]| source_face_keys([("Calibri", "F1", first), ("Calibri", name, sibling)]);
+        assert_ne!(chained("F2", first).remove(0).key, chained("F2", second).remove(0).key, "the glyphs it chains to differ");
+        assert_ne!(chained("F2", second).remove(0).key, chained("F7", second).remove(0).key, "it chains to another face");
+        // The chain is the keys its key was made from.
+        let page = chained("F7", second);
+        assert_eq!(page[0].chain, [page[1].key.clone()]);
+        assert_eq!(page[1].chain, [page[0].key.clone()]);
+    }
+
+    /// A face found by its key keeps the chain it was loaded with, so one key must always mean one
+    /// chain. Two pages list the same three subsets in another order: a face the second page shares
+    /// with the first must chain to the same keys, or it waits on a sibling the second page never loads.
+    #[test]
+    fn subsets_listed_in_another_order_share_a_face_only_with_its_chain() {
+        let (a, b, c) = (b"first program".as_slice(), b"other program".as_slice(), b"third program".as_slice());
+        let page = |order: [(&'static str, &'static [u8]); 3]| source_face_keys(order.map(|(resource, bytes)| ("Calibri", resource, bytes)));
+        let first = page([("F1", a), ("F2", b), ("F3", c)]);
+        let second = page([("F2", b), ("F1", a), ("F3", c)]);
+        for one in &first {
+            for other in second.iter().filter(|other| other.key == one.key) {
+                assert_eq!(one.chain, other.chain, "{} is one face with one chain", one.key);
+            }
+        }
+        // The page's own order is the chain's: a character two subsets have comes from the first.
+        assert_eq!(first[0].chain, [first[1].key.clone(), first[2].key.clone()]);
+        // The same page again finds its faces loaded.
+        let again = page([("F1", a), ("F2", b), ("F3", c)]);
+        assert!(first.iter().zip(&again).all(|(one, other)| one.key == other.key && one.chain == other.chain));
     }
 
     #[test]

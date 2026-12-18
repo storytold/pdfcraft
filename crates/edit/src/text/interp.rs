@@ -780,6 +780,35 @@ struct MarkedContent {
 }
 
 impl MarkedContent {
+    /// Advance the visibility scope and discard logical replacements that may contain hidden text.
+    fn update_visibility(
+        &mut self,
+        visibility: Option<&mut Visibility>,
+        doc: &Document,
+        resources: &Dict,
+        xobjects: Option<&Dict>,
+        op: &Op,
+        reads_actual_text: bool,
+    ) -> Result<bool, EditError> {
+        let Some(visibility) = visibility else { return Ok(true) };
+        let draw = op.is("Do");
+        let draws_form = reads_actual_text
+            && draw
+            && op
+                .name(0)
+                .and_then(|name| xobjects.and_then(|objects| objects.get(name)))
+                .is_some_and(|object| matches!(&*doc.resolve(object), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form")));
+        visibility.apply(doc, resources, op);
+        let visible = visibility.visible() && (!draw || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
+        visibility.check_budget()?;
+        let shows_text = matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"");
+        // A form can contain hidden text that a logical replacement would otherwise restore.
+        if draws_form || (!visible && (shows_text || draw)) {
+            self.actual_text_generation += 1;
+        }
+        Ok(visible)
+    }
+
     fn begin(&mut self, doc: &Document, op: &Op, index: usize, logical_text: Option<&Dict>, shown_count: usize) {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
@@ -855,6 +884,17 @@ struct TextRunState<'a> {
     soft_break: bool,
     hard_break: bool,
     soft_gap: usize,
+}
+
+fn show_visible_text(op: &Op, i: usize, state: &mut TextRunState<'_>, visible: bool) -> Result<bool, EditError> {
+    let before = state.out.len();
+    show_text(op, i, state)?;
+    if !visible {
+        // Advance the pen as usual, but never emit a hidden show into the read result.
+        state.out.truncate(before);
+        state.carry.gap_space = false;
+    }
+    Ok(state.out.len() > before)
 }
 
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
@@ -1098,6 +1138,12 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     Ok(())
 }
 
+fn collect_visible_invocation(invoked: Option<&mut Vec<Invocation>>, i: usize, op: &Op, ts: &Ts, visible: bool) {
+    if visible && let (Some(list), Some(name)) = (invoked, op.name(0)) {
+        list.push((i, name.to_vec(), ts.clone()));
+    }
+}
+
 pub(super) fn interpret(
     doc: &Document,
     ops: &[Op],
@@ -1142,27 +1188,7 @@ pub(super) fn interpret(
     let mut pending_clip: Option<Option<Vec<[f64; 4]>>> = None;
     let mut clip_pending = false;
     for (i, op) in ops.iter().enumerate() {
-        let shows_text = matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"");
-        let draws_form = if carry.visibility.is_some() && logical_text.is_some() && op.is("Do") {
-            op.name(0)
-                .and_then(|name| xobjects.and_then(|objects| objects.get(name)))
-                .is_some_and(|object| matches!(&*doc.resolve(object), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form")))
-        } else {
-            false
-        };
-        let visible = if let Some(visibility) = &mut carry.visibility {
-            visibility.apply(doc, resources, op);
-            let visible = visibility.visible() && (!op.is("Do") || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
-            visibility.check_budget()?;
-            visible
-        } else {
-            true
-        };
-        // A logical replacement could contain hidden glyphs or text inside a form that this
-        // interpreter cannot see. Keep its visible glyphs rather than trust the replacement.
-        if draws_form || (!visible && (shows_text || op.is("Do"))) {
-            marked.actual_text_generation += 1;
-        }
+        let visible = marked.update_visibility(carry.visibility.as_mut(), doc, resources, xobjects, op, logical_text.is_some())?;
 
         // A gap's space carries only into a `Tj` or `TJ` right after it.
         if !matches!(op.op.as_slice(), b"Tj" | b"TJ") {
@@ -1230,7 +1256,7 @@ pub(super) fn interpret(
                     hard_break = true;
                     soft_break = false;
                 }
-                marked.begin(doc, op, i, if visible { logical_text } else { None }, out.len());
+                marked.begin(doc, op, i, logical_text.filter(|_| visible), out.len());
             }
             b"EMC" => {
                 marked.end(i, &mut out);
@@ -1351,11 +1377,7 @@ pub(super) fn interpret(
                     ts.line_cap = line_cap(doc, params.get(b"LC")).unwrap_or(ts.line_cap);
                 }
             }
-            b"Do" if visible => {
-                if let (Some(list), Some(name)) = (invoked.as_deref_mut(), op.name(0)) {
-                    list.push((i, name.to_vec(), ts.clone()));
-                }
-            }
+            b"Do" => collect_visible_invocation(invoked.as_deref_mut(), i, op, &ts, visible),
             b"Td" | b"TD" => {
                 if let Some([x, y]) = op.nums::<2>() {
                     if op.is("TD") {
@@ -1376,7 +1398,6 @@ pub(super) fn interpret(
                 tm = tlm;
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                let before = out.len();
                 let mut state = TextRunState {
                     ts: &mut ts,
                     tm: &mut tm,
@@ -1390,15 +1411,9 @@ pub(super) fn interpret(
                     hard_break,
                     soft_gap,
                 };
-                show_text(op, i, &mut state)?;
-                if !visible {
-                    // Advance the pen as usual, but never emit a hidden show into the read result.
-                    out.truncate(before);
-                    carry.gap_space = false;
-                }
                 // A numeric-only TJ adjustment shows no glyphs and pushes nothing: the break
                 // belongs to whichever text-showing operator comes next.
-                if out.len() > before {
+                if show_visible_text(op, i, &mut state, visible)? {
                     soft_break = false;
                     hard_break = false;
                     soft_gap = 1;

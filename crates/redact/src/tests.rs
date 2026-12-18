@@ -4263,13 +4263,16 @@ fn hidden_ocmd_all_on_content_is_removed_before_its_off_group_is_unlinked() {
     })
     .unwrap();
 
-    let before = pdfcraft_edit::text_lines(&doc, 0).unwrap();
-    assert!(before.iter().any(|line| line.text.contains("PUBLIC")));
-    assert!(before.iter().any(|line| line.text.contains("SECRET")), "extractor sees source text before sanitization");
+    let visible_before = pdfcraft_edit::text_lines(&doc, 0).unwrap();
+    assert!(visible_before.iter().any(|line| line.text.contains("PUBLIC")));
+    assert!(!visible_before.iter().any(|line| line.text.contains("SECRET")), "ordinary extraction honors the off layer");
+    // Filtering is not sanitization: inspect the retained glyphs independently of visibility.
+    let before = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).unwrap();
+    assert!(before.iter().any(|line| line.text.contains("SECRET")), "hidden source glyphs exist before sanitization");
     remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
 
     let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
-    let lines = pdfcraft_edit::text_lines(&saved, 0).unwrap();
+    let lines = pdfcraft_edit::glyph_text_lines(&saved, &pdfcraft_model::pages(&saved)[0]).unwrap();
     assert!(lines.iter().any(|line| line.text.contains("PUBLIC")), "visible content remains: {lines:?}");
     assert!(!lines.iter().any(|line| line.text.contains("SECRET")), "hidden text is extractable: {lines:?}");
     assert!(!write_full(&saved, &SaveOptions::default()).unwrap().windows(6).any(|w| w == b"SECRET"));
@@ -7617,6 +7620,21 @@ fn clipping_text_keeps_surviving_runs_and_ignores_painted_runs() {
         if runs.contains("MASK") {
             assert!(c.contains("MASK"), "{c}");
         }
+    }
+}
+
+/// #10307: a space left after the redacted letters of a clipping show has no outline, so it keeps no clip: the text
+/// object still ends with the empty clip, and later artwork stays masked in every reader. A kept letter keeps its clip.
+#[test]
+fn a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip() {
+    for (runs, empty) in [("7 Tr (TITLE ) Tj", true), ("7 Tr [(TITLE) -250 ( )] TJ", true), ("7 Tr (TITLE M) Tj", false)] {
+        let src = format!("q BT /F1 10 Tf 10 100 Td {runs} ET 0 0 1 rg 0 0 300 300 re f Q");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 35.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        let c = content(&doc, 0);
+        assert!(!c.contains("TITLE"), "{runs}: {c}");
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
     }
 }
 
