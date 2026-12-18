@@ -113,6 +113,31 @@ fn faux_redaction_is_found() {
     assert!(f.covered_text.contains("SECRET"), "covered_text was {:?}", f.covered_text);
 }
 
+/// #9975: a finite edge too large to survive narrowing to f32 and rounding to 1/100 pt is reported
+/// as the page edge on that side, like an infinite one; ordinary edges stay unchanged.
+#[test]
+fn reported_replaces_finite_edges_that_do_not_survive_f32_rounding() {
+    let crop = [0.0, 0.0, 612.0, 792.0];
+    let big = f32::MAX as f64 / 100.0 * 2.0;
+    assert!((big as f32).is_finite() && !((big as f32) * 100.0).is_finite(), "fixture must be f32-finite but overflow rounding");
+    assert_eq!(crate::reported([-big, 690.0, big, 720.0], crop), [0.0, 690.0, 612.0, 720.0]);
+    assert_eq!(crate::reported([-big, 690.0, 300.0, 720.0], crop), [0.0, 690.0, 300.0, 720.0]);
+    assert_eq!(crate::reported([100.0, 690.0, big, 720.0], crop), [100.0, 690.0, 612.0, 720.0]);
+    assert_eq!(crate::reported([10.0, 20.0, 30.0, 40.0], crop), [10.0, 20.0, 30.0, 40.0]);
+}
+
+/// #9975: the same under a huge but finite scale: the finding still reports finite page edges.
+#[test]
+fn a_cover_with_huge_finite_edges_reports_the_page_edges() {
+    let content = b"BT /F1 24 Tf 72 700 Td (SAMPLE) Tj ET\n0 g\nq 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q\n";
+    let findings = audit_redactions(&open(one_page(content, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    let f = &findings[0];
+    assert_eq!(f.covered_text, "SAMPLE");
+    assert_eq!((f.rect[0], f.rect[2]), (0.0, 612.0), "the oversized x edges are the page's");
+    assert_eq!((f.rect[1], f.rect[3]), (690.0, 720.0), "the finite edges are the cover's");
+}
+
 /// #10034: nested same-winding rectangles in one fill cover the run once, whether or not an
 /// unrelated non-rectangular subpath is in the same path; separate fills remain separate covers.
 #[test]
@@ -869,6 +894,44 @@ fn thick_stroke_over_text_is_a_cover() {
         b.add(state);
         assert_eq!(audit_redactions(&open(b.build())).expect("audit must run").len(), found, "{state}");
     }
+}
+
+/// #10235: a marker stroke coloured with `CS` and `SC`/`SCN` is judged by that colour, read in
+/// the stroking colour space as `sc`/`scn` are read in the `cs` one; a colour that cannot be
+/// worked out is taken as black. `Q` restores the stroking space, and `CS` and `cs` set only
+/// their own side.
+#[test]
+fn stroke_colour_set_in_a_colour_space_is_read() {
+    let text = "BT /F1 14 Tf 72 700 Td (IBAN IT60X0542811101000000123456) Tj ET\n";
+    let marker = "32 w 70 705 m 400 705 l S\n";
+    let kinds = |content: &str| -> Vec<FindingKind> {
+        let findings = audit_redactions(&open(one_page(format!("{text}{content}").as_bytes(), ""))).expect("audit must run");
+        findings.into_iter().map(|f| f.kind).collect()
+    };
+    // Dark: reported, whatever operators set the colour. A light earlier `G` doesn't linger.
+    for dark in [
+        "0 0 0 RG",
+        "0 G",
+        "0 0 0 1 K",
+        "/DeviceRGB CS 0 0 0 SC",
+        "/DeviceRGB CS 0 0 0 SCN",
+        "/DeviceGray CS 0 SCN",
+        "/DeviceCMYK CS 0 0 0 1 SC",
+        "/DeviceRGB CS",
+        "/Pattern CS /P1 SCN",
+        "/NoSuchSpace CS 0.8 SC",
+    ] {
+        assert_eq!(kinds(&format!("0.8 G {dark} {marker}")), [FindingKind::CoveredText], "{dark}");
+    }
+    // Light: a pale grey stroke leaves the text readable; a white one whites it out.
+    for light in ["0.8 G", "0 G /DeviceRGB CS .8 .8 .8 SC", "0 G /DeviceGray CS .8 SCN", "0 G /Pattern cs /DeviceRGB CS .8 .8 .8 SC"] {
+        assert!(kinds(&format!("{light} {marker}")).is_empty(), "{light}");
+    }
+    assert_eq!(kinds(&format!("0 G /DeviceRGB CS 1 1 1 SC {marker}")), [FindingKind::HiddenUnderWhite]);
+    // `Q` puts back the stroking space `q` saved: here RGB, so the three values read as pale.
+    assert!(kinds(&format!("0 G /DeviceRGB CS q /Pattern CS Q .8 .8 .8 SC {marker}")).is_empty());
+    // `CS` leaves the fill space alone: a pale grey `sc` box is still read as grey.
+    assert!(kinds("0.8 g /DeviceRGB CS 0.8 sc 70 695 330 20 re f\n").is_empty());
 }
 
 /// #2385: a black, opaque Highlight annotation over the text hides it like a cover; a yellow one

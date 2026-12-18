@@ -323,6 +323,54 @@ fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alo
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #10241: Save that opens the picker because the file is an email attachment's temporary copy
+/// says why, as the picker opens; a document with no file, which opens the same picker, and an
+/// ordinary file saved in place say nothing of the kind.
+#[test]
+fn save_says_why_it_asks_where_to_keep_an_email_attachment() {
+    let mail_notice = || craft::ui::notices::PostedNotice::new(super::save::mail_copy_notice());
+    let dir = staging_dir("mail-temp-notice");
+    let cache = dir.join("INetCache").join("Content.Outlook").join("AB12CD34");
+    std::fs::create_dir_all(&cache).unwrap();
+    let attachment = cache.join("Quote.pdf");
+    std::fs::write(&attachment, one_page_pdf()).unwrap();
+    let ordinary = dir.join("Kept.pdf");
+    std::fs::write(&ordinary, one_page_pdf()).unwrap();
+    let ctx = egui::Context::default();
+
+    // The attachment's copy: the picker opens and a notice says why.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Quote.pdf", Some(attachment.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(app.posted_notices.contains(&mail_notice()), "Save said why it asks: {:?}", app.posted_notices);
+
+    // A document with no file opens the same picker without that notice.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Untitled.pdf", None, one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(!app.posted_notices.contains(&mail_notice()), "a new document is no email attachment: {:?}", app.posted_notices);
+
+    // An ordinary file saves in place without it.
+    let (mut h, _files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Kept.pdf", Some(ordinary.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    assert!(app.save_active(&ctx, SaveTarget::InPlace), "an ordinary file is written in place");
+    assert!(!app.posted_notices.contains(&mail_notice()), "an ordinary file is no email attachment: {:?}", app.posted_notices);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #6440: recolouring gray or CMYK text in its open box drops the ink at once. Finishing the box
 /// then adds no empty Undo step (the draft equals the item the page reads back), picking the
 /// ink's own look again in the same box paints RGB rather than bringing the ink back, and new

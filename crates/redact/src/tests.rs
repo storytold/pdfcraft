@@ -3741,6 +3741,38 @@ fn image_and_a_tail(catalog: &str, image: &str, image_dict: &str, tail: &[u8]) -
     ])
 }
 
+/// #10335: content that saves the graphics state deeper than the stack the redaction keeps is
+/// refused, not followed with ever more memory, and the proof counts it; content within the stack
+/// is redacted as before.
+#[test]
+fn content_saving_the_graphics_state_too_deep_is_refused() {
+    let depth = |levels: usize| {
+        let mut content = b"q ".repeat(levels);
+        content.extend_from_slice(b"BT /F1 12 Tf 100 100 Td (SECRET) Tj ET ");
+        content.extend(b"Q ".repeat(levels));
+        content
+    };
+    let rect = [[90.0, 90.0, 200.0, 120.0]];
+    let mut doc = one_page(&depth(100), "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    apply(&mut doc, None).expect("within the stack");
+    assert!(!content(&doc, 0).contains("SECRET"));
+
+    let deep = depth(crate::verify::limits::MAX_GS_STACK + 1);
+    let mut doc = one_page(&deep, "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    let result = apply(&mut doc, None);
+    assert!(
+        matches!(&result, Err(RedactError::PageRefused { page: 1, reason }) if reason.starts_with("the content saves the graphics state more than 4096 levels deep")),
+        "{result:?}"
+    );
+    // The proof counts it on its own, away from any text: a mark clear of the words finds
+    // nothing on the shallow page and the too-deep stack on the deep one.
+    let clear = [[250.0, 250.0, 290.0, 290.0]];
+    assert_eq!(under(&mut one_page(&depth(100), "", vec![]), 0, &clear), 0);
+    assert!(under(&mut one_page(&deep, "", vec![]), 0, &clear) >= 1, "the proof counts what it can't follow");
+}
+
 /// What the page draws can't be told when content the redaction leaves as it was holds bytes the
 /// parser can't read: the redaction of an image is refused. In a content stream of the page, the
 /// walk reads past them and refuses the page itself (`Unreadable`). In a form without resources of
@@ -7617,6 +7649,21 @@ fn clipping_text_keeps_surviving_runs_and_ignores_painted_runs() {
         if runs.contains("MASK") {
             assert!(c.contains("MASK"), "{c}");
         }
+    }
+}
+
+/// #10307: a space left after the redacted letters of a clipping show has no outline, so it keeps no clip: the text
+/// object still ends with the empty clip, and later artwork stays masked in every reader. A kept letter keeps its clip.
+#[test]
+fn a_clipping_show_that_keeps_only_a_space_still_gets_the_empty_clip() {
+    for (runs, empty) in [("7 Tr (TITLE ) Tj", true), ("7 Tr [(TITLE) -250 ( )] TJ", true), ("7 Tr (TITLE M) Tj", false)] {
+        let src = format!("q BT /F1 10 Tf 10 100 Td {runs} ET 0 0 1 rg 0 0 300 300 re f Q");
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[5.0, 95.0, 35.0, 110.0]], "");
+        apply(&mut doc, None).unwrap();
+        let c = content(&doc, 0);
+        assert!(!c.contains("TITLE"), "{runs}: {c}");
+        assert_eq!(text_empty_clips(&c) != 0, empty, "{runs}: {c}");
     }
 }
 

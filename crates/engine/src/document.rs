@@ -32,7 +32,9 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
-    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload), not
+    pub(crate) xfa_removal_epoch: u64,
+    pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
+    /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
     /// by a save or a change of how the pages are shown.
     pub(crate) content_generation: u64,
     /// Changes when reload replaces this document while retaining its id.
@@ -337,7 +339,8 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
-    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
+    /// the page cannot be read.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }
@@ -388,6 +391,12 @@ impl Document {
         crate::guard(|| pdfcraft_edit::text::forms::grouped_text_at(&editor.cos, page, index)).is_ok_and(|r| r.is_ok_and(|yes| yes))
     }
 
+    /// The page objects in document order, for checking edit targets across page-tree changes.
+    pub fn page_objects(&self) -> Option<Vec<pdfcraft_cos::ObjRef>> {
+        let editor = self.editor.as_ref()?;
+        crate::guard(|| pdfcraft_annot::page_refs(&editor.cos)).ok()?.ok()
+    }
+
     /// Edit a PDF ▸ Edit text: the paragraphs on `page` (0-based).
     pub fn text_blocks(&self, page: usize) -> Vec<pdfcraft_edit::TextBlock> {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
@@ -398,6 +407,13 @@ impl Document {
     pub fn measurements(&self) -> Result<measure::Listing, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
+    }
+    /// The measuring scales scaling `pages` (0-based) to `request` would rescale on some pages
+    /// and leave on others, each with the existing scales the scaled pages could use instead.
+    pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        crate::edit::check_measures_rescale(&e.cos, pages, request).map_err(|e| e.to_string())?;
+        pdfcraft_organize::shared_measures(&e.cos, pages, request).map_err(|e| e.to_string())
     }
     /// The document's measurement groups and the measurements in each.
     pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
@@ -449,7 +465,7 @@ impl Document {
     }
 
     /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,
-    /// revert or reload. Unlike [`Self::edit_generation`], saving and display settings (hidden
+    /// revert, reload or signing. Unlike [`Self::edit_generation`], saving and display settings (hidden
     /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
     pub fn content_generation(&self) -> u64 {
         self.content_generation
@@ -488,6 +504,35 @@ impl Document {
     /// Edit a PDF ▸ Edit text: the lines of existing text on `page` (0-based).
     pub fn text_lines(&self, page: usize) -> Vec<pdfcraft_edit::TextLine> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
+    }
+
+    /// Advances when an XFA script removes an instance and may reassign SOM paths.
+    pub fn xfa_removal_epoch(&self) -> u64 {
+        self.xfa_removal_epoch
+    }
+
+    pub(crate) fn record_xfa_removals(&mut self, removals: Vec<String>) {
+        if removals.is_empty() {
+            return;
+        }
+        self.xfa_removal_epoch = self.xfa_removal_epoch.wrapping_add(1);
+        if self.xfa_recent_removals.len() == 8 {
+            self.xfa_recent_removals.pop_front();
+        }
+        self.xfa_recent_removals.push_back(removals);
+    }
+
+    /// Follow the same instance through all removals since `epoch`; a removed instance has no successor.
+    pub fn xfa_som_after_removals(&self, epoch: u64, som: &str) -> Option<String> {
+        let recent = &self.xfa_recent_removals;
+        let count = usize::try_from(self.xfa_removal_epoch.wrapping_sub(epoch)).ok()?;
+        let start = recent.len().checked_sub(count)?;
+        crate::xfa::som_after_removals(som, recent.iter().skip(start).flatten())
+    }
+
+    /// Generated XFA fields indexed by their current SOM paths. Instance removals can renumber the paths.
+    pub fn xfa_field_objects(&self) -> std::collections::HashMap<String, (String, pdfcraft_cos::ObjRef)> {
+        self.editor.as_ref().filter(|_| self.xfa.is_some()).map(|editor| pdfcraft_xfa::field_objects_by_som(&editor.cos)).unwrap_or_default()
     }
 
     /// The form's calculation order: its calculated fields in the order they calculate, what each

@@ -390,6 +390,7 @@ Estimates unchanged.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-04 | patch | M7 #6145: a paragraph holding a tab edits when rewritten run by run (the tab is written as a space) |
 | 2026-11-20 | patch | M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged. |
 | 2026-11-04 | patch | M7 #6145: Form artwork whose /BBox gives its top first is listed and picked in Edit text & images |
 | 2026-11-05 | patch | M7: Edit text reads the word space `Tc` leaves between letter-spaced small caps whose TJ adjustments take it back between letters ("1. A section", not "Asection") |
