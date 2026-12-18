@@ -15,6 +15,10 @@ pub use clip::{CopiedObjects, copy_objects, paste_objects};
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
 const MAX_PAGE_OBJECTS: usize = 10_000;
 pub(crate) const MAX_COORDINATE: f64 = 1e9;
+/// The deepest graphics state stack the mixed-object inventory reads. A page transform wraps the
+/// existing content in one more saved state, so it has to check the peak of the wrapped sequence
+/// against the same limit or its wrapper leaves a page the inventory refuses to list.
+pub(crate) const MAX_GRAPHICS_STATE_DEPTH: usize = 1024;
 const MAX_CONTENT_BYTES: usize = 128 * 1024 * 1024;
 
 /// The source inventory of an editable item. Indexes are zero-based within that inventory.
@@ -237,7 +241,7 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
         }
         match op.op.as_slice() {
             b"q" => {
-                if stack.len() >= 1024 {
+                if stack.len() >= MAX_GRAPHICS_STATE_DEPTH {
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
                 stack.push(matrix);
@@ -401,7 +405,7 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<ContentStream>, Ed
             } else if op.is("Q") {
                 depth = depth.saturating_sub(1);
             }
-            if depth > 1024 {
+            if depth > MAX_GRAPHICS_STATE_DEPTH {
                 return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
             }
         }

@@ -504,6 +504,100 @@ fn a_content_stream_that_cannot_be_parsed_whole_is_refused_without_writing() {
 }
 
 #[test]
+fn a_page_at_the_graphics_state_limit_after_wrapping_is_accepted_and_lists() {
+    let body = format!("{}BT /F1 12 Tf 20 150 Td (At Limit) Tj ET {}", "q ".repeat(1023), "Q ".repeat(1023));
+    let mut doc = drawing_page(&body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    crate::editable_objects(&doc, 0).expect("balanced content at the limit is listable before the wrapper");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let objects = crate::editable_objects(&doc, 0).expect("the wrapped page stays listable at the limit");
+    assert!(
+        objects.iter().any(|o| o.target.kind == crate::ObjectKind::Text && o.text.as_deref() == Some("At Limit")),
+        "the text is still listed at the limit: {objects:?}"
+    );
+    let s = streams(&doc, 0);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n");
+    assert_eq!(s.last().map(String::as_str), Some("\nQ\n"));
+}
+
+/// The same balanced content one save deeper reaches 1025 inside the wrapper, past the inventory's
+/// 1024-state limit. The transform refuses it before annotations or content are written.
+#[test]
+fn a_wrapper_that_would_nest_the_graphics_state_past_the_limit_is_refused() {
+    let body = format!("{}BT /F1 12 Tf 20 150 Td (Too Deep) Tj ET {}", "q ".repeat(1024), "Q ".repeat(1024));
+    let mut doc = drawing_page(&body, "<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>");
+    crate::editable_objects(&doc, 0).expect("the content alone is at the inventory limit and lists");
+    let entries_before = content_entries(&doc, 0);
+    let streams_before = streams(&doc, 0);
+    let rect_before = annotation_rect(&doc);
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "a wrapper past the limit is refused: {refused:?}");
+    assert!(!doc.is_modified(), "a refused wrapper writes nothing");
+    assert_eq!(content_entries(&doc, 0), entries_before);
+    assert_eq!(streams(&doc, 0), streams_before);
+    assert_eq!(annotation_rect(&doc), rect_before, "the annotation is not moved by a refused transform");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no object was added");
+}
+
+/// A page can have many unmatched `Q`s without ever saving a state: they are no-ops in the
+/// original, and the rewrite deletes them before the wrapper's single `q` is added. If they were
+/// padded instead, the wrapper would exceed the inventory's limit; removing them keeps the page
+/// accepted and listable, and the text really moves.
+#[test]
+fn a_page_with_1024_unmatched_qs_is_rewritten_and_listed() {
+    let body = format!("{}BT /F1 12 Tf 20 150 Td (Unmatched) Tj ET", "Q ".repeat(1024));
+    let mut doc = drawing_page(&body, "<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>");
+    let before = line_box(&doc, 0, "Unmatched");
+    crate::editable_objects(&doc, 0).expect("the unmatched Qs are no-ops and the page lists before the transform");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let s = streams(&doc, 0);
+    assert_eq!(s.len(), 3);
+    assert_eq!(s[0], "q\n1 0 0 1 10 20 cm\n");
+    assert_eq!(s[2], "\nQ\n");
+    let tokens: Vec<&str> = s[1].split_whitespace().collect();
+    assert!(!tokens.contains(&"Q"), "all 1024 unmatched Qs are removed: {:?}", s[1]);
+    assert!(tokens.contains(&"BT"), "the rest of the content is kept: {:?}", s[1]);
+    assert_moved(line_box(&doc, 0, "Unmatched"), before, [10.0, 20.0], "the text after the removed Qs");
+    let objects = crate::editable_objects(&doc, 0).expect("the wrapped page lists after the Qs are removed");
+    assert!(
+        objects.iter().any(|o| o.target.kind == crate::ObjectKind::Text && o.text.as_deref() == Some("Unmatched")),
+        "the text is listable after the rewrite: {objects:?}"
+    );
+}
+
+/// The same 1024 unmatched `Q`s before a balanced added-item stream: the inventory accepts the
+/// page before the transform (the `Q`s never raise the depth until the item saves its state), and
+/// after the rewrite the wrapper only adds its own save. The added item stays listed at its moved
+/// box and its stream keeps the balanced inside.
+#[test]
+fn a_page_with_1024_unmatched_qs_and_an_added_item_is_rewritten_and_listed() {
+    let mut doc = added_page();
+    crate::add_content(&mut doc, 0, &text_item("Item", [20.0, 200.0, 120.0, 260.0])).unwrap();
+    let prefix = "Q ".repeat(1024);
+    let prefix_ref = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), prefix.as_bytes())));
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let mut contents: Vec<Object> = content_entries(&doc, 0).iter().map(|(r, _)| Object::Ref(*r)).collect();
+    contents.insert(0, Object::Ref(prefix_ref));
+    doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Array(contents))).unwrap();
+    let before_objects = crate::editable_objects(&doc, 0).expect("the page with unmatched Qs and an added item lists before the transform");
+    let before_added = before_objects.iter().find(|o| o.target.kind == crate::ObjectKind::Added).expect("the added item").rect;
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let objects = crate::editable_objects(&doc, 0).expect("the wrapped page with its added item stays listable");
+    let added = objects.iter().find(|o| o.target.kind == crate::ObjectKind::Added).expect("the added item is still listed");
+    close_to(
+        &added.rect,
+        &[before_added[0] + 10.0, before_added[1] + 20.0, before_added[2] + 10.0, before_added[3] + 20.0],
+        "the added item's box moved with the page",
+    );
+    let entries = content_entries(&doc, 0);
+    let rewritten = String::from_utf8(content_bytes(&doc, entries[1].0)).expect("the rewritten prefix is UTF-8");
+    assert!(!rewritten.split_whitespace().any(|t| t == "Q"), "the prefix's unmatched Qs are removed: {rewritten:?}");
+}
+
+#[test]
 fn a_page_with_nothing_to_wrap_is_left_alone() {
     let mut doc = document(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),

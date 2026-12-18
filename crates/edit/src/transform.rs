@@ -87,7 +87,17 @@ fn transform_page_content_with(
             page.saturating_add(1)
         )));
     }
-    let rewritten = balanced_content(&streams, page)?;
+    let (rewritten, peak) = balanced_content(&streams, page)?;
+    // The wrapper saves one state before the content starts, so its own `q` adds one level to the
+    // deepest nesting the content reaches. The inventory refuses a page once its save stack goes
+    // past `MAX_GRAPHICS_STATE_DEPTH`; refuse the same pages here before annotations or content
+    // are written, rather than wrapping a page the object list can no longer read.
+    if peak.saturating_add(1) > crate::objects::MAX_GRAPHICS_STATE_DEPTH {
+        return Err(EditError::Invalid(format!(
+            "wrapping the content of page {} would nest the graphics state deeper than the object list supports",
+            page.saturating_add(1)
+        )));
+    }
     // Plan the added items' new records before writing anything. A box that cannot be read or
     // placed, or a recorded view that cannot be inverted, would otherwise leave the page wrapped
     // while the item's record still described its old place. Each stream is handled once, even
@@ -193,14 +203,14 @@ fn transform_page_content_with(
 }
 
 /// Scan the page's existing content in `/Contents` order. Returns the rewritten bytes of the
-/// streams when any `Q` had no saved state to pop. A `Q` at depth zero is a no-op in the original
-/// page, so removing it preserves what the page draws; keeping it would let it pop the wrapper's
-/// saved state instead.
+/// streams when any `Q` had no saved state to pop, and the deepest save stack the effective
+/// content reaches on its own. A `Q` at depth zero is a no-op in the original page, so removing
+/// it preserves what the page draws; keeping it would let it pop the wrapper's saved state instead.
 /// The page's streams are joined first because an operator may span two of them, and the content
 /// parser is used so text strings, comments and inline image data are never read as operators.
 /// A parse that skipped bytes or could not place an inline image cannot prove where its operators
 /// end, so refuse instead of removing the wrong bytes or trusting an underflow-free reading.
-fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Result<Option<Vec<Vec<u8>>>, EditError> {
+fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Result<(Option<Vec<Vec<u8>>>, usize), EditError> {
     let pieces = crate::text::joined(streams);
     let parsed = pieces.parse();
     if parsed.skipped != 0 || parsed.ambiguous_images != 0 {
@@ -211,10 +221,12 @@ fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Resu
     }
     let ops = parsed.ops;
     let mut depth = 0usize;
+    let mut peak = 0usize;
     let mut unmatched = vec![false; ops.len()];
     for (i, op) in ops.iter().enumerate() {
         if op.is("q") {
-            depth += 1;
+            depth = depth.saturating_add(1);
+            peak = peak.max(depth);
         } else if op.is("Q") {
             if depth == 0 {
                 unmatched[i] = true;
@@ -224,7 +236,7 @@ fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Resu
         }
     }
     let rewritten = unmatched.iter().any(|&u| u).then(|| crate::text::splice(&pieces, &ops, |i| (Vec::new(), !unmatched[i])));
-    Ok(rewritten)
+    Ok((rewritten, peak))
 }
 
 /// `first` composed with `then` (`first × then`, the PDF row-vector convention): a point is
