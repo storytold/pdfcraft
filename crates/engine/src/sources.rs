@@ -15,6 +15,16 @@ pub struct Combined {
     pub renamed_fields: Vec<(String, String)>,
 }
 
+/// Convert the Office document `bytes` named `name` (Word, Excel, PowerPoint, OpenDocument,
+/// RTF) to PDF with an installed LibreOffice, and check the result opens. It runs a separate
+/// process for seconds, so callers keep it off the frame thread. Desktop only: on the web it
+/// returns an error.
+pub fn office_to_pdf(name: &str, bytes: &Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, EditError> {
+    let pdf = Arc::new(pdfcraft_create::office_to_pdf(name, bytes)?);
+    open_source(name, &pdf)?;
+    Ok(pdf)
+}
+
 /// Parse another PDF to copy pages from.
 pub(crate) fn open_source(name: &str, bytes: &Arc<Vec<u8>>) -> Result<pdfcraft_cos::Document, EditError> {
     open_source_with(name, bytes, None)
@@ -34,7 +44,7 @@ pub(crate) fn open_source_into(name: &str, bytes: &Arc<Vec<u8>>, dest: &pdfcraft
         (Some(s), Some(d)) => s.file_key() == d.file_key() && s.dict() == d.dict(),
         _ => false,
     };
-    let permitted = |src: &pdfcraft_cos::Document| src.permissions().is_none_or(|p| p.extract_pages() || (p.assemble() && same_protection(src)));
+    let permitted = |src: &pdfcraft_cos::Document| copies_pages(src) || src.permissions().is_some_and(|p| p.assemble() && same_protection(src));
     source_document_if(bytes, None, permitted).map_err(|p| EditError::Source(format!("{name}: {p}")))
 }
 
@@ -56,8 +66,20 @@ pub(crate) fn comment_source(bytes: &Arc<Vec<u8>>) -> Result<pdfcraft_cos::Docum
     }
 }
 
+/// Whether pages of `doc` may be copied into another document: the rule placement, Combine and
+/// Extract share.
+pub(crate) fn copies_pages(doc: &pdfcraft_cos::Document) -> bool {
+    doc.permissions().is_none_or(|p| p.extract_pages())
+}
+
+/// The same mark-source file-kind check used at placement: images pass through to the image
+/// decoder, while a PDF marker anywhere in its first 1024 bytes identifies a page source.
+pub(crate) fn is_pdf_page_source(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-")
+}
+
 fn source_document(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<pdfcraft_cos::Document, SourceProblem> {
-    source_document_if(bytes, password, |d| d.permissions().is_none_or(|p| p.extract_pages()))
+    source_document_if(bytes, password, copies_pages)
 }
 
 /// Open `bytes` as a page source, refused as [`SourceProblem::NotPermitted`] unless `permitted`.
@@ -81,6 +103,18 @@ fn source_document_if(
 /// is pressed. The owner (permissions) password lifts the restriction on copying pages.
 pub fn combine_source_check(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<(), SourceProblem> {
     source_document(bytes, password).map(|_| ())
+}
+
+/// Whether `bytes` can be used as a custom-stamp source without a destination document. Non-PDF
+/// files (images) are not checked here; placement decodes them. PDF page sources use the same
+/// extraction permission as `mark_source` at placement. This deliberately cannot apply the
+/// same-protection exception for page insertion because the custom-stamp library has no destination
+/// yet.
+pub fn mark_source_check(bytes: &Arc<Vec<u8>>) -> Result<(), SourceProblem> {
+    if !is_pdf_page_source(bytes) {
+        return Ok(());
+    }
+    source_document(bytes, None).map(|_| ())
 }
 
 /// The number of pages of `bytes`, opened with `password` (user or owner) if given, whatever

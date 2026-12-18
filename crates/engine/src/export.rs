@@ -88,12 +88,21 @@ pub fn extract_images(src: &ExportSource, pages: &[usize], min_side: u32) -> Res
     Ok(pdfcraft_create::extract_images(&doc, pages, min_side))
 }
 
-/// The file name for the `index`-th (1-based) exported image: `<stem>_Page_<n>_Image_<index>.<ext>`.
-/// The page number has leading zeros for as many digits as the document's `page_count` has, so the
-/// files sort in page order (#2208): page 7 of 120 is `Page_007`.
-pub fn image_file_name(stem: &str, image: &pdfcraft_create::ExtractedImage, index: usize, page_count: usize) -> String {
-    let width = page_count.max(1).to_string().len();
-    format!("{stem}_Page_{:0width$}_Image_{index:04}.{}", image.page + 1, image.extension)
+/// The backdrop each of `pages` (0-based) paints, in the same order, read from the document state `src` carries, so a
+/// dialog can check pages on a worker thread.
+pub fn page_backdrops(src: &ExportSource, pages: &[usize]) -> Result<Vec<Option<pdfcraft_edit::Backdrop>>, String> {
+    let doc = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), src.config.password.as_deref()).map_err(|e| e.to_string())?;
+    Ok(pdfcraft_edit::page_backdrops(&doc, pages))
+}
+
+/// The file name for the `index`-th (1-based) of `image_count` exported images:
+/// `<stem>_Page_<n>_Image_<index>.<ext>`. Each number has leading zeros for as many digits as its
+/// count has, the page's the document's `page_count` and the image's `image_count`, so the files
+/// sort in order (#2208): page 7 of 120 is `Page_007`, image 7 of 500 `Image_007`.
+pub fn image_file_name(stem: &str, image: &pdfcraft_create::ExtractedImage, index: usize, page_count: usize, image_count: usize) -> String {
+    let pages = page_count.max(1).to_string().len();
+    let images = image_count.max(1).to_string().len();
+    format!("{stem}_Page_{:0pages$}_Image_{index:0images$}.{}", image.page + 1, image.extension)
 }
 
 impl Exporter {
@@ -331,8 +340,8 @@ pub fn encode_png(width: u32, height: u32, premultiplied: &[u8]) -> Result<Vec<u
     check_raster(width, height, premultiplied)?;
     let pixels = premultiplied.as_chunks::<4>().0;
     let opaque = pixels.iter().all(|px| px[3] == 255);
-    let (color, data) = if opaque {
-        (png::ColorType::Rgb, pixels.iter().flat_map(|px| [px[0], px[1], px[2]]).collect::<Vec<u8>>())
+    let (layout, data) = if opaque {
+        (craft_image_codecs::ChannelLayout::Rgb, pixels.iter().flat_map(|px| [px[0], px[1], px[2]]).collect::<Vec<u8>>())
     } else {
         let mut rgba = premultiplied.to_vec();
         for px in rgba.as_chunks_mut::<4>().0 {
@@ -343,18 +352,11 @@ pub fn encode_png(width: u32, height: u32, premultiplied: &[u8]) -> Result<Vec<u
                 }
             }
         }
-        (png::ColorType::Rgba, rgba)
+        (craft_image_codecs::ChannelLayout::Rgba, rgba)
     };
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, width, height);
-    enc.set_color(color);
-    enc.set_depth(png::BitDepth::Eight);
-    enc.set_deflate_compression(png::DeflateCompression::Level(3));
-    enc.set_filter(png::Filter::Adaptive);
-    let mut w = enc.write_header().map_err(|e| e.to_string())?;
-    w.write_image_data(&data).map_err(|e| e.to_string())?;
-    w.finish().map_err(|e| e.to_string())?;
-    Ok(out)
+    let img = craft_image_codecs::Image::from_u8(width, height, layout, data).map_err(|e| e.to_string())?;
+    let opts = craft_image_codecs::EncodeOptions { png_compression: craft_image_codecs::PngCompression::Fast, ..Default::default() };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &opts).map_err(|e| e.to_string())
 }
 
 /// Image file formats for Export ▸ Image.
@@ -417,38 +419,25 @@ fn over_white(premultiplied: &[u8]) -> Vec<u8> {
 
 /// Premultiplied RGBA → baseline JPEG at `dpi` (pages are opaque: transparency becomes white paper).
 pub fn encode_jpeg(width: u32, height: u32, premultiplied: &[u8], quality: u8, dpi: f64) -> Result<Vec<u8>, String> {
-    use image::ImageEncoder;
-    use image::codecs::jpeg::{JpegEncoder, PixelDensity};
     check_raster(width, height, premultiplied)?;
     let rgb = over_white(premultiplied);
-    let mut out = Vec::new();
-    let mut enc = JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
-    // The JFIF density is whole dots per inch.
-    enc.set_pixel_density(PixelDensity::dpi(dpi.round() as u16));
-    enc.write_image(&rgb, width, height, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
-    Ok(out)
+    let mut img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgb, rgb).map_err(|e| e.to_string())?;
+    let d = dpi.round() as f32;
+    img.meta.dpi = Some((d, d));
+    let opts = craft_image_codecs::EncodeOptions { jpeg_quality: quality.clamp(1, 100), embed_metadata: true, ..Default::default() };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &opts).map_err(|e| e.to_string())
 }
 
-/// Premultiplied RGBA → TIFF (RGB, LZW-compressed) at `dpi`. Written with `tiff` directly:
-/// `image`'s `TiffEncoder` always says 1 × 1 with no unit and leaves the strips uncompressed.
-/// No predictor: LZW alone is the compression TIFF readers support most widely after none.
+/// Premultiplied RGBA → TIFF (RGB, LZW-compressed) at `dpi`.
 pub fn encode_tiff(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> Result<Vec<u8>, String> {
-    use tiff::encoder::{Compression, Rational, TiffEncoder, colortype::RGB8};
-    use tiff::tags::{ResolutionUnit, Tag};
-    let err = |e: tiff::TiffError| e.to_string();
     check_raster(width, height, premultiplied)?;
     let rgb = over_white(premultiplied);
-    let mut out = std::io::Cursor::new(Vec::new());
-    let mut tiff = TiffEncoder::new(&mut out).map_err(err)?.with_compression(Compression::Lzw);
-    let mut image = tiff.new_image::<RGB8>(width, height).map_err(err)?;
-    // In hundredths: a page drawn at a lowered resolution (`Exporter::dpi_used`) is rarely a whole number.
-    let resolution = Rational { n: (dpi * 100.0).round() as u32, d: 100 };
-    let tags = image.encoder();
-    tags.write_tag(Tag::ResolutionUnit, ResolutionUnit::Inch).map_err(err)?;
-    tags.write_tag(Tag::XResolution, resolution.clone()).map_err(err)?;
-    tags.write_tag(Tag::YResolution, resolution).map_err(err)?;
-    image.write_data(&rgb).map_err(err)?;
-    Ok(out.into_inner())
+    let mut img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgb, rgb).map_err(|e| e.to_string())?;
+    let d = dpi as f32;
+    img.meta.dpi = Some((d, d));
+    let opts =
+        craft_image_codecs::EncodeOptions { tiff_compression: craft_image_codecs::TiffCompression::Lzw, embed_metadata: true, ..Default::default() };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Tiff, &opts).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -468,12 +457,24 @@ mod image_name_tests {
 
     #[test]
     fn page_number_is_padded_to_the_page_count() {
-        assert_eq!(image_file_name("doc", &image(0), 1, 1), "doc_Page_1_Image_0001.png");
-        assert_eq!(image_file_name("doc", &image(0), 1, 9), "doc_Page_1_Image_0001.png");
-        assert_eq!(image_file_name("doc", &image(6), 2, 20), "doc_Page_07_Image_0002.png");
-        assert_eq!(image_file_name("doc", &image(6), 3, 120), "doc_Page_007_Image_0003.png");
-        assert_eq!(image_file_name("doc", &image(119), 4, 120), "doc_Page_120_Image_0004.png");
-        assert_eq!(image_file_name("doc", &image(0), 1, 0), "doc_Page_1_Image_0001.png");
+        assert_eq!(image_file_name("doc", &image(0), 1, 1, 1), "doc_Page_1_Image_1.png");
+        assert_eq!(image_file_name("doc", &image(0), 1, 9, 1), "doc_Page_1_Image_1.png");
+        assert_eq!(image_file_name("doc", &image(6), 2, 20, 9), "doc_Page_07_Image_2.png");
+        assert_eq!(image_file_name("doc", &image(6), 3, 120, 9), "doc_Page_007_Image_3.png");
+        assert_eq!(image_file_name("doc", &image(119), 4, 120, 9), "doc_Page_120_Image_4.png");
+        assert_eq!(image_file_name("doc", &image(0), 1, 0, 1), "doc_Page_1_Image_1.png");
+    }
+
+    /// #2208: the image number has leading zeros for as many digits as the number of images
+    /// exported, so the files sort in order whatever their count.
+    #[test]
+    fn image_number_is_padded_to_the_image_count() {
+        assert_eq!(image_file_name("doc", &image(0), 7, 1, 20), "doc_Page_1_Image_07.png");
+        assert_eq!(image_file_name("doc", &image(0), 7, 1, 500), "doc_Page_1_Image_007.png");
+        assert_eq!(image_file_name("doc", &image(0), 500, 1, 500), "doc_Page_1_Image_500.png");
+        assert_eq!(image_file_name("doc", &image(0), 7, 1, 12_000), "doc_Page_1_Image_00007.png", "past 9999 too");
+        // Widths are at least, so a count that is off never cuts a number short.
+        assert_eq!(image_file_name("doc", &image(0), 12, 1, 0), "doc_Page_1_Image_12.png");
     }
 }
 
@@ -484,12 +485,9 @@ mod raster_tests {
     const FORMATS: [ImageFormat; 3] = [ImageFormat::Png, ImageFormat::Jpeg { quality: 90 }, ImageFormat::Tiff];
 
     /// The colour type and pixels of a PNG.
-    fn decode(png: &[u8]) -> (png::ColorType, Vec<u8>) {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        let frame = reader.next_frame(&mut pixels).unwrap();
-        pixels.truncate(frame.buffer_size());
-        (frame.color_type, pixels)
+    fn decode(png: &[u8]) -> (craft_image_codecs::ChannelLayout, Vec<u8>) {
+        let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, png, &craft_image_codecs::DecodeOptions::default()).unwrap();
+        (img.layout(), img.as_u8().unwrap().to_vec())
     }
 
     /// A rendered page has no translucent pixel: it is written as RGB, each pixel exactly as
@@ -498,7 +496,7 @@ mod raster_tests {
     fn opaque_rasters_are_written_as_rgb_with_their_exact_pixels() {
         let rgba = [[255, 255, 255, 255], [0, 0, 0, 255], [200, 30, 90, 255], [1, 2, 3, 255], [17, 250, 128, 255], [90, 90, 90, 255]];
         let (color, pixels) = decode(&encode_png(3, 2, rgba.as_flattened()).unwrap());
-        assert_eq!(color, png::ColorType::Rgb);
+        assert_eq!(color, craft_image_codecs::ChannelLayout::Rgb);
         assert_eq!(pixels, rgba.iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<_>>());
     }
 
@@ -507,7 +505,7 @@ mod raster_tests {
     fn translucent_rasters_keep_straight_alpha() {
         let rgba = [[64, 0, 32, 128], [0, 0, 0, 0], [10, 20, 30, 255]];
         let (color, pixels) = decode(&encode_png(3, 1, rgba.as_flattened()).unwrap());
-        assert_eq!(color, png::ColorType::Rgba);
+        assert_eq!(color, craft_image_codecs::ChannelLayout::Rgba);
         assert_eq!(pixels, [128, 0, 64, 128, 0, 0, 0, 0, 10, 20, 30, 255]);
     }
 
