@@ -2498,3 +2498,57 @@ fn incomplete_parse_keeps_only_established_prefix_paint() {
     assert_eq!(covers.len(), 1);
     assert_eq!(covers[0].rect, [30.0, 30.0, 50.0, 50.0]);
 }
+
+#[test]
+fn unknown_view_visibility_keeps_only_unconditional_paint() {
+    // An ordinary page with separate unconditional and optional rectangles. Inject the
+    // analysis failure directly; the fixture does not need to exhaust a real work limit.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /Layer 5 0 R >> >> >>");
+    b.add_stream(b"0 g 30 30 20 20 re f /OC /Layer BDC 100 100 20 20 re f EMC 200 200 20 20 re f");
+    b.add("<< /Type /OCG /Name (Example layer) >>");
+    let doc = open(b.build());
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let blank = Default::default();
+    let crop = page.crop(&doc);
+    assert_eq!(crate::cover::filled_rects(&doc, &page.dict, &blank, crop).expect("known View").0.len(), 3);
+    let diagnostic = "injected View analysis limit".to_owned();
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &blank,
+        crop,
+        (Default::default(), Some(diagnostic.clone())),
+        pdfcraft_cos::DecodeBudget::page(),
+    )
+    .expect("known covers still walked");
+    assert_eq!(error, Some(diagnostic));
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0], [200.0, 200.0, 220.0, 220.0]]);
+}
+
+#[test]
+fn insufficient_decode_allowance_keeps_the_readable_prefix() {
+    // The streams are valid. A small injected allowance refuses the second one.
+    let first = b"0 g 30 30 20 20 re f";
+    let second = b"0 g 100 100 20 20 re f";
+    let doc = open(two_streams(first, second));
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let blank = Default::default();
+    let crop = page.crop(&doc);
+    assert_eq!(crate::cover::filled_rects(&doc, &page.dict, &blank, crop).expect("normal budget").0.len(), 2);
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &blank,
+        crop,
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::new(first.len(), 1),
+    )
+    .expect("walk decoded prefix");
+    assert!(error.is_some(), "unread suffix must not give a clean audit");
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+}

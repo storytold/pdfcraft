@@ -258,7 +258,7 @@ impl Automation {
             .collect();
         let report = json!({ "findings": items, "count": items.len() });
         if let Some(reason) = incomplete {
-            return Err(ToolError::Failed(format!("image audit incomplete: {reason}\nPartial findings: {report}")));
+            return Err(ToolError::FailedWithPartial { message: format!("image audit incomplete: {reason}"), result: report });
         }
         Ok(report)
     }

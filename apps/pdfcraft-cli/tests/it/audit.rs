@@ -109,11 +109,13 @@ fn audit_inline_images_through_cli_and_tool() {
     let out = Command::new(BIN).arg("run").arg("--script").arg(dir.join("steps.json")).arg("--root").arg(&dir).output().unwrap();
     assert!(!out.status.success());
     let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("image audit incomplete") && error.contains("Partial findings") && error.contains("TOP SECRET"), "{error}");
+    assert!(error.contains("image audit incomplete") && !error.contains("TOP SECRET"), "{error}");
+    let partial = serde_json::Deserializer::from_slice(&out.stdout).into_iter::<serde_json::Value>().last().unwrap().unwrap();
+    assert_eq!(partial["count"], 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// The CLI's JSON and the automation error carry identical findings for both failure paths.
+/// Both CLI entry points carry identical partial findings as output, not diagnostics.
 #[test]
 fn audit_partial_findings_match_the_tool() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-cli-audit-partial-{}", std::process::id()));
@@ -140,11 +142,11 @@ fn audit_partial_findings_match_the_tool() {
         let tool_error = String::from_utf8_lossy(&tool.stderr);
         let (_, cli_status) = cli_error.split_once("image audit incomplete: ").expect(&cli_error);
         let (_, tool_status) = tool_error.split_once("image audit incomplete: ").expect(&tool_error);
-        let (tool_status, tool_json) = tool_status.split_once("\nPartial findings: ").expect(&tool_error);
         assert!(cli_status.contains(reason), "{cli_error}");
         assert_eq!(cli_status.trim(), tool_status.trim());
         let cli_report: serde_json::Value = serde_json::from_slice(&cli.stdout).unwrap();
-        let tool_report: serde_json::Value = serde_json::from_str(tool_json.trim()).unwrap();
+        assert!(!tool_error.contains("TOP SECRET"), "{tool_error}");
+        let tool_report = serde_json::Deserializer::from_slice(&tool.stdout).into_iter::<serde_json::Value>().last().unwrap().unwrap();
         assert_eq!(cli_report["count"], count);
         assert_eq!(cli_report["count"], tool_report["count"]);
         assert_eq!(cli_report["findings"], tool_report["findings"]);

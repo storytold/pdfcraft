@@ -46,7 +46,8 @@ optional content, transparency groups, graphics-state soft masks/blend/overprint
 soft masks requiring resampling or matte removal return an **incomplete audit error**. The error carries established findings, including findings from earlier pages when a later
 page returns an image-audit error. A sample decoder failure skips its image while the
 audit keeps checking the remaining covers. The CLI prints established findings before
-exiting with an error, and the automation error includes them. Reordered
+exiting with an error. Automation preserves the failure status but keeps established findings out of diagnostics: the CLI writes them to standard output (to the step's
+`partial_result` with `run --report`), and MCP puts them in `structuredContent` with `isError: true`. Reordered
 text whose operators straddle an image also errors when run order cannot be established. Pages
 combining images with form text also error: the text extractor does not audit form text. A page
 is limited to one million decoded image/mask pixels, 100,000 coverage vertices and a coordinate

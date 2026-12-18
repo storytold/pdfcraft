@@ -587,6 +587,8 @@ struct Walker<'a> {
     /// fails the audit.
     budget: DecodeBudget,
     off_layers: HashSet<ObjRef>,
+    /// A failed View analysis cannot establish whether optional paint is drawn.
+    view_visibility_unknown: bool,
     blank_clips: &'a HashSet<usize>,
     /// Indexed lookup streams already decoded, by object: at most the bytes a table can use
     /// ([`MAX_INDEXED_TABLE`]), or `None` when the stream cannot be decoded. A `cs` repeated
@@ -854,7 +856,7 @@ impl<'a> Walker<'a> {
                     let optional = op.name(0) == Some(b"OC");
                     marked.push(optional);
                     optional_depth += usize::from(optional);
-                    if hidden_depth > 0 || (optional && self.layer_is_off(resources, op.operands.get(1))) {
+                    if hidden_depth > 0 || (optional && (self.view_visibility_unknown || self.layer_is_off(resources, op.operands.get(1)))) {
                         hidden_depth += 1;
                     }
                 }
@@ -961,21 +963,20 @@ impl<'a> Walker<'a> {
             return if self.images.is_some() { Err(AuditError::Image("invalid XObject stream".into())) } else { Ok(()) };
         };
         let dict = &stream.dict;
+        if let Some(layer) = dict.get(b"OC")
+            && (self.view_visibility_unknown || matches!(layer, Object::Ref(id) if self.off_layers.contains(id)))
+        {
+            return Ok(());
+        }
         let subtype = crate::subtype(self.doc, dict)?;
         if subtype.as_deref() != Some(b"Form") {
             self.other_paint |= gs.alpha >= 1.0 && !matches!(gs.clip, Clip::Empty);
             if self.images.is_some() && subtype.as_deref() == Some(b"Image") {
-                if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
-                    return Ok(());
-                }
                 if dict.get(b"OC").is_some() {
                     return Err(AuditError::Image("image optional content requires further analysis".into()));
                 }
                 return self.image(stream, gs, pos);
             }
-            return Ok(());
-        }
-        if matches!(dict.get(b"OC"), Some(Object::Ref(id)) if self.off_layers.contains(id)) {
             return Ok(());
         }
         let matrix = dict
@@ -1350,10 +1351,7 @@ pub(super) fn off_layers(doc: &Document) -> (HashSet<ObjRef>, Option<String>) {
         .filter_map(|value| if let Object::Ref(id) = value { Some(*id) } else { None })
         .collect();
     let error = config.get(b"AS").map(|value| held(doc, value)).and_then(|applications| retain_view_off_layers(doc, &applications, &mut off).err());
-    if error.is_some() {
-        // If any View state is unknown, do not silently skip a potentially visible layer.
-        off.clear();
-    }
+    // On error the walker withholds optional paint rather than treating it as visible.
     (off, error.map(String::from))
 }
 
@@ -1428,6 +1426,18 @@ fn resolve_content(doc: &Document, entry: &Object) -> Result<Arc<Object>, AuditE
     Ok(object)
 }
 
+/// Decode in paint order, keeping the readable prefix but never examining entries after a failure.
+fn decode_prefix<T>(entries: impl IntoIterator<Item = Result<T, AuditError>>) -> (Vec<T>, Option<AuditError>) {
+    let mut prefix = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(decoded) => prefix.push(decoded),
+            Err(error) => return (prefix, Some(error)),
+        }
+    }
+    (prefix, None)
+}
+
 /// Every opaque path or image cover drawn by a page's content (and its form XObjects), with paint
 /// positions. A page's content streams are walked once, joined, with one graphics state, so
 /// state set in an earlier stream is still in force in the later ones. Any content stream that
@@ -1440,28 +1450,37 @@ pub fn filled_rects(
     blank_clips: &HashSet<usize>,
     crop: [f64; 4],
 ) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
+    filled_rects_with_context(doc, page, blank_clips, crop, off_layers(doc), DecodeBudget::page())
+}
+
+pub(super) fn filled_rects_with_context(
+    doc: &Document,
+    page: &Dict,
+    blank_clips: &HashSet<usize>,
+    crop: [f64; 4],
+    (off_layers, view_error): (HashSet<ObjRef>, Option<String>),
+    mut budget: DecodeBudget,
+) -> Result<(Vec<FilledRect>, Option<String>), AuditError> {
     let resources = page.get(b"Resources").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let contents = page.get(b"Contents").map(|entry| resolve_content(doc, entry)).transpose()?;
-    let mut budget = DecodeBudget::page();
-    let mut streams = Vec::new();
-    match contents.as_deref() {
-        None | Some(Object::Null) => {}
-        Some(Object::Stream(stream)) => streams.push(budget.decode_strict(doc, stream)?),
-        Some(Object::Array(entries)) => {
-            streams.reserve(entries.len());
-            for entry in entries {
-                match &*resolve_content(doc, entry)? {
-                    Object::Stream(stream) => streams.push(budget.decode_strict(doc, stream)?),
-                    // Text extraction leaves an empty piece here. Keep the same piece indices.
-                    Object::Null => streams.push(Vec::new()),
-                    _ => return Err(AuditError::Image("unreadable page content entry".into())),
-                }
-            }
-        }
+    let (streams, decode_error) = match contents.as_deref() {
+        None | Some(Object::Null) => (Vec::new(), None),
+        Some(Object::Stream(stream)) => (vec![budget.decode_strict(doc, stream)?], None),
+        Some(Object::Array(entries)) => decode_prefix(entries.iter().map(|entry| match &*resolve_content(doc, entry)? {
+            Object::Stream(stream) => Ok(budget.decode_strict(doc, stream)?),
+            // Text extraction leaves an empty piece here. Keep the same piece indices.
+            Object::Null => Ok(Vec::new()),
+            _ => Err(AuditError::Image("unreadable page content entry".into())),
+        })),
         Some(_) => return Err(AuditError::Image("unreadable page content entry".into())),
+    };
+    if streams.is_empty()
+        && let Some(error) = decode_error
+    {
+        return Err(error);
     }
     let pieces = Pieces::join(&streams);
-    let (off_layers, error) = off_layers(doc);
+    let view_visibility_unknown = view_error.is_some();
     let mut w = Walker {
         doc,
         pieces: &pieces,
@@ -1471,8 +1490,9 @@ pub fn filled_rects(
         whole_work: 0,
         budget,
         off_layers,
+        view_visibility_unknown,
         blank_clips,
-        images: Some(ImageAudit { error, ..ImageAudit::default() }),
+        images: Some(ImageAudit { error: view_error, ..ImageAudit::default() }),
         lookups: HashMap::new(),
         other_paint: false,
     };
@@ -1488,6 +1508,13 @@ pub fn filled_rects(
     if reader.skipped() > 0 || reader.ambiguous_images() > 0 {
         w.record_image_error("incomplete page content parse".into());
     }
+    if let Some(error) = decode_error {
+        let reason = match error {
+            AuditError::Image(reason) => reason,
+            error => error.to_string(),
+        };
+        w.record_image_error(reason);
+    }
     let mut images = w.images.unwrap_or_default();
     if images.seen && images.form_text {
         images.error.get_or_insert_with(|| "text inside form XObjects is not fully audited".into());
@@ -1500,11 +1527,13 @@ pub fn filled_rects(
 pub(crate) struct AppearanceCheck {
     budget: DecodeBudget,
     off_layers: HashSet<ObjRef>,
+    view_visibility_unknown: bool,
 }
 
 impl AppearanceCheck {
     pub(crate) fn new(doc: &Document) -> Self {
-        Self { budget: DecodeBudget::page(), off_layers: off_layers(doc).0 }
+        let (off_layers, view_error) = off_layers(doc);
+        Self { budget: DecodeBudget::page(), off_layers, view_visibility_unknown: view_error.is_some() }
     }
 
     /// Whether the normal appearance of the annotation `annot` paints an opaque rectangle (as a
@@ -1551,6 +1580,7 @@ impl AppearanceCheck {
             whole_work: 0,
             budget: std::mem::replace(&mut self.budget, DecodeBudget::new(0, 0)),
             off_layers: std::mem::take(&mut self.off_layers),
+            view_visibility_unknown: self.view_visibility_unknown,
             blank_clips: &blank_clips,
             images: None,
             lookups: HashMap::new(),
@@ -1564,5 +1594,21 @@ impl AppearanceCheck {
         self.budget = w.budget;
         self.off_layers = w.off_layers;
         opaque
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AuditError, decode_prefix};
+    use std::cell::Cell;
+
+    #[test]
+    fn decode_prefix_stops_before_reading_any_later_entry() {
+        let visited = Cell::new(0);
+        let entries = [Ok("first"), Err(AuditError::Image("injected decode failure".into())), Ok("later")];
+        let (prefix, error) = decode_prefix(entries.into_iter().inspect(|_| visited.set(visited.get() + 1)));
+        assert_eq!(prefix, ["first"]);
+        assert!(matches!(error, Some(AuditError::Image(reason)) if reason == "injected decode failure"));
+        assert_eq!(visited.get(), 2);
     }
 }
