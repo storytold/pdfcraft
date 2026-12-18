@@ -9,11 +9,16 @@ use serde_json::{Value, json};
 
 /// One 200 × 300 pt page with one line of text near its top right.
 fn fixture() -> Vec<u8> {
+    fixture_with("4 0 R")
+}
+
+/// [`fixture`] with the page's `/Contents` set to `contents`.
+fn fixture_with(contents: &str) -> Vec<u8> {
     let content = "BT /F1 12 Tf 120 250 Td (Hello) Tj ET";
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Contents {contents} /Resources << /Font << /F1 5 0 R >> >> >>"),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ];
@@ -121,6 +126,25 @@ fn ignored_boxes_are_no_targets_and_unknown_ones_are_refused() {
     assert!(rect(&left_out["rect"])[0] != added[0], "{left_out}");
     let unknown = a.call("guides_snap", &json!({"doc": doc, "page": 1, "rect": moved, "ignore": [{"kind": "comment", "index": 9}]}));
     assert!(matches!(unknown, Err(ToolError::Failed(_))), "{unknown:?}");
+}
+
+/// When the page's objects can't be read, an object ignore names can't be checked either: the
+/// snap still runs on the rest, and a warning says which entries went unchecked.
+#[test]
+fn unreadable_objects_leave_object_ignores_unchecked_and_say_so() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("pdfcraft-guides-snap-unread-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // The second content entry is the catalog, not a stream, so the page's objects can't be read.
+    std::fs::write(dir.join("a.pdf"), fixture_with("[4 0 R 1 0 R]")).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    let warnings = |s: &Value| s["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    let plain = ok(&mut a, "guides_snap", json!({"doc": doc, "page": 1, "rect": [2, 40, 50, 60]}));
+    assert_eq!(plain["snapped"]["x"], true, "the page still snaps: {plain}");
+    assert!(!warnings(&plain).is_empty() && warnings(&plain).iter().all(|w| !w.contains("checked")), "{plain}");
+    let ignored = ok(&mut a, "guides_snap", json!({"doc": doc, "page": 1, "rect": [2, 40, 50, 60], "ignore": [{"kind": "text", "index": 7}]}));
+    assert!(warnings(&ignored).iter().any(|w| w.contains("could not be checked") && w.contains("\"index\":7")), "{ignored}");
 }
 
 /// A hidden field widget is no target, yet ignore may name it, alone or as the whole field, as

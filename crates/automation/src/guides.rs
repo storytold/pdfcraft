@@ -145,6 +145,8 @@ impl Automation {
                 page + 1
             )));
         }
+        // Say which entries went unchecked, so a stale reference doesn't pass as a checked one.
+        let unchecked: Vec<String> = ignore.iter().filter(|i| unread_object(i)).map(Ignore::describe).collect();
         let kept: Vec<&(GuideSource, [f64; 4])> = all.iter().filter(|(s, _)| !ignore.iter().any(|i| i.covers(s))).collect();
         let rects: Vec<[f64; 4]> = kept.iter().map(|(_, r)| *r).collect();
         let mut request = UserSnapRequest::new(frame.rect_to_user(&ViewRect::new(x0, y0, x1, y1)), frame, &rects);
@@ -184,7 +186,12 @@ impl Automation {
             "guides": guides,
             "considered": s.considered,
             "truncated": s.truncated,
-            "warnings": targets.objects_unread.iter().map(|why| format!("paragraphs, artwork and added items were left out: {why}")).collect::<Vec<_>>(),
+            "warnings": targets
+                .objects_unread
+                .iter()
+                .map(|why| format!("paragraphs, artwork and added items were left out: {why}"))
+                .chain((!unchecked.is_empty()).then(|| format!("ignore: {} could not be checked against the page, since its objects could not be read", unchecked.join(", "))))
+                .collect::<Vec<_>>(),
         }))
     }
 }
