@@ -3339,3 +3339,22 @@ fn a_form_first_met_near_the_depth_limit_is_walked_again_from_a_shallower_page()
     crate::extract::collect(&doc, &xobjects(b"Y", forms[11]), 0, &mut visited, &mut images, &mut out);
     assert_eq!(out, [image]);
 }
+
+/// One dictionary that is both a resource dictionary and, through its own `/XObject` entry, the
+/// XObject dictionary: read as resources first, it is still read as XObjects, so its image is found.
+#[test]
+fn a_dictionary_read_as_resources_is_still_read_as_its_xobject_list() {
+    let mut doc = Document::new_empty();
+    let mut img = Dict::new();
+    img.set(b"Type".to_vec(), Object::name("XObject"));
+    img.set(b"Subtype".to_vec(), Object::name("Image"));
+    let image = doc.add(Object::Stream(Stream::from_raw(img, Vec::new())));
+    let both = doc.add(Object::Dict(Dict::new()));
+    let mut d = Dict::new();
+    d.set(b"XObject".to_vec(), Object::Ref(both));
+    d.set(b"Im".to_vec(), Object::Ref(image));
+    doc.set(both, Object::Dict(d));
+    let (mut visited, mut images, mut out) = (crate::extract::Visited::new(), std::collections::HashSet::new(), Vec::new());
+    crate::extract::collect(&doc, &Object::Ref(both), 0, &mut visited, &mut images, &mut out);
+    assert_eq!(out, [image]);
+}
