@@ -855,10 +855,12 @@ impl Automation {
         Ok(out)
     }
 
+    /// The fields in the document's tab order, each once. Widgets with no place in it (not on a
+    /// page, or a protected XFA field's) are left out.
     fn tab_sequence(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let mut seq: Vec<(usize, &str)> =
-            doc.form.iter().flat_map(|f| f.widgets.iter().filter(|w| w.page.is_some()).map(move |w| (w.tab, f.name.as_str()))).collect();
+            doc.form.iter().flat_map(|f| f.widgets.iter().filter(|w| w.tab != usize::MAX).map(move |w| (w.tab, f.name.as_str()))).collect();
         seq.sort();
         seq.dedup_by(|x, y| x.1 == y.1);
         Ok(json!(seq.iter().map(|x| x.1).collect::<Vec<_>>()))

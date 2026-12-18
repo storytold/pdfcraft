@@ -132,7 +132,9 @@ pub struct Widget {
     /// The current appearance state (`/AS`).
     pub state: Option<String>,
     /// Position in the document's tab order (pages in order; within a page by its `/Tabs`:
-    /// rows, columns, or annotation/structure order). `usize::MAX` when not on a page.
+    /// rows, columns, or annotation/structure order). `usize::MAX` when not on a page, or when
+    /// the widget is no Tab stop (one PdfCraft laid out for a protected XFA field,
+    /// `/PCXfaNoTab true`).
     pub tab: usize,
     /// The widget's Locked flag (`/F` bit 8): its properties can't be changed.
     pub locked: bool,
@@ -155,6 +157,8 @@ pub struct Widget {
     /// Drawn round: a radio button, or a check box laid out for a round XFA check button
     /// (`/PCXfaRound true`).
     pub round: bool,
+    /// PdfCraft laid the widget out from an XFA template (`/PCSom` on it or its field).
+    pub xfa: bool,
 }
 
 /// A terminal form field.

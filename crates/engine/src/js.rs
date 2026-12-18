@@ -2407,6 +2407,7 @@ mod widget_budget_review_tests {
             mouse_down: false,
             list: None,
             round: false,
+            xfa: false,
         };
         let mut field = Field {
             name: "x".into(),
