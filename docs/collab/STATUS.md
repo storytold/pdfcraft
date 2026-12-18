@@ -7905,10 +7905,19 @@ ui-egui editing/save/pages/state/create_ui). `merge-tree` rc 0 for both branches
 Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
 `CARGO_BUILD_JOBS=4`, umask 022) at merge head `011ac5e5f`: `cargo xtask ci` 10/11 —
 fmt, pdf-deps, cli-no-default-features, layers 41, wasm, i18n-report, license-check,
-deny and parity green; nextest 10844 run, 10844 passed (5 slow), 33 skipped. The only
+deny and parity green; nextest 10844 run, 10844 passed (5 slow), 33 skipped; the only
 red is the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy
-under stable 1.99.x (`needless_borrows_for_generic_args` in `is_some_and(&same)`), not
-from this merge. Both branches pushed to the fork.
+under stable 1.99.x (`needless_borrows_for_generic_args` in `is_some_and(&same)`).
+
+The same pass then found `origin/main` two commits further at `7214c5a63` (#9052: the
+Pinned Folder time-ago keeps the file's timestamp, `crates/ui-egui/src/home/folders_ui.rs`
+and tests, 2 files +27/−1), merged `--no-ff` as `5d586fb47` and `9b051dbf0`; heads are
+0 behind with matching trees. Gate at `5d586fb47` (same gate env): `cargo xtask ci` 9/11
+— same nine green; nextest 10845 run, 10844 passed (14 slow), 1 failed, 33 skipped —
+the failure is the known load-bounded sign
+`shared_annotation_arrays_are_judged_in_bounded_time` (25.8 s under parallel load),
+passing isolated on the same tree in 9.6 s; clippy red is the same `crates/render`
+`layout.rs:291`. Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
