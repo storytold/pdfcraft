@@ -7810,3 +7810,32 @@ pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `bcb25e3ca` merged (2026-12-18)
+
+`origin/main` moved eleven commits past `881b2653a` to `bcb25e3ca` (merges #10138,
+#10148, #10150, #10169; PRs #10020 full-width row is not right-anchored, #10123
+redact unlinks a removed image under every generation, #9968 page-size badge keeps
+from taking presses and focus, #10134 an image or Form whose `/Subtype` is given by
+reference is listed; 10 files +290/−15). `merge-tree` rc 0 for both branches; merged
+`--no-ff` as `bb47b9101` (`feat/collab-adapter-projection`) and `06b5bedb2`
+(`collab/integration`). Both heads are 0 behind `origin/main` and their trees match;
+`.github` (fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin
+`copoka/craft-libs@83724dbd` are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `bb47b9101`: `cargo xtask ci` 9/11 —
+fmt, pdf-deps, cli-no-default-features, layers 41, wasm, i18n-report, license-check,
+deny and parity green; nextest 10821 run, 10816 passed (25 slow), 5 failed, 33
+skipped — the five failures are the known load-bounded timings (forms
+`many_options_and_values_match_in_linear_time` 3.16 s, edit
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so` 58.83 s, redact
+`operator_work::named_property_lists_are_read_once_for_a_page` 9.68 s, sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 57.38 s, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 224.98 s) and each
+passes isolated on the same tree (0.70 s / 14.22 s / 1.96 s / 9.45 s / 35.81 s); the
+other red is the known host-env upstream `crates/render` `src/text/layout.rs:291`
+clippy under stable 1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
