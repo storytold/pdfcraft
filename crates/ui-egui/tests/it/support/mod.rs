@@ -129,7 +129,8 @@ pub fn preferences_tab_at(h: &mut Harness<'static, PiDFApp>, index: usize) {
 pub fn choose(h: &mut Harness<'static, PiDFApp>, list: &str, value: &str) {
     use egui_kittest::kittest::Queryable;
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, list).scroll_to_me();
-    h.run_steps(3);
+    // Preferences scrolls with an animation: let it end before clicking.
+    h.run_steps(20);
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, list).click();
     h.run_steps(3);
     h.get_by(|n| n.label().as_deref() == Some(value) && n.role() != egui::accesskit::Role::ComboBox && n.role() != egui::accesskit::Role::Tab)

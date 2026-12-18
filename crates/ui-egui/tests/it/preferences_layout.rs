@@ -252,7 +252,7 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
     let mut h = harness(2000.0);
     let offers = |h: &mut Harness<'static, PiDFApp>, list: &str, values: &[&str]| {
         h.get_by_role_and_label(Role::ComboBox, list).scroll_to_me();
-        h.run_steps(3);
+        h.run_steps(20);
         h.get_by_role_and_label(Role::ComboBox, list).click();
         h.run_steps(3);
         for value in values {

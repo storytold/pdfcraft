@@ -143,6 +143,8 @@ fn choosing_a_search_result_shows_its_tab() {
     h.event(egui::Event::Text("page".into()));
     h.run_steps(4);
     assert_eq!(selected_tab(&h), ["Documents and view"], "the tab shown has the query too, so it stays");
+    h.get_by_label("Customisation › Page background").scroll_to_me();
+    h.run_steps(2);
     h.get_by_label("Customisation › Page background").click();
     h.run_steps(4);
     assert_eq!(selected_tab(&h), ["Customisation"]);
@@ -221,7 +223,8 @@ fn the_reference_preview_settings_are_one_group() {
     // They still set what they set.
     assert!(h.state().link_preview_hover);
     h.get_by_role_and_label(Role::CheckBox, "Show a reference preview when the pointer rests on a link").scroll_to_me();
-    h.run_steps(3);
+    // The settings scroll with an animation: let it end before clicking.
+    h.run_steps(30);
     h.get_by_role_and_label(Role::CheckBox, "Show a reference preview when the pointer rests on a link").click();
     h.run_steps(2);
     assert!(!h.state().link_preview_hover);

@@ -761,34 +761,41 @@ fn search_results_list(ui: &mut egui::Ui, t: &Tokens, query: &str, typed: bool, 
         }
     }
     if state.open && !results.is_empty() {
-        let area =
-            egui::Area::new(id.with("list")).order(egui::Order::Foreground).fixed_pos(field.left_bottom() + vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let width = field.width().max(300.0);
-                    ui.set_width(width);
-                    ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
-                        n.set_role(egui::accesskit::Role::ListBox);
-                        n.set_label(tl!("Search results"));
-                    });
-                    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                        for (i, (tab, text)) in results.iter().enumerate() {
-                            let label = format!("{} › {}", tab.label(), text);
-                            let highlighted = i == state.highlight.min(last);
-                            let row = egui::Button::selectable(highlighted, RichText::new(&label).color(t.text)).truncate();
-                            let resp = ui.add_sized([width, 0.0], row).on_hover_text(&label);
-                            if highlighted && typed_or_moved {
-                                resp.scroll_to_me(None);
-                            }
-                            if resp.clicked() {
-                                chosen = Some((*tab, *text));
-                            }
+        // A popup of the search field, so it takes clicks above the Preferences dialog (a modal).
+        let width = field.width().max(300.0);
+        let shown = egui::Popup::from_response(edit)
+            .id(id.with("list"))
+            .open(true)
+            .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+            .align(egui::RectAlign::BOTTOM_START)
+            .gap(4.0)
+            .width(width)
+            .show(|ui| {
+                ui.set_width(width);
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                    n.set_role(egui::accesskit::Role::ListBox);
+                    n.set_label(tl!("Search results"));
+                });
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (i, (tab, text)) in results.iter().enumerate() {
+                        let label = format!("{} › {}", tab.label(), text);
+                        let highlighted = i == state.highlight.min(last);
+                        let row = egui::Button::selectable(highlighted, RichText::new(&label).color(t.text)).truncate();
+                        let resp = ui.add_sized([width, 0.0], row).on_hover_text(&label);
+                        if highlighted && typed_or_moved {
+                            resp.scroll_to_me(None);
                         }
-                    });
+                        if resp.clicked() {
+                            chosen = Some((*tab, *text));
+                        }
+                    }
                 });
             });
+        let list = shown.map(|inner| inner.response.rect);
         // A press anywhere but on the field or the list puts the list away.
-        let away =
-            ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !field.contains(p)));
+        let away = ui.input(|i| {
+            i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !field.contains(p) && !list.is_some_and(|r| r.contains(p)))
+        });
         if away || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             state.open = false;
         }
