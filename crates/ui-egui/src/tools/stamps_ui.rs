@@ -31,6 +31,14 @@ use crate::{PdfCraftApp, QuickTool};
 /// Stamp files larger than this aren't kept in the library (it lives in the app's settings).
 pub const MAX_STAMP_BYTES: usize = 4 << 20;
 
+fn source_problem_notice(problem: &pdfcraft_engine::SourceProblem) -> String {
+    match problem {
+        pdfcraft_engine::SourceProblem::Password | pdfcraft_engine::SourceProblem::WrongPassword => tl!("Password-protected").to_string(),
+        pdfcraft_engine::SourceProblem::NotPermitted => tl!("Its security settings don't allow copying pages").to_string(),
+        pdfcraft_engine::SourceProblem::Unreadable(reason) => crate::i18n::fmt(tl!("Can't be read: {e}"), &[("e", reason)]),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CustomStamp {
     pub category: String,
@@ -475,12 +483,13 @@ pub(crate) fn palette_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             });
         for event in out.events {
             match event {
-                CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+                CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                     if let Some(PaletteKey::Stamp(i)) = keys.last() {
                         choose = Some(*i);
                     }
                 }
-                CollectionEvent::Selection(SelectionChange::Toggle(PaletteKey::Stamp(i))) => choose = Some(i),
+                CollectionEvent::Selection { change: SelectionChange::Toggle(PaletteKey::Stamp(i)), .. }
+                | CollectionEvent::Activate(PaletteKey::Stamp(i)) => choose = Some(i),
                 _ => {}
             }
         }
@@ -556,6 +565,12 @@ impl PdfCraftApp {
             self.notify_fmt("{file} is too large for a stamp (at most {n} MB)", &[("file", &file), ("n", &(MAX_STAMP_BYTES >> 20).to_string())]);
             return;
         }
+        let bytes = Arc::new(bytes);
+        if let Err(reason) = pdfcraft_engine::mark_source_check(&bytes) {
+            let reason = source_problem_notice(&reason);
+            self.notify_fmt("Couldn't use {file}: {reason}", &[("file", &file), ("reason", &reason)]);
+            return;
+        }
 
         let name = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string();
         let category = self.custom_stamps.last().map(|s| s.category.clone()).unwrap_or_else(|| tl!("My stamps").into());
@@ -563,7 +578,7 @@ impl PdfCraftApp {
         // A scan that records its resolution offers its printed size; the stamp keeps its natural size unless asked.
         let offered = offered_size(&bytes);
         set_size_fields(&mut fields, false, offered, self.units);
-        self.open_stamp_dialog(ctx, fields, file, Arc::new(bytes), None);
+        self.open_stamp_dialog(ctx, fields, file, bytes, None);
     }
 
     /// Edit ▸ the Create dialog over library stamp `i`, with its values: OK changes its line and saved size.
