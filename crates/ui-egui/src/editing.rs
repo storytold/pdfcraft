@@ -556,6 +556,7 @@ impl PdfCraftApp {
         {
             view.session.forms.triggers.retain(|(_, t)| *t != pdfcraft_engine::FieldTrigger::MouseUp);
         }
+        let applied = self.apply_dropped_stamp(ctx, i) && applied;
         // After the queued edit: a value typed into the field the focus left has been taken (and
         // its change has run the field's exit) before the focus scripts run.
         self.run_focus_scripts(ctx, i);
@@ -629,6 +630,15 @@ impl PdfCraftApp {
         applied
     }
 
+    /// Apply the custom stamp dropped on a page of tab `i` this frame, as its own edit right after the frame's own one,
+    /// so neither replaces the other and it lands on the page it was dropped on. False when it was refused.
+    fn apply_dropped_stamp(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(view) = self.views.get_mut(i) else { return true };
+        let Some(edit) = view.session.dropped_stamp.take() else { return true };
+        view.session.pending_edit = Some(edit);
+        self.apply_queued_edit(ctx, i)
+    }
+
     /// Split view: apply the edit queued on the tab the other pane shows, with that tab active
     /// while it goes in (tab `i`, the active one, is active again afterwards). Left queued, it was
     /// lost when the next frame replaced that tab to follow a change made through tab `i`
@@ -638,19 +648,16 @@ impl PdfCraftApp {
         use crate::panes::Place;
         let Some(place) = self.views.get(i).map(|v| v.place()) else { return (true, None) };
         let other = if place == Place::Main { Place::Second } else { Place::Main };
-        let Some((k, key, id)) = self
-            .panes
-            .split
-            .and_then(|_| self.pane_front(other))
-            .filter(|&k| k != i)
-            .and_then(|k| self.views.get(k).filter(|v| v.session.pending_edit.is_some()).map(|v| (k, v.view_key(), v.id)))
-        else {
+        let Some((k, key, id)) = self.panes.split.and_then(|_| self.pane_front(other)).filter(|&k| k != i).and_then(|k| {
+            self.views.get(k).filter(|v| v.session.pending_edit.is_some() || v.session.dropped_stamp.is_some()).map(|v| (k, v.view_key(), v.id))
+        }) else {
             return (true, None);
         };
         let generation = |app: &Self| app.session.get(id).map(|d| d.edit_generation());
         let (before, modal) = (generation(self), self.modal_open());
         self.active = Some(k);
         let applied = self.apply_queued_edit(ctx, k);
+        let applied = self.apply_dropped_stamp(ctx, k) && applied;
         let opened = !modal && self.modal_open();
         self.active = Some(i);
         // Tab `i` on the same document catches up now, keeping what it holds (this frame's click
