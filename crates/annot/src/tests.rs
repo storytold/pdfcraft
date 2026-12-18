@@ -5898,6 +5898,66 @@ fn a_callout_line_past_its_rect_is_drawn_and_the_text_box_keeps_its_place() {
     }
 }
 
+/// #10237: `/IT` may be given by reference (ISO 32000-2 §7.3.10). A callout whose `/IT` is an
+/// indirect `/FreeTextCallout` is drawn as the same callout written directly is, on display and
+/// when restyled: its `/Rect`, `/BBox` and `/RD` take in the leader line rather than clip it. A
+/// text box with no `/IT`, and typewriter text whether its `/IT` is direct or not, keep their
+/// `/Rect` and draw no leader line.
+#[test]
+fn a_callout_whose_intent_is_given_by_reference_takes_in_its_leader_line() {
+    let rect = [100.0, 100.0, 250.0, 200.0];
+    // The leader line's far end, (20, 280), lies outside `rect`.
+    let annot = |it: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /FreeText {it} /Rect [100 100 250 200] /RD [5 30 5 10] /CL [20 280 60 240 100 150] /LE /OpenArrow /BS << /W 2 >> /C [1 1 0] /DA (0 g /Helv 10 Tf) /Contents (callout) >>"
+        )
+    };
+    // Object 5 is the name an `/IT 5 0 R` points at.
+    let doc_with = |it: &str, named: &[u8]| {
+        let annot = annot(it);
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            annot.as_bytes(),
+            named,
+        ])
+    };
+    let shown = |doc: &Document| {
+        let display = with_missing_appearances(doc).expect("the callout needs an appearance");
+        let d = list(&display, 0).remove(0);
+        (nums_of(&d, b"Rect"), nums_of(&d, b"RD"), ap_bbox(&display, &d), ap_content(&display, &d))
+    };
+    let holds_line = |r: &[f64]| r.len() == 4 && r[0] <= 20.0 && r[3] >= 280.0;
+
+    let direct = shown(&doc_with("/IT /FreeTextCallout", b"/FreeTextCallout"));
+    let indirect = shown(&doc_with("/IT 5 0 R", b"/FreeTextCallout"));
+    assert!(holds_line(&direct.0), "the direct callout's /Rect takes in its line: {:?}", direct.0);
+    assert!(holds_line(&indirect.0), "and so does the indirect one's: {:?}", indirect.0);
+    assert_eq!(indirect, direct, "the indirect callout is drawn as the direct one is");
+
+    // A restyle saves what is drawn.
+    let restyled = |it: &str| {
+        let mut doc = doc_with(it, b"/FreeTextCallout");
+        set_style(&mut doc, 0, 0, StyleChange::new(Some([0.0, 0.0, 1.0]), None, None, None), &meta("")).unwrap();
+        let saved = reopen(&doc);
+        let d = list(&saved, 0).remove(0);
+        (nums_of(&d, b"Rect"), nums_of(&d, b"RD"), ap_bbox(&saved, &d))
+    };
+    let (direct, indirect) = (restyled("/IT /FreeTextCallout"), restyled("/IT 5 0 R"));
+    assert!(holds_line(&indirect.0), "the saved /Rect takes in the line: {:?}", indirect.0);
+    assert_eq!(indirect.2, indirect.0, "and so does the saved /BBox");
+    assert_eq!(indirect, direct, "the restyled indirect callout is saved as the direct one is");
+
+    // No leader line is drawn, so none widens the box.
+    for (it, named) in [("", b"null".as_slice()), ("/IT /FreeTextTypeWriter", b"null"), ("/IT 5 0 R", b"/FreeTextTypeWriter")] {
+        let (got, _, bbox, content) = shown(&doc_with(it, named));
+        assert_eq!(got, rect, "{it:?} keeps its /Rect");
+        assert_eq!(bbox, rect, "{it:?} keeps its /BBox");
+        assert!(!content.contains("20 280 m"), "{it:?} draws no leader line: {content}");
+    }
+}
+
 /// A cached display appearance was drawn for its page's crop box: once the crop box grows, the
 /// next refresh draws the annotation again for the larger region.
 #[test]
