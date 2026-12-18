@@ -258,6 +258,12 @@ const MASKS: [&[u8]; 2] = [b"SMask", b"Mask"];
 /// removes it).
 #[allow(clippy::result_unit_err)]
 pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Cleared>, ()> {
+    // Data in another file (`/F`) stays named by the copy, and a reader that follows it draws
+    // that file's samples, not the cleared ones: no picture with a mask is kept on such data.
+    let masked = MASKS.iter().any(|k| s.dict.get(k).is_some_and(|e| !matches!(&*crate::globals::followed(doc, e), Object::Null)));
+    if masked && data_elsewhere(doc, s) {
+        return Err(());
+    }
     let Some(image) = decode_and_clear(doc, s, ctm, rects, budget).ok_or(())? else { return Ok(None) };
     let mut masks = Vec::new();
     for key in MASKS {
@@ -268,14 +274,16 @@ pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
             // or anything it would keep, can't be told apart, so the image goes. A null entry,
             // directly or through a reference, is as if absent (§7.3.7).
             Object::Stream(m)
-                if !MASKS.iter().any(|k| m.dict.get(k).is_some_and(|e| !matches!(&*crate::globals::followed(doc, e), Object::Null))) =>
+                if !data_elsewhere(doc, m)
+                    && !MASKS.iter().any(|k| m.dict.get(k).is_some_and(|e| !matches!(&*crate::globals::followed(doc, e), Object::Null))) =>
             {
                 if let Some(copy) = decode_and_clear(doc, m, ctm, rects, budget).ok_or(())? {
                     masks.push((key, copy));
                 }
             }
-            // Colour-key masking: ranges of colours, no samples (§8.9.6.4).
-            Object::Array(_) if key == b"Mask" => {}
+            // Colour-key masking: ranges of colours, no samples (§8.9.6.4). An array of anything
+            // but numbers is no colour key, and would keep what it names in the file.
+            Object::Array(a) if key == b"Mask" && a.iter().all(|v| crate::globals::followed(doc, v).as_f64().is_some()) => {}
             // A null entry is as if absent (§7.3.7).
             Object::Null => {}
             _ => return Err(()),

@@ -7071,22 +7071,29 @@ fn a_masks_null_mask_entry_counts_as_absent() {
 }
 
 /// A mask that can't be cleared still removes the whole image: one whose codec isn't decoded
-/// here, one with a mask of its own, and one that isn't an image.
+/// here, one with a mask of its own, one that isn't an image, one whose data is in another file
+/// (as is the image's own, which a mask no longer lets through), and a `/Mask` array that holds
+/// something other than a colour key's numbers.
 #[test]
 fn an_image_whose_mask_cant_be_cleared_is_removed_whole() {
     let gray = "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
-    for mask in
-        [stream(&format!("{gray} /Filter /JPXDecode"), b"LEAK_JPX"), stream(&format!("{gray} /SMask 9 0 R"), b"LEAK_MM"), b"(LEAK_STR)".to_vec()]
-    {
+    for (masked, mask) in [
+        ("/SMask 8 0 R", stream(&format!("{gray} /Filter /JPXDecode"), b"LEAK_JPX")),
+        ("/SMask 8 0 R", stream(&format!("{gray} /SMask 9 0 R"), b"LEAK_MM")),
+        ("/SMask 8 0 R", b"(LEAK_STR)".to_vec()),
+        ("/SMask 8 0 R", stream(&format!("{gray} /F (other.bin)"), b"LEAK_EXT")),
+        ("/SMask 8 0 R /F (other.bin)", stream(gray, b"LEAK_PARENT")),
+        ("/Mask [8 0 R 8 0 R]", stream(gray, b"LEAK_KEY")),
+    ] {
         let mut doc = one_page(
             b"q 200 0 0 100 0 0 cm /Im Do Q",
             "/XObject << /Im 7 0 R >>",
-            vec![stream(&format!("{gray} /SMask 8 0 R"), [123, 234]), mask, stream(gray, [1, 2])],
+            vec![stream(&format!("{gray} {masked}"), [123, 234]), mask, stream(gray, [1, 2])],
         );
         mark(&mut doc, 0, &[[10.0, 10.0, 20.0, 90.0]], "");
         let report = apply(&mut doc, None).unwrap();
-        assert_eq!((report.images_cleared, report.images_removed), (0, 1));
-        assert!(!content(&doc, 0).contains("Do"));
+        assert_eq!((report.images_cleared, report.images_removed), (0, 1), "{masked}");
+        assert!(!content(&doc, 0).contains("Do"), "{masked}");
         assert_no_secret(&doc, b"LEAK_");
     }
 }
