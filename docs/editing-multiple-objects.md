@@ -88,9 +88,10 @@ the content after it is clipped as before. The edit is one undo step and is refu
 
 `Edit::ResizePageGraphic { page, index, rect }` gives one graphic the user-space `rect` it should
 occupy. Its painted bounds are fitted to `rect`; stroke widths, dashes and colours keep their own
-size rather than scaling with the box. For filled paths a point at a given position in the old box
-lands at the same position in `rect`; stroked paths adjust their points so the painted extent,
-including the stroke, fits `rect`. A
+size rather than scaling with the box. For filled paths a point at a given position in the old
+painted bounds lands at the same position in `rect`; a graphic cut by the page edge uses its full
+painted bounds. Stroked paths adjust their points so the painted extent, including the
+fixed-width stroke, fits `rect`. A
 stroked graphic is resized by rewriting its path coordinates (a transform around a stroke would
 scale its line, unevenly when the box changes shape), so a graphic that carries a non-rectangular
 clip of its own is refused, whether filled or stroked, and a stroked graphic with an internal

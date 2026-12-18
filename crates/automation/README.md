@@ -171,8 +171,9 @@ takes every object on the page instead (unlike ⌘A, it is refused when `object_
 `object_paste {doc, page}` pastes them as page content that draws the same, into the same or another
 open document, stepped as the app steps a paste.
 `graphic_resize {doc, page, index, rect, generation?}` gives one inline vector icon or logo a new
-displayed box, scaling and moving its paths so the old box fills it, keeping each point's
-relative position, while stroke widths keep their size. `graphic_delete {doc, page, index, generation?}` removes one inline vector icon or
+displayed box, scaling and moving its paths so the old painted bounds fill it (including fixed-width
+stroke reach; a graphic cut by the page edge uses its full painted bounds), keeping each point's
+relative position within those bounds, while stroke widths keep their size. `graphic_delete {doc, page, index, generation?}` removes one inline vector icon or
 logo, leaving text, pictures, Forms and neighbouring artwork.
 A refusal changes nothing; success is one undo step. See [the selection and movement
 guide](../../docs/editing-multiple-objects.md) for limits and examples.
