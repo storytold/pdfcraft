@@ -332,6 +332,19 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
     let warned = view.reports.warned_pages();
     let Some((first, kinds)) = warned.iter().find(|(page, _)| !view.warn_notice_dismissed.contains(page)) else { return };
     let page = first.saturating_add(1).to_string();
+    let (tone, icon, text) = warned_notice(&warned, &page, kinds);
+    if bar(tone, IconId::new(icon), text).dismiss().show(ui).dismissed {
+        view.warn_notice_dismissed.extend(warned.iter().map(|(page, _)| *page));
+    }
+}
+
+/// The warned pages' bar: its tone, icon and text, naming `page`'s `kinds`. A page only drawn
+/// without the overprint preview isn't a fault in it, so those alone inform rather than warn.
+fn warned_notice(
+    warned: &[(usize, Vec<pdfcraft_render::RenderWarning>)],
+    page: &str,
+    kinds: &[pdfcraft_render::RenderWarning],
+) -> (Tone, &'static str, String) {
     let what = kinds
         .iter()
         .map(|kind| match kind {
@@ -346,7 +359,7 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             }
             pdfcraft_render::RenderWarning::OverprintPreviewOff(why) => match why {
                 pdfcraft_render::InkFallback::ViewSettings => {
-                    tl!("it's drawn without overprint preview, which draws the page as the file has it: not with comments or layers hidden, fields changed, reading colours, or a password")
+                    tl!("it's drawn without overprint preview, which can't follow hidden comments or layers, changed fields, reading colours or a password")
                 }
                 pdfcraft_render::InkFallback::TooManyInks => {
                     tl!("it's drawn without overprint preview, which draws at most 32 spot inks on a page")
@@ -361,7 +374,6 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
         .collect::<Vec<_>>()
         .join("; ");
     let n = warned.len();
-    // A page only drawn without the overprint preview isn't a fault in it: the bar informs.
     let preview_only = warned.iter().all(|(_, kinds)| kinds.iter().all(|k| matches!(k, pdfcraft_render::RenderWarning::OverprintPreviewOff(_))));
     let text = if n == 1 {
         crate::i18n::fmt(tl!("Page {page}: {what}."), &[("page", &page), ("what", &what)])
@@ -374,7 +386,26 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
         )
     };
     let (tone, icon) = if preview_only { (Tone::Info, "info") } else { (Tone::Warn, "triangle-alert") };
-    if bar(tone, IconId::new(icon), text).dismiss().show(ui).dismissed {
-        view.warn_notice_dismissed.extend(warned.iter().map(|(page, _)| *page));
+    (tone, icon, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::warned_notice;
+    use pdfcraft_render::{InkFallback, RenderWarning};
+
+    /// Pages only drawn without the overprint preview get an information bar that names why;
+    /// any other render warning among them keeps the warning bar.
+    #[test]
+    fn preview_fallbacks_alone_inform_and_name_the_spot_ink_limit() {
+        let off = RenderWarning::OverprintPreviewOff(InkFallback::TooManyInks);
+        let alone = vec![(0, vec![off.clone()]), (2, vec![off.clone()])];
+        let (_, icon, text) = warned_notice(&alone, "1", std::slice::from_ref(&off));
+        assert_eq!(icon, "info");
+        assert!(!text.contains("render warnings") && text.contains("32 spot inks"), "{text}");
+        let mixed = vec![(0, vec![off.clone()]), (1, vec![RenderWarning::ColourFallback])];
+        let (_, icon, text) = warned_notice(&mixed, "1", &[off]);
+        assert_eq!(icon, "triangle-alert");
+        assert!(text.contains("render warnings"), "{text}");
     }
 }

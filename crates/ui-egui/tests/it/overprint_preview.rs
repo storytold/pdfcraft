@@ -154,7 +154,7 @@ fn the_page_view_draws_overlapping_inks_mixed_only_while_the_preview_is_on() {
     assert!(mixed_pixels(&mut h) > 1000, "switched on again, the overlap mixes again");
 }
 
-/// The command is registered, so the palette and `ui.command` reach it, and View ▸ Page display runs it.
+/// View ▸ Page display runs the command, and so does the registry route the palette and `ui.command` take.
 #[test]
 fn view_page_display_switches_the_preview() {
     let entry = pdfcraft_engine::commands::COMMANDS.iter().find(|c| c.id == "view.overprint_preview");
@@ -171,4 +171,7 @@ fn view_page_display_switches_the_preview() {
     node.click();
     h.run_steps(3);
     assert_eq!(on(&h), Some(true), "the menu entry turns the preview on");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().execute(&ctx, "view.overprint_preview"), "the palette's and ui.command's route runs it");
+    assert_eq!(on(&h), Some(false));
 }
