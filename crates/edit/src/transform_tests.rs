@@ -1645,6 +1645,42 @@ fn a_regeneration_whose_source_box_exceeds_the_reader_bound_is_refused() {
     close_to(&kept.rect, &before_rect, "the listed box did not become the inverse bounding box");
 }
 
+/// After a page is scaled by two, a resize can solve a source box inside the source bound while
+/// the `/Rect` regenerated from it has a right edge past the inventory's 1e9 coordinate bound.
+/// The regeneration is refused before committing the staged drawing, leaving the original rect,
+/// source and listing intact.
+#[test]
+fn a_regeneration_whose_rect_exceeds_the_inventory_bound_is_refused() {
+    let mut doc = added_page();
+    let item = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &item).unwrap();
+    transform_page_content(&mut doc, 0, [2.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
+    let mut doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    let before_rect = numbers_in(&doc, &params, b"Rect");
+    let before_source = numbers_in(&doc, &params, b"SourceRect");
+    let before_params = params.clone();
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!doc.is_modified());
+    crate::editable_objects(&doc, 0).expect("the scaled page lists before the oversized edit");
+    let crate::Content::Image(old) = crate::list_added(&doc)[0].content.clone() else { panic!("an image item") };
+    // The source for this displayed box is half as wide and stays inside the source bound; the
+    // `/Rect` the writer would record from it has a right edge past 1e9.
+    let resized = crate::Content::Image(crate::AddedImage { rect: [20.0, 40.0, 1_200_000_000.0, 80.0], ..old.clone() });
+    let refused = crate::update_content(&mut doc, 0, 0, &resized);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "the out-of-range regenerated rect is refused: {refused:?}");
+    assert!(!doc.is_modified(), "a refused regeneration writes nothing");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "the staged drawing and resources are discarded");
+    let after = added_parameters(&doc, 0);
+    assert_eq!(after, before_params, "the stored record is unchanged");
+    assert_eq!(numbers_in(&doc, &after, b"Rect"), before_rect, "the original rect stays intact");
+    assert_eq!(numbers_in(&doc, &after, b"SourceRect"), before_source, "the original source stays intact");
+    assert!(
+        crate::editable_objects(&doc, 0).expect("the page is still listable").iter().any(|o| o.target.kind == crate::ObjectKind::Added),
+        "the item is still listed at its original box"
+    );
+}
+
 /// An ordinary resize under a scale still solves and stores its source box normally, and what is
 /// stored is what `source_rect` reads back.
 #[test]

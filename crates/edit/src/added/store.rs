@@ -589,6 +589,14 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
             "the item's source box cannot be recorded within the supported coordinate range, so the edit would not keep its picture's size".into(),
         ));
     }
+    // The mixed-object inventory refuses a page whose added record, or the box that record is
+    // listed at in user space, falls outside the coordinate range it can represent. The source
+    // box can stay inside its bound while the regenerated `/Rect` does not (a page scaled up by
+    // two maps a source edge of 600,000,000 to 1,200,000,000), so check both before the staged
+    // drawing, its resources and its record are committed.
+    if !crate::objects::valid_rect(rect) || !crate::objects::valid_rect(Matrix(basis_view).bbox(rect)) {
+        return Err(EditError::Invalid("the regenerated item's box lies outside the coordinate range the object list supports".into()));
+    }
     *doc = staged;
     for (k, v) in drawn.resources.iter() {
         let mut sub = pres.get(k).map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()).unwrap_or_default();

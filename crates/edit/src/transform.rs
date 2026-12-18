@@ -87,7 +87,7 @@ fn transform_page_content_with(
             page.saturating_add(1)
         )));
     }
-    let (rewritten, peak) = balanced_content(&streams, page)?;
+    let RewrittenContent { data: rewritten, peak } = balanced_content(&streams, page)?;
     // The wrapper saves one state before the content starts, so its own `q` adds one level to the
     // deepest nesting the content reaches. The inventory refuses a page once its save stack goes
     // past `MAX_GRAPHICS_STATE_DEPTH`; refuse the same pages here before annotations or content
@@ -202,6 +202,14 @@ fn transform_page_content_with(
     Ok(true)
 }
 
+/// What [`balanced_content`] found in a page's existing content.
+struct RewrittenContent {
+    /// The rewritten bytes for each `/Contents` entry, when an unmatched `Q` was removed.
+    data: Option<Vec<Vec<u8>>>,
+    /// The deepest save stack the effective content reaches on its own.
+    peak: usize,
+}
+
 /// Scan the page's existing content in `/Contents` order. Returns the rewritten bytes of the
 /// streams when any `Q` had no saved state to pop, and the deepest save stack the effective
 /// content reaches on its own. A `Q` at depth zero is a no-op in the original page, so removing
@@ -210,7 +218,7 @@ fn transform_page_content_with(
 /// parser is used so text strings, comments and inline image data are never read as operators.
 /// A parse that skipped bytes or could not place an inline image cannot prove where its operators
 /// end, so refuse instead of removing the wrong bytes or trusting an underflow-free reading.
-fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Result<(Option<Vec<Vec<u8>>>, usize), EditError> {
+fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Result<RewrittenContent, EditError> {
     let pieces = crate::text::joined(streams);
     let parsed = pieces.parse();
     if parsed.skipped != 0 || parsed.ambiguous_images != 0 {
@@ -236,7 +244,7 @@ fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Resu
         }
     }
     let rewritten = unmatched.iter().any(|&u| u).then(|| crate::text::splice(&pieces, &ops, |i| (Vec::new(), !unmatched[i])));
-    Ok((rewritten, peak))
+    Ok(RewrittenContent { data: rewritten, peak })
 }
 
 /// `first` composed with `then` (`first × then`, the PDF row-vector convention): a point is
