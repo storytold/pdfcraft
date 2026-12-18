@@ -563,6 +563,15 @@ impl PdfCraftApp {
         if let Some((at, files)) = self.views.get_mut(i).and_then(|v| v.dropped_files.take()) {
             self.insert_dropped(ctx, files, at);
         }
+        // A custom stamp dropped on a page this frame goes in next frame, once this frame's own edit has gone in, so
+        // neither replaces the other.
+        if let Some(view) = self.views.get_mut(i)
+            && view.session.pending_edit.is_none()
+            && let Some(edit) = view.session.dropped_stamp.take()
+        {
+            view.session.pending_edit = Some(edit);
+            ctx.request_repaint();
+        }
         if !applied {
             // Nor may a shortcut pressed with it (⌘S right after Enter) run behind the refusal
             // (`prepare_raw_input` drops it), nor a toolbar action queued in the same frame

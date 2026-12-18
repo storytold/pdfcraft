@@ -348,8 +348,8 @@ pub struct PageSession {
     pub(crate) presenter: presenter::Presenter,
     /// An edit requested by the view (organize toolbar, keys), applied by the app this frame.
     pub pending_edit: Option<Edit>,
-    /// A custom stamp dropped on a page from the stamps palette. It is queued as the pending edit once the page pass
-    /// is over and nothing else is queued, so it neither replaces an edit made in the same frame nor is replaced by one.
+    /// A custom stamp dropped on a page from the stamps palette. The app queues it as the pending edit once the edit
+    /// queued in the same frame has gone in, so it neither replaces that edit nor is replaced by it.
     pub(crate) dropped_stamp: Option<Edit>,
     /// The pending edit is a Fill & Sign signature or initials placed on this page: once it applies, the app notes
     /// the document as signed and selects the new mark there.
@@ -2020,10 +2020,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
-    // A stamp dropped this frame waits until no other edit is queued, so neither is lost.
-    if view.session.pending_edit.is_none() {
-        view.session.pending_edit = view.session.dropped_stamp.take();
-    }
     // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
     // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
     // beside a page. Canvas controls and page parts handle their own focus and are excluded.
