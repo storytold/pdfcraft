@@ -7891,3 +7891,24 @@ host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `92416ca2c` merged (2026-12-18)
+
+`origin/main` moved six commits past `ea3566d73` to `92416ca2c` (138bd7238, 962c4eac0,
+74d4e0eba, 20bf757ae, 56a737d9b, 92416ca2c; 8 files +220/−18: annot draw/tests,
+ui-egui editing/save/pages/state/create_ui). `merge-tree` rc 0 for both branches; merged
+`--no-ff` as `011ac5e5f` (`feat/collab-adapter-projection`) and `e7bb54020`
+(`collab/integration`). Both heads are 0 behind `origin/main` and their trees match;
+`.github` (fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin
+`copoka/craft-libs@83724dbd` are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `011ac5e5f`: `cargo xtask ci` 10/11 —
+fmt, pdf-deps, cli-no-default-features, layers 41, wasm, i18n-report, license-check,
+deny and parity green; nextest 10844 run, 10844 passed (5 slow), 33 skipped. The only
+red is the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy
+under stable 1.99.x (`needless_borrows_for_generic_args` in `is_some_and(&same)`), not
+from this merge. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
