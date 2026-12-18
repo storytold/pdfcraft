@@ -50,6 +50,14 @@ struct DeliverySnapshot {
     redaction_lineage: Arc<Vec<u64>>,
 }
 
+/// What Save says, in the UI language, as it opens the picker for an email attachment's temporary
+/// copy ([`craft::dialogs::save::is_mail_temp_copy`]), so asking where to save is not mistaken
+/// for Save As (#10241).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn mail_copy_notice() -> String {
+    tl!("This file is a temporary copy of an email attachment and could be lost. Choose where to save it.").to_string()
+}
+
 /// What runs once a save has ended one way or the other, given the context of the pass it ends on.
 type SaveThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 
@@ -208,7 +216,8 @@ impl PdfCraftApp {
         let name = if unredacted && !redacted { unredacted_file_name(&name) } else { name };
         // A path read back from a recovery sidecar is not written until a save confirms it:
         // anyone who can write the recovery folder can name any file there (#3923). An email
-        // attachment's temporary copy asks too: that is the flow's own rule.
+        // attachment's temporary copy asks too: that is the flow's own rule, and
+        // `start_save` says why (#10241).
         let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
         // File › Save in a window that hosts a room is the room's own commit (increment 1.26): the
         // room loop's commit lock writes the base, clears the journal and publishes it, so the
@@ -267,10 +276,14 @@ impl PdfCraftApp {
         saved: Arc<Vec<u8>>,
         target: SaveTarget,
     ) -> bool {
+        let path = path.map(PathBuf::from);
+        // The flow sends Save of an email attachment's temporary copy to the picker without
+        // saying why (its own rule): say it here, or it looks like Save As for no reason (#10241).
+        let mail_copy = target == SaveTarget::InPlace && path.as_deref().is_some_and(craft::dialogs::save::is_mail_temp_copy);
         let document = SaveDocument {
             key: pending.key,
             name,
-            path: path.map(PathBuf::from),
+            path,
             extension: "pdf".into(),
             filters: vec![FileFilter::new("PDF", &["pdf"])],
             purpose: if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
@@ -285,6 +298,9 @@ impl PdfCraftApp {
                 failed(self, ctx);
             }
             return false;
+        }
+        if mail_copy && step == SaveStep::Picking {
+            self.notify(mail_copy_notice());
         }
         self.pending_save = Some(pending);
         self.run_save_step(ctx, step)
