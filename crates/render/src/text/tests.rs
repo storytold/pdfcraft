@@ -3203,6 +3203,38 @@ fn a_drag_across_columns_of_running_text_keeps_reading_order() {
     assert_eq!(t.visual_between(0, right_start + 1, at(right_start + 1)), None, "along the first row");
 }
 
+/// Three columns of running prose: the far column shares its rows with the one beside the gutter,
+/// so counting every line as evidence would hide a real gutter. The drag predicate is shared by
+/// drag selection and triple-click; a drag from the middle column into the right keeps
+/// left-then-right order, and a triple click stays inside its column.
+#[test]
+fn three_columns_of_running_text_keep_their_gutters() {
+    let mut v = Vec::new();
+    let rows = [
+        "A line of running text",
+        "of the middle column",
+        "that reads down the page",
+        "for several ordinary rows",
+        "until it ends here and",
+        "the next column starts",
+    ];
+    for x in [10.0, 210.0, 410.0] {
+        for (row, s) in rows.iter().enumerate() {
+            word(&mut v, s, x, 10.0 + row as f32 * 14.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let mid = at(210.0, 24.0);
+    let (first, last) = t.line_at(mid).expect("a line");
+    assert!(t.glyphs[first..=last].iter().all(|g| g.rect[0] >= 210.0 && g.rect[2] < 410.0), "the middle column alone: {first}..={last}");
+    // A drag from the middle column into the right keeps left-then-right order: the far-left
+    // column shares the middle column's rows and must not count as a second line on them.
+    let right = at(410.0, 10.0);
+    let x = Some((t.glyphs[right].rect[0] + t.glyphs[right].rect[2]) / 2.0);
+    assert_eq!(t.visual_between(mid, right + 2, x), None, "reading order across the middle-right gutter");
+}
+
 /// A column of running text beside a short sidebar (not a table: most of its rows have nothing
 /// beside them): a drag from the bottom of the text up to the top of the sidebar keeps reading
 /// order, the text to its end and then the sidebar's first line, not every row between.
