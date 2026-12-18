@@ -670,6 +670,14 @@ impl Document {
         self.editable() && self.permissions().is_none_or(|p| p.extract_pages())
     }
 
+    /// The password a copy of the working file is read back with, so that it has the rights
+    /// [`Self::permissions`] reports: the strongest one known (the permissions password when the
+    /// document was opened, unlocked or protected with it), else the one it was opened with.
+    /// [`Self::password`] is the renderer's, which can be the open password even for the owner.
+    pub fn source_password(&self) -> Option<&str> {
+        self.editor.as_ref().and_then(|e| e.keys.reopen.as_deref()).or(self.password.as_deref())
+    }
+
     /// Redaction marks waiting to be applied.
     pub fn redaction_marks(&self) -> usize {
         self.info.annotations.iter().filter(|a| a.subtype == "Redact").count()

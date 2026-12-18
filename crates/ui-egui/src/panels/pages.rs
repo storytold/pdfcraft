@@ -226,4 +226,79 @@ mod tests {
         assert!(app.session.extract_from_bytes("secret.pdf", &protected, Some("owner"), &[0]).is_ok());
         Ok(())
     }
+
+    /// Copy the first page of the document in view `view`, then Create ▸ Clipboard: whether a new
+    /// document opened.
+    fn create_from_copied_first_page(app: &mut PdfCraftApp, ctx: &egui::Context, view: usize) -> Result<bool, Box<dyn std::error::Error>> {
+        app.active = Some(view);
+        app.views[view].select_pages(&[0]);
+        assert!(app.execute(ctx, "page.copy"));
+        let _ = app.clipboard.write(&[])?;
+        let before = app.views.len();
+        assert!(app.execute(ctx, "create.clipboard"));
+        Ok(app.views.len() > before)
+    }
+
+    /// Open `bytes` with `password` through the password prompt and the open queue: its view.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_with_password(app: &mut PdfCraftApp, ctx: &egui::Context, bytes: &[u8], password: &str) -> Result<usize, Box<dyn std::error::Error>> {
+        let before = app.views.len();
+        app.open_bytes(ctx, "secret.pdf", None, bytes.to_vec())?;
+        assert!(app.password_prompt.is_some(), "the file asks for its password");
+        app.submit_password(ctx, Some(password.into()));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while app.views.len() == before && std::time::Instant::now() < deadline {
+            app.poll_pending_opens(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.views.len() > before, "the document opened");
+        Ok(app.views.len() - 1)
+    }
+
+    /// #10031: pages copied by the owner of a protected document (who just protected it, or
+    /// opened or unlocked it with the permissions password) are created from as Extract Pages
+    /// allows, also where the renderer's password is the open password; copied by someone who
+    /// opened it with only the open password, they are still refused because copying is withheld.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copied_pages_of_a_protected_document_keep_the_owner_rights() -> Result<(), Box<dyn std::error::Error>> {
+        for algorithm in [pdfcraft_cos::Algorithm::Rc4_128, pdfcraft_cos::Algorithm::Aes128, pdfcraft_cos::Algorithm::Aes256] {
+            let ctx = egui::Context::default();
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.set_option(&ctx, "language", "en")?;
+            app.clipboard = Clipboard::new(MemoryClipboard::default());
+            let bytes = app.session.create_blank(300.0, 500.0, 2)?;
+            app.open_bytes(&ctx, "source.pdf", None, (*bytes).clone())?;
+            let src_id = app.views[0].id;
+            // The default restrictions withhold copying, so taking pages out needs the owner.
+            app.session.apply(
+                src_id,
+                pdfcraft_engine::Edit::Protect(pdfcraft_engine::Protection {
+                    open_password: Some("user".into()),
+                    permissions_password: Some("owner".into()),
+                    algorithm,
+                    ..Default::default()
+                }),
+            )?;
+            assert!(app.session.extract(src_id, &[0]).is_ok(), "{algorithm:?}: Extract Pages works for whoever protected it");
+            assert!(create_from_copied_first_page(&mut app, &ctx, 0)?, "{algorithm:?}: just protected");
+            let protected = app.session.save_bytes(src_id)?;
+
+            let owner = open_with_password(&mut app, &ctx, &protected, "owner")?;
+            assert!(app.session.extract(app.views[owner].id, &[0]).is_ok(), "{algorithm:?}: Extract Pages works for the owner");
+            assert!(create_from_copied_first_page(&mut app, &ctx, owner)?, "{algorithm:?}: opened with the permissions password");
+
+            let user = open_with_password(&mut app, &ctx, &protected, "user")?;
+            assert!(app.session.extract(app.views[user].id, &[0]).is_err(), "{algorithm:?}");
+            app.posted_notices.clear();
+            assert!(!create_from_copied_first_page(&mut app, &ctx, user)?, "{algorithm:?}: opened with the open password only");
+            let notices = format!("{:?}", app.posted_notices);
+            assert!(notices.contains("don't allow copying pages"), "{algorithm:?}: the refusal says why: {notices}");
+
+            // Unlocked with the permissions password, the same tab's copies are the owner's.
+            app.session.unlock(app.views[user].id, "owner")?;
+            assert!(create_from_copied_first_page(&mut app, &ctx, user)?, "{algorithm:?}: unlocked with the permissions password");
+        }
+        Ok(())
+    }
 }
