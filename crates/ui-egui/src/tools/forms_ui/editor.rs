@@ -372,7 +372,7 @@ pub(crate) fn show(
     info: &DocInfo,
     today: (i64, u32, u32),
     pages: PageGeometry<'_>,
-) -> Option<egui::Id> {
+) -> Option<egui::Response> {
     let focus = session.forms.focus.as_ref()?;
     let Some(f) = focused_field(focus, form) else {
         session.forms.focus = None;
@@ -414,7 +414,7 @@ pub(crate) fn show(
         let editor = if f.has(field_flags::PASSWORD) { editor.masked() } else { editor };
         let out = ui.push_id((&f.name, f.obj, widget), |ui| editor.show_at(ui, rect)).inner;
         ended = out.ended;
-        shown = Some(out.response.id);
+        shown = Some(out.response);
     }
     match ended {
         Some(EditorEnd::Commit) => commit(session, form),

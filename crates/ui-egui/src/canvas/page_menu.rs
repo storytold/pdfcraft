@@ -3,13 +3,14 @@
 use craft::behavior::IconId;
 use craft::ui::canvas::ContextRequest;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuIcon, MenuIconRow, MenuItem};
 use pdfcraft_engine::Edit;
 
 use super::page_parts::Owner;
 use super::{DocInfo, DocView};
+use crate::forms_ui::TextCommand;
 use crate::{QuickTool, comments};
 
 /// Default page right-click menu actions.
@@ -84,6 +85,7 @@ pub(crate) enum PageMenuRow {
 /// What the page menu chose in a pass, and whether it closed.
 #[derive(Default)]
 pub(crate) struct PageMenuPick {
+    pub text: Option<TextCommand>,
     pub page: Option<PageMenuAction>,
     pub field: Option<FieldMenu>,
     pub canvas: Option<comments::CanvasAction>,
@@ -292,6 +294,27 @@ fn field_rows(
     }
 }
 
+/// The menu of the text being typed in a form field. A password is never copied, so it isn't cut either.
+fn text_rows(ui: &mut egui::Ui, view: &DocView, form: &[pdfcraft_engine::FormField], pick: &mut PageMenuPick) {
+    let Some(focus) = view.session.forms.focus.as_ref() else { return };
+    let password = crate::forms_ui::focused_field(focus, form).is_some_and(|f| f.has(pdfcraft_engine::field_flags::PASSWORD));
+    let selected = !focus.selection.is_empty() && !password;
+    let mut row = |ui: &mut egui::Ui, label: &str, enabled: bool, id: &str, command: TextCommand| {
+        let mut item = MenuItem::new(label.to_string()).enabled(enabled);
+        if let Some(chord) = crate::commands::chord_label(ui.ctx(), id) {
+            item = item.shortcut(chord);
+        }
+        if item.show(ui).ran {
+            pick.text = Some(command);
+        }
+    };
+    row(ui, tl!("Cut"), selected, crate::menus::CUT, TextCommand::Cut);
+    row(ui, tl!("Copy"), selected, "edit.copy", TextCommand::Copy);
+    row(ui, tl!("Paste"), true, crate::menus::PASTE, TextCommand::Paste);
+    Divider::horizontal().show(ui);
+    row(ui, tl!("Select all"), !focus.text.is_empty(), crate::menus::SELECT_ALL, TextCommand::SelectAll);
+}
+
 /// The menu of the link the press went to.
 fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, page: usize, index: usize) {
     if MenuItem::new(tl!("Properties…").to_string()).show(ui).ran {
@@ -310,7 +333,8 @@ fn link_rows(ui: &mut egui::Ui, view: &mut DocView, can_modify: bool, page: usiz
     }
 }
 
-/// The rows of the menu, in the order of decisions: a field, a link, a picked picture, a comment, then the default rows.
+/// The rows of the menu, in the order of decisions: a field, a field's text, a link, a picked picture, a comment, then
+/// the default rows.
 fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Option<Owner>, pick: &mut PageMenuPick) {
     let can_modify = cx.rights.can_modify;
     let on_selected_field = match menu_for {
@@ -324,6 +348,12 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         && let Some((name, widget)) = view.session.prepare.selected.clone()
     {
         field_rows(ui, view, cx.form, can_modify, name, widget, pick);
+        return;
+    }
+    // A form field being typed in has the menu any text box has. The web build has no way yet to ask the browser for the
+    // clipboard from a menu, so the page's menu stays there.
+    if cfg!(not(target_arch = "wasm32")) && menu_for.is_some() && menu_for == crate::forms_ui::typed_field(&view.session.forms, cx.form) {
+        text_rows(ui, view, cx.form, pick);
         return;
     }
     if matches!(menu_for, Some(Owner::Link { .. }))
@@ -397,6 +427,7 @@ pub(crate) fn show(
     ui: &mut egui::Ui,
     request: Option<&ContextRequest>,
     opener: &egui::Response,
+    field_editor: Option<&egui::Response>,
     menu_for: Option<Owner>,
     view: &mut DocView,
     cx: &PageMenuCx<'_>,
@@ -410,6 +441,10 @@ pub(crate) fn show(
     let mut menu = Menu::context(tl!("Page").to_string(), opener);
     if let Some(request) = request {
         menu = menu.anchor(Anchor::Point(request.at));
+    }
+    // The Menu key goes to the editor of the field being typed in, not to the canvas: the menu hangs from it then.
+    if let Some(editor) = field_editor.filter(|_| cfg!(not(target_arch = "wasm32"))) {
+        menu = menu.opened_by(editor, Trigger::Context);
     }
     let shown = menu.show(ui, |ui, _| rows(ui, view, cx, menu_for, &mut pick));
     pick.closed = shown.output.closed.is_some();

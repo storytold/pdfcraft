@@ -64,13 +64,15 @@ pub(crate) fn shortcut_text(shortcut: Shortcut, mac: bool) -> String {
 }
 
 /// How a command's chord is written in a menu row (`⌘C` or `Ctrl+C`): the registry's shortcut, and the
-/// clipboard chords for Copy and Paste, which the framework's clipboard commands own.
+/// chords of Cut, Copy, Paste and Select all, which the framework's edit commands own.
 pub(crate) fn chord_label(ctx: &egui::Context, id: &str) -> Option<String> {
     let mac = mac_shortcuts(ctx);
     let shortcut = commands::command(id)
         .and_then(|c| c.shortcut_for(mac))
         .or((id == "edit.copy").then_some(COPY))
-        .or((id == "edit.paste").then_some(Shortcut::cmd("V")))?;
+        .or((id == "edit.paste").then_some(Shortcut::cmd("V")))
+        .or((id == crate::menus::CUT).then_some(Shortcut::cmd("X")))
+        .or((id == crate::menus::SELECT_ALL).then_some(SELECT_ALL))?;
     Some(shortcut_text(shortcut, mac))
 }
 

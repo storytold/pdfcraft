@@ -1029,6 +1029,8 @@ struct BodyOut {
     open_signature: Option<bool>,
     /// Where the canvas menu opens: a secondary press the tool did not take, or the Menu key.
     context: Option<ContextRequest>,
+    /// The editor of the form field being typed in, which the Menu key opens the page menu from.
+    field_editor: Option<egui::Response>,
     /// The link clicked, and the JavaScript link by page and annotation index (0-based).
     link: Option<(LinkTarget, Option<(usize, usize)>)>,
     /// The running tool finished and the app goes back to the Select tool (a stamp placed, a crop committed, Add
@@ -1486,6 +1488,12 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         if let Some(request) = reply.context.as_ref().filter(|_| by_pointer) {
             background_context(ui, session, cx, body, request.at);
         }
+        // The editor of an open form field lies over the field's part and keeps the right-click, so neither a part nor
+        // the tool hears of it: the menu that opens is the field's, whatever the last one was for.
+        let pressed_at = ui.input(|i| i.pointer.button_pressed(secondary).then(|| i.pointer.interact_pos()).flatten());
+        if let Some(field) = pressed_at.and_then(|at| crate::forms_ui::typed_field_at(session, cx.info, cx.form, at, cx.geometry(body))) {
+            session.menu_for = Some(field);
+        }
         out.context = reply.context;
         out.back_to_select = finish.back_to_select;
         out.snapshot = finish.snapshot;
@@ -1583,15 +1591,34 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         }
     }
     // The focused field's editor, and the Fill & Sign text being typed, over their pages.
-    if let Some(editor) = crate::forms_ui::editor::show(ui, body, session, cx.doc, cx.form, cx.info, cx.today, cx.geometry(body))
+    let field_editor = crate::forms_ui::editor::show(ui, body, session, cx.doc, cx.form, cx.info, cx.today, cx.geometry(body));
+    let editor = field_editor.as_ref().map(|editor| editor.id);
+    if let Some(editor) = editor
         && session.forms.focus.is_some()
-        && (*field_arrived || focus::is_focused(ui.ctx(), parts_out.response.id) || ui.memory(|memory| memory.focused().is_none()))
+        && (*field_arrived
+            || session.forms.after_menu.is_some()
+            || focus::is_focused(ui.ctx(), parts_out.response.id)
+            || ui.memory(|memory| memory.focused().is_none()))
     {
         // show also reports an editor it just closed; do not request that closed editor's focus.
         // A field selected while the previous editor commits can miss its arrival report. Complete
         // that handoff while the page (or no control) owns focus, without taking it from another control.
         // The keys of a field that takes typing are its editor's: it takes the focus over from the field's part.
         focus::request(ui.ctx(), FocusTarget::Id(editor));
+    }
+    if body.pass.is_some() {
+        crate::forms_ui::after_text_menu(ui.ctx(), &mut session.forms, cx.form, editor);
+        // With the keys in the field's editor, a menu the Menu key opens is the field's. A right-click says itself what
+        // its menu is for.
+        let secondary = egui::PointerButton::Secondary;
+        let by_pointer = ui.input(|i| i.pointer.button_down(secondary) || i.pointer.button_released(secondary));
+        if !by_pointer
+            && editor.is_some_and(|editor| focus::is_focused(ui.ctx(), editor))
+            && let Some(field) = crate::forms_ui::typed_field_on_page(&session.forms, cx.form)
+        {
+            session.menu_for = Some(field);
+        }
+        out.field_editor = field_editor;
     }
     if let Some(e) = crate::fill_sign::type_box::show(ui, body, session, cx.info, &cx.prefs.author) {
         session.pending_edit = Some(e);
@@ -2171,6 +2198,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             ui,
             body_out.context.as_ref(),
             &out.canvas.response,
+            body_out.field_editor.as_ref(),
             menu_for,
             &mut app.views[index],
             &page_menu::PageMenuCx {
@@ -2190,6 +2218,14 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             },
         )
     };
+    // The menu of a field's text closed: the field takes the keys back, and runs what was picked once it has them.
+    let forms = &mut app.views[index].session.forms;
+    if pick.closed
+        && let Some(owner) = menu_for
+        && crate::forms_ui::typed_field(forms, &form) == Some(owner)
+    {
+        forms.after_menu = Some((owner, pick.text));
+    }
     let mut open_props: Option<(usize, usize)> = None;
     let mut recolour: Option<pdfcraft_engine::Rgb> = None;
     let mut image_action = pick.image;
