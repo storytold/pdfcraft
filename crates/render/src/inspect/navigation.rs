@@ -100,8 +100,49 @@ impl<'a> Inspector<'a> {
         self.dest(dest, 1).filter(|(page, _)| *page < self.page_ids.len())
     }
 
-    /// A name tree's leaves keyed by their raw key bytes (first occurrence wins), within
-    /// [`pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES`] for the catalog destinations.
+    /// A typed destination follows its own namespace when the raw key is present there.
+    /// A missing key can use the other namespace only when both tables are readable, the
+    /// bounded name-tree index is complete and unique, and the alternate directly defines a view.
+    fn typed_named_dest(&self, key: &[u8], is_name: bool) -> Option<(usize, DestView)> {
+        let legacy = self.doc.catalog().ok()?.get(b"Dests").ok().map(|dests| self.dict(dests));
+        let legacy_entry = legacy.flatten().and_then(|dests| dests.get(key).ok());
+        let tree_entry = self.named.get(key).copied();
+        let (preferred, alternate) = if is_name { (legacy_entry, tree_entry) } else { (tree_entry, legacy_entry) };
+        if let Some(preferred) = preferred {
+            return self.destination_page(preferred);
+        }
+        if !self.named_complete || legacy.is_some_and(|dests| dests.is_none()) {
+            return None;
+        }
+        // Do not chase aliases when accommodating a link that uses the other table.
+        let explicit = match self.resolve(alternate?) {
+            Object::Dictionary(dict) => self.resolve(dict.get(b"D").ok()?),
+            explicit => explicit,
+        };
+        let Object::Array(parts) = explicit else { return None };
+        let view = self.resolve(parts.get(1)?).as_name().ok()?;
+        let arity = match view {
+            b"Fit" | b"FitB" => 2,
+            b"FitH" | b"FitBH" | b"FitV" | b"FitBV" => 3,
+            b"XYZ" => 5,
+            b"FitR" => 6,
+            _ => return None,
+        };
+        let operands = &parts[2..];
+        if parts.len() != arity
+            || !operands.iter().all(|op| {
+                let op = self.resolve(op);
+                (view != b"FitR" && matches!(op, Object::Null)) || op.as_float().is_ok_and(f32::is_finite)
+            })
+        {
+            return None;
+        }
+        self.destination_page(explicit)
+    }
+
+    /// A name tree's leaves keyed by raw key bytes (first occurrence wins), within the catalog
+    /// budget. Report whether every key was indexed unambiguously; established lookups retain
+    /// their existing behavior even when this traversal cannot establish completeness.
     pub(super) fn name_tree_raw(
         &self,
         node: &'a Dictionary,
@@ -109,36 +150,57 @@ impl<'a> Inspector<'a> {
         depth: u32,
         out: &mut HashMap<Vec<u8>, &'a Object>,
         key_budget: &mut usize,
-    ) {
+    ) -> bool {
         if depth > 32 || !seen.insert(node as *const _) {
-            return;
+            return false;
         }
-        if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
-            for pair in pairs.chunks(2) {
-                if let [k, v] = pair {
-                    let key = match self.resolve(k) {
-                        Object::String(s, _) => s,
-                        Object::Name(n) => n,
-                        _ => continue,
-                    };
-                    // Every key is hashed, so its bytes are spent from one allowance for the whole
-                    // tree (a key repeated by reference is charged each time); one past it is
-                    // not indexed. Only a first occurrence is copied.
-                    let Some(left) = key_budget.checked_sub(key.len()) else { continue };
-                    *key_budget = left;
-                    if !out.contains_key(key.as_slice()) {
-                        out.insert(key.clone(), v);
-                    }
+        let mut complete = match node.get(b"Names").map(|o| self.resolve(o)) {
+            Ok(Object::Array(pairs)) => self.index_name_tree_pairs(pairs, out, key_budget),
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        match node.get(b"Kids").map(|o| self.resolve(o)) {
+            Ok(Object::Array(kids)) => {
+                for kid in kids {
+                    // Do not skip other entries after an error; ordinary lookups still use the index.
+                    complete &= self.dict(kid).is_some_and(|d| self.name_tree_raw(d, seen, depth + 1, out, key_budget));
                 }
             }
+            Ok(_) => complete = false,
+            Err(_) => {}
         }
-        if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|o| self.resolve(o)) {
-            for k in kids {
-                if let Some(d) = self.dict(k) {
-                    self.name_tree_raw(d, seen, depth + 1, out, key_budget);
+        complete
+    }
+
+    fn index_name_tree_pairs(&self, pairs: &'a [Object], out: &mut HashMap<Vec<u8>, &'a Object>, key_budget: &mut usize) -> bool {
+        let pairs = pairs.chunks_exact(2);
+        let mut complete = pairs.remainder().is_empty();
+        for pair in pairs {
+            let [k, v] = pair else { unreachable!("only complete pairs") };
+            let key = match self.resolve(k) {
+                Object::String(s, _) => s,
+                Object::Name(n) => {
+                    complete = false;
+                    n
                 }
+                _ => {
+                    complete = false;
+                    continue;
+                }
+            };
+            // Each key is hashed, including repeated references, and must fit the shared budget.
+            let Some(left) = key_budget.checked_sub(key.len()) else {
+                complete = false;
+                continue;
+            };
+            *key_budget = left;
+            if out.contains_key(key.as_slice()) {
+                complete = false;
+            } else {
+                out.insert(key.clone(), v);
             }
         }
+        complete
     }
 
     /// The entries of an embedded-files name tree. Each string key is spent from `text_budget`
@@ -495,13 +557,13 @@ pub fn named_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &str
     read_destination(bytes, password, |insp| insp.untyped_named_dest(name))
 }
 
-/// Look up the original token from a remote/embedded Go-To in its own catalog table, or an
-/// untyped open parameter by text. A typed reference never jumps to another table's page.
+/// Look up the original token from a remote/embedded Go-To, or an untyped open parameter by
+/// text. The token's own catalog table wins; a missing raw key permits an unambiguous fallback.
 pub fn lookup_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &DestinationName) -> Option<(usize, DestView)> {
     read_destination(bytes, password, |insp| match name {
         DestinationName::Text(name) => insp.untyped_named_dest(name),
-        DestinationName::PdfName(key) => insp.destination_page(insp.legacy_dests()?.get(key).ok()?),
-        DestinationName::PdfString(key) => insp.destination_page(insp.named.get(key).copied()?),
+        DestinationName::PdfName(key) => insp.typed_named_dest(key, true),
+        DestinationName::PdfString(key) => insp.typed_named_dest(key, false),
     })
 }
 
@@ -633,8 +695,17 @@ mod open_dest_tests {
         assert_eq!(lookup_destination(bytes, None, &DestinationName::Text("there".into())), None);
         let same_target = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [(there) [4 0 R /Fit]] >> >>";
         assert_eq!(named(same_target, &[], "there"), Some((1, DestView::Fit)));
-        let only_string = "/Names << /Dests << /Names [(there) [5 0 R /Fit]] >> >>";
-        assert_eq!(lookup_destination(Arc::new(pdf(only_string, &[])), None, &DestinationName::PdfName(b"there".to_vec())), None);
+    }
+
+    #[test]
+    fn a_missing_typed_key_uses_the_exact_other_table_entry() {
+        use super::{DestinationName, lookup_destination};
+
+        let only_string = "/Dests << /elsewhere [4 0 R /Fit] >> /Names << /Dests << /Names [(there) [5 0 R /Fit]] >> >>";
+        let only_name = "/Dests << /there << /D [4 0 R /Fit] >> >> /Names << /Dests << /Names [(elsewhere) [5 0 R /Fit]] >> >>";
+        assert_eq!(lookup_destination(Arc::new(pdf(only_string, &[])), None, &DestinationName::PdfName(b"there".to_vec())), Some((2, DestView::Fit)));
+        assert_eq!(lookup_destination(Arc::new(pdf(only_name, &[])), None, &DestinationName::PdfString(b"there".to_vec())), Some((1, DestView::Fit)));
+        assert_eq!(lookup_destination(Arc::new(pdf(only_string, &[])), None, &DestinationName::PdfName(b"There".to_vec())), None);
     }
 
     #[test]
