@@ -356,6 +356,11 @@ fn choose_rewrite_path(
         return Err(EditError::Invalid("formatting part of turned text, or choosing a document font for it, isn't supported yet".into()));
     }
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // Text in a visual-order (legacy Indic) font is rewritten by the single-style path too, which
+    // has no part-of-the-text formatting: refused rather than dropped without a word (#7275).
+    if visual_indic && !style.ranges.is_empty() {
+        return Err(EditError::Invalid("formatting part of text in a visual-order (legacy Indic) font isn't supported yet".into()));
+    }
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
             || pdfcraft_fonts::source_shaping::required(draft)

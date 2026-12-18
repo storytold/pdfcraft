@@ -10301,6 +10301,45 @@ fn a_range_weight_without_a_family_keeps_the_source_family_or_is_refused() {
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
     let lines = text::text_lines(&reopen(&doc), 0).unwrap();
     assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+    // A subset tag is not part of the family: `MONOAA+Arial` is Arial, not a monospaced hint.
+    let mut doc = styled_text_page("MONOAA+Arial");
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+}
+
+/// #7275 review: a range that selects a face an earlier edit added (`PCRange…`) by name keeps that
+/// resource as it is, so neither the range nor the earlier text it shares it with turns regular.
+#[test]
+fn a_range_selecting_an_earlier_range_face_keeps_that_resource() {
+    let mut doc = styled_text_page("Helvetica");
+    let first = BlockStyle { ranges: vec![weight_range(Some(true), None, None)], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &first).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let bold = lines.iter().find(|line| line.text == "Orig").map(|line| line.font.clone()).unwrap();
+    assert!(bold.starts_with("PCRange"), "{lines:?}");
+    let mut doc = doc;
+    let second = BlockStyle { ranges: vec![RangeStyle { range: 4..8, ..weight_range(Some(true), None, Some(&bold)) }], ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &second).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    for word in ["Orig", "inal"] {
+        assert!(lines.iter().any(|line| line.text.contains(word) && line.base_font == "Helvetica-Bold"), "{word}: {lines:?}");
+    }
+}
+
+/// #7275 review: a paragraph in a visual-order font is rewritten without part-of-the-text
+/// formatting, so a range on it is refused rather than saved without its style.
+#[test]
+fn a_range_on_a_visual_order_paragraph_is_refused() {
+    let mut doc = devanagari_page("KrutiDev010", "BT /F1 12 Tf 40 500 Td (ABCDE) Tj ET");
+    let before = page_content_bytes(&doc, 0);
+    let style = BlockStyle { ranges: vec![RangeStyle { range: 0..3, ..weight_range(Some(true), None, None) }], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, None, &style) else {
+        panic!("a range on a visual-order paragraph must not be dropped");
+    };
+    assert!(message.contains("visual-order"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
 }
 
 #[test]

@@ -355,6 +355,8 @@ struct StyledLines<'a> {
     underlines: HashMap<usize, bool>,
     overrides: HashMap<usize, &'a RangeStyle>,
     changed_faces: std::collections::HashSet<usize>,
+    /// The standard faces the ranges set, by the resource name each is drawn with.
+    synthesized: std::collections::BTreeMap<String, String>,
 }
 
 type StyledChar = (char, usize, String);
@@ -685,15 +687,18 @@ fn page_font_metrics(
     mut cached: HashMap<String, Metrics>,
     block: &TextBlock,
     lines: &[TextLine],
+    synthesized: &std::collections::BTreeMap<String, String>,
 ) -> (Dict, std::collections::BTreeMap<String, Metrics>) {
-    for line in lines.iter().filter(|line| line.font.starts_with("PCRange")) {
-        cached.remove(&line.font);
+    // Only the faces the ranges set are (re)built: a page resource a range selects by name, even
+    // one an earlier edit named `PCRange…`, is kept as it is (#7275).
+    for (name, base_font) in synthesized {
+        cached.remove(name);
         let mut font = Dict::new();
         font.set(b"Type".to_vec(), Object::name("Font"));
         font.set(b"Subtype".to_vec(), Object::name("Type1"));
-        font.set(b"BaseFont".to_vec(), Object::name(&line.base_font));
+        font.set(b"BaseFont".to_vec(), Object::name(base_font));
         font.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
-        fonts.set(line.font.as_bytes().to_vec(), Object::Dict(font));
+        fonts.set(name.as_bytes().to_vec(), Object::Dict(font));
     }
     let mut metrics = std::collections::BTreeMap::new();
     for (name, object) in fonts.iter().take(256) {
@@ -887,6 +892,7 @@ fn apply_range_styles<'a>(
     let mut underlines = HashMap::new();
     let mut overrides = HashMap::new();
     let mut changed_faces = std::collections::HashSet::new();
+    let mut synthesized = std::collections::BTreeMap::new();
     for (span, source) in sources {
         let mut edges = vec![span.start, span.end];
         for range in ranges {
@@ -968,14 +974,17 @@ fn apply_range_styles<'a>(
                             // The range alone asks for a new face. It keeps the source's family,
                             // which only a face the document really names can give it: a guess from
                             // another name would set the range in a different typeface (#7275).
-                            let own = source_family(&original.base_font);
-                            if block.is_none() && named_family(&original.base_font) != Some(own) {
-                                return Err(EditError::Invalid(format!(
-                                    "a range's bold or italic keeps the family of {:?}, which is not a standard font: name a font (helvetica, times or courier) or set font_resource on the range",
-                                    original.base_font
-                                )));
-                            }
-                            let family = block.map_or(own, |(family, _, _)| family);
+                            // The recognised family is used as it is: a guess from the whole name
+                            // would read a subset tag such as `MONOAA+` as a hint.
+                            let family = match block {
+                                Some((family, _, _)) => family,
+                                None => named_family(&original.base_font).ok_or_else(|| {
+                                    EditError::Invalid(format!(
+                                        "a range's bold or italic keeps the family of {:?}, which is not a standard font: name a font (helvetica, times or courier) or set font_resource on the range",
+                                        original.base_font
+                                    ))
+                                })?,
+                            };
                             Some((family, bold, italic))
                         }
                     }
@@ -997,6 +1006,8 @@ fn apply_range_styles<'a>(
                         face_changed = true;
                     }
                     line.font = resource.clone();
+                } else if face.is_some() {
+                    synthesized.insert(line.font.clone(), line.base_font.clone());
                 }
                 if let Some(size) = range.size {
                     line.size = size;
@@ -1025,7 +1036,7 @@ fn apply_range_styles<'a>(
             styled_spans.push((start..end, index));
         }
     }
-    Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, changed_faces })
+    Ok(StyledLines { lines: styled_lines, spans: styled_spans, underlines, overrides, changed_faces, synthesized })
 }
 
 /// Select one existing subset of the exact source face for a Thai span. Never replace its
@@ -2067,7 +2078,7 @@ pub(crate) fn rewrite_styled_block(
     let underlines = styled.underlines;
     let overrides = styled.overrides;
     let changed_faces = styled.changed_faces;
-    let (mut fonts, mut metrics) = page_font_metrics(doc, page_fonts, cached_metrics, block, lines);
+    let (mut fonts, mut metrics) = page_font_metrics(doc, page_fonts, cached_metrics, block, lines, &styled.synthesized);
     let (dx, dy, width) = paragraph_geometry(doc, &p, block, style)?;
     let prepared = CharacterPreparation {
         doc,
