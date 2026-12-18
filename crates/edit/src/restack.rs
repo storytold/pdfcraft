@@ -150,7 +150,7 @@ impl Scopes {
                 let artifact = tag == Some(b"Artifact".as_slice());
                 let structure_props = op.is("BDC")
                     && match op.operands.get(1) {
-                        Some(Object::Dict(d)) => d.get(b"MCID").is_some() || d.get(b"ActualText").is_some(),
+                        Some(Object::Dict(d)) => d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some(),
                         Some(Object::Name(n)) => props_with_structure.contains(n.as_slice()),
                         _ => false,
                     };
@@ -663,7 +663,11 @@ impl Sheet {
             }
             if let Some(dict) = resources.get(b"Properties").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
-                    if doc.resolve(object).as_dict().is_some_and(|d| d.get(b"MCID").is_some() || d.get(b"ActualText").is_some()) {
+                    if doc
+                        .resolve(object)
+                        .as_dict()
+                        .is_some_and(|d| d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some())
+                    {
                         props_with_structure.insert(name.clone());
                     }
                 }
@@ -697,7 +701,7 @@ impl Sheet {
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
         let mut wrapper_of = Vec::with_capacity(entries.len());
-        for (entry, stream) in entries.iter().zip(&streams) {
+        for (pos, (entry, stream)) in entries.iter().zip(&streams).enumerate() {
             let dict = doc.resolve(entry).as_dict().cloned();
             let wrap = dict.as_ref().is_some_and(|d| d.get(b"PCWrap").is_some());
             let owner = if wrap {
@@ -705,17 +709,33 @@ impl Sheet {
                     Object::Ref(id) => Some(*id),
                     _ => None,
                 });
-                let occurrence = dict.as_ref().and_then(|d| d.get(b"PCOccurrence")).map(|v| v.as_int().and_then(|i| usize::try_from(i).ok()));
-                match (owner_ref, occurrence) {
-                    (Some(id), Some(Some(i))) if entries.get(i).is_some_and(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)) => {
-                        Some(i)
+                let occurrence = dict.as_ref().and_then(|d| d.get(b"PCOccurrence")).and_then(|v| v.as_int()).and_then(|i| usize::try_from(i).ok());
+                owner_ref.and_then(|id| {
+                    let matches_id = |i: usize| entries.get(i).is_some_and(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id));
+                    if let Some(i) = occurrence
+                        && matches_id(i)
+                    {
+                        return Some(i);
                     }
-                    // A recorded occurrence that no longer names this stream is stale: do not
-                    // attach the wrapper to a different copy of the same stream.
-                    (Some(_), Some(_)) => None,
-                    (Some(id), None) => entries.iter().position(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)),
-                    _ => None,
-                }
+                    // The saved index went stale because an earlier /Contents entry was removed.
+                    // Use the owner reference when it is unique, else the owner next to this
+                    // wrapper: repeated references stay distinct.
+                    let only = entries
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, entry)| matches!(entry, Object::Ref(entry_id) if *entry_id == id).then_some(i))
+                        .collect::<Vec<_>>();
+                    if let [single] = only.as_slice() {
+                        return Some(*single);
+                    }
+                    if matches_id(pos + 1) {
+                        return Some(pos + 1);
+                    }
+                    if pos > 0 && matches_id(pos - 1) {
+                        return Some(pos - 1);
+                    }
+                    None
+                })
             } else {
                 None
             };
@@ -1044,6 +1064,11 @@ impl Sheet {
                     setters[TEXT[1]] = Some(i);
                 }
                 continue;
+            }
+            // Path construction consumes the CTM at the operator, while `Q` restores only the
+            // graphics state and keeps the path: a kept path built under a moved `cm` would move.
+            if matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re") && moved_ctm {
+                return true;
             }
             let mut paint = PaintUse::default();
             match op.op.as_slice() {
