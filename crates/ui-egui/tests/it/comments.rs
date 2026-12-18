@@ -5656,3 +5656,45 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
     }
     attachment_page_menu_row();
 }
+
+fn add_shape(h: &mut Harness<'static, PdfCraftApp>, shape: pdfcraft_engine::Shape) {
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            style: pdfcraft_engine::Style::default_for(&shape),
+            shape,
+            contents: String::new(),
+            author: "Tester".into(),
+        }),
+    );
+    crate::support::settle(h);
+}
+
+/// A line turns a quarter clockwise about its middle from the page's right-click menu, as one
+/// undo step.
+#[test]
+fn a_comment_turns_from_the_page_menu() {
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "select").unwrap());
+    add_shape(
+        &mut h,
+        pdfcraft_engine::Shape::Line {
+            from: [40.0, 100.0],
+            to: [120.0, 100.0],
+            start: pdfcraft_engine::LineEnding::None,
+            end: pdfcraft_engine::LineEnding::None,
+        },
+    );
+    right_click_pt(&mut h, (80.0, 100.0));
+    h.get_by_label("Rotate clockwise").click();
+    h.run_steps(3);
+    crate::support::settle(&mut h);
+    let points = comments(&h).into_iter().find(|a| a.subtype == "Line").unwrap().points;
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01;
+    assert!(near(points[0], [80.0, 140.0]) && near(points[1], [80.0, 60.0]), "a quarter clockwise about its middle: {points:?}");
+    undo(&mut h);
+    h.run_steps(3);
+    let points = comments(&h).into_iter().find(|a| a.subtype == "Line").unwrap().points;
+    assert!(near(points[0], [40.0, 100.0]) && near(points[1], [120.0, 100.0]), "one undo step lays it back: {points:?}");
+}

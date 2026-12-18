@@ -473,6 +473,8 @@ fn no_rotate_comments_are_shown_upright_from_their_corner_and_back() {
         points: Vec::new(),
         text_box: None,
         popup: None,
+        turn: None,
+        turnable: false,
     };
     let rect = note.rect.map(f64::from);
     for rotation in [0u16, 90, 180, 270, 45] {
@@ -2771,6 +2773,8 @@ mod group_tests {
             points: Vec::new(),
             text_box: None,
             popup: None,
+            turn: None,
+            turnable: false,
         }
     }
 
@@ -3376,4 +3380,24 @@ mod javascript_links_tests {
             assert_eq!(script, source);
         }
     }
+}
+
+/// What turns and how, as `pdfcraft_annot` reads it: a text box with a leader line but no callout
+/// intent doesn't turn; a turned rectangle whose `/Rect` another program moved takes its own box
+/// along, and one it resized reads upright.
+#[test]
+fn turns_are_read_against_the_rect() {
+    let info = links_of(
+        "",
+        "<< /Type /Annot /Subtype /FreeText /Rect [100 100 200 130] /CL [20 20 60 60 100 115] /DA (0 g /Helv 12 Tf) >> \
+         << /Type /Annot /Subtype /Square /Rect [135 80 185 180] /PCAngle 90 /PCBox [100 100 200 150] >> \
+         << /Type /Annot /Subtype /Square /Rect [125 75 175 175] /PCAngle 90 /PCBox [100 100 200 150] >> \
+         << /Type /Annot /Subtype /Square /Rect [135 80 235 160] /PCAngle 90 /PCBox [100 100 200 150] >>",
+    );
+    // Listed by position on the page: picked by their `/Annots` index.
+    let a = |i: usize| info.annotations.iter().find(|a| a.index == i).expect("listed");
+    assert_eq!([0, 1, 2, 3].map(|i| a(i).turnable), [false, true, true, true]);
+    assert_eq!(a(1).turn, Some((90.0, [110.0, 105.0, 210.0, 155.0])));
+    assert_eq!(a(2).turn, Some((90.0, [100.0, 100.0, 200.0, 150.0])));
+    assert_eq!(a(3).turn, None);
 }

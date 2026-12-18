@@ -63,6 +63,8 @@ fn an_upright_note_on_a_turned_page_is_in_view_where_it_is_drawn() {
         points: Vec::new(),
         text_box: None,
         popup: None,
+        turn: None,
+        turnable: false,
     };
     let page = PageInfo { width: 140.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 140.0], rotation: 90 };
     let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(140.0, 200.0)), rot: 0, pw: 140.0, ph: 200.0 };
@@ -101,6 +103,8 @@ fn listed(page: usize, index: usize, contents: &str, parent: Option<(usize, usiz
         points: Vec::new(),
         text_box: None,
         popup: None,
+        turn: None,
+        turnable: false,
     }
 }
 
@@ -202,6 +206,8 @@ fn annotation(subtype: &str, contents: Option<&str>, fill_sign: bool) -> Annotat
         points: Vec::new(),
         text_box: None,
         popup: None,
+        turn: None,
+        turnable: false,
     }
 }
 
@@ -541,6 +547,8 @@ fn a_replace_text_group_makes_replace_text_defaults() {
         points: Vec::new(),
         text_box: None,
         popup: None,
+        turn: None,
+        turnable: false,
     };
     let all =
         vec![annot(0, "Caret", Some("Replace"), None), annot(1, "StrikeOut", Some("StrikeOutTextEdit"), Some((0, 0))), annot(2, "Caret", None, None)];
@@ -616,6 +624,37 @@ fn an_annotation_round_trips_through_the_page_map_on_turned_and_zoomed_pages() {
         let (from, to) = (map.to_user(0, origin), map.to_user(0, origin + delta));
         assert!((dx - (to[0] - from[0])).abs() < 1e-6 && (dy - (to[1] - from[1])).abs() < 1e-6, "{case}: moved ({dx}, {dy})");
     }
+}
+
+/// A turned box only moves: its handles would size its upright hull, not the box it turns, so it
+/// shows none and a resize of it makes no edit.
+#[test]
+fn a_turned_box_has_no_resize_handles() {
+    let xf = PageXform { rect: Rect::from_min_size(pos2(40.0, 60.0), vec2(300.0, 200.0)), rot: 0, pw: 300.0, ph: 200.0 };
+    let turned = Annotation {
+        rect: [40.0, 60.0, 100.0, 100.0],
+        turn: Some((30.0, [45.0, 65.0, 95.0, 95.0])),
+        turnable: true,
+        ..annotation("Square", None, false)
+    };
+    let info = DocInfo {
+        pages: vec![PageInfo { width: 300.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 300.0, 200.0], rotation: 0 }],
+        annotations: vec![turned],
+        ..Default::default()
+    };
+    let placed = [placed_page(&xf, 1.0)];
+    let map = page_map(&placed, &info, 0);
+    let marked = bridge::marked(&map, &info.annotations[0], &[], true).expect("marked");
+    assert_eq!(marked.handle_rule, craft::review::HandleRule::NoResize);
+    let mut view = DocView::new(pdfcraft_engine::DocId(1), &info, crate::canvas::ViewDefaults::default(), false);
+    let resized = bridge::edit(
+        AnnotationEdit::Resize { id: bridge::id_of(0, 0), rect: marked.rect.inflate(10.0, 10.0) },
+        &map,
+        &mut view.session.comments,
+        &info,
+        &CommentPrefs::default(),
+    );
+    assert!(resized.is_none(), "{resized:?}");
 }
 
 /// A hand-written format boundary: a wrong zone shifts every shown age and date.

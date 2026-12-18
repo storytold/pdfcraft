@@ -274,6 +274,7 @@ impl Edit {
             Edit::SetAnnotationPopup { .. } => Label::of("Close comment pop-up"),
             Edit::SetMarkupRange { .. } => Label::of("Change marked text"),
             Edit::ResizeAnnotation { .. } => Label::of("Resize comment"),
+            Edit::RotateAnnotation { .. } => Label::of("Rotate comment"),
             Edit::StyleAnnotation { .. }
             | Edit::FillAnnotation { .. }
             | Edit::PartOpacity { .. }

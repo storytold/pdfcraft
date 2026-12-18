@@ -11,6 +11,7 @@ use craft::ui::popover::Popover;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::requests::ColorRequest;
 
+use super::geometry::turnable;
 // PLAN: `mod colours;` is declared in `tools/comments.rs` (pdf-comments-w7).
 use super::colours::{self, RecentColours, fill_choice, palette, to_srgba};
 use super::state::{Composer, ComposerKind};
@@ -215,6 +216,15 @@ pub(crate) fn context_rows(ui: &mut egui::Ui, cx: CommentMenuCx<'_>) -> Option<C
             }
             if paste.show(ui).ran {
                 action = Some(CanvasAction::Command("edit.paste"));
+            }
+            // Quarter turns about its middle (`Edit::RotateAnnotation`), for one comment the engine turns.
+            if turnable(a) && !several {
+                if row(ui, tl!("Rotate counterclockwise"), allowed) {
+                    action = Some(CanvasAction::Edit(Box::new(Edit::RotateAnnotation { page, index, degrees: 90.0 })));
+                }
+                if row(ui, tl!("Rotate clockwise"), allowed) {
+                    action = Some(CanvasAction::Edit(Box::new(Edit::RotateAnnotation { page, index, degrees: -90.0 })));
+                }
             }
             Divider::horizontal().show(ui);
             // The engine's own check, for each selected comment: a locked comment, or one with a locked

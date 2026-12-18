@@ -153,6 +153,34 @@ impl<'a> Inspector<'a> {
 
     // ── annotations ─────────────────────────────────────────────────────────────────────────
 
+    /// A turned box's angle and own box (`/PCAngle`, `/PCBox`): squares, circles and text boxes
+    /// other than callouts, read against `rect` as [`rebased_turn`] says. Keep in step with
+    /// `pdfcraft_annot::appearance::turned_box`.
+    fn turn(&self, d: &Dictionary, subtype: &str, rect: [f32; 4]) -> Option<(f32, [f32; 4])> {
+        if !matches!(subtype, "Square" | "Circle" | "FreeText") || d.get(b"CL").is_ok() {
+            return None;
+        }
+        let angle = d.get(b"PCAngle").ok().and_then(|a| self.resolve(a).as_float().ok()).filter(|a| a.is_finite() && *a != 0.0)?;
+        match d.get(b"PCBox").map(|o| self.resolve(o)) {
+            Ok(Object::Array(v)) if v.len() == 4 => {
+                let v: Vec<f32> = v.iter().filter_map(|o| o.as_float().ok()).filter(|x| x.is_finite()).collect();
+                let own = (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])?;
+                rebased_turn(own, angle, rect).map(|own| (angle, own))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the comment can be turned. Keep in step with `pdfcraft_annot::turnable`.
+    fn turnable(&self, d: &Dictionary, subtype: &str) -> bool {
+        d.get(b"Measure").is_err()
+            && match subtype {
+                "Square" | "Circle" | "FreeText" => d.get(b"CL").is_err(),
+                "Line" | "PolyLine" | "Polygon" | "Ink" => true,
+                _ => false,
+            }
+    }
+
     /// `text_budget` is what is left of [`MAX_LINK_ATTACHMENT_TEXT_BYTES`].
     pub(super) fn annotations(&self, info: &mut DocInfo, text_budget: &mut usize) {
         // Indirect `/QuadPoints` arrays whose quadrilaterals did not fit what was left of the budget:
@@ -314,6 +342,8 @@ impl<'a> Inspector<'a> {
                 })
             });
             let modified_pdf = self.text(d, b"M");
+            let turn = self.turn(d, &subtype, rect);
+            let turnable = self.turnable(d, &subtype);
             let annotation = Annotation {
                 page,
                 subtype,
@@ -339,6 +369,8 @@ impl<'a> Inspector<'a> {
                 points,
                 text_box,
                 popup,
+                turn,
+                turnable,
             };
             kept = kept.saturating_add(retained(&annotation).max(raw));
             if kept > MAX_ANNOTATION_BYTES {
@@ -1081,6 +1113,29 @@ fn draw_flags(o: &Object) -> u32 {
         _ => 0,
     };
     u32::try_from(f).unwrap_or(0)
+}
+
+/// The own box of a box turned by `angle` (degrees) for the upright `rect` that should be its hull:
+/// `own` while `rect` is that hull, moved with `rect` when `rect` is a hull of the same size
+/// elsewhere, `None` when its size changed. Keep in step with
+/// `pdfcraft_annot::appearance::rebased_turn`.
+fn rebased_turn(own: [f32; 4], angle: f32, rect: [f32; 4]) -> Option<[f32; 4]> {
+    const SLACK: f64 = 0.5;
+    let (s, c) = f64::from(angle).to_radians().sin_cos();
+    let own64 = own.map(f64::from);
+    let (w, h) = (own64[2] - own64[0], own64[3] - own64[1]);
+    let (hx, hy) = ((c.abs() * w + s.abs() * h) / 2.0, (s.abs() * w + c.abs() * h) / 2.0);
+    let (cx, cy) = ((own64[0] + own64[2]) / 2.0, (own64[1] + own64[3]) / 2.0);
+    let hull = [cx - hx, cy - hy, cx + hx, cy + hy];
+    let rect = rect.map(f64::from);
+    if hull.iter().zip(rect).all(|(a, b)| (a - b).abs() <= SLACK) {
+        return Some(own);
+    }
+    let same_size = ((hull[2] - hull[0]) - (rect[2] - rect[0])).abs() <= SLACK && ((hull[3] - hull[1]) - (rect[3] - rect[1])).abs() <= SLACK;
+    same_size.then(|| {
+        let (dx, dy) = ((rect[0] - hull[0]) as f32, (rect[1] - hull[1]) as f32);
+        [own[0] + dx, own[1] + dy, own[2] + dx, own[3] + dy]
+    })
 }
 
 fn rect4(o: &Object) -> [f32; 4] {
