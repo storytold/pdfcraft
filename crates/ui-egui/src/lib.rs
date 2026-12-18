@@ -311,7 +311,6 @@ pub struct PiDFApp {
     pub active: Option<usize>,
     pub mode: Mode,
     /// Workspace used for newly opened PDFs; independent of PDF Initial View metadata.
-    pub default_mode: Mode,
     /// Page display and zoom for newly opened PDFs that don't ask for their own (Preferences ▸
     /// Documents and view). Continuous scrolling at fit width by default, which never snaps
     /// between pages.
@@ -799,6 +798,8 @@ pub struct PiDFApp {
     fonts_cjk: theme::CjkPreference,
     /// The interface face installed with them.
     fonts_ui: theme::UiFont,
+    /// The tool panel last frame: one chosen in Read brings the tools back (`leave_read_for_chosen_tool`).
+    left_last_frame: LeftPanel,
     /// The window title last sent to the platform.
     pub window_title: String,
     /// The web page's title last set: the window title, but always with the file's name.

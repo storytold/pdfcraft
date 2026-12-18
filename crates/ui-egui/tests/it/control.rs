@@ -1553,17 +1553,18 @@ fn loopback_transport_requires_the_token() {
     assert!(good[2]["error"]["message"].as_str().unwrap().contains("disabled"));
 }
 
+/// PDFs open in Read; `mode` sets the workspace for the session, later PDFs included. The retired
+/// `default-mode` is refused and `ui.state` no longer reports it.
 #[test]
-fn control_default_workspace_and_session_override() {
+fn control_read_on_open_and_session_override() {
     let (mut h, c) = harness();
-    ok(&mut h, &c, "ui.set", json!({"key": "default-mode", "value": "edit"}));
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["default_mode"], "edit");
-    assert!(call(&mut h, &c, "ui.set", json!({"key": "default-mode", "value": "unknown"})).is_err());
+    assert!(call(&mut h, &c, "ui.set", json!({"key": "default-mode", "value": "edit"})).is_err());
+    assert!(ok(&mut h, &c, "ui.state", json!({})).get("default_mode").is_none());
     h.state_mut().open_bytes("next.pdf", None, fixture(1)).unwrap();
-    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Edit");
-    ok(&mut h, &c, "ui.set", json!({"key": "mode", "value": "read"}));
-    h.state_mut().open_bytes("another.pdf", None, fixture(1)).unwrap();
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Read");
+    ok(&mut h, &c, "ui.set", json!({"key": "mode", "value": "edit"}));
+    h.state_mut().open_bytes("another.pdf", None, fixture(1)).unwrap();
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["mode"], "Edit");
 }
 
 #[test]
@@ -1820,10 +1821,9 @@ fn home_and_combine_hide_the_side_panel_without_forgetting_it() {
 fn malformed_panel_settings_preserve_other_preferences() {
     let mut app = PiDFApp::new();
     app.restore(r#"{"docking":{"layout":{"root":null,"floating":[]},"hidden":[]},"default_mode":"edit","flatten_fill_sign":true}"#);
-    assert_eq!(app.default_mode, pidf_ui_egui::Mode::Edit);
     assert_eq!(app.side_panels, pidf_ui_egui::side_panels::SidePanels::default());
     let saved: Value = serde_json::from_str(&app.persist()).unwrap();
-    assert_eq!(saved["default_mode"], "edit");
+    assert!(saved.get("default_mode").is_none(), "retired: PDFs open in Read");
     assert_eq!(saved["flatten_fill_sign"], true);
     // The old value is dropped on the next save.
     assert!(saved.get("docking").is_none());

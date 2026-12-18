@@ -18,6 +18,11 @@ pub(crate) fn same_file(a: &str, b: &str) -> bool {
     a == b || matches!((std::path::absolute(a), std::path::absolute(b)), (Ok(x), Ok(y)) if x == y)
 }
 
+/// The workspace a PDF opens in: Read, the document with no tools around it. The tools come back
+/// when one is chosen (from the Edit and Sign menus, View ▸ Tools or the command search). The
+/// `mode` option (`--mode`, `ui.set mode=`) overrides it for the session.
+pub(crate) const OPENING_MODE: Mode = Mode::Read;
+
 impl PiDFApp {
     /// Open a document the way it asks to be opened: navigation panel, layout, magnification,
     /// page and the place on it (Document Properties ▸ Initial View, `/OpenAction`). With Always
@@ -371,6 +376,9 @@ impl PiDFApp {
             self.leave_portfolio();
         }
         let right_before = self.right;
+        // A tool chosen on Home to open a file with (Organize pages, say) stays with that file:
+        // it opens in the tool's workspace, not in Read.
+        let tool_for_this = self.active.is_none() && self.left_open && self.left != LeftPanel::AllTools;
         // The reading-colours preference is app-wide: a newly opened document starts with it.
         // Idempotent: the engine returns `false` when the document has the setting already.
         self.session.set_reading_colors(id, self.reading_colors);
@@ -379,7 +387,7 @@ impl PiDFApp {
         // Acrobat opens straight to the Comments panel when a document has comments.
         // Read mode opens with the panes closed; the rail still opens them (#932). A right panel
         // the user closed stays closed (#1590).
-        let opening_mode = self.mode_override.unwrap_or(self.default_mode);
+        let opening_mode = self.mode_override.unwrap_or(OPENING_MODE);
         let initial = doc.initial_view();
         // A portfolio presents the document its `/D` names (ISO 32000-2 Table 153), kept by its
         // name-tree key, which an edit meanwhile can't shift as it can an index.
@@ -423,7 +431,8 @@ impl PiDFApp {
         if activate {
             // A portfolio's tab shows its files from the start, in place of the panel there was
             // before it opened, whichever panel its page mode asked for.
-            if opening_mode != Mode::Read && self.lists_files(id) {
+            // In Read too: a portfolio's file list is what it holds.
+            if self.lists_files(id) {
                 self.show_portfolio_files(id, right_before);
             }
             // A document opening in front of a portfolio that hasn't presented its initial
@@ -440,12 +449,16 @@ impl PiDFApp {
         if activate && let Some(mode) = self.mode_override {
             // Explicit mode options do not reset independent --tool / --left choices.
             self.mode = mode;
-        } else if activate && self.mode != self.default_mode {
-            // Switch workspace like the mode bar, but a left panel the user (or `--left closed`)
-            // closed stays closed, and an unchanged mode keeps the tool panel the user chose.
-            let left_open = self.left_open;
-            self.select_mode(self.default_mode);
-            self.left_open = left_open;
+        } else if activate && self.mode != OPENING_MODE && !tool_for_this {
+            // Into Read, the clean reading view, as a workspace change does it; a left panel the
+            // user (or `--left closed`) closed stays closed. A tool chosen afterwards brings the
+            // tools back (`PiDFApp::leave_read_for_tools`).
+            let (left_open, left) = (self.left_open, self.left);
+            self.select_mode(OPENING_MODE);
+            // The tool panel waits, hidden, for the tools to come back; it isn't a tool chosen
+            // now (`leave_read_for_chosen_tool`).
+            (self.left_open, self.left) = (left_open, left);
+            self.left_last_frame = left;
         }
         if let Some(p) = path {
             #[cfg(target_os = "macos")]

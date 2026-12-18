@@ -3113,7 +3113,9 @@ mod tests {
         h.state_mut().ocr_verify.load(id, job.guard.clone(), vec![page]);
         assert!(h.state_mut().ocr_verify.correct((0, 0), "Edited"));
         h.run_steps(2);
-        h.get_by_label("E-Sign").click();
+        // Sign ▸ Fill & Sign ▸ Fill & Sign: the E-Sign workspace.
+        let ctx = h.ctx.clone();
+        h.state_mut().run_menu_command(&ctx, &craft_menu::CommandRef::new("sign.workspace"));
         h.run_steps(3);
         assert!(!h.state().ocr_verify.open, "another mode puts the screen away");
         assert!(h.state_mut().execute("ocr.correct"));

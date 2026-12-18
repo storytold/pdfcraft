@@ -57,6 +57,7 @@ fn document_properties_fields_are_tall_and_inset() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.set_option("dialog", "properties").unwrap();
         app
@@ -77,6 +78,7 @@ fn password_prompt_field_is_tall_and_inset() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("secret.pdf", None, protected()).unwrap();
         app
     });
@@ -96,6 +98,7 @@ fn document_properties_long_filename_does_not_overflow_card() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes(long_name, None, fixture()).unwrap();
         app.set_option("dialog", "properties").unwrap();
         app
@@ -111,6 +114,7 @@ fn document_properties_values_line_up_and_long_fields_wrap() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture_with_info(Some(info))).unwrap();
         app.set_option("dialog", "properties").unwrap();
         app
@@ -138,6 +142,7 @@ fn space_audit_tab_measures_the_file_and_stays_in_the_card() {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("doc.pdf", None, fixture()).unwrap();
             app.dialog = Some(dialog);
             app
@@ -150,6 +155,7 @@ fn space_audit_tab_measures_the_file_and_stays_in_the_card() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.set_option("dialog", "space-audit").unwrap();
         app
@@ -175,6 +181,7 @@ fn space_audit_tab_measures_again_after_an_edit() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.set_option("dialog", "space-audit").unwrap();
         app
@@ -203,6 +210,7 @@ fn dialog_buttons_follow_the_content_after_a_taller_tab() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app.dialog = Some(Dialog::Properties(PropsTab::InitialView));
         app
@@ -228,6 +236,7 @@ fn page_hover_cursors_stay_off_while_a_dialog_is_open() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         // Large enough that the drop-down sits below the dialog card.
         app.set_option("zoom", "300").unwrap();
@@ -257,10 +266,12 @@ fn a_dialog_keeps_its_own_height_after_a_taller_one() {
     // #5118: Print opened after Preferences was as tall as Preferences, with blank space below
     // its buttons. Every dialog shares one modal, which kept the last dialog's size.
     use pidf_ui_egui::Dialog;
-    for dialog in [Dialog::Print, Dialog::RotatePages] {
+    // Two dialogs shorter than Preferences (whose settings take the same height on every tab).
+    for dialog in [Dialog::About, Dialog::RotatePages] {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("doc.pdf", None, fixture()).unwrap();
             app
         });
@@ -286,6 +297,7 @@ fn each_kind_of_marks_dialog_keeps_its_own_height() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture()).unwrap();
         app
     });

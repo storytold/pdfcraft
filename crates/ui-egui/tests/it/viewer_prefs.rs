@@ -38,6 +38,7 @@ fn harness(setup: impl FnOnce(&mut PiDFApp) + 'static, files: &'static [&'static
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         // The document's own preferences, which Always use my default zoom and page layout (on
         // by default) would set aside; a test that wants it turns it on in `setup`.
         app.always_default_view = false;
@@ -284,6 +285,7 @@ fn windowed(files: &'static [&'static str]) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         // The document's own preferences (see `harness`).
         app.always_default_view = false;
         app

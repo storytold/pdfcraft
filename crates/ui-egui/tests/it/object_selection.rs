@@ -59,6 +59,7 @@ fn harness_document(clipping: bool, background: bool) -> Harness<'static, PiDFAp
         let mut app = PiDFApp::new();
         app.session = pidf_engine::Session::new().with_clock(|| 1_700_000_000);
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("group.pdf", None, fixture_with_background(clipping, background)).unwrap();
         let id = app.views[0].id;
         app.session

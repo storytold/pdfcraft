@@ -35,6 +35,7 @@ fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("a.pdf", None, fixture(5)).unwrap();
         app.open_bytes("b.pdf", None, fixture(2)).unwrap();
         app
@@ -951,6 +952,7 @@ trailer << /Root 1 0 R >>
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("damaged.pdf", None, damaged.clone()).unwrap();
         app
     });
@@ -991,6 +993,7 @@ fn initial_view_is_edited_and_honoured_on_open() {
     let bytes = s.session.save_bytes(id).unwrap();
     let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
+    app.set_option("mode", "all").unwrap();
     // Its own view: Always use my default zoom and page layout (on by default) would set it aside.
     app.always_default_view = false;
     app.open_bytes("again.pdf", None, bytes.to_vec()).unwrap();
@@ -1190,6 +1193,7 @@ trailer << /Root 1 0 R >>
     let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("large.pdf", None, pdf.into_bytes()).unwrap();
         app.system_clipboard = false;
         app
@@ -1446,6 +1450,7 @@ fn wrapped_revision_buttons_stay_above_binding_and_open_the_saved_revision() {
         let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_eframe(move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("revisions.pdf", None, pdf.to_vec()).unwrap();
             app
         });
@@ -1621,6 +1626,7 @@ fn a_new_document_opens_at_the_top_after_a_relaunch() {
         cc.egui_ctx.memory_mut(|m| *m = memory);
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("c.pdf", None, fixture(5)).unwrap();
         app.views[0].fit = Fit::Width;
         app
@@ -1791,6 +1797,7 @@ fn left_and_right_follow_the_current_pages_width_in_continuous_view() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("mixed.pdf", None, sized_fixture(&[(200, 1200), (3000, 1200), (200, 1200)])).unwrap();
         app
     });
@@ -1828,6 +1835,7 @@ fn right_scrolls_to_a_spreads_second_page_off_screen_before_turning() {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("spread.pdf", None, sized_fixture(&[(600, 800); 4])).unwrap();
             app.set_option("layout", "two-page").unwrap();
             // Before the first layout: zoomed about the content's top left, scrolled to it.
@@ -1948,6 +1956,7 @@ fn page_down_steps_every_spread_when_several_fit_on_screen() {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("book.pdf", None, bytes).unwrap();
             app
         });
@@ -1974,6 +1983,7 @@ fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("cheques.pdf", None, bytes).unwrap();
         app.right = Some(pidf_ui_egui::RightPanel::Pages);
         app
@@ -2248,6 +2258,7 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     let mut h = Harness::builder().with_size(size).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("pic.pdf", None, pdf.to_vec()).unwrap();
         app
     });
@@ -2381,6 +2392,7 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("scan.pdf", None, pdf).unwrap();
         app
     });
@@ -2748,6 +2760,7 @@ fn go_to_page_brings_the_page_into_view_horizontally() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("wide.pdf", None, sized_fixture(&[(595, 842), (595, 842), (595, 842), (6000, 2000)])).unwrap();
         app.views[0].fit = Fit::None;
         app.views[0].zoom = 1.0;
@@ -2815,7 +2828,7 @@ fn the_quick_tools_are_at_the_left_of_the_navigation_bar() {
     h.get_by_label("Add a sticky note").click();
     h.run_steps(2);
     assert!(matches!(h.state().quick_tool, QuickTool::Comment(_)), "{:?}", h.state().quick_tool);
-    h.state_mut().mode = pidf_ui_egui::Mode::Read;
+    h.state_mut().run_command("view.read_mode");
     h.run_steps(3);
     assert!(h.query_by_label("Hand (H)").is_none(), "Read mode hides the tools");
     assert!(h.query_by_label_contains("Previous view (").is_some(), "the bar stays");

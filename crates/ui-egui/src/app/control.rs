@@ -66,9 +66,6 @@ impl PiDFApp {
                 self.mode_override = Some(mode);
                 self.mode = mode;
             }
-            ("default-mode", _) => {
-                self.default_mode = Mode::parse(value).ok_or("default-mode must be all, read, edit, convert or sign")?;
-            }
             ("date-format", _) => self.session.set_date_format(value)?,
             ("date-language", _) => self.session.set_date_language(Some(value).filter(|v| *v != "auto"))?,
             ("tool", _) => {

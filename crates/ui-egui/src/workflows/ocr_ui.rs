@@ -1114,6 +1114,8 @@ mod tests {
         let mut app = PiDFApp::new();
         app.open_bytes("doc.pdf", None, pdf).unwrap();
         app.quick_tool = QuickTool::EditText;
+        // As the next frame does: a tool chosen in Read (where PDFs open) brings the tools back.
+        app.leave_read_for_chosen_tool();
         app
     }
 

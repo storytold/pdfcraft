@@ -75,7 +75,6 @@ impl PiDFApp {
             closed_tabs: Vec::new(),
             active: None,
             mode: Mode::AllTools,
-            default_mode: Mode::AllTools,
             view_defaults: Default::default(),
             units: Default::default(),
             blank_paper: crate::paper::Paper::system(),
@@ -326,6 +325,7 @@ impl PiDFApp {
             fonts_ready: false,
             fonts_cjk: theme::CjkPreference::Default,
             fonts_ui: theme::UiFont::Inter,
+            left_last_frame: LeftPanel::AllTools,
             control: None,
             bookmark_rename: None,
             bookmark_clipboard: None,
@@ -588,6 +588,7 @@ impl PiDFApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
         self.ctx = Some(ctx.clone());
+        self.leave_read_for_chosen_tool();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
         #[cfg(not(target_arch = "wasm32"))]

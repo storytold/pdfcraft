@@ -142,10 +142,12 @@ Values may be text, whole numbers or true/false; true/false is for the on/off se
 | `tools-width`, `side-width` | 100–1000 points, kept within what the pane allows |
 | `ui-scale` | `auto` or 50–300 (percent) |
 | `text-size` | 90, 100, 110, 120, 130 |
-| `default-mode` | `all`, `read`, `edit`, `convert`, `sign` |
 | `default-layout` | `single`, `continuous`, `two-up`, `two-page` |
 | `default-zoom` | `fit-width`, `fit-page`, or 8–6400 (percent) |
 | `default-continuous`, `default-page-gaps`, `always-default-view` | `on`/`off` (or true/false) |
+
+`default-mode` is retired: documents always open in Read. A preset that still holds it loads,
+and the setting is ignored; saving a preset no longer writes it.
 
 The open document's own page, zoom and layout are not among the settings. Applying a preset
 never changes an open document or how it is shown (fit, layout, page); the `default-*` settings

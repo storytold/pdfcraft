@@ -50,8 +50,37 @@ impl PiDFApp {
         self.open_dialog();
     }
 
+    /// Show the Tools pane, leaving Read for the workspace that shows it.
     pub(crate) fn reveal_tools(&mut self) {
+        self.leave_read_for_tools();
         self.left_open = true;
+    }
+
+    /// Read shows the document with no tools around it, and PDFs open in it. A tool chosen there
+    /// (from the Edit and Sign menus, View ▸ Tools, the command search or a shortcut) brings the
+    /// tools back: the workspace with the quick toolbar and the Tools pane, the side panel as it
+    /// was before Read, and the tool kept.
+    pub(crate) fn leave_read_for_tools(&mut self) {
+        if self.mode != Mode::Read {
+            return;
+        }
+        self.mode = Mode::AllTools;
+        let before = self.right_before_read.take();
+        if self.right.is_none() {
+            self.right = before;
+        }
+    }
+
+    /// Checked each frame: in Read, a tool other than Select and Hand (which read) in use, or a
+    /// tool's panel just chosen, brings the tools back, where the tool, its options and its panel
+    /// show. The commands, menus and keys that pick a tool need not know about Read.
+    pub(crate) fn leave_read_for_chosen_tool(&mut self) {
+        let tool_in_use = !matches!(self.quick_tool, QuickTool::Select | QuickTool::Hand);
+        let panel_chosen = self.left_open && self.left != self.left_last_frame && !matches!(self.left, LeftPanel::AllTools);
+        if self.mode == Mode::Read && (tool_in_use || panel_chosen) {
+            self.leave_read_for_tools();
+        }
+        self.left_last_frame = self.left;
     }
 
     /// Close the Tools pane (the Edit panel's Close, the pane's own close, View ▸ Tools pane).
@@ -70,15 +99,13 @@ impl PiDFApp {
     /// Enter a tool from the catalogue, Home, palette or control channel. Organize is a
     /// workspace, so opening its panel also opens the page grid (without toggling it off).
     pub(crate) fn select_tool(&mut self, id: &'static str) {
-        // Edit a PDF turns on Edit text & images at once, as the Edit tab does (`enter_mode`), so
-        // the page is editable without a second click. Leaving it for another tool from All tools
-        // puts editing down again; under the Edit tab the workspace keeps it, as before. Read mode
-        // hides the quick toolbar and keeps every tool down (`enter_mode`), so the control
-        // channel's `tool edit` there leaves editing off.
+        // Edit a PDF turns on Edit text & images at once, as the Edit workspace does
+        // (`enter_mode`), so the page is editable without a second click. Leaving it for another
+        // tool from All tools puts editing down again; the Edit workspace keeps it, as before. A
+        // tool chosen in Read leaves Read first, for the workspace that shows it.
+        self.leave_read_for_tools();
         if id == "edit" {
-            if self.mode != Mode::Read {
-                self.quick_tool = QuickTool::EditText;
-            }
+            self.quick_tool = QuickTool::EditText;
         } else if self.mode != Mode::Edit
             && self.left == LeftPanel::Tool("edit")
             && matches!(self.quick_tool, QuickTool::EditText | QuickTool::AddText)
@@ -100,7 +127,11 @@ impl PiDFApp {
     /// with the workspace as [`Self::enter_mode`] sets it.
     pub(crate) fn select_mode(&mut self, mode: Mode) {
         self.enter_mode(mode);
-        self.reveal_tools();
+        if mode == Mode::Read {
+            self.left_open = true;
+        } else {
+            self.reveal_tools();
+        }
         if let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) {
             view.organize = false;
         }
@@ -125,9 +156,11 @@ impl PiDFApp {
             self.put_down_edit_text();
         }
         // Read mode hides the quick toolbar, so no other tool may stay active there. Opening a
-        // document with Read as the default mode comes here without `switch_mode`.
+        // document (which opens in Read) comes here without `switch_mode`. The tool panel kept
+        // while reading isn't one just chosen (`leave_read_for_chosen_tool`).
         if mode == Mode::Read {
             self.quick_tool = QuickTool::Select;
+            self.left_last_frame = self.left;
         }
     }
 

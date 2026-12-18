@@ -155,8 +155,6 @@ fn drop_down_lists_switch_modes_and_layouts() {
         h.run_steps(3);
     };
     crate::support::preferences_tab(&mut h, "Documents and view");
-    pick(&mut h, "Default workspace mode", "Convert");
-    assert_eq!(h.state().default_mode, pidf_ui_egui::Mode::Convert);
     let continuous_before = h.state().view_defaults.continuous;
     pick(&mut h, "Default page display", "Two-page view");
     assert_eq!(h.state().view_defaults.layout, pidf_ui_egui::canvas::PageLayout::TwoUp);

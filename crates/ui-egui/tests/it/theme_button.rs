@@ -9,6 +9,7 @@ fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app
     });
     h.run_steps(6);
@@ -27,6 +28,7 @@ fn preferences_gear_is_right_of_theme_and_opens_preferences() {
     assert!(gear.left() >= theme.right());
     h.get_by_label("Preferences").click();
     h.run_steps(6);
+    crate::support::preferences_tab(&mut h, "Appearance");
     assert!(h.query_by_label("Appearance mode").is_some());
     assert!(h.query_by_label("Light theme").is_some());
     assert!(h.query_by_label("Dark theme").is_some());

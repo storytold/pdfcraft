@@ -9,6 +9,7 @@ fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 800.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app
     });
     h.input_mut().system_theme = Some(egui::Theme::Dark);
@@ -54,6 +55,7 @@ fn a_fresh_install_follows_the_system_theme() {
     let mut quiet = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app
     });
     quiet.run_steps(4);
@@ -105,15 +107,18 @@ fn saved_preferences_restore_with_legacy_light_dark_settings() {
     for (value, preference) in [("light", ThemePreference::Light), ("dark", ThemePreference::Dark), ("system", ThemePreference::System)] {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.set_option("theme", value).unwrap();
         let saved = app.persist();
         let mut restored = PiDFApp::new();
         restored.set_option("language", "en").unwrap();
+        restored.set_option("mode", "all").unwrap();
         restored.restore(&saved);
         assert_eq!(restored.theme_preference, preference);
     }
     let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
+    app.set_option("mode", "all").unwrap();
     app.restore(r#"{"theme":"Dark"}"#);
     assert_eq!(app.theme_preference, ThemePreference::Dark);
     assert_eq!(app.theme, ThemeKind::Dark);
@@ -129,6 +134,7 @@ fn saved_preferences_restore_with_legacy_light_dark_settings() {
 fn commands_and_options_apply_before_the_first_frame() {
     let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
+    app.set_option("mode", "all").unwrap();
     app.run_command("view.theme.dark");
     assert_eq!(app.theme_preference, ThemePreference::Dark);
     assert_eq!(app.theme, ThemeKind::Dark);
@@ -151,6 +157,7 @@ fn restored_system_tracks_native_input_without_rewriting_saved_preference() {
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 800.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.restore(r#"{"theme":"System"}"#);
         app
     });
@@ -207,6 +214,7 @@ fn native_appearance_remains_inherited_for_every_saved_choice() {
             cc.egui_ctx.add_plugin(commands);
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.set_theme_preference(preference);
             app
         });

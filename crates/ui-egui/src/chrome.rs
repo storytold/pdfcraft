@@ -280,6 +280,7 @@ pub fn tab_strip(app: &mut PiDFApp, ui: &mut egui::Ui) {
 /// The right-click menu on the title bar's theme button.
 fn appearance_menu(app: &mut PiDFApp, ui: &mut egui::Ui) {
     if ui.button(tl!("Appearance settings…")).clicked() {
+        crate::dialogs::select_preferences_tab(ui.ctx(), crate::dialogs::PrefTab::Appearance);
         app.dialog = Some(Dialog::Preferences);
         ui.close();
     }

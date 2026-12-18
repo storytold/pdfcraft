@@ -163,12 +163,13 @@ fn a_layout_preset_applies_as_one_step_undoes_and_never_touches_the_document() {
         ("rail-side", "left"),
         ("panel", "bookmarks"),
         ("left", "closed"),
-        ("default-mode", "edit"),
         ("default-zoom", "fit-page"),
         ("default-layout", "two-up"),
     ] {
         assert_eq!(after[k], v, "{k}");
     }
+    // The preset still holds the retired default-mode: it loaded, and the setting is gone.
+    assert!(after.get("default-mode").is_none());
     assert_eq!(doc(h.state()), before_doc, "the open document is untouched");
     assert_eq!(h.state().preset_undo.as_ref().map(|u| u.name.as_str()), Some("Wide reading"));
 
@@ -250,7 +251,6 @@ fn preset_values_and_ui_set_agree() {
         ("side-width", &["100", "300", "1000"]),
         ("ui-scale", &["auto", "50", "125", "300"]),
         ("text-size", &["90", "100", "110", "120", "130"]),
-        ("default-mode", &["all", "read", "edit", "convert", "sign"]),
         ("default-layout", &["single", "continuous", "two-up", "two-page"]),
         ("default-continuous", &["on", "off"]),
         ("default-zoom", &["fit-width", "fit-page", "8", "100", "6400"]),
@@ -300,12 +300,12 @@ fn preferences_save_list_and_apply_presets_and_show_the_theme_file() {
     assert!(text.contains("name = \"My layout\"") && text.contains("tools-side = \"left\""), "{text}");
     // Saving again under the same name never replaces it.
     // (Not the text size: that is process-wide and would reach other tests drawing meanwhile.)
-    h.state_mut().set_option("default-mode", "edit").unwrap();
+    h.state_mut().set_option("default-layout", "two-up").unwrap();
     h.run_steps(1);
     h.get_by_label("Save current layout").click();
     h.run_steps(2);
     assert_eq!(std::fs::read_to_string(&saved).unwrap(), text, "an existing preset was replaced");
-    h.state_mut().set_option("default-mode", "all").unwrap();
+    h.state_mut().set_option("default-layout", "continuous").unwrap();
     // Listed, and applying it from there is undoable.
     h.state_mut().set_option("tools-side", "right").unwrap();
     h.run_steps(2);

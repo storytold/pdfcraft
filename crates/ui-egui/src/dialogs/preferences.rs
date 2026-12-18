@@ -124,13 +124,6 @@ impl PrefTab {
                 tl!("Highlight fields"),
             ],
             PrefTab::Documents => vec![
-                tl!("Default workspace mode"),
-                tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session."),
-                tl!("View"),
-                tl!("Read"),
-                tl!("Edit"),
-                tl!("Convert"),
-                tl!("E-Sign"),
                 tl!("Default page display"),
                 tl!("Single page"),
                 tl!("Two-page view"),
@@ -1159,22 +1152,6 @@ fn interface_font(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut Pr
 
 /// Documents and view.
 fn card_documents_and_view(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    ctx.choice(
-        ui,
-        t,
-        "default-workspace-mode",
-        tl!("Default workspace mode"),
-        Some(tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session.")),
-        &mut app.default_mode,
-        &[
-            (crate::Mode::AllTools, tl!("View")),
-            (crate::Mode::Read, tl!("Read")),
-            (crate::Mode::Edit, tl!("Edit")),
-            (crate::Mode::Convert, tl!("Convert")),
-            (crate::Mode::Sign, tl!("E-Sign")),
-        ],
-    );
-
     let mut layout_choice = app.view_defaults.layout;
     let mut continuous = app.view_defaults.continuous;
     let layout_changed = ctx.choice(

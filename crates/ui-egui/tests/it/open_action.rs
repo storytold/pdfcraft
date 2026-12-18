@@ -39,6 +39,7 @@ fn harness(catalog: &str) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.set_option("left", "closed").unwrap();
         // The document's own view, which Always use my default zoom and page layout (on by
         // default) would set aside.
@@ -140,6 +141,7 @@ fn always_my_default_view_keeps_the_zoom_and_goes_to_the_page_top() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.set_option("left", "closed").unwrap();
         app.always_default_view = true;
         app.open_bytes("open.pdf", None, bytes).expect("opens");
@@ -216,6 +218,7 @@ fn a_file_named_with_open_parameters_opens_at_their_destination() {
     for (parameters, page) in [("#nameddest=Load Flow", 3), ("#nameddest=intro", 1), ("#intro", 1), ("#page=5", 4), ("#zoom=200", 2)] {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         assert_eq!(app.open_path(&format!("{path}{parameters}")), OpenOutcome::Opened, "{parameters}");
         assert_eq!(app.views.len(), 1, "{parameters}");
         assert_eq!(app.views[0].current, page, "{parameters}");
@@ -225,12 +228,14 @@ fn a_file_named_with_open_parameters_opens_at_their_destination() {
     // A name the file doesn't define: it opens where it would have, and says so.
     let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
+    app.set_option("mode", "all").unwrap();
     assert_eq!(app.open_path(&format!("{path}#nameddest=Nowhere")), OpenOutcome::Opened);
     assert_eq!(app.views[0].current, 2);
     assert!(app.toast.as_ref().is_some_and(|(text, _)| text.contains("named destination was not applied")), "{:?}", app.toast);
     // A path that names no file, before a `#` or as a whole, still fails as before.
     let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
+    app.set_option("mode", "all").unwrap();
     assert_eq!(app.open_path(&format!("{path}.missing#page=2")), OpenOutcome::Failed);
     assert!(app.views.is_empty());
 }
@@ -243,6 +248,7 @@ fn open_parameters_handed_to_the_running_app_show_their_destination() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app
     });
     h.run_steps(4);
@@ -290,6 +296,7 @@ fn open_parameters_wait_with_their_file_behind_a_password_prompt_and_a_full_queu
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_path(&first);
         for path in &rest {
             app.open_path(path);

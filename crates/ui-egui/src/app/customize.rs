@@ -31,7 +31,6 @@ pub struct LayoutSnapshot {
     right: Option<RightPanel>,
     ui_scale: Option<f32>,
     text_size: u16,
-    default_mode: Mode,
     view_defaults: canvas::ViewDefaults,
     always_default_view: bool,
 }
@@ -89,16 +88,6 @@ fn panel_name(panel: Option<RightPanel>) -> &'static str {
         Some(RightPanel::Tags) => "tags",
         Some(RightPanel::Search) => "search",
         Some(RightPanel::Compare) => "compare",
-    }
-}
-
-fn mode_name(mode: Mode) -> &'static str {
-    match mode {
-        Mode::AllTools => "all",
-        Mode::Read => "read",
-        Mode::Edit => "edit",
-        Mode::Convert => "convert",
-        Mode::Sign => "sign",
     }
 }
 
@@ -203,7 +192,6 @@ impl PiDFApp {
             right: self.right,
             ui_scale: self.ui_scale,
             text_size: self.text_size,
-            default_mode: self.default_mode,
             view_defaults: self.view_defaults,
             always_default_view: self.always_default_view,
         }
@@ -222,7 +210,6 @@ impl PiDFApp {
                 "panel" => self.right = s.right,
                 "ui-scale" => self.ui_scale = s.ui_scale,
                 "text-size" => self.text_size = s.text_size,
-                "default-mode" => self.default_mode = s.default_mode,
                 "default-layout" => (self.view_defaults.layout, self.view_defaults.continuous) = (s.view_defaults.layout, s.view_defaults.continuous),
                 "default-continuous" => self.view_defaults.continuous = s.view_defaults.continuous,
                 "default-zoom" => (self.view_defaults.fit, self.view_defaults.zoom) = (s.view_defaults.fit, s.view_defaults.zoom),
@@ -239,7 +226,6 @@ impl PiDFApp {
         self.right = s.right;
         self.ui_scale = s.ui_scale;
         self.text_size = s.text_size;
-        self.default_mode = s.default_mode;
         self.view_defaults = s.view_defaults;
         self.always_default_view = s.always_default_view;
     }
@@ -270,7 +256,6 @@ impl PiDFApp {
             ("side-width", format!("{}", self.side_panels.side_width.round() as u32)),
             ("ui-scale", self.ui_scale.map_or_else(|| "auto".to_owned(), |f| ui_scale::percent(f).to_string())),
             ("text-size", self.text_size.to_string()),
-            ("default-mode", mode_name(self.default_mode).to_owned()),
             ("default-layout", layout.to_owned()),
             ("default-continuous", on_off(d.continuous).to_owned()),
             ("default-zoom", zoom),
@@ -417,7 +402,6 @@ mod tests {
             ("panel", "pages"),
             ("ui-scale", "150"),
             ("text-size", "120"),
-            ("default-mode", "edit"),
             ("default-layout", "two-up"),
             ("default-continuous", "off"),
             ("default-zoom", "fit-page"),

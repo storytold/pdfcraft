@@ -72,6 +72,7 @@ fn opened(pdf: Vec<u8>, panel_closed: bool) -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.right_panel_closed = panel_closed;
         app.open_bytes("portfolio.pdf", None, pdf.clone()).unwrap();
         app
@@ -145,6 +146,7 @@ fn a_file_opened_after_the_portfolio_keeps_the_front() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.right_panel_closed = true;
         app.open_bytes("portfolio.pdf", None, pdf.clone()).unwrap();
         app.open_bytes("other.pdf", None, PAGE.to_vec()).unwrap();
@@ -167,6 +169,7 @@ fn a_password_asked_for_a_file_opened_with_the_portfolio_stays_asked() {
         let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("portfolio.pdf", None, pdf.clone()).unwrap();
             app.open_bytes("locked.pdf", None, locked()).unwrap();
             app
@@ -191,6 +194,7 @@ fn a_deleted_attachment_doesnt_change_which_document_opens() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("portfolio.pdf", None, pdf.clone()).unwrap();
         app.open_bytes("locked.pdf", None, locked()).unwrap();
         app

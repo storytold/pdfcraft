@@ -133,7 +133,6 @@ impl PiDFApp {
             "scroll_speed": self.scroll_speed,
             "invert_middle_drag": self.invert_middle_drag,
             "animation_effects": self.animation_effects,
-            "default_mode": self.default_mode,
             "default_layout": canvas::display_token(self.view_defaults.layout, self.view_defaults.continuous),
             "default_zoom": self.view_defaults.zoom_name(),
             "default_view_always": self.always_default_view,
@@ -331,9 +330,8 @@ impl PiDFApp {
         if let Ok(effects) = serde_json::from_value::<motion::AnimationEffects>(v["animation_effects"].clone()) {
             self.animation_effects = effects;
         }
-        if let Ok(mode) = serde_json::from_value::<Mode>(v["default_mode"].clone()) {
-            self.default_mode = mode;
-        }
+        // `default_mode` (Preferences ▸ Default workspace mode) is retired: PDFs open in Read. A
+        // settings file that still has it loads, and it is ignored.
         if let Some((layout, continuous)) = v["default_layout"].as_str().and_then(canvas::parse_display_token) {
             (self.view_defaults.layout, self.view_defaults.continuous) = (layout, continuous);
         }

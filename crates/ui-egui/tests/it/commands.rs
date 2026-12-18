@@ -39,6 +39,7 @@ fn harness() -> Harness<'static, PiDFApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture(3)).unwrap();
         app
     });
@@ -77,6 +78,7 @@ fn every_registered_command_is_implemented() {
         }
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         if spec.id.starts_with("form.") || spec.id == "comment.flatten" {
             app.open_bytes("form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
         } else if spec.id == "protect.unlock" {
@@ -195,6 +197,7 @@ fn every_registered_command_is_implemented() {
 fn disabled_commands_explain_themselves() {
     let mut app = PiDFApp::new();
     app.set_option("language", "en").unwrap();
+    app.set_option("mode", "all").unwrap();
     assert!(!app.execute("file.save"));
     assert_eq!(app.toast.as_ref().map(|t| t.0.as_str()), Some("Open a document first"));
     app.open_bytes("doc.pdf", None, fixture(2)).unwrap();
@@ -216,6 +219,7 @@ fn a_tool_chosen_with_no_document_asks_for_one_and_runs_on_it() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.pick_override = Some(vec![pick]);
         app
     });
@@ -233,6 +237,7 @@ fn a_tool_chosen_with_no_document_asks_for_one_and_runs_on_it() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.pick_override = Some(Vec::new());
         app
     });
@@ -254,6 +259,7 @@ fn a_tool_chosen_with_an_already_open_file_focuses_its_tab_and_still_runs() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         // The file is already open, but the Home tab is showing (no active document).
         app.open_path(&picked);
         app.active = None;
@@ -345,6 +351,7 @@ fn the_open_recent_menu_lists_files_and_opens_one() {
         move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
+            app.set_option("mode", "all").unwrap();
             app.open_bytes("doc.pdf", None, fixture(3)).unwrap();
             app.recent.push(pidf_ui_egui::RecentFile { name: "recent.pdf".into(), path, pages: 2, size: 0 });
             app
@@ -386,6 +393,7 @@ fn clear_recent_files_at_the_foot_of_open_recent_empties_the_list() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|_cc| {
         let mut app = PiDFApp::new();
         app.set_option("language", "en").unwrap();
+        app.set_option("mode", "all").unwrap();
         app.open_bytes("doc.pdf", None, fixture(3)).unwrap();
         app.recent.extend([recent_file("first.pdf"), recent_file("second.pdf")]);
         app
@@ -450,6 +458,7 @@ fn localized_shortcuts_update_immediately_and_keep_command_ids_and_key_bindings(
     h.run_steps(3);
     h.get_by_label("Strg+Umschalt+S");
     h.state_mut().set_option("language", "en").unwrap();
+    h.state_mut().set_option("mode", "all").unwrap();
     h.run_steps(2);
     h.get_by_label("Ctrl+Shift+S");
     h.state_mut().set_option("language", "de").unwrap();

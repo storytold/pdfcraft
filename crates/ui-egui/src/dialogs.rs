@@ -27,6 +27,7 @@ pub(super) mod word_count_ui;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use preferences::{PrefTab, select_tab as select_preferences_tab};
 pub(crate) use prompts::{PromptButton, save_prompt_key, shorten_middle};
 use prompts::{full_screen_prompt, link_prompt, password, remote_link_prompt, save_prompt, unlock};
 

@@ -118,12 +118,6 @@ pub const KEYS: &[Key] = &[
         normalize: |v| number(v, 90..=130).filter(|n| n % 10 == 0).map(|n| n.to_string()),
     },
     Key {
-        name: "default-mode",
-        about: "mode a document opens in",
-        allowed: "all, read, edit, convert or sign",
-        normalize: |v| one_of(v, &["all", "read", "edit", "convert", "sign"]),
-    },
-    Key {
         name: "default-layout",
         about: "page layout a document opens with",
         allowed: "single, continuous, two-up or two-page",
@@ -142,6 +136,10 @@ pub const KEYS: &[Key] = &[
     Key { name: "default-page-gaps", about: "gaps between pages by default", allowed: "on or off", normalize: on_off },
     Key { name: "always-default-view", about: "ignore a document's own opening view", allowed: "on or off", normalize: on_off },
 ];
+
+/// Settings presets held once and don't any more. A preset that has one still loads: the setting
+/// is left out, with no error. `default-mode` went when PDFs started to always open in Read.
+pub const RETIRED: &[&str] = &["default-mode"];
 
 /// The key named `name`.
 pub fn key(name: &str) -> Option<&'static Key> {
@@ -186,7 +184,12 @@ impl Preset {
             issues.push(Issue::new("name", e));
         }
         let mut out: Vec<(&'static str, String)> = Vec::new();
+        let mut retired = false;
         for (key, value) in settings {
+            if RETIRED.contains(&key) {
+                retired = true;
+                continue;
+            }
             let field = format!("settings.{}", key.chars().take(32).collect::<String>());
             match normalize(key, &value) {
                 Ok((k, v)) if !out.iter().any(|(o, _)| *o == k) => out.push((k, v)),
@@ -194,7 +197,7 @@ impl Preset {
                 Err(e) => issues.push(Issue::new(field, e)),
             }
         }
-        if out.is_empty() && issues.is_empty() {
+        if out.is_empty() && issues.is_empty() && !retired {
             issues.push(Issue::new("settings", format!("holds no settings; set at least one of {}", key_names())));
         }
         out.sort_by_key(|(k, _)| KEYS.iter().position(|x| x.name == *k));
@@ -346,6 +349,16 @@ mod tests {
             ]
         );
         assert_eq!(parse(&p.to_toml()).unwrap(), p);
+    }
+
+    #[test]
+    fn a_retired_setting_loads_and_is_left_out() {
+        // Presets saved before PDFs always opened in Read hold `default-mode`.
+        let p = parse("version = 1\nname = \"Old\"\n[settings]\ndefault-mode = \"edit\"\ntext-size = 110\n").expect("an old preset loads");
+        assert_eq!(p.settings, [("text-size", "110".to_owned())]);
+        let only = parse("version = 1\nname = \"Only\"\n[settings]\ndefault-mode = \"read\"\n").expect("loads with nothing to apply");
+        assert!(only.settings.is_empty());
+        assert!(key("default-mode").is_none(), "not offered or saved any more");
     }
 
     #[test]
