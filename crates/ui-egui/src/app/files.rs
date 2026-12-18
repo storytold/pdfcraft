@@ -239,6 +239,7 @@ impl PiDFApp {
             open_worker::ResultKind::ReadFailed(reason) => {
                 self.notify_fmt("Couldn't read {name}: {e}", &[("name", &pending.name), ("e", &reason)]);
             }
+            open_worker::ResultKind::NotFound(reason) => self.file_not_found(pending.path.as_deref(), &pending.name, &reason),
             open_worker::ResultKind::RemoteFailed(reason) => {
                 self.notify_fmt("Couldn't follow linked PDF: {reason}", &[("reason", &reason)]);
             }
@@ -804,6 +805,21 @@ impl PiDFApp {
         let _ = path;
     }
 
+    /// Opening `path` found no file there. A recent entry for it (Home, File ▸ Open Recent)
+    /// leaves the list, and with it the saved settings at the next save, and the notice says
+    /// so. Only a missing file does this: a file that is locked, unreadable, damaged or asks
+    /// for a password stays listed.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn file_not_found(&mut self, path: Option<&str>, name: &str, reason: &str) {
+        let listed = path.is_some_and(|p| self.recent.iter().any(|r| r.path == p));
+        if let (true, Some(p)) = (listed, path) {
+            self.recent.retain(|r| r.path != p);
+            self.notify_fmt("File not found: {name}. It was removed from the recent files.", &[("name", name)]);
+        } else {
+            self.notify_fmt("Couldn't read {name}: {e}", &[("name", name), ("e", reason)]);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> OpenOutcome {
         self.open_path_then(path, None)
@@ -940,6 +956,10 @@ impl PiDFApp {
                         return OpenOutcome::Failed;
                     }
                     OpenOutcome::Opened
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    self.file_not_found(Some(path), &name, &error.to_string());
+                    OpenOutcome::Failed
                 }
                 Err(error) => {
                     self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &error.to_string())]);

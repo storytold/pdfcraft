@@ -1049,3 +1049,28 @@ fn the_open_picker_defaults_to_pdf_and_offers_images_office_text_and_all_files()
     assert!(["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "rtf"].iter().all(|e| extensions("Office documents").contains(e)));
     assert_eq!(extensions("Text"), pidf_engine::TEXT_EXTENSIONS);
 }
+
+/// The worker's answer for a recent file that is gone: the entry leaves the list with a notice
+/// that names the file. Any other read error keeps it (the inline path is tested in
+/// `tests/it/recent_files.rs`).
+#[test]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+fn a_recent_file_the_worker_finds_gone_leaves_the_list() {
+    let (mut harness, _client) = harness();
+    let (gate, started, release, finished) = open_worker::prepare_gate();
+    harness.state_mut().open_prepare_gate = Some(gate);
+    let dir = std::env::temp_dir().join(format!("pidf-open-worker-gone-{}", std::process::id()));
+    let gone = dir.join("gone.pdf").to_string_lossy().into_owned();
+    harness.state_mut().recent.push(crate::state::RecentFile { name: "gone.pdf".into(), path: gone.clone(), pages: 1, size: 0 });
+    harness.state_mut().open_recent(&gone);
+    harness.step();
+    started.recv_timeout(Duration::from_secs(5)).expect("worker reached prepare barrier");
+    release.send(()).expect("release prepare barrier");
+    finished.recv_timeout(Duration::from_secs(5)).expect("worker finished");
+    harness.step();
+    let app = harness.state();
+    assert!(app.recent.iter().all(|r| r.path != gone), "the gone file left the list");
+    let toast = app.toast.as_ref().map(|(text, _)| text.as_str()).unwrap_or_default();
+    assert!(toast.contains("File not found: gone.pdf"), "{toast}");
+    assert_eq!(app.views.len(), 1, "nothing opened");
+}

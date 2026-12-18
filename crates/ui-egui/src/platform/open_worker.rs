@@ -27,6 +27,9 @@ pub(crate) enum ResultKind {
         result: Box<Result<PreparedDocument, OpenError>>,
     },
     ReadFailed(String),
+    /// The file isn't there (a recent entry for it leaves the list); any other read error is
+    /// [`ResultKind::ReadFailed`].
+    NotFound(String),
     RemoteFailed(String),
     RecoveryFailed(String),
     Failed(String),
@@ -206,6 +209,7 @@ fn prepare(job: Job) -> ResultKind {
     let bytes = match &job.input {
         Input::Path(path) => match std::fs::read(path) {
             Ok(bytes) => Arc::new(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ResultKind::NotFound(error.to_string()),
             Err(error) => return ResultKind::ReadFailed(error.to_string()),
         },
         Input::RemotePath(path) => match pidf_engine::read_remote_document(path) {

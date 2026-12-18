@@ -288,3 +288,123 @@ fn the_control_channel_sets_the_limit_and_refuses_what_it_can_not_be() {
     app.set_option("recent-files", "0").unwrap();
     assert!(app.recent.is_empty());
 }
+
+/// A scratch folder for one test, removed again when the test ends.
+#[cfg(not(target_arch = "wasm32"))]
+struct Scratch(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("pidf-recent-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Recent entries for `paths`, listed after the window is up (so the startup check of restored
+/// entries plays no part), opened inline so the result is there for the next frame.
+#[cfg(not(target_arch = "wasm32"))]
+fn recent_harness(paths: &[String]) -> Harness<'static, PiDFApp> {
+    let paths = paths.to_vec();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1600.0)).build_eframe(move |_cc| {
+        let mut app = PiDFApp::new();
+        app.set_option("language", "en").unwrap();
+        app.run_inline = true;
+        for path in &paths {
+            let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy().into_owned();
+            app.recent.push(RecentFile { name, path: path.clone(), pages: 1, size: 0 });
+        }
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn toast(h: &Harness<'static, PiDFApp>) -> String {
+    h.state().toast.as_ref().map(|(text, _)| text.clone()).unwrap_or_default()
+}
+
+/// A recent file deleted since it was listed: choosing it on Home says the file wasn't found,
+/// naming it, and the entry leaves the list and the saved settings. The others stay.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn choosing_a_recent_file_that_is_gone_on_home_says_so_and_removes_it() {
+    let dir = Scratch::new("home-gone");
+    let (kept, gone) = (dir.path("kept.pdf"), dir.path("deleted report.pdf"));
+    std::fs::write(&kept, PDF).unwrap();
+    std::fs::write(&gone, PDF).unwrap();
+    let mut h = recent_harness(&[kept.clone(), gone.clone()]);
+    // Deleted while PiDF is running, after the list was shown.
+    std::fs::remove_file(&gone).unwrap();
+    h.get_by_label("deleted report.pdf").click();
+    h.run_steps(3);
+    assert!(h.state().views.is_empty(), "nothing opened");
+    let paths: Vec<&str> = h.state().recent.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, [kept.as_str()], "only the missing entry left the list");
+    assert!(toast(&h).contains("File not found: deleted report.pdf"), "the notice names the file: {}", toast(&h));
+    let saved = h.state().persist();
+    assert!(!saved.contains("deleted report.pdf") && saved.contains("kept.pdf"), "the saved settings lose it too");
+}
+
+/// File ▸ Open Recent does the same as Home.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn choosing_a_recent_file_that_is_gone_from_the_file_menu_says_so_and_removes_it() {
+    let dir = Scratch::new("menu-gone");
+    let gone = dir.path("gone.pdf");
+    let mut h = recent_harness(std::slice::from_ref(&gone));
+    let ctx = h.ctx.clone();
+    h.state_mut().run_menu_command(&ctx, &craft_menu::CommandRef::with_params("file.open_recent", serde_json::json!({ "index": 0 })));
+    h.run_steps(2);
+    assert!(h.state().recent.is_empty(), "the missing entry left the list");
+    assert!(toast(&h).contains("File not found: gone.pdf"), "{}", toast(&h));
+}
+
+/// Only a missing file removes its entry: a file that is there but can't be read, or isn't a
+/// PDF, says why and stays listed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_recent_file_that_is_there_but_will_not_open_stays_listed() {
+    let dir = Scratch::new("kept");
+    let damaged = dir.path("damaged.pdf");
+    std::fs::write(&damaged, b"this is not a PDF").unwrap();
+    // A folder named like a PDF: it exists, but reading it fails.
+    let unreadable = dir.path("folder.pdf");
+    std::fs::create_dir_all(&unreadable).unwrap();
+    let mut h = recent_harness(&[damaged.clone(), unreadable.clone()]);
+    for name in ["damaged.pdf", "folder.pdf"] {
+        h.get_by_label(name).click();
+        h.run_steps(3);
+        assert!(!toast(&h).is_empty() && !toast(&h).contains("File not found"), "{name}: {}", toast(&h));
+        assert_eq!(h.state().recent.len(), 2, "{name} stays listed");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path("locked.pdf");
+        std::fs::write(&locked, PDF).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it anyway; the case only means something where permissions hold.
+        if std::fs::read(&locked).is_err() {
+            let mut h = recent_harness(std::slice::from_ref(&locked));
+            h.get_by_label("locked.pdf").click();
+            h.run_steps(3);
+            assert_eq!(h.state().recent.len(), 1, "a file without read permission stays listed: {}", toast(&h));
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
