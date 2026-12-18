@@ -185,6 +185,27 @@ fn a_software_renderer_is_shown_to_the_user() {
 
 #[cfg(windows)]
 #[test]
+fn an_update_failure_stays_until_dismissed() {
+    let root = craft::platform::temp::TempDir::new("pdfcraft-update").unwrap();
+    let paths = craft_update::Paths::under(root.path());
+    craft_update::paths::write_atomic(&paths.logs().join("self-update-error.txt"), b"restore failed").unwrap();
+    let mut h = egui_kittest::Harness::builder().build_eframe(|cc| {
+        install_runtime(&cc.egui_ctx);
+        let mut app = crate::startup::test_app();
+        app.notify("ordinary notice");
+        super::notify_failed_update(&mut app, &cc.egui_ctx, &paths);
+        app
+    });
+    h.run_steps(2);
+    let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main());
+    let [ordinary, recovery] = cards.as_slice() else { panic!("expected both startup notices") };
+    assert!(ordinary.toast.timeout.is_some());
+    assert!(recovery.toast.title.as_ref().is_some_and(|title| title.as_str().contains("restore failed")));
+    assert!(recovery.toast.timeout.is_none(), "the recovery details must not time out");
+}
+
+#[cfg(windows)]
+#[test]
 fn an_update_failure_survives_exit_before_the_notice_is_shown() {
     let root = craft::platform::temp::TempDir::new("pdfcraft-update").unwrap();
     let paths = craft_update::Paths::under(root.path());
