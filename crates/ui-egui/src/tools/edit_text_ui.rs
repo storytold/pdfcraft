@@ -1829,7 +1829,8 @@ mod tests {
         assert_eq!(style.size, None, "no paragraph-wide size reaches the space");
         let covered: Vec<&str> = style.ranges.iter().map(|r| &ed.text[r.range.clone()]).collect();
         assert_eq!(covered, ["Preview", "text"], "{:?}", style.ranges);
-        assert!(style.ranges.iter().all(|r| r.size.is_some_and(|s| (s - 12.0).abs() < 1e-9)), "{:?}", style.ranges);
+        let picked = 20.0 * pdfcraft_engine::text_script::ScriptRatios::default().size;
+        assert!(style.ranges.iter().all(|r| r.size.is_some_and(|s| s < 20.0 && (s - picked).abs() < 1e-9)), "{:?}", style.ranges);
     }
 
     /// A pending Superscript is a change to apply, and once applied it is no longer pending: the

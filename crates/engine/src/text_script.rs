@@ -711,6 +711,7 @@ mod tests {
         let after = back("BT /F1 6 Tf 4 Ts 72 700 Td (2) Tj /F1 12 Tf 0 Ts (c) Tj /F1 14 Tf (d) Tj ET", "2");
         assert!((after - 12.0).abs() < 1e-9, "the nearest after: {after}");
         let alone = back("BT /F1 6 Tf 4 Ts 72 700 Td (2) Tj ET", "2");
-        assert!((alone - 10.0).abs() < 1e-9, "its own size undone: {alone}");
+        assert!((alone - 6.0 / ScriptRatios::default().size).abs() < 1e-9, "its own size undone by the size ratio: {alone}");
+        assert!(alone > 6.0, "bigger than the raised run: {alone}");
     }
 }
