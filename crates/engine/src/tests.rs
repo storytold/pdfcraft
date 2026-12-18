@@ -4949,6 +4949,19 @@ fn the_pages_on_glass_lose_the_white_backdrop_a_background_replaces() {
     assert_eq!(at(&page, 5, 5), [255, 255, 255, 255], "kept, the white backdrop paints the page");
 }
 
+/// A scaled page draws its background inside the content placed first, where a new background
+/// is refused: the sheet still loses its backdrop and keeps that background.
+#[test]
+fn the_pages_on_glass_replace_backdrops_on_a_page_with_a_scaled_background() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(backdrop_pdf(None)), None).unwrap();
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let page = s.get(id).unwrap().pages_on_glass(None, true).unwrap().render_page(0, 1.0).unwrap();
+    let i = (((page.height - 1 - 5) * page.width + 5) * 4) as usize;
+    assert_eq!(page.rgba[i..i + 4], [255, 0, 0, 255], "the background shows, its backdrop gone");
+}
+
 /// #5785: Update of one header and footer previews the page without that one alone, so a second
 /// header and footer on the same page, which OK keeps, is still drawn in the preview.
 #[test]
@@ -13106,6 +13119,123 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     assert!(img.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "every pixel grey");
 }
 
+/// A PDF of one page per size in `sizes` points, with no content.
+fn sized_pages(sizes: &[(f64, f64)]) -> Vec<u8> {
+    let kids: Vec<String> = (0..sizes.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        sizes.len()
+    ));
+    for &(w, h) in sizes {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] >>"));
+    }
+    pdf.build()
+}
+
+/// `sizes` printed as pictures in `order`, through the same `rasterize` the print path calls.
+fn rasterized(sizes: &[(f64, f64)], order: &[usize], raster: pdfcraft_print::Raster, content: pdfcraft_print::Content) -> Result<Vec<u8>, String> {
+    let mut s = Session::new();
+    let id = s.open("sizes.pdf", None, Arc::new(sized_pages(sizes)), None).unwrap();
+    crate::print_raster::rasterize(s.get(id).unwrap(), order, &raster, content)
+}
+
+/// Each picture page is its source page's size, within 1 %: the renderer rounds up to whole
+/// device pixels, so a page can be up to 1/scale pt larger (in these fixtures the excess stays
+/// under 0.7 pt), never a multiple.
+fn assert_picture_sizes(pictures: Vec<u8>, want: &[(f64, f64)]) {
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let got: Vec<(f64, f64)> = pdfcraft_model::pages(&doc).iter().map(|p| p.display_size(&doc)).collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (i, (&(gw, gh), &(w, h))) in got.iter().zip(want).enumerate() {
+        assert!((gw - w).abs() <= w * 0.01 && (gh - h).abs() <= h * 0.01, "page {}: {w}x{h} printed {gw}x{gh}", i + 1);
+    }
+}
+
+/// #10195: one page too large for the renderer must not enlarge the others. At 600 dpi the
+/// 2880x720 banner is capped at 8192 px wide (204.8 dpi); the 200x200 square is not capped,
+/// but it prints 200x200, not about 586x586 as it did when it was rendered at 600 dpi and
+/// placed at the banner's resolution.
+#[test]
+fn print_as_image_keeps_each_pages_size_when_one_page_is_too_large() {
+    let sizes = [(2880.0, 720.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// The shared scale is the lowest over all pages, whichever page comes first: a fix that
+/// lowers it as it renders would leave the pages before the oversized one enlarged.
+#[test]
+fn print_as_image_sizes_do_not_depend_on_page_order() {
+    let sizes = [(200.0, 200.0), (1000.0, 100.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    for order in [[0, 1], [1, 0]] {
+        let pictures = rasterized(&sizes, &order, raster.clone(), pdfcraft_print::Content::Document).unwrap();
+        let want: Vec<(f64, f64)> = order.iter().map(|&i| sizes[i]).collect();
+        assert_picture_sizes(pictures, &want);
+    }
+}
+
+/// 14400 pt is the largest page `pdfcraft_create` writes (it clamps larger ones, and refuses
+/// a dpi below 1): at 72 dpi the banner is capped at 8192 px wide (8192/14400 scale, 40.96
+/// dpi), and the 200x200 square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_for_a_page_at_the_largest_side() {
+    let sizes = [(14_400.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 72.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// A page index past the end is refused by the scale pass before any page is rendered. The
+/// first page is one the renderer rejects (a 0.4 pt box), so the old render-as-you-go code
+/// failed on it first with the renderer's message; this asserts the missing index instead.
+#[test]
+fn print_as_image_refuses_a_missing_page() {
+    // One page, so index 1 is past the end: pre-fix the renderer rejects page 1 first,
+    // post-fix the scale pass refuses index 1 before rendering anything.
+    let err = rasterized(&[(0.4, 0.4)], &[0, 1], pdfcraft_print::Raster::default(), pdfcraft_print::Content::Document).unwrap_err();
+    assert_eq!(err, "page 2 does not exist");
+}
+
+/// When every page fits, the shared scale is the requested one: no page is rendered below
+/// the chosen dpi. Each picture XObject's pixel size is checked against its page at 600 dpi
+/// (one image is added per page, in page order).
+#[test]
+fn print_as_image_keeps_the_requested_dpi_when_every_page_fits() {
+    let sizes = [(200.0, 100.0), (100.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let pixels: Vec<(i64, i64)> = doc
+        .scan_objects()
+        .filter_map(|(_, o)| match &*o {
+            pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => Some((st.dict.int(b"Width")?, st.dict.int(b"Height")?)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pixels.len(), sizes.len(), "{pixels:?}");
+    for (&(pw, ph), &(w, h)) in pixels.iter().zip(&sizes) {
+        let want = (w * 600.0 / 72.0, h * 600.0 / 72.0);
+        assert!(
+            (pw as f64 - want.0).abs() <= want.0 * 0.01 && (ph as f64 - want.1).abs() <= want.1 * 0.01,
+            "{w}x{h} pt: {pw}x{ph} px, want {want:?}"
+        );
+    }
+}
+
+/// A low-resolution print - 150 dpi is the most a print-permission-limited file may use - in
+/// grey and black only: the paper and colour steps change pixels, never page sizes. The
+/// 6000x100 banner is capped at 8192 px wide (98.3 dpi); the square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_in_monochrome_at_low_resolution() {
+    let sizes = [(6000.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 150.0, grayscale: true, black_only: true, colour: None };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey
 /// print solid black, near-white paper noise prints white, and nothing in between is left for a
 /// printer to screen.
@@ -16317,6 +16447,153 @@ fn a_batch_that_applies_redactions_and_copies_a_page_is_refused() {
     assert!(page_texts(&s, id).iter().all(|t| !t.contains("SECRET42")), "{:?}", page_texts(&s, id));
 }
 
+/// A batch that applies redactions and then scales a page is refused whole: the marks are in the
+/// old geometry, so checking them against the scaled page would miss what is under them.
+#[test]
+fn a_batch_that_applies_redactions_and_scales_a_page_is_refused() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let page = one_line_page_with("/Font << /F1 4 0 R >>", "", "BT /F1 16 Tf 20 150 Td (Public words then SECRET42) Tj ET");
+    let id = s.open("batch.pdf", None, Arc::new(page), None).unwrap();
+    mark_shown_text(&mut s, id, "SECRET42");
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    let edits = vec![Edit::ApplyRedactions { pages: None }, Edit::ScalePages { pages: vec![0], request }];
+    let refused = s.apply(id, Edit::Batch { label: "x".into(), edits });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("scale pages")), "{refused:?}");
+    assert!(page_texts(&s, id)[0].contains("SECRET42"), "nothing changed");
+    assert_eq!(s.get(id).unwrap().redaction_marks(), 1);
+}
+
+/// Scaling changes the pages' content, so a document that allows page changes alone refuses it,
+/// while still allowing them; its undo label counts the pages scaled, not the entries asked for.
+#[test]
+fn scaling_pages_needs_the_content_permission_and_is_labelled_by_its_pages() {
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    let scale = Edit::ScalePages { pages: vec![0, 0], request };
+    let pages_only = pdfcraft_cos::Permissions { bits: 1 << 10, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &pages_only), Err(EditError::NotPermitted("changes to the document")));
+    assert_eq!(check_permission(&Edit::RotatePages { pages: vec![0], degrees: 90 }, &pages_only), Ok(()));
+    assert_eq!(scale.label().as_str(), "Scale page");
+}
+
+/// Scaling moves the comments on the pages, so like moving one it needs the comments permission
+/// as well as the content one, and the command is offered only when both are allowed.
+#[test]
+fn scaling_pages_needs_the_comments_permission_too() {
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    let scale = Edit::ScalePages { pages: vec![0], request };
+    let modify_only = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &modify_only), Err(EditError::NotPermitted("comments")));
+    let both = pdfcraft_cos::Permissions { bits: 8 | 32, owner: false, revision: 3 };
+    assert_eq!(check_permission(&scale, &both), Ok(()));
+    // The command is not offered for a document that withholds comments, and the owner has it.
+    let bytes = protected("", "owner", -1 ^ 32);
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, bytes.clone(), None).unwrap();
+    let enabled = |s: &Session, id| commands::is_enabled(commands::command("page.scale").unwrap(), s, Some(id));
+    assert!(s.get(id).unwrap().allows_modification() && !enabled(&s, id), "modifying alone is not enough");
+    let oid = s.open("r.pdf", None, bytes, Some("owner")).unwrap();
+    assert!(enabled(&s, oid), "the owner may scale");
+}
+
+/// A scaling that would leave a page's measuring scale with factors no scale can hold is refused
+/// whole; one that keeps them in range goes ahead.
+#[test]
+fn scaling_that_would_leave_a_measuring_scale_unreadable_is_refused() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 612 300] /Measure << /Type /Measure /Subtype /RL          /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+            .to_string(),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream".to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let request =
+        |width, height| ScaleRequest { width, height, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request: request(306.0, 150.0) });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    assert_eq!(s.get(id).unwrap().info.pages[0].width, 612.0, "nothing changed");
+    s.apply(id, Edit::ScalePages { pages: vec![0], request: request(1224.0, 600.0) }).unwrap();
+}
+
+/// A scaling that would carry a measuring scale's factor past the range of a PDF real is refused
+/// whole, rather than leaving the old factor in place on the scaled page.
+#[test]
+fn scaling_that_cannot_rescale_a_measuring_factor_is_refused() {
+    let big = "1000000000000000000000000000000";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 {big} {big}] >>"),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /VP [<< /BBox [0 0 {big} {big}] /Measure << /Type /Measure /Subtype /RL /X [<< /U (mi) /C 1000000000000 >>] /D [<< /U (mi) /C 1 >>] /A [<< /U (sq mi) /C 1 >>] >> >>] >>"
+        ),
+        "<< /Length 8 >>
+stream
+0 0 m S
+endstream"
+            .to_string(),
+    ];
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("measure.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let doc = s.get(id).unwrap();
+    let (width, generation) = (doc.info.pages[0].width, doc.edit_generation());
+    let request =
+        ScaleRequest { width: 100.0, height: 100.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Exact, shared: Default::default() };
+    let refused = s.apply(id, Edit::ScalePages { pages: vec![0], request });
+    assert!(matches!(&refused, Err(EditError::Invalid(m)) if m.contains("measuring scale")), "{refused:?}");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.info.pages[0].width, width, "the page keeps its size");
+    assert!(!doc.dirty && doc.undo_depth() == 0 && doc.edit_generation() == generation, "no edit was recorded");
+}
+
+/// An added item on a scaled page becomes page content, drawn where the page now puts it, rather
+/// than staying listed at its old place; the repair log says so. Other pages keep theirs.
+#[test]
+fn scaling_a_page_makes_its_added_items_page_content() {
+    let (mut s, id) = session_with(2);
+    for page in [0, 1] {
+        let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+        s.apply(id, Edit::AddText { page, text }).unwrap();
+    }
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "only the unscaled page's item is still listed");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the text is still on the page");
+    assert!(d.repair_log().iter().any(|l| l.contains("added item")), "{:?}", d.repair_log());
+}
+
+/// An added item whose stream an unscaled page also draws stays listed, and editable, there when
+/// another page drawing it is scaled; the scaled page still shows it, as page content.
+#[test]
+fn scaling_a_page_keeps_an_added_item_it_shares_with_an_unscaled_page() {
+    let (mut s, id) = session_with(2);
+    let text = AddedText { rect: [20.0, 250.0, 180.0, 280.0], text: "Added note".into(), size: 12.0, ..AddedText::default() };
+    s.apply(id, Edit::AddText { page: 0, text }).unwrap();
+    let mut cos = pdfcraft_cos::Document::open(s.save_full_bytes(id).unwrap()).unwrap();
+    let item = pdfcraft_edit::list_added(&cos)[0].obj;
+    let second = &pdfcraft_model::pages(&cos)[1];
+    let (page, own) = (second.obj, second.dict.get(b"Contents").cloned().unwrap());
+    let shared = pdfcraft_cos::Object::Array(vec![own, pdfcraft_cos::Object::Ref(item)]);
+    cos.update_dict(page, |d| d.set(b"Contents".to_vec(), shared)).unwrap();
+    let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("shared.pdf", None, Arc::new(bytes), None).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![0, 1], "both pages draw the item");
+    let request =
+        ScaleRequest { width: 100.0, height: 150.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    s.apply(id, Edit::ScalePages { pages: vec![0], request }).unwrap();
+    assert_eq!(s.get(id).unwrap().added().iter().map(|a| a.page).collect::<Vec<_>>(), vec![1], "the unscaled page keeps its item");
+    assert!(page_texts(&s, id)[0].contains("Added note"), "the scaled page still shows it");
+}
+
 /// A reset in an opening script reaches a field of a row an earlier opening script added, before
 /// the form is laid out again with the row's widgets: its data goes back to its default and stays
 /// so when the form is saved.
@@ -18132,6 +18409,8 @@ fn page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked() {
     };
     damaged(s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).map(|_| "rotate".into()));
     damaged(s.apply(id, Edit::DeletePages { pages: vec![0] }).map(|_| "delete".into()));
+    let request = ScaleRequest { width: 50.0, height: 50.0, mode: ScaleMode::Fit, orientation: ScaleOrientation::Match, shared: Default::default() };
+    damaged(s.apply(id, Edit::ScalePages { pages: vec![0], request }).map(|_| "scale".into()));
     damaged(s.apply(id, Edit::SpawnTemplate { name: "t".into(), at: 1, rename: false }).map(|_| "template".into()));
     damaged(s.extract(id, &[0]).map(|_| "extract".into()));
     damaged(s.split(id, &pdfcraft_organize::SplitBy::PageCount(1)).map(|_| "split".into()));

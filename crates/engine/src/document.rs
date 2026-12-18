@@ -339,7 +339,8 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
-    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order.
+    /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
+    /// the page cannot be read.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }
@@ -406,6 +407,13 @@ impl Document {
     pub fn measurements(&self) -> Result<measure::Listing, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::list(&e.cos))
+    }
+    /// The measuring scales scaling `pages` (0-based) to `request` would rescale on some pages
+    /// and leave on others, each with the existing scales the scaled pages could use instead.
+    pub fn shared_scales(&self, pages: &[usize], request: &crate::ScaleRequest) -> Result<Vec<crate::SharedScale>, String> {
+        let e = self.editor.as_ref().ok_or("the document can't be read")?;
+        crate::edit::check_measures_rescale(&e.cos, pages, request).map_err(|e| e.to_string())?;
+        pdfcraft_organize::shared_measures(&e.cos, pages, request).map_err(|e| e.to_string())
     }
     /// The document's measurement groups and the measurements in each.
     pub fn measurement_groups(&self) -> Result<measure::groups::Groups, String> {
