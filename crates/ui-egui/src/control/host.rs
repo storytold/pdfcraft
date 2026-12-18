@@ -27,10 +27,10 @@ fn a_local_notice_is_visible_but_not_returned_in_ui_state() {
 }
 
 impl crate::PdfCraftApp {
-    /// Show a startup diagnostic locally without exporting its paths in the control channel's notice.
+    /// Keep a startup diagnostic visible until dismissed, without exporting its paths to the control channel.
     pub fn notify_local(&mut self, ctx: &egui::Context, title: String) {
         ctx.data_mut(|data| data.insert_temp(local_notice_id(&title), true));
-        self.notify(title);
+        self.posted_notices.push(craft::ui::notices::PostedNotice::new(title).sticky());
     }
 
     /// The captured content and the target of synthetic input: active document and open
