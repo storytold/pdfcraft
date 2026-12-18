@@ -4,6 +4,7 @@ use super::order::{
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
 };
 use super::{HashMap, PageText, TextGlyph};
+use std::collections::BTreeSet;
 
 /// Glyphs in reading order, as indices into the page's glyphs, with their lines and word gaps.
 pub(super) struct Flow {
@@ -428,59 +429,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
-    // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
-    // subscript segments to the closest host line segment they sit on.
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'outer: for a in 0..segs.len() {
-            for b in 0..segs.len() {
-                if a == b {
-                    continue;
-                }
-                let (sa, sb) = (&segs[a], &segs[b]);
-                let h = sa.h.min(sb.h);
-                let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-        if !merged {
-            let mut b = 0;
-            while b < segs.len() {
-                let sb = &segs[b];
-                let best_host = (0..segs.len())
-                    .filter(|&a| {
-                        if a == b {
-                            return false;
-                        }
-                        let sa = &segs[a];
-                        let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                        sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
-                            && gap < sa.h * 1.2
-                            && sa.barcode == sb.barcode
-                            && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
-                            // Last, as it scans the host's glyphs: only pairs that pass the geometry checks pay for it.
-                            && sa.covered(&glyphs, sb.bbox[0], sb.bbox[2]) <= (sb.bbox[2] - sb.bbox[0]) * 0.5
-                    })
-                    .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
-                if let Some(a) = best_host {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].attach(sb);
-                    merged = true;
-                } else {
-                    b += 1;
-                }
-            }
-        }
-    }
+    let segs = join_segments(segs, &glyphs);
 
     // 2. Blocks.
     let mut by_top: Vec<usize> = (0..segs.len()).collect();
@@ -688,6 +637,169 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         }
     }
     (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
+}
+
+/// How far apart, in the smaller one's height, the centres of two segments that [`joins`] merges may lie.
+const JOIN_CENTRES: f32 = 0.3;
+
+/// How far apart, in the script's height, the centres of a host and the script that [`hosts`] attaches to it may lie.
+/// [`is_script_on`] keeps them closer: a script's centre at most 0.7 of its host's height above the host's (0.5
+/// below), and the host at most 1 / 0.45 times as tall as the script, so at most 0.7 / 0.45 ≈ 1.56 script heights.
+const SCRIPT_CENTRES: f32 = 1.6;
+
+#[cfg(test)]
+thread_local! {
+    /// Segment pairs that [`joins`] and [`hosts`] tested on this thread.
+    pub(super) static SEGMENT_PAIRS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether segment `sb` merges into `sa`: they are on one baseline and about as tall, and they nearly touch, or `sa`
+/// is a cell padded with spaces towards `sb`, the next cell of its row. One way round: `sa`'s padding counts, and its
+/// height is compared with `sb`'s.
+fn joins(sa: &Seg, sb: &Seg) -> bool {
+    #[cfg(test)]
+    SEGMENT_PAIRS.with(|n| n.set(n.get() + 1));
+    let h = sa.h.min(sb.h);
+    let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
+    let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
+    (sa.cy() - sb.cy()).abs() < h * JOIN_CENTRES && (sa.h / sb.h - 1.0).abs() < 0.35 && joined
+}
+
+/// Whether segment `sa` takes `sb` as a superscript or subscript: `sa` is wider, and `sb` sits on it beside its text,
+/// not across it. The centres are compared first, against [`SCRIPT_CENTRES`]: that is how far [`join_segments`] looks
+/// for a script's host, so no host it accepts lies further away.
+fn hosts(sa: &Seg, sb: &Seg, glyphs: &[&TextGlyph]) -> bool {
+    #[cfg(test)]
+    SEGMENT_PAIRS.with(|n| n.set(n.get() + 1));
+    let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
+    (sa.cy() - sb.cy()).abs() <= sb.h * SCRIPT_CENTRES
+        && sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
+        && gap < sa.h * 1.2
+        && sa.barcode == sb.barcode
+        && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
+        // Last, as it scans the host's glyphs: only pairs that pass the geometry checks pay for it.
+        && sa.covered(glyphs, sb.bbox[0], sb.bbox[2]) <= (sb.bbox[2] - sb.bbox[0]) * 0.5
+}
+
+/// The segments [`join_segments`] still holds, by the centre of their box ([`Seg::cy`]), so the segments one can pair
+/// with are looked for near its baseline only. A segment's key is its centre: it is taken out before its box changes
+/// and put back after. A segment with no finite centre is left out, as it pairs with none.
+#[derive(Default)]
+struct Centres(BTreeSet<(i64, usize)>);
+
+impl Centres {
+    /// `v` as an integer that sorts as [`f64::total_cmp`] sorts `v`.
+    fn key(v: f64) -> i64 {
+        let bits = v.to_bits() as i64;
+        bits ^ (((bits >> 63) as u64) >> 1) as i64
+    }
+
+    fn insert(&mut self, k: usize, s: &Seg) {
+        if s.cy().is_finite() {
+            self.0.insert((Self::key(f64::from(s.cy())), k));
+        }
+    }
+
+    fn remove(&mut self, k: usize, s: &Seg) {
+        self.0.remove(&(Self::key(f64::from(s.cy())), k));
+    }
+
+    /// The segments whose centres lie within `reach` times `s`'s height of its centre, ordered by centre, not by
+    /// segment. The reach is widened by a hundredth, so rounding in the `f32` tests of [`joins`] and [`hosts`] leaves
+    /// out no segment that they accept.
+    fn near(&self, s: &Seg, reach: f32) -> impl Iterator<Item = usize> + '_ {
+        let (cy, r) = (f64::from(s.cy()), f64::from(s.h) * f64::from(reach) * 1.01);
+        let (lo, hi) = (Self::key(cy - r), Self::key(cy + r));
+        (cy.is_finite() && lo <= hi).then(|| self.0.range((lo, 0)..=(hi, usize::MAX))).into_iter().flatten().map(|&(_, k)| k)
+    }
+}
+
+fn slot(slots: &[Option<Seg>], k: usize) -> Option<&Seg> {
+    slots.get(k)?.as_ref()
+}
+
+/// Join segment `b` to segment `a`, as a superscript or subscript when `script`, keeping `centres` in step.
+fn join(slots: &mut [Option<Seg>], centres: &mut Centres, a: usize, b: usize, script: bool) {
+    if a == b || slot(slots, a).is_none() {
+        return;
+    }
+    let Some(sb) = slots.get_mut(b).and_then(Option::take) else { return };
+    centres.remove(b, &sb);
+    let Some(sa) = slots.get_mut(a).and_then(Option::as_mut) else { return };
+    centres.remove(a, sa);
+    if script {
+        sa.attach(sb);
+    } else {
+        sa.merge(sb);
+    }
+    centres.insert(a, sa);
+}
+
+/// Segment `a` has grown: it and the segments before `scanned` that may merge into it now are looked at again. No other
+/// segment changed, so no other pair merges that did not before.
+fn requeue(slots: &[Option<Seg>], centres: &Centres, pending: &mut BTreeSet<usize>, scanned: usize, a: usize) {
+    let Some(sa) = slot(slots, a) else { return };
+    let merging = centres.near(sa, JOIN_CENTRES).filter(|&x| x < scanned && x != a && slot(slots, x).is_some_and(|sx| joins(sx, sa)));
+    pending.extend(std::iter::once(a).filter(|&a| a < scanned).chain(merging));
+}
+
+/// Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any
+/// remaining superscript or subscript segments to the closest host line segment they sit on, and again until neither
+/// changes anything.
+///
+/// It makes the same merges, in the same order, as scanning every pair from the start after each merge would: each
+/// time the first segment that [`joins`] another, with the first one it joins. But a segment's partners are looked for
+/// only among the segments whose centres lie near its own ([`Centres`]), and after a merge only the grown segment and
+/// the segments that may now merge into it are looked at again. Scanning every pair after every merge made a page
+/// drawn out of order, with a segment for almost every word, take time cubic in its words (#10475).
+fn join_segments(segs: Vec<Seg>, glyphs: &[&TextGlyph]) -> Vec<Seg> {
+    let mut slots: Vec<Option<Seg>> = segs.into_iter().map(Some).collect();
+    let mut centres = Centres::default();
+    for (k, s) in slots.iter().enumerate() {
+        if let Some(s) = s {
+            centres.insert(k, s);
+        }
+    }
+    // The segments before `scanned` merge into no other segment, except those `pending`: something they may merge
+    // into has grown since.
+    let mut scanned = 0;
+    let mut pending: BTreeSet<usize> = BTreeSet::new();
+    loop {
+        loop {
+            let a = match pending.pop_first() {
+                Some(a) => a,
+                None if scanned < slots.len() => {
+                    scanned += 1;
+                    scanned - 1
+                }
+                None => break,
+            };
+            let Some(sa) = slot(&slots, a) else { continue };
+            let partner = centres.near(sa, JOIN_CENTRES).filter(|&b| b != a && slot(&slots, b).is_some_and(|sb| joins(sa, sb))).min();
+            if let Some(b) = partner {
+                join(&mut slots, &mut centres, a, b, false);
+                requeue(&slots, &centres, &mut pending, scanned, a);
+            }
+        }
+        let mut attached = false;
+        for b in 0..slots.len() {
+            let Some(sb) = slot(&slots, b) else { continue };
+            let apart = |a: usize| slot(&slots, a).map_or(f32::NAN, |sa| (sa.cy() - sb.cy()).abs());
+            // The nearest host by centre; of two as near, the first in segment order.
+            let host = centres
+                .near(sb, SCRIPT_CENTRES)
+                .filter(|&a| a != b && slot(&slots, a).is_some_and(|sa| hosts(sa, sb, glyphs)))
+                .min_by(|&x, &y| apart(x).total_cmp(&apart(y)).then(x.cmp(&y)));
+            if let Some(a) = host {
+                join(&mut slots, &mut centres, a, b, true);
+                requeue(&slots, &centres, &mut pending, scanned, a);
+                attached = true;
+            }
+        }
+        if !attached {
+            return slots.into_iter().flatten().collect();
+        }
+    }
 }
 
 /// Puts the reading-order glyphs `glyphs` of segment `seg` on their line: `line`, or the line
