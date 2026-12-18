@@ -7862,3 +7862,32 @@ branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `ea3566d73` merged (2026-12-18)
+
+`origin/main` moved twenty-nine commits past `c247655bf` to `ea3566d73` (merges #10244,
+#10232, #10222, #10403, #10351, #10311, #10260, #10223, #10200; 19 files +927/−122:
+redact clipping show keeps no clip, Group 4/JBIG2 proof by decoded samples, audit stroke
+colour with CS and SC/SCN, redaction structure element generations, automation OCR batch
+file access and output permissions, OCR Verify panicking recogniser and model download,
+font-face program key, Tags/Set Alternate Text cut-short notice, js/a11y/ocr UI, OpenGL
+Windows system title bar). `merge-tree` rc 0 for both branches; merged `--no-ff` as
+`cd90af12c` (`feat/collab-adapter-projection`) and `5b2578c33` (`collab/integration`).
+Both heads are 0 behind `origin/main` and their trees match; `.github` (fork base),
+`Cargo.toml`/`Cargo.lock` and the `craft-live` pin `copoka/craft-libs@83724dbd` are
+untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `cd90af12c`: `cargo xtask ci` 9/11 —
+fmt, pdf-deps, cli-no-default-features, layers 41, wasm, i18n-report, license-check,
+deny and parity green; nextest 10841 run, 10838 passed (20 slow), 3 failed, 33
+skipped — the three failures are the known load-bounded timings (edit
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so` 44.3 s, sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 30.3 s, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 147.9 s) and each passes
+isolated on the same tree (15.8 s / 10.5 s / 35.1 s); the other red is the known
+host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable
+1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
