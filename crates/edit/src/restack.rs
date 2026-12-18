@@ -2362,6 +2362,10 @@ fn restack_inner(
             (op, op)
         }
     };
+    // An insertion cut inside a graphics or text scope that is never closed would inherit that scope.
+    if sheet.scopes.list.iter().any(|s| !s.closed && s.start < pos) {
+        return Err(EditError::Invalid("the object would land inside a scope that is never closed; it can't be restacked alone".into()));
+    }
     // A compatibility section (`BX … EX`) protects unrecognized operators from readers that reject
     // them. A move that has a destination must keep the section whole or refuse.
     let mut compat: Vec<Range<usize>> = Vec::new();
