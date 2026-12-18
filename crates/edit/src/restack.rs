@@ -40,6 +40,8 @@ const MAX_RESTATED: usize = 256;
 /// The most clips, and clip path operators, a moved object is drawn under again.
 const MAX_CLIPS: usize = 256;
 const MAX_CLIP_OPS: usize = 4_096;
+/// The most inherited operator bytes a restack may replay for moved objects.
+const MAX_REPLAY_BYTES: usize = 8 * 1024 * 1024;
 /// The most operator ranges one object may move as.
 const MAX_RANGES: usize = 1_000;
 const MAX_COORDINATE: f64 = 1e12;
@@ -703,10 +705,15 @@ impl Sheet {
                     Object::Ref(id) => Some(*id),
                     _ => None,
                 });
-                let occurrence = dict.as_ref().and_then(|d| d.get(b"PCOccurrence")).and_then(|v| v.as_int()).and_then(|i| usize::try_from(i).ok());
+                let occurrence = dict.as_ref().and_then(|d| d.get(b"PCOccurrence")).map(|v| v.as_int().and_then(|i| usize::try_from(i).ok()));
                 match (owner_ref, occurrence) {
-                    (Some(id), Some(i)) if entries.get(i).is_some_and(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)) => Some(i),
-                    (Some(id), _) => entries.iter().position(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)),
+                    (Some(id), Some(Some(i))) if entries.get(i).is_some_and(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)) => {
+                        Some(i)
+                    }
+                    // A recorded occurrence that no longer names this stream is stale: do not
+                    // attach the wrapper to a different copy of the same stream.
+                    (Some(_), Some(_)) => None,
+                    (Some(id), None) => entries.iter().position(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id)),
                     _ => None,
                 }
             } else {
@@ -1439,6 +1446,27 @@ impl Sheet {
     }
 }
 
+fn object_size(object: &Object) -> usize {
+    match object {
+        Object::Null => 4,
+        Object::Bool(_) => 5,
+        Object::Int(i) => i.to_string().len(),
+        Object::Real(r) => r.to_string().len(),
+        Object::String(s) => s.bytes.len().saturating_mul(4).saturating_add(8),
+        Object::Name(n) => n.len().saturating_mul(3).saturating_add(2),
+        Object::Array(a) => a.iter().fold(a.len().saturating_mul(2).saturating_add(2), |sum, o| sum.saturating_add(object_size(o))),
+        Object::Dict(d) => d
+            .iter()
+            .fold(4usize, |sum, (key, value)| sum.saturating_add(key.len().saturating_mul(3)).saturating_add(object_size(value)).saturating_add(4)),
+        Object::Ref(_) => 16,
+        Object::Stream(_) => 64,
+    }
+}
+
+fn op_size(op: &Op) -> usize {
+    op.operands.iter().fold(op.op.len().saturating_add(op.operands.len()).saturating_add(1), |sum, o| sum.saturating_add(object_size(o)))
+}
+
 /// A place in the rebuilt content.
 #[derive(Clone, Debug)]
 enum Place {
@@ -1590,6 +1618,35 @@ impl Sheet {
         count
     }
 
+    /// Estimate the bytes [`Self::opening`] writes for `frame`, without serializing them.
+    fn opening_bytes(&self, frame: &Frame, insert: Matrix) -> usize {
+        let mut bytes = 4usize;
+        let mut current = insert;
+        for clip in &frame.clips {
+            if current.0 != clip.ctm.0 {
+                bytes = bytes.saturating_add(128);
+            }
+            for op in &clip.path {
+                bytes = bytes.saturating_add(op_size(op));
+            }
+            bytes = bytes.saturating_add(4);
+            current = clip.ctm;
+        }
+        for (op, anchor) in frame.paint.ops() {
+            if let Some(anchor) = anchor {
+                if current.0 != anchor.0 {
+                    bytes = bytes.saturating_add(128);
+                }
+                current = anchor;
+            }
+            bytes = bytes.saturating_add(op_size(op.as_ref()));
+        }
+        if current.0 != frame.ctm.0 {
+            bytes = bytes.saturating_add(128);
+        }
+        bytes
+    }
+
     /// The parts that draw the moved objects at their new level, in their original stream order:
     /// a range of a paragraph that lies after an image must stay after it when both move.
     fn moved_parts(
@@ -1614,6 +1671,40 @@ impl Sheet {
             .sum();
         let mut output_ops = self.ops.len().saturating_sub(replaced_wrapper_ops);
         let too_many = || EditError::Invalid("the restacked page would have too many operators".into());
+        let too_big = || EditError::Invalid("the restacked page would replay too many inherited operators".into());
+        let mut replay_bytes = 0usize;
+        for level in levels {
+            match &level.unit {
+                Unit::Entry(e) => {
+                    let first = self.entry_ops[*e];
+                    let end = self.entry_ops.get(e + 1).copied().unwrap_or(self.ops.len());
+                    let frame =
+                        frames.get(&first).ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+                    let bare = frame.same_as(insert) && self.self_contained(&(first..end));
+                    if !bare {
+                        replay_bytes = replay_bytes.saturating_add(self.opening_bytes(frame, insert.ctm)).saturating_add(3);
+                        if replay_bytes > MAX_REPLAY_BYTES {
+                            return Err(too_big());
+                        }
+                    }
+                }
+                Unit::Ops(ranges) => {
+                    for range in ranges {
+                        let frame = frames
+                            .get(&range.start)
+                            .ok_or_else(|| EditError::Invalid("the page's content has a transform that can't be read".into()))?;
+                        if !(bare && frame.same_as(insert)) {
+                            replay_bytes = replay_bytes.saturating_add(self.opening_bytes(frame, insert.ctm)).saturating_add(3);
+                            if replay_bytes > MAX_REPLAY_BYTES {
+                                return Err(too_big());
+                            }
+                        }
+                    }
+                }
+                Unit::Only => {}
+                Unit::Blocked(why) => return Err(EditError::Invalid(why.clone())),
+            }
+        }
         for level in levels {
             match &level.unit {
                 Unit::Entry(e) => {
@@ -1798,6 +1889,19 @@ impl Sheet {
         }
         flush(&mut buf, &mut out);
 
+        let mut entry_positions = BTreeMap::new();
+        let mut position = 0usize;
+        for part in &out {
+            match part {
+                Part::Bytes(bytes) if !bytes.is_empty() => position += 1,
+                Part::OwnedBytes { bytes, .. } if !bytes.is_empty() => position += 1,
+                Part::Bytes(_) | Part::OwnedBytes { .. } => {}
+                Part::Entry(e) => {
+                    entry_positions.insert(*e, position);
+                    position += 1;
+                }
+            }
+        }
         let mut contents: Vec<Object> = Vec::with_capacity(out.len());
         for part in out {
             match part {
@@ -1805,10 +1909,15 @@ impl Sheet {
                     contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)))));
                 }
                 Part::OwnedBytes { bytes, owner, owner_entry } if !bytes.is_empty() => {
+                    let occurrence = entry_positions
+                        .get(&owner_entry)
+                        .copied()
+                        .and_then(|i| i64::try_from(i).ok())
+                        .ok_or_else(|| EditError::Invalid("the restacked page's wrapper has no owner entry".into()))?;
                     let mut dict = Dict::new();
                     dict.set(b"PCWrap".to_vec(), Object::Bool(true));
                     dict.set(b"PCOwner".to_vec(), owner);
-                    dict.set(b"PCOccurrence".to_vec(), Object::Int(owner_entry as i64));
+                    dict.set(b"PCOccurrence".to_vec(), Object::Int(occurrence));
                     contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes)))));
                 }
                 Part::Bytes(_) | Part::OwnedBytes { .. } => {}
@@ -1874,6 +1983,12 @@ fn restack_inner(
         return Err(EditError::Invalid("no object is selected".into()));
     }
     indexes.sort_unstable();
+    let mut selected_level = vec![false; levels.len()];
+    for i in &indexes {
+        if let Some(chosen) = selected_level.get_mut(*i) {
+            *chosen = true;
+        }
+    }
     let selected: Vec<&Level> = indexes.iter().filter_map(|i| levels.get(*i)).collect();
     if let Some(Unit::Blocked(why)) = selected.iter().map(|level| &level.unit).find(|unit| matches!(unit, Unit::Blocked(_))) {
         return Err(EditError::Invalid(why.clone()));
@@ -1893,7 +2008,7 @@ fn restack_inner(
     let (first, last) = (indexes[0], indexes[indexes.len() - 1]);
     // A group only counts as already at an end when its members are contiguous there: with
     // `A, B, C` selected as `A, C`, `B` lies between them and must still be crossed.
-    let contiguous = (first..=last).all(|i| indexes.contains(&i));
+    let contiguous = (first..=last).all(|i| selected_level[i]);
     // Back sits above the backgrounds and watermarks already at the start, as it always has.
     let behind = [crate::marks::MarkKind::Background.tag(), crate::marks::MarkKind::Watermark.tag()];
     let back_after = sheet.entries.iter().take_while(|e| crate::place::stream_tag(doc, e).is_some_and(|t| behind.contains(&t.as_str()))).count();
@@ -1942,7 +2057,7 @@ fn restack_inner(
     // Forward has no destination above the last level: resolve that before checks that only apply
     // to a move. Interleaved levels below still make the one-level move ambiguous.
     if matches!(direction, Restack::Forward) && last + 1 >= levels.len() {
-        if !contiguous || levels.iter().enumerate().any(|(i, l)| !indexes.contains(&i) && l.end > max_end) {
+        if !contiguous || levels.iter().enumerate().any(|(i, l)| !selected_level[i] && l.end > max_end) {
             return Err(too_far());
         }
         return Ok((false, Vec::new()));
@@ -1966,13 +2081,12 @@ fn restack_inner(
         keep.extend(sheet.active(level.first));
     }
     // Paragraphs that share one text object are a single drawing, crossed together.
-    let same_text = |a: &Level, b: &Level| matches!((sheet.scopes.text_scope(&sheet.ops, a.first), sheet.scopes.text_scope(&sheet.ops, b.first)), (Some(x), Some(y)) if x == y);
-    let crosses_unselected = |op: usize, anchor: &Level, anchor_index: usize| -> bool {
+    let text_scopes: Vec<Option<usize>> = levels.iter().map(|l| sheet.scopes.text_scope(&sheet.ops, l.first)).collect();
+    let same_text = |a: usize, b: usize| matches!((text_scopes[a], text_scopes[b]), (Some(x), Some(y)) if x == y);
+    let unselected_levels: Vec<(usize, &Level)> = levels.iter().enumerate().filter(|(i, _)| !selected_level[*i]).collect();
+    let crosses_unselected = |op: usize, unchecked: &[&Level]| -> bool {
         moved_ranges.iter().any(|range| {
-            levels.iter().enumerate().any(|(i, level)| {
-                if indexes.contains(&i) || i == anchor_index || same_text(anchor, level) {
-                    return false;
-                }
+            unchecked.iter().any(|level| {
                 let old_before = range.end <= level.first;
                 let old_after = range.start >= level.end;
                 let new_before = level.first >= op;
@@ -1997,10 +2111,16 @@ fn restack_inner(
             // member is already last goes to the front.
             let op = match levels.get(last + 1) {
                 Some(anchor) => {
+                    let anchor_index = last + 1;
                     let op = sheet.place_after(anchor.end, &keep)?;
                     // One level means the neighbour only: a cut moved past a shared sequence or
                     // clipped scope would also cross another independent level.
-                    if crosses_unselected(op, anchor, last + 1) {
+                    let unchecked: Vec<&Level> = unselected_levels
+                        .iter()
+                        .filter(|(i, level)| *i != anchor_index && !same_text(anchor_index, *i) && level.end > min_start && level.first < op)
+                        .map(|(_, level)| *level)
+                        .collect();
+                    if crosses_unselected(op, &unchecked) {
                         return Err(too_far());
                     }
                     op
@@ -2011,7 +2131,7 @@ fn restack_inner(
                     if !contiguous {
                         return Err(too_far());
                     }
-                    if levels.iter().enumerate().any(|(i, l)| !indexes.contains(&i) && l.end > max_end) {
+                    if levels.iter().enumerate().any(|(i, l)| !selected_level[i] && l.end > max_end) {
                         return Err(too_far());
                     }
                     return Ok((false, Vec::new()));
@@ -2022,8 +2142,24 @@ fn restack_inner(
         Restack::Backward => {
             let op = match first.checked_sub(1).and_then(|i| levels.get(i)) {
                 Some(anchor) => {
-                    let op = sheet.place_before(anchor.first, &keep)?;
-                    if crosses_unselected(op, anchor, first - 1) {
+                    let anchor_index = first - 1;
+                    // An Added item's opening `q`/`cm` replay wrapper is the entry before its
+                    // content entry: land below the wrapper, not inside the anchor's transform.
+                    let wrapper_start = match &anchor.unit {
+                        Unit::Entry(e) => sheet.wrappers_of(*e).into_iter().filter(|w| *w < *e).min().map(|w| sheet.entry_ops[w]),
+                        _ => None,
+                    };
+                    let cut = wrapper_start.unwrap_or(anchor.first);
+                    let op = sheet.place_before(cut, &keep)?;
+                    if wrapper_start.is_some() && op != cut {
+                        return Err(too_far());
+                    }
+                    let unchecked: Vec<&Level> = unselected_levels
+                        .iter()
+                        .filter(|(i, level)| *i != anchor_index && !same_text(anchor_index, *i) && level.end > op && level.first < max_end)
+                        .map(|(_, level)| *level)
+                        .collect();
+                    if crosses_unselected(op, &unchecked) {
                         return Err(too_far());
                     }
                     op
@@ -2182,7 +2318,7 @@ fn restack_inner(
     let mut mapping = Vec::new();
     let after = Sheet::open(&work, page)?;
     let now = after.levels(&work, page)?;
-    let old_inventory = crate::objects::editable_objects(doc, page).unwrap_or_default();
+    let old_inventory = crate::objects::editable_objects(doc, page)?;
     let new_inventory = crate::objects::editable_objects(&work, page)?;
     let kept_before = (0..cut).filter(|i| !discarded_op(*i)).count();
     let kept = (0..sheet.ops.len()).filter(|i| !discarded_op(*i)).count();

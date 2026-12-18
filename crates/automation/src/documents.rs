@@ -8,23 +8,54 @@ const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
 /// Whether each paragraph's key matches another paragraph: indexed by text and top-left cell, so a
 /// large listing does not compare every paragraph with every other one.
-fn ambiguous_blocks(blocks: &[TextBlock]) -> Vec<bool> {
-    const TOLERANCE: f64 = 0.01;
-    let cell = |v: f64| v.is_finite().then(|| (v / TOLERANCE).floor() as i64);
+const BLOCK_TOLERANCE: f64 = 0.01;
+
+fn block_buckets(blocks: &[TextBlock]) -> std::collections::HashMap<(&str, i64, i64), Vec<usize>> {
+    let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
     let mut buckets: std::collections::HashMap<(&str, i64, i64), Vec<usize>> = std::collections::HashMap::new();
     for (i, b) in blocks.iter().enumerate() {
         if let (Some(x), Some(y)) = (cell(b.rect[0]), cell(b.rect[1])) {
             buckets.entry((b.text.as_str(), x, y)).or_default().push(i);
         }
     }
+    buckets
+}
+
+/// Whether more than one paragraph in `blocks` matches `key`, using a prebuilt bucket index.
+fn key_ambiguous(key: &BlockKey, blocks: &[TextBlock], buckets: &std::collections::HashMap<(&str, i64, i64), Vec<usize>>) -> bool {
+    let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
+    let rect = key.rect();
+    let (Some(x), Some(y)) = (cell(rect[0]), cell(rect[1])) else { return false };
+    let mut found = 0usize;
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            let (Some(cx), Some(cy)) = (x.checked_add(dx), y.checked_add(dy)) else { continue };
+            let Some(group) = buckets.get(&(key.text(), cx, cy)) else { continue };
+            for &j in group {
+                if key.matches(&blocks[j]) {
+                    found += 1;
+                    if found > 1 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn ambiguous_blocks(blocks: &[TextBlock]) -> Vec<bool> {
+    let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
+    let buckets = block_buckets(blocks);
     let mut out = vec![false; blocks.len()];
     for (i, b) in blocks.iter().enumerate() {
         let (Some(x), Some(y)) = (cell(b.rect[0]), cell(b.rect[1])) else { continue };
         'neighbors: for dx in -1..=1 {
             for dy in -1..=1 {
-                let Some(group) = buckets.get(&(b.text.as_str(), x + dx, y + dy)) else { continue };
+                let (Some(cx), Some(cy)) = (x.checked_add(dx), y.checked_add(dy)) else { continue };
+                let Some(group) = buckets.get(&(b.text.as_str(), cx, cy)) else { continue };
                 for &j in group {
-                    if j != i && b.rect.iter().zip(blocks[j].rect).all(|(a, c)| (a - c).abs() <= TOLERANCE) {
+                    if j != i && b.rect.iter().zip(blocks[j].rect).all(|(a, c)| (a - c).abs() <= BLOCK_TOLERANCE) {
                         out[i] = true;
                         out[j] = true;
                         break 'neighbors;
@@ -294,18 +325,17 @@ impl Automation {
         // A no-op edit leaves the generation unchanged, so the resolver still accepts every
         // listed paragraph by position: report stale numbers by the same committed-state rule.
         let expired = self.session.get(doc).is_some_and(|d| d.edit_generation() != generation);
+        let buckets = block_buckets(after);
+        let ambiguous_now = |key: &BlockKey| key_ambiguous(key, after, &buckets);
         let Some((_, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
         if let (Some(edited), Some((key, ambiguous))) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i)))
         {
             *key = BlockKey::of(edited);
-            *ambiguous = after.iter().filter(|b| key.matches(b)).take(2).count() > 1;
+            *ambiguous = ambiguous_now(key);
         }
         keys.iter()
             .enumerate()
-            .filter(|(i, (key, ambiguous))| {
-                let ambiguous_now = expired && after.iter().filter(|b| key.matches(b)).take(2).count() > 1;
-                (expired && (*ambiguous || ambiguous_now)) || key.find(after, *i).is_none()
-            })
+            .filter(|(i, (key, ambiguous))| (expired && (*ambiguous || ambiguous_now(key))) || key.find(after, *i).is_none())
             .map(|(i, _)| i + 1)
             .collect()
     }

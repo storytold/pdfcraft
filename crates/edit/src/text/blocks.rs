@@ -324,6 +324,11 @@ impl BlockKey {
         self.rect
     }
 
+    /// The paragraph's text when it was recorded.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// The paragraph in `blocks` with this text and box. `hint` is tried first, so two
     /// paragraphs drawn on top of one another are told apart by their order.
     pub fn find(&self, blocks: &[TextBlock], hint: usize) -> Option<usize> {
