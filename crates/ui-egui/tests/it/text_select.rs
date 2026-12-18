@@ -199,11 +199,12 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
     h.run_steps(1);
 }
 
-/// A harness on an animated document whose first page's text is ready, stepping at 1/60 s. A
-/// running animation keeps the picture pending, so this waits for the text layer, not
-/// `render_pending`; the layers test, whose timer runs once, waits for both.
-fn animated_harness() -> Harness<'static, PdfCraftApp> {
-    let pdf = crate::animate::animated_text_pdf();
+/// A harness on an animated document (with an optional-content layer when `layers`) whose first
+/// page's text is ready, stepping at 1/60 s. A running animation keeps the picture pending, so
+/// this waits for the text layer, not `render_pending`; the layers test, whose timer runs once,
+/// waits for both.
+fn animated_harness(layers: bool) -> Harness<'static, PdfCraftApp> {
+    let pdf = crate::animate::animated_text_pdf(layers);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -216,12 +217,34 @@ fn animated_harness() -> Harness<'static, PdfCraftApp> {
         }
     });
     crate::support::wait_until(&mut h, "the page's text layer", |app| app.views.first().is_some_and(|view| view.glyph_screen_pos(0, 5).is_some()));
+    if layers {
+        // The page's 20 ms turn runs while its text is read, before this returns. Put the layer
+        // back, read the text again with it shown, and arm the same turn last: the test presses
+        // and moves on the next two frames (the drag extends while the text layer is there),
+        // and the turn falls on the third, under the held drag.
+        let id = h.state().views[0].id;
+        h.state_mut().session.run_javascript(id, "this.getOCGs()[0].state = true;", None).expect("the layer turns back on");
+        h.state_mut().views[0].text_changed();
+        crate::support::wait_until(&mut h, "the page's text layer with the layer shown", |app| {
+            app.views[0].has_page_text(0) && !app.render_pending()
+        });
+        h.state_mut()
+            .session
+            .run_javascript(id, "var ocgs = this.getOCGs(); app.setTimeOut('ocgs[0].state = false;', 50);", None)
+            .expect("arms the layer turn");
+    }
     h
 }
 
 /// The frame button's shown state as the document's live view has it (`None` before a turn).
 fn frame_shown(app: &PdfCraftApp) -> Option<bool> {
     app.views.first().and_then(|view| app.session.get(view.id)).and_then(|doc| doc.shown_by_scripts("f0"))
+}
+
+/// The first layer's visibility, if the document has a layer.
+fn first_layer(h: &Harness<'static, PdfCraftApp>) -> Option<bool> {
+    let app = h.state();
+    app.views.first().and_then(|view| app.session.get(view.id)).and_then(|doc| doc.info.layers.first()).map(|layer| layer.visible)
 }
 
 /// Press at `at` and hold.
@@ -243,7 +266,7 @@ fn let_go(h: &mut Harness<'static, PdfCraftApp>, at: Pos2) {
 /// released selection as it was.
 #[test]
 fn a_drag_selects_text_while_an_animations_frames_turn() {
-    let mut h = animated_harness();
+    let mut h = animated_harness(false);
     let from = h.state().views[0].glyph_screen_pos(0, 4).expect("glyph on screen");
     let mid = h.state().views[0].glyph_screen_pos(0, 8).expect("glyph on screen");
     let to = h.state().views[0].glyph_screen_pos(0, 10).expect("glyph on screen");
@@ -280,11 +303,49 @@ fn a_drag_selects_text_while_an_animations_frames_turn() {
     assert_eq!(h.state().views[0].selected_text().as_deref(), Some(kept.as_str()), "later turns leave the selection as it was");
 }
 
+/// #10323: an animation can turn optional-content layers, which changes the page's text;
+/// the text is read again while the drag keeps its selection.
+#[test]
+fn a_drag_selects_text_while_an_animations_layers_turn() {
+    let mut h = animated_harness(true);
+    let initial = first_layer(&h).expect("the document has a layer");
+    assert!(initial, "the layer starts shown");
+    let from = h.state().views[0].glyph_screen_pos(0, 4).expect("glyph on screen");
+    let mid = h.state().views[0].glyph_screen_pos(0, 8).expect("glyph on screen");
+    let to = h.state().views[0].glyph_screen_pos(0, 10).expect("glyph on screen");
+    hold(&mut h, from);
+    h.hover_at(mid);
+    h.run_steps(1);
+    // The layer turns once while the press is held.
+    let mut turned = false;
+    for _ in 0..30 {
+        h.run_steps(1);
+        if first_layer(&h).is_some_and(|visible| visible != initial) {
+            turned = true;
+            break;
+        }
+    }
+    assert!(turned, "the layer animation turned while the press was held");
+    // The timeout ran once: the page settles with the layer as it is now.
+    crate::support::wait_until(&mut h, "the page after the layer turn", |app| app.views[0].has_page_text(0) && !app.render_pending());
+    let held = h.state().views[0].selected_text();
+    assert!(held.as_deref().is_some_and(|t| t.contains("quick")), "the drag kept its selection: {held:?}");
+    h.hover_at(to);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // The hidden layer's words are not in the text read again.
+    assert!(h.state_mut().views[0].select_all());
+    let all = h.state().views[0].selected_text().expect("the page's text");
+    assert!(all.contains("quick"), "{all:?}");
+    assert!(!all.contains("Layered words"), "the hidden layer's text is not read: {all:?}");
+}
+
 /// A frame's appearance text is part of the page's text layer and is read again when the frame
 /// turns: a shown frame's words select, a hidden frame's do not.
 #[test]
 fn a_frame_turns_appearance_text_is_read_again() {
-    let mut h = animated_harness();
+    let mut h = animated_harness(false);
     crate::support::wait_until(&mut h, "the shown frame's text", |app| app.views[0].has_page_text(0) && frame_shown(app) == Some(true));
     assert!(h.state_mut().views[0].select_all());
     let shown = h.state().views[0].selected_text().expect("the page's text");
