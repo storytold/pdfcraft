@@ -177,11 +177,12 @@ pub(crate) fn delete(
     let blocks = pdfcraft_edit::text_blocks(doc, page)?;
     let mut keys = std::collections::BTreeMap::new();
     for t in targets.iter().filter(|t| t.kind == ObjectKind::Text) {
-        let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {
+        let block = blocks.get(t.index).ok_or_else(|| {
             EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
         })?;
+        let key = crate::BlockKey::of(block);
         let unique = blocks.iter().filter(|b| key.matches(b)).count() == 1;
-        keys.insert(t.index, (key, unique));
+        keys.insert(t.index, (key, unique, block.text.trim().to_owned(), block.rect));
     }
     // All graphics together in one rewrite, resolved against the original content before any
     // removal: deleting them one at a time lets regrouping move the next index.
@@ -190,10 +191,11 @@ pub(crate) fn delete(
         run(doc, &Edit::DeletePageGraphics { page, indexes: graphics })?;
     }
     let mut removed_keys = Vec::new();
+    let mut removed_blocks: Vec<(String, [f64; 4])> = Vec::new();
     for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
-                let (key, unique) = keys.remove(&t.index).ok_or_else(|| {
+                let (key, unique, text, rect) = keys.remove(&t.index).ok_or_else(|| {
                     EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
                 })?;
                 let blocks = pdfcraft_edit::text_blocks(doc, page)?;
@@ -207,15 +209,28 @@ pub(crate) fn delete(
                     None
                 };
                 let Some(block) = block else {
-                    // A paragraph drawn exactly over another may already be gone with it; a
-                    // regrouped block or an ambiguous duplicate refuses the whole deletion.
-                    if matches.is_empty() && removed_keys.iter().any(|removed| *removed == key) {
+                    // A paragraph drawn over another may already be gone with it, also when the
+                    // other is offset by under a point (the same coincidence rule); a regrouped
+                    // block or an ambiguous duplicate refuses the whole deletion.
+                    let coincident = removed_blocks.iter().any(|(removed_text, removed_rect)| {
+                        if removed_text.trim() != text.trim() {
+                            return false;
+                        }
+                        let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
+                        let ix = (removed_rect[2].min(rect[2]) - removed_rect[0].max(rect[0])).max(0.0);
+                        let iy = (removed_rect[3].min(rect[3]) - removed_rect[1].max(rect[1])).max(0.0);
+                        let small = area(*removed_rect).min(area(rect));
+                        let height = (removed_rect[3] - removed_rect[1]).abs().min((rect[3] - rect[1]).abs()).max(1.0);
+                        small > 0.0 && ix * iy / small > 0.5 && (removed_rect[1] - rect[1]).abs() < 0.3 * height
+                    });
+                    if matches.is_empty() && (removed_keys.iter().any(|removed| *removed == key) || coincident) {
                         continue;
                     }
                     return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
                         "a selected paragraph changed while deleting; nothing was deleted".into(),
                     )));
                 };
+                removed_blocks.push((text, rect));
                 removed_keys.push(key);
                 delete_one(page, ObjectTarget { kind: t.kind, index: block })
             }

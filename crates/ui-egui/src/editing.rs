@@ -1254,9 +1254,27 @@ impl PdfCraftApp {
             editor.focus = true;
             view.session.line_editor = Some(editor);
         }
+        let content_cancelled =
+            matches!(view.session.pending_edit.as_ref(), Some(Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. }));
+        let saved_draft = if content_cancelled { view.session.applied_draft.take() } else { None };
         view.session.pending_text_open = None;
         view.session.pending_edit = None;
         view.session.fill_signature = None;
+        if let Some((draft, select_added)) = saved_draft {
+            let target_exists = match draft.index {
+                None => draft.page < doc.info.pages.len(),
+                Some(index) => doc
+                    .added()
+                    .iter()
+                    .filter(|a| a.page == draft.page)
+                    .nth(index)
+                    .is_some_and(|a| matches!(a.content, pdfcraft_engine::AddedContent::Text(_))),
+            };
+            if target_exists {
+                view.session.content.draft = Some(draft);
+                view.session.content.select_added = select_added;
+            }
+        }
         let draft = view.session.forms.committed.take();
         view.session.marks_across_pages = None;
         view.session.comments.tool_done = false;

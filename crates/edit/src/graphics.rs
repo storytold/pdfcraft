@@ -11,7 +11,7 @@
 //! it can't be moved or resized, because that would move or scale the clip of the content after
 //! it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use pdfcraft_content::{Matrix, Op, serialize_ops};
@@ -76,20 +76,23 @@ pub struct PageGraphic {
     matrix: Matrix,
     /// A non-rectangular clip is in effect, so `rect` is not the visible region's bounds.
     outline: bool,
+    /// A copied member outside the visible runs extends beyond the page crop.
+    members_cut: bool,
 }
 
 fn page_of(doc: &Document, page: usize) -> Result<pdfcraft_model::Page, EditError> {
     pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))
 }
 
+fn rect_cut_by_crop(rect: [f64; 4], crop: [f64; 4]) -> bool {
+    let eps = 1e-9;
+    rect[0] < crop[0] - eps || rect[1] < crop[1] - eps || rect[2] > crop[2] + eps || rect[3] > crop[3] + eps
+}
+
 impl PageGraphic {
     /// Whether the page crop cuts this graphic's painted geometry, so a copy must keep the crop.
     pub(crate) fn cut_by(&self, crop: [f64; 4]) -> bool {
-        let eps = 1e-9;
-        self.painted_rect[0] < crop[0] - eps
-            || self.painted_rect[1] < crop[1] - eps
-            || self.painted_rect[2] > crop[2] + eps
-            || self.painted_rect[3] > crop[3] + eps
+        self.members_cut || rect_cut_by_crop(self.painted_rect, crop)
     }
 }
 
@@ -1268,6 +1271,7 @@ fn stroke_meets(
         }
     };
     let Some((raw_dash, phase)) = dash else {
+        let mut unknown = false;
         let (mut current, mut start) = (None, None);
         for seg in segs {
             match *seg {
@@ -1276,10 +1280,12 @@ fn stroke_meets(
                     start = Some(p);
                 }
                 Seg::Line(p) => {
-                    if let Some(from) = current
-                        && meets_ink(from, p, work)?
-                    {
-                        return Some(true);
+                    if let Some(from) = current {
+                        match meets_ink(from, p, work) {
+                            Some(true) => return Some(true),
+                            None => unknown = true,
+                            Some(false) => {}
+                        }
                     }
                     current = Some(p);
                 }
@@ -1287,29 +1293,38 @@ fn stroke_meets(
                     if let Some(from) = current {
                         let mut points = 0usize;
                         let mut poly = vec![from];
-                        flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points)?;
-                        for edge in poly.windows(2) {
-                            if meets_ink(edge[0], edge[1], work)? {
-                                return Some(true);
+                        if flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points).is_some() {
+                            for edge in poly.windows(2) {
+                                match meets_ink(edge[0], edge[1], work) {
+                                    Some(true) => return Some(true),
+                                    None => unknown = true,
+                                    Some(false) => {}
+                                }
                             }
+                        } else {
+                            unknown = true;
                         }
                     }
                     current = Some(p3);
                 }
                 Seg::Close => {
-                    if let (Some(from), Some(to)) = (current, start)
-                        && meets_ink(from, to, work)?
-                    {
-                        return Some(true);
+                    if let (Some(from), Some(to)) = (current, start) {
+                        match meets_ink(from, to, work) {
+                            Some(true) => return Some(true),
+                            None => unknown = true,
+                            Some(false) => {}
+                        }
                     }
                     current = start;
                 }
             }
         }
-        if closing(current, start, work)? {
-            return Some(true);
+        match closing(current, start, work) {
+            Some(true) => return Some(true),
+            None => unknown = true,
+            Some(false) => {}
         }
-        return Some(false);
+        return if unknown { None } else { Some(false) };
     };
     // An odd dash array repeats to its effective even-length cycle, as the PDF dash operator
     // does before the phase is applied.
@@ -1320,6 +1335,7 @@ fn stroke_meets(
         return Some(true);
     }
     let n = dash.len();
+    let mut unknown = false;
     let mut idx = 0usize;
     let mut rem_start = phase.rem_euclid(total);
     while rem_start > 0.0 {
@@ -1401,10 +1417,12 @@ fn stroke_meets(
                 on = initial_on;
             }
             Seg::Line(p) => {
-                if let Some(from) = current
-                    && edge(from, p, &mut idx, &mut remaining, &mut on, work)?
-                {
-                    return Some(true);
+                if let Some(from) = current {
+                    match edge(from, p, &mut idx, &mut remaining, &mut on, work) {
+                        Some(true) => return Some(true),
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
                 }
                 current = Some(p);
             }
@@ -1412,20 +1430,27 @@ fn stroke_meets(
                 if let Some(from) = current {
                     let mut points = 0usize;
                     let mut poly = vec![from];
-                    flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points)?;
-                    for pair in poly.windows(2) {
-                        if edge(pair[0], pair[1], &mut idx, &mut remaining, &mut on, work)? {
-                            return Some(true);
+                    if flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points).is_some() {
+                        for pair in poly.windows(2) {
+                            match edge(pair[0], pair[1], &mut idx, &mut remaining, &mut on, work) {
+                                Some(true) => return Some(true),
+                                None => unknown = true,
+                                Some(false) => {}
+                            }
                         }
+                    } else {
+                        unknown = true;
                     }
                 }
                 current = Some(p3);
             }
             Seg::Close => {
-                if let (Some(from), Some(to)) = (current, start)
-                    && edge(from, to, &mut idx, &mut remaining, &mut on, work)?
-                {
-                    return Some(true);
+                if let (Some(from), Some(to)) = (current, start) {
+                    match edge(from, to, &mut idx, &mut remaining, &mut on, work) {
+                        Some(true) => return Some(true),
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
                 }
                 current = start;
             }
@@ -1434,11 +1459,14 @@ fn stroke_meets(
     if closed
         && let (Some(from), Some(to)) = (current, start)
         && from != to
-        && edge(from, to, &mut idx, &mut remaining, &mut on, work)?
     {
-        return Some(true);
+        match edge(from, to, &mut idx, &mut remaining, &mut on, work) {
+            Some(true) => return Some(true),
+            None => unknown = true,
+            Some(false) => {}
+        }
     }
-    Some(false)
+    if unknown { None } else { Some(false) }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1552,6 +1580,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut stroke_width = 1.0f64;
     let mut dash: Arc<[f64]> = Arc::from([]);
     let mut dash_phase = 0.0f64;
+    let mut dash_cache: HashMap<Vec<u8>, Option<(Arc<[f64]>, f64)>> = HashMap::new();
     let gstates = extgstates(doc, &p.dict);
     let oc_cfg = oc_config(doc, layers);
     let mut hidden_oc = 0usize;
@@ -1571,8 +1600,8 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut points = 0usize;
     let mut in_text = false;
     let mut runs: Vec<Run> = Vec::new();
-    // Every painted path with its scope, visible or not, for whole-scope resizes.
-    let mut all_paths: Vec<(usize, usize, Matrix, usize)> = Vec::new();
+    // Every painted path with its scope and painted box, visible or not, for whole-scope resizes and copies.
+    let mut all_paths: Vec<(usize, usize, Matrix, usize, [f64; 4])> = Vec::new();
     let current = |stack: &[usize]| stack.last().copied().unwrap_or(0);
 
     for (index, op) in ops.iter().enumerate() {
@@ -1693,9 +1722,21 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             }
         } else if keyword == b"w" || keyword == b"gs" {
             stroke_width = line_width_operator(doc, gstates.as_ref(), op).unwrap_or(stroke_width);
-            if let Some((array, phase)) = dash_state_operator(doc, gstates.as_ref(), op) {
-                dash = Arc::from(array);
-                dash_phase = phase;
+            if keyword == b"gs" {
+                let name = match op.operands.first() {
+                    Some(Object::Name(name)) => Some(name.as_slice().to_vec()),
+                    _ => None,
+                };
+                let cached = name.map(|key| {
+                    dash_cache
+                        .entry(key)
+                        .or_insert_with(|| dash_state_operator(doc, gstates.as_ref(), op).map(|(array, phase)| (Arc::<[f64]>::from(array), phase)))
+                        .clone()
+                });
+                if let Some(Some((array, phase))) = cached {
+                    dash = array;
+                    dash_phase = phase;
+                }
             }
         } else if keyword == b"d" {
             if let Some((array, phase)) = dash_operator(op) {
@@ -1713,7 +1754,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             if let Some(bounds) = bounds {
                 let scope = current(&stack);
                 if painted {
-                    all_paths.push((path_start.unwrap_or(index), index + 1, path_matrix, scope));
+                    all_paths.push((path_start.unwrap_or(index), index + 1, path_matrix, scope, bounds));
                 }
                 if hidden_oc > 0 && paint_operator(keyword) {
                     for &id in &stack {
@@ -1921,14 +1962,20 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
 /// One graphic per outermost pure scope, its runs merged; runs outside any pure scope stay
 /// separate. Page-spanning artwork is split back into its paths so the icons printed into it
 /// stay selectable, while its background path is skipped.
-fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &[(usize, usize, Matrix, usize)]) -> Vec<PageGraphic> {
+fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &[(usize, usize, Matrix, usize, [f64; 4])]) -> Vec<PageGraphic> {
     // all_paths is recorded in operator order, so its path ranges are already sorted: a scope's
     // members are the painted paths whose start lies between the scope's own start and end.
     let scope_members = |scope: usize| -> Vec<(usize, usize, Matrix)> {
         let s = &scopes[scope];
         let lo = all_paths.partition_point(|(start, ..)| *start < s.start);
         let hi = all_paths.partition_point(|(start, ..)| *start < s.end);
-        all_paths[lo..hi].iter().map(|(start, end, matrix, _)| (*start, *end, *matrix)).collect()
+        all_paths[lo..hi].iter().map(|(start, end, matrix, ..)| (*start, *end, *matrix)).collect()
+    };
+    let scope_members_cut = |scope: usize| -> bool {
+        let s = &scopes[scope];
+        let lo = all_paths.partition_point(|(start, ..)| *start < s.start);
+        let hi = all_paths.partition_point(|(start, ..)| *start < s.end);
+        all_paths[lo..hi].iter().any(|(.., bounds)| rect_cut_by_crop(*bounds, crop))
     };
     // A run belongs to the outermost pure scope around it; its siblings then stay one icon or
     // logo rather than one object per filled bar. Runs outside any pure scope stay separate.
@@ -1971,6 +2018,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                         run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                         matrix: runs[i].matrix,
                         outline: runs[i].outline,
+                        members_cut: false,
                     });
                 }
             }
@@ -1993,6 +2041,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                 run_boxes,
                 matrix: s.matrix,
                 outline: members.iter().any(|i| runs[*i].outline),
+                members_cut: scope_members_cut(scope),
             });
         }
     }
@@ -2011,6 +2060,7 @@ fn collect_graphics(runs: &[Run], scopes: &[Scope], crop: [f64; 4], all_paths: &
                 run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
                 matrix: runs[i].matrix,
                 outline: runs[i].outline,
+                members_cut: false,
             });
         }
     }
@@ -2421,6 +2471,23 @@ struct Targets {
     scopes: Vec<(usize, usize, Matrix, [f64; 4])>,
 }
 
+/// The change `change` conjugated into the coordinates of `matrix`, or an error when the transform
+/// cannot be inverted, leaves the numeric range, or loses precision through the conjugation.
+fn conjugated(matrix: &Matrix, change: &Matrix) -> Result<Matrix, EditError> {
+    let inverse = matrix.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
+    let local = matrix.then(change).then(&inverse);
+    if !local.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+        return Err(EditError::Invalid("the graphic transform is out of range".into()));
+    }
+    let applied = local.then(matrix);
+    let expected = matrix.then(change);
+    let scale = expected.0.iter().chain(change.0.iter()).chain(local.0.iter()).fold(1.0, |m, v| m.max(v.abs()));
+    if applied.0.iter().zip(&expected.0).any(|(a, b)| !a.is_finite() || !b.is_finite() || (a - b).abs() > 1e-9 * scale) {
+        return Err(EditError::Invalid("the graphic transform loses precision".into()));
+    }
+    Ok(local)
+}
+
 /// Apply the page-user-space affine `change` to `targets` from [`page_graphics`] as one content
 /// rewrite. A run's first operator gains the change expressed in its own coordinates
 /// (`local · change · local⁻¹`) and the operator after its paint gains its inverse: the newest
@@ -2449,11 +2516,7 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
     let mut scope_opens: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     let mut scope_closes: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     for &(start, end, matrix, rect) in &targets.scopes {
-        let inverse = matrix.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
-        let local = matrix.then(&change).then(&inverse);
-        if !local.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
-            return Err(EditError::Invalid("the graphic transform is out of range".into()));
-        }
+        let local = conjugated(&matrix, &change)?;
         let leading = ops.get(start + 1).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>());
         if let Some(old) = leading.filter(|m| m.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE)) {
             let folded = Matrix(old).then(&local);
@@ -2479,8 +2542,7 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
         if end > ops.len() || start >= end || !local.0.iter().all(|v| v.is_finite()) {
             return Err(EditError::Invalid("the graphic operation could not be located".into()));
         }
-        let inverse = local.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
-        let open = local.then(&change).then(&inverse);
+        let open = conjugated(&local, &change)?;
         let close = open.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
         // Fold into a matching `cm` pair an earlier move put directly around this run, so
         // repeated nudges reuse the pair instead of adding operators each time.
@@ -2525,11 +2587,7 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
         if end > ops.len() || start >= end {
             return Err(EditError::Invalid("the graphic operation could not be located".into()));
         }
-        let inverse = local.invert().ok_or_else(|| EditError::Invalid("the graphic transform is degenerate".into()))?;
-        let moved = local.then(&change).then(&inverse);
-        if !moved.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
-            return Err(EditError::Invalid("the graphic transform is out of range".into()));
-        }
+        let moved = conjugated(&local, &change)?;
         for (i, op) in ops.iter().enumerate().take(end).skip(start) {
             if path_operator(op.op.as_slice()) {
                 replaces.insert(i, transform_path_op(op, &moved).ok_or_else(|| EditError::Invalid("the graphic path is malformed".into()))?);
@@ -2729,8 +2787,16 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
         return Err(EditError::Invalid("the resized graphic can no longer be listed as one object".into()));
     };
     // Only rounding separates the result from the request; a clip or the page edge it can't move
-    // cuts it short.
-    if !(0..4).all(|i| (result.rect[i] - expected[i]).abs() <= 0.01) {
+    // cuts it short. A fixed clip that shortens a requested edge is refused even within tolerance.
+    let clipped_short = graphic.clip != crop
+        && (0..4).any(|i| {
+            if i < 2 {
+                expected[i] < graphic.clip[i] - 1e-9 && result.rect[i] > expected[i] + 1e-9
+            } else {
+                expected[i] > graphic.clip[i] + 1e-9 && result.rect[i] < expected[i] - 1e-9
+            }
+        });
+    if clipped_short || !(0..4).all(|i| (result.rect[i] - expected[i]).abs() <= 0.01) {
         return Err(EditError::Invalid("a clip keeps the resized graphic from having the requested box".into()));
     }
     *doc = work;
