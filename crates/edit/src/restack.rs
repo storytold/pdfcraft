@@ -307,7 +307,7 @@ impl Frame {
             && self.clips.len() == other.clips.len()
             && self.clips.iter().zip(&other.clips).all(|(a, b)| same_clip(a, b))
             && mine.len() == theirs.len()
-            && mine.iter().zip(&theirs).all(|((a, x), (b, y))| same_op(a, b) && x.map(|m| m.0) == y.map(|m| m.0))
+            && mine.iter().zip(&theirs).all(|((a, x), (b, y))| (Rc::ptr_eq(a, b) || same_op(a, b)) && x.map(|m| m.0) == y.map(|m| m.0))
     }
 }
 
@@ -713,6 +713,12 @@ impl Sheet {
                 Some((owner, occurrence))
             })
             .collect();
+        let mut occurrence_index: std::collections::HashMap<pdfcraft_cos::ObjRef, Vec<usize>> = std::collections::HashMap::new();
+        for (i, entry) in entries.iter().enumerate() {
+            if let Object::Ref(id) = entry {
+                occurrence_index.entry(*id).or_default().push(i);
+            }
+        }
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
         let mut wrapper_of = Vec::with_capacity(entries.len());
@@ -720,12 +726,8 @@ impl Sheet {
             let wrap = wrapper_meta[pos].is_some();
             let owner = wrapper_meta[pos].as_ref().and_then(|(owner, occurrence)| {
                 let Object::Ref(id) = owner else { return None };
-                let only = entries
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, entry)| matches!(entry, Object::Ref(entry_id) if *entry_id == id).then_some(i))
-                    .collect::<Vec<_>>();
-                if let [single] = only.as_slice() {
+                let only = occurrence_index.get(id).map(Vec::as_slice).unwrap_or(&[]);
+                if let [single] = only {
                     return Some(*single);
                 }
                 // For repeated references, trust the saved occurrence only when this wrapper is
@@ -752,7 +754,7 @@ impl Sheet {
                     owner_matches(open) && owner_matches(close) && !is_closing(open) && is_closing(close)
                 };
                 if let Some(i) = occurrence
-                    && only.contains(i)
+                    && only.contains(&i)
                     && paired(i)
                 {
                     return Some(i);
@@ -1407,18 +1409,19 @@ impl Sheet {
         let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == index).collect();
         let excluded: BTreeSet<_> = added.iter().map(|a| a.obj).collect();
         let mut levels = Vec::new();
-        let mut claimed = BTreeSet::new();
+        let mut occurrences: std::collections::HashMap<pdfcraft_cos::ObjRef, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+        for (e, entry) in self.entries.iter().enumerate() {
+            if let Object::Ref(id) = entry {
+                occurrences.entry(*id).or_default().push_back(e);
+            }
+        }
         for (i, a) in added.into_iter().enumerate() {
             // The same added stream can be listed more than once; each item takes its own
             // occurrence in page order so a restack never duplicates or drops one.
-            let entry = self
-                .entries
-                .iter()
-                .enumerate()
-                .find(|(e, entry)| !claimed.contains(e) && entry.as_ref() == Some(a.obj))
-                .map(|(e, _)| e)
+            let entry = occurrences
+                .get_mut(&a.obj)
+                .and_then(std::collections::VecDeque::pop_front)
                 .ok_or_else(|| EditError::Invalid("an added item is not one of the page's content streams".into()))?;
-            claimed.insert(entry);
             let first = self.entry_ops[entry];
             let end = self.entry_ops.get(entry + 1).copied().unwrap_or(self.ops.len());
             let unit = if self.inherits_optional_content(&(first..end)) {
@@ -2113,7 +2116,7 @@ fn restack_inner(
         // A group with an unselected level between its members is not at an end: the member on the
         // edge still has to cross that level. A paragraph interleaved with the selection can
         // still paint after it even when its first operator sorts before it.
-        Restack::Forward => contiguous && last + 1 >= levels.len() && !paint_after(max_end),
+        Restack::Forward => contiguous && last + 1 >= levels.len() && !paint_between && !paint_after(max_end),
         Restack::Backward => contiguous && first == 0 && !paint_between,
     };
     if nothing_to_do {
@@ -2125,7 +2128,7 @@ fn restack_inner(
     // Forward has no destination above the last level: resolve that before checks that only apply
     // to a move. Interleaved levels below still make the one-level move ambiguous.
     if matches!(direction, Restack::Forward) && last + 1 >= levels.len() {
-        if !contiguous || levels.iter().enumerate().any(|(i, l)| !selected_level[i] && l.end > max_end) {
+        if !contiguous || paint_between || levels.iter().enumerate().any(|(i, l)| !selected_level[i] && l.end > max_end) {
             return Err(too_far());
         }
         return Ok((false, Vec::new()));
@@ -2205,7 +2208,7 @@ fn restack_inner(
                 None => {
                     // No neighbour above: a contiguous group already at the top stays put; an
                     // interleaved selection cannot move exactly one level.
-                    if !contiguous {
+                    if !contiguous || paint_between {
                         return Err(too_far());
                     }
                     if levels.iter().enumerate().any(|(i, l)| !selected_level[i] && l.end > max_end) {
@@ -2318,6 +2321,9 @@ fn restack_inner(
         Place::Offset(_) => pos.min(sheet.ops.len()),
     };
     // What isn't read whole hides what the content after it is drawn in.
+    if sheet.scopes.list.iter().any(|scope| !scope.closed && scope.start < cut && sheet.ops.get(scope.start).is_some_and(|op| op.is("BT"))) {
+        return Err(EditError::Invalid("the object would land inside a text object that is never closed".into()));
+    }
     drawn_before_damage(&sheet.streams, at_entry)?;
     let positions = sheet.frame_positions(&selected);
     let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;

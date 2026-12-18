@@ -101,7 +101,7 @@ content that would have to move with it, and when any target no longer exists. T
 shows a **Manage levels** section with the four actions, with the Lucide `arrow-up-from-line`,
 `chevron-up`, `chevron-down` and `arrow-down-from-line` icons. With nothing selected they are drawn
 disabled in the faint text colour; a paragraph opened for editing, a picture, an added item, an
-an object or a group enables them. Pressing one keeps the object or group selected,
+object or a group enables them. Pressing one keeps the object or group selected,
 so repeated presses move it several levels.
 
 `Document::object_move_offset(page, [dx, dy])` converts a displayed-page vector (points, right/down)

@@ -2601,11 +2601,15 @@ pub(crate) fn selectable_images(
 /// `(content stream index, added index)`.
 fn added_entry_map(doc: &Document, page: usize, streams: &[ContentStream]) -> std::collections::HashMap<usize, usize> {
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
-    let mut claimed = std::collections::HashSet::new();
+    let mut occurrences: std::collections::HashMap<ObjRef, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+    for (i, stream) in streams.iter().enumerate() {
+        if let Some(entry) = stream.entry.as_ref() {
+            occurrences.entry(*entry).or_default().push_back(i);
+        }
+    }
     let mut map = std::collections::HashMap::new();
     for (added_index, a) in added.iter().enumerate() {
-        if let Some((entry, _)) = streams.iter().enumerate().find(|(i, s)| !claimed.contains(i) && s.entry.as_ref() == Some(&a.obj)) {
-            claimed.insert(entry);
+        if let Some(entry) = occurrences.get_mut(&a.obj).and_then(std::collections::VecDeque::pop_front) {
             map.insert(entry, added_index);
         }
     }

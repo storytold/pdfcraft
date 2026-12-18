@@ -61,6 +61,10 @@ impl ObjectSelection {
         self.selected.get(index).map(|o| o.target)
     }
 
+    pub(crate) fn page(&self) -> Option<usize> {
+        self.page
+    }
+
     /// Keep the selection across a restack: the edit only moves the drawings in the page's paint
     /// order, so the same objects are remapped by their unchanged geometry and text. `moved` says
     /// where the engine put each one, which decides between objects that look alike.

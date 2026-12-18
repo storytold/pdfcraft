@@ -384,11 +384,49 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
     Ok(())
 }
 
+/// A restack replay wrapper around a content entry: `(owner, owner entry occurrence, closing)`.
+fn replay_wrapper(doc: &Document, entry: &Object) -> Option<(ObjRef, usize, bool)> {
+    let dict = doc.resolve(entry).as_dict()?;
+    if dict.get(b"PCWrap").is_none() {
+        return None;
+    }
+    let Object::Ref(owner) = dict.get(b"PCOwner")? else { return None };
+    let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
+    let Object::Stream(stream) = &*doc.resolve(entry) else { return None };
+    let bytes = stream.decoded_within(64 * 1024).ok()?;
+    let closing = bytes.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied());
+    Some((*owner, occurrence, closing))
+}
+
 /// Remove item `index` of `page`.
 pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
     let a = find(doc, page, index)?;
     let p = page_list(doc).swap_remove(page);
-    let list: Vec<Object> = contents(doc, &p)?.into_iter().filter(|o| o.as_ref() != Some(a.obj)).collect();
+    let raw = contents(doc, &p)?;
+    let mut remove = std::collections::BTreeSet::new();
+    for (i, entry) in raw.iter().enumerate() {
+        if entry.as_ref() != Some(a.obj) {
+            continue;
+        }
+        remove.insert(i);
+        // Remove an opening/closing replay pair only when both wrappers are adjacent to the
+        // deleted owner and name that entry occurrence.
+        if let (Some(open), Some(close)) = (i.checked_sub(1), i.checked_add(1))
+            && close < raw.len()
+            && let (Some((owner1, occurrence1, closing1)), Some((owner2, occurrence2, closing2))) =
+                (replay_wrapper(doc, &raw[open]), replay_wrapper(doc, &raw[close]))
+            && owner1 == a.obj
+            && owner2 == a.obj
+            && occurrence1 == i
+            && occurrence2 == i
+            && !closing1
+            && closing2
+        {
+            remove.insert(open);
+            remove.insert(close);
+        }
+    }
+    let list: Vec<Object> = raw.into_iter().enumerate().filter(|(i, _)| !remove.contains(i)).map(|(_, entry)| entry).collect();
     let fonts = own_fonts(doc, a.obj);
     // Only the page's own resources carry an item's fonts (`write` gives the page a copy).
     let res = match p.dict.get(b"Resources") {
