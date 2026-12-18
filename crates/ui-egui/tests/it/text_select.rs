@@ -199,6 +199,102 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
     h.run_steps(1);
 }
 
+/// A harness on an animated document whose first page's text is ready, stepping at 1/60 s. A
+/// running animation keeps the picture pending, so this waits for the text layer, not
+/// `render_pending`; the layers test, whose timer runs once, waits for both.
+fn animated_harness() -> Harness<'static, PdfCraftApp> {
+    let pdf = crate::animate::animated_text_pdf();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::support::inline_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "animated.pdf", None, pdf).expect("opens");
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "100%").unwrap();
+            app
+        }
+    });
+    crate::support::wait_until(&mut h, "the page's text layer", |app| app.views.first().is_some_and(|view| view.glyph_screen_pos(0, 5).is_some()));
+    h
+}
+
+/// The frame button's shown state as the document's live view has it (`None` before a turn).
+fn frame_shown(app: &PdfCraftApp) -> Option<bool> {
+    app.views.first().and_then(|view| app.session.get(view.id)).and_then(|doc| doc.shown_by_scripts("f0"))
+}
+
+/// Press at `at` and hold.
+fn hold(h: &mut Harness<'static, PdfCraftApp>, at: Pos2) {
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+}
+
+/// Move to `at` and let go there.
+fn let_go(h: &mut Harness<'static, PdfCraftApp>, at: Pos2) {
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+}
+
+/// #10323: a page holds an animation whose frames turn images on and off. A frame turn
+/// re-reads the page's text but must not take a held drag's selection; later turns leave the
+/// released selection as it was.
+#[test]
+fn a_drag_selects_text_while_an_animations_frames_turn() {
+    let mut h = animated_harness();
+    let from = h.state().views[0].glyph_screen_pos(0, 4).expect("glyph on screen");
+    let mid = h.state().views[0].glyph_screen_pos(0, 8).expect("glyph on screen");
+    let to = h.state().views[0].glyph_screen_pos(0, 10).expect("glyph on screen");
+    hold(&mut h, from);
+    h.hover_at(mid);
+    h.run_steps(1);
+    // Three frame turns pass while the press is held.
+    let mut last = frame_shown(h.state());
+    let mut turns = 0;
+    for k in 0..60 {
+        // A move each frame: a drag extends only on a frame that has the text layer, and a
+        // frame turn drops it for a frame or two.
+        h.hover_at(mid + egui::vec2((k % 2) as f32, 0.0));
+        h.run_steps(1);
+        let now = frame_shown(h.state());
+        if now != last {
+            turns += 1;
+            last = now;
+        }
+        if turns == 3 {
+            break;
+        }
+    }
+    assert_eq!(turns, 3, "the animation turned three frames while the press was held");
+    crate::support::wait_until(&mut h, "the page after a frame turn", |app| app.views[0].has_page_text(0));
+    let held = h.state().views[0].selected_text();
+    assert!(held.as_deref().is_some_and(|t| t.starts_with("quick")), "the drag kept extending across turns: {held:?}");
+    let_go(&mut h, to);
+    assert!(h.state().views[0].session.text.selection.is_some(), "the released drag kept its selection");
+    crate::support::wait_until(&mut h, "the page after the release", |app| app.views[0].has_page_text(0));
+    let kept = h.state().views[0].selected_text().expect("the released drag's text");
+    h.run_steps(10);
+    crate::support::wait_until(&mut h, "the page later", |app| app.views[0].has_page_text(0));
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some(kept.as_str()), "later turns leave the selection as it was");
+}
+
+/// A frame's appearance text is part of the page's text layer and is read again when the frame
+/// turns: a shown frame's words select, a hidden frame's do not.
+#[test]
+fn a_frame_turns_appearance_text_is_read_again() {
+    let mut h = animated_harness();
+    crate::support::wait_until(&mut h, "the shown frame's text", |app| app.views[0].has_page_text(0) && frame_shown(app) == Some(true));
+    assert!(h.state_mut().views[0].select_all());
+    let shown = h.state().views[0].selected_text().expect("the page's text");
+    assert!(shown.contains("Frame one"), "a shown frame's appearance text selects: {shown:?}");
+    crate::support::wait_until(&mut h, "the hidden frame's text", |app| app.views[0].has_page_text(0) && frame_shown(app) == Some(false));
+    assert!(h.state_mut().views[0].select_all());
+    let hidden = h.state().views[0].selected_text().expect("the page's text");
+    assert!(!hidden.contains("Frame one"), "a hidden frame's appearance text is not in the text read again: {hidden:?}");
+}
+
 // Issue #1225: page-text Copy belongs in both menus and observes PDF permissions.
 /// Whether the clipboard the app writes through holds `want`, as the last copy put it there.
 fn copied(clipboard: &RecordingClipboard, want: &str) -> bool {

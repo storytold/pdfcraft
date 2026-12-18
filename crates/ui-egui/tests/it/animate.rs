@@ -6,19 +6,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
 
-/// A one-page PDF whose page has `/Annots [6 0 R …]` for each of `annots` (objects from 6 on)
-/// and whose AcroForm lists the widgets among them.
-fn pdf(annots: &[&str]) -> Vec<u8> {
-    let refs: Vec<String> = (0..annots.len()).map(|i| format!("{} 0 R", i + 6)).collect();
-    let fields: Vec<String> = annots.iter().enumerate().filter(|(_, a)| a.contains("/Widget")).map(|(i, _)| format!("{} 0 R", i + 6)).collect();
-    let mut objs: Vec<String> = vec![
-        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>", fields.join(" ")),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Annots [{}] >>", refs.join(" ")),
-        "<< /Length 0 >>\nstream\n\nendstream".into(),
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Length 0 >>\nstream\n\nendstream".into(),
-    ];
-    objs.extend(annots.iter().map(ToString::to_string));
+/// A PDF of `objs` (object 1 the catalog), with its cross-reference table.
+fn document(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -32,6 +21,45 @@ fn pdf(annots: &[&str]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// A one-page PDF with `annots` on its page (objects from 6 on), for the tests below.
+fn pdf(annots: &[&str]) -> Vec<u8> {
+    let refs: Vec<String> = (0..annots.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+    let fields: Vec<String> = annots.iter().enumerate().filter(|(_, a)| a.contains("/Widget")).map(|(i, _)| format!("{} 0 R", i + 6)).collect();
+    let mut objs: Vec<String> = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>", fields.join(" ")),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Annots [{}] >>", refs.join(" ")),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Length 0 >>\nstream\n\nendstream".into(),
+    ];
+    objs.extend(annots.iter().map(ToString::to_string));
+    document(&objs)
+}
+
+/// One 300×200 page of text with an animation over it: a frame button whose display an
+/// interval turns every 100 ms, as an image animation in a PDF runs. Its appearance holds
+/// text, which is part of the page's text layer while the frame shows.
+pub(crate) fn animated_text_pdf() -> Vec<u8> {
+    let text = "BT /F1 14 Tf 20 120 Td (The quick brown fox) Tj ET";
+    let appearance = "1 0 0 rg 0 0 50 40 re f BT /F1 10 Tf 2 2 Td (Frame one) Tj ET";
+    let open = "var on = 1; function tick() { on = 1 - on; getField('f0').display = on ? display.visible : display.hidden; } app.setInterval('tick()', 100);";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [5 0 R 6 0 R] >>".into(),
+        format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (f0) /F 4 /Rect [10 20 60 60] /P 3 0 R /AP << /N 8 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Screen /Rect [10 20 60 60] /P 3 0 R /AA << /PO << /S /JavaScript /JS 9 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 50 40] /Resources << /Font << /F1 7 0 R >> >> /Length {} >>\nstream\n{appearance}\nendstream",
+            appearance.len()
+        ),
+        format!("<< /Length {} >>\nstream\n{open}\nendstream", open.len()),
+    ];
+    document(&objs)
 }
 
 fn open(bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {

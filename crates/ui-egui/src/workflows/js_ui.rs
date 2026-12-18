@@ -454,7 +454,14 @@ impl PdfCraftApp {
                     crate::forms_ui::refresh_draft(draft, (&before.0, &before.1), (crate::forms_ui::draft_text(f), &f.value));
                 }
             } else if run.layers {
+                // A layer turn changes the text under it, so it takes the full invalidation.
                 self.views[i].invalidate_content();
+            } else if timers {
+                // An animation's frame turn re-reads the picture and the text (an appearance
+                // can change with it) but not what the reader is selecting (#10323).
+                for p in &run.pages {
+                    self.views[i].page_text_changed(*p);
+                }
             } else {
                 for p in &run.pages {
                     self.views[i].page_changed(*p);
