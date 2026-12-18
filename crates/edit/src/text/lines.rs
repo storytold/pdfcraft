@@ -534,6 +534,7 @@ fn text_lines_in(
                             && s.italic == l.italic
                             && fill_color(&s.state.fill) == l.color
                             && same_paint(l, &s.state)
+                            && same_rise(l, &s)
                     }))
                 && near
                 // An OCR layer is one text object over the whole scan: its words continue a line
@@ -646,6 +647,12 @@ fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
         && a.fill.iter().zip(&b.fill).all(|(a, b)| a.op == b.op && a.operands == b.operands)
 }
 
+/// Whether `shown` is drawn at the text rise the line starts with. A line reports one rise (its first
+/// run's), so a run raised or lowered inside a plain line starts a line of its own.
+fn same_rise(line: &TextLine, shown: &Shown) -> bool {
+    (line.origin.state.rise - shown.state.rise).abs() < 1e-6
+}
+
 /// The line `s` continues, or a new one: `last` is the previous run of the same stream
 /// (`bt`, baseline, end x, size).
 fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream: usize) {
@@ -661,6 +668,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
                         && s.italic == l.italic
                         && fill_color(&s.state.fill) == l.color
                         && same_paint(l, &s.state)
+                        && same_rise(l, &s)
                 }))
             && pen.continues(&s, if bt == s.bt { 3.0 } else { 1.5 }).0
     });
