@@ -336,6 +336,7 @@ fn fixed_order(links: &[Vec<usize>], component: &[usize]) -> Vec<usize> {
 /// sets back unchanged.
 pub fn set_calculation_order(doc: &mut Document, names: &[String]) -> Result<(), FormError> {
     let all = fields(doc);
+    crate::require_complete(&all)?;
     let (run, _) = run_order(doc, &all);
     let mut by_name: HashMap<&str, VecDeque<usize>> = HashMap::with_capacity(run.len());
     for &(i, _) in &run {
