@@ -89,8 +89,10 @@ fn is_paint(op: &Op) -> bool {
 }
 
 /// Whether `data` is the opening replay stream restack writes: `q` and graphics-state,
-/// clip-path and paint-state operators only, with no painting operator.
-pub(crate) fn replay_opening_valid(data: &[u8]) -> bool {
+/// clip-path and paint-state operators only, with no painting operator. When a kept path is
+/// already open, an opener that touches the current path would consume it and must not be
+/// treated as removable. Generated clip replay is still allowed when no path is open.
+pub(crate) fn replay_opening_valid(data: &[u8], incoming_path: bool) -> bool {
     fn state_op(op: &Op) -> bool {
         matches!(
             op.op.as_slice(),
@@ -145,6 +147,9 @@ pub(crate) fn replay_opening_valid(data: &[u8]) -> bool {
         if !state_op(op) {
             return false;
         }
+        if incoming_path && matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" | b"n") {
+            return false;
+        }
         match op.op.as_slice() {
             b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => path_open = true,
             b"n" => path_open = false,
@@ -162,6 +167,19 @@ pub(crate) fn replay_opening_valid(data: &[u8]) -> bool {
 /// Whether `data` is the closing replay stream restack writes: a lone `Q`.
 pub(crate) fn replay_closing_valid(data: &[u8]) -> bool {
     data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied())
+}
+
+/// The start of the outermost compatibility section (`BX ... EX`) that is open at `pos`, if any.
+fn compat_section_before(ops: &[Op], pos: usize) -> Option<usize> {
+    let mut open = Vec::new();
+    for (i, op) in ops.iter().take(pos.min(ops.len())).enumerate() {
+        if op.is("BX") {
+            open.push(i);
+        } else if op.is("EX") {
+            open.pop();
+        }
+    }
+    open.first().copied()
 }
 
 /// The first operator index after the compatibility section (`BX ... EX`) that contains `pos`,
@@ -845,6 +863,40 @@ impl Sheet {
             starts.push(at);
             at = at.saturating_add(stream.data.len()).saturating_add(1);
         }
+        let mut op_entry = Vec::with_capacity(ops.len());
+        for op in &ops {
+            op_entry.push(pieces.pieces_of(op).0.min(entries.len().saturating_sub(1)));
+        }
+        let mut entry_ops = vec![ops.len(); entries.len() + 1];
+        for (i, e) in op_entry.iter().enumerate() {
+            if entry_ops[*e] == ops.len() {
+                entry_ops[*e] = i;
+            }
+        }
+        for e in (0..entries.len()).rev() {
+            if entry_ops[e] == ops.len() {
+                entry_ops[e] = entry_ops[e + 1];
+            }
+        }
+        let mut entry_path_open = vec![false; entries.len()];
+        let mut path_open = false;
+        let mut next_entry = 0usize;
+        for (i, op) in ops.iter().enumerate() {
+            let e = op_entry[i];
+            while next_entry <= e && next_entry < entries.len() {
+                entry_path_open[next_entry] = path_open;
+                next_entry += 1;
+            }
+            match op.op.as_slice() {
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => path_open = true,
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => path_open = false,
+                _ => {}
+            }
+        }
+        while next_entry < entries.len() {
+            entry_path_open[next_entry] = path_open;
+            next_entry += 1;
+        }
         let wrapper_meta: Vec<Option<(Object, Option<usize>)>> = entries
             .iter()
             .map(|entry| {
@@ -860,7 +912,7 @@ impl Sheet {
                 Some((owner, occurrence))
             })
             .collect();
-        let is_opening = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_opening_valid(&s.data));
+        let is_opening = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_opening_valid(&s.data, entry_path_open[i]));
         let is_closing = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_closing_valid(&s.data));
         let entry_refs: Vec<Option<pdfcraft_cos::ObjRef>> = entries
             .iter()
@@ -890,21 +942,6 @@ impl Sheet {
             tagged.push(whole);
             // A stream not read whole is kept as it is: rewriting it would lose what didn't decode.
             base.push(!whole && stream.read == Read::Whole);
-        }
-        let mut op_entry = Vec::with_capacity(ops.len());
-        for op in &ops {
-            op_entry.push(pieces.pieces_of(op).0.min(entries.len().saturating_sub(1)));
-        }
-        let mut entry_ops = vec![ops.len(); entries.len() + 1];
-        for (i, e) in op_entry.iter().enumerate() {
-            if entry_ops[*e] == ops.len() {
-                entry_ops[*e] = i;
-            }
-        }
-        for e in (0..entries.len()).rev() {
-            if entry_ops[e] == ops.len() {
-                entry_ops[e] = entry_ops[e + 1];
-            }
         }
         let paint_positions: Vec<usize> = ops.iter().enumerate().filter_map(|(i, op)| is_paint(op).then_some(i)).collect();
         let paint_ops = paint_positions.len();
@@ -1225,6 +1262,13 @@ impl Sheet {
                 b"f" | b"F" | b"f*" => paint = PaintUse { fills: true, colour: true, path: true, ..paint },
                 b"S" | b"s" => paint = PaintUse { strokes: true, colour: true, path: true, ..paint },
                 b"B" | b"B*" | b"b" | b"b*" => paint = PaintUse { fills: true, strokes: true, colour: true, path: true, ..paint },
+                // `T*` moves to the next line with the current leading before any show runs.
+                b"T*" => {
+                    if setters[TEXT[3]].is_some_and(selected) {
+                        return true;
+                    }
+                    continue;
+                }
                 // Rendering modes 1, 2, 5 and 6 stroke text with the stroke colour and width.
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
                     // Type 3 glyphs run with the current graphics state, so they can stroke even in
@@ -2369,7 +2413,24 @@ fn restack_inner(
                         _ => anchor.end,
                     };
                     let cut = past_compat_section(&sheet.ops, cut);
-                    let op = sheet.place_after(cut, &keep)?;
+                    let mut op = sheet.place_after(cut, &keep)?;
+                    // `place_after` can move the cut past a clip or marked-content scope into a
+                    // compatibility section: resolve it outside and re-place until stable.
+                    for _ in 0..=MAX_SCOPES {
+                        let Some(start) = compat_section_before(&sheet.ops, op) else { break };
+                        let next = past_compat_section(&sheet.ops, start.max(op));
+                        if next <= op {
+                            return Err(EditError::Invalid(
+                                "the object can't be inserted outside a compatibility section; it can't be restacked alone".into(),
+                            ));
+                        }
+                        op = sheet.place_after(next, &keep)?;
+                    }
+                    if compat_section_before(&sheet.ops, op).is_some() {
+                        return Err(EditError::Invalid(
+                            "the object can't be inserted outside a compatibility section; it can't be restacked alone".into(),
+                        ));
+                    }
                     // One level means the neighbour only: a cut moved past a shared sequence or
                     // clipped scope would also cross another independent level.
                     let unchecked: Vec<&Level> = unselected_levels
@@ -2406,10 +2467,21 @@ fn restack_inner(
                         Unit::Entry(e) => sheet.wrappers_of(*e).into_iter().filter(|w| *w < *e).min().map(|w| sheet.entry_ops[w]),
                         _ => None,
                     };
-                    let cut = wrapper_start.unwrap_or(anchor.first);
+                    let mut cut = wrapper_start.unwrap_or(anchor.first);
+                    // Inserting before the neighbour inside a compatibility section would split
+                    // it: resolve the cut before `BX`, then the crossing check refuses if that
+                    // also crosses another level.
+                    if let Some(bx) = compat_section_before(&sheet.ops, cut) {
+                        cut = bx;
+                    }
                     let op = sheet.place_before(cut, &keep)?;
                     if wrapper_start.is_some() && op != cut {
                         return Err(too_far());
+                    }
+                    if compat_section_before(&sheet.ops, op).is_some() {
+                        return Err(EditError::Invalid(
+                            "the object can't be inserted outside a compatibility section; it can't be restacked alone".into(),
+                        ));
                     }
                     let unchecked: Vec<&Level> = unselected_levels
                         .iter()

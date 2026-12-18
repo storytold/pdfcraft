@@ -394,7 +394,7 @@ fn replay_wrapper(doc: &Document, entry: &Object) -> Option<(ObjRef, usize, bool
     let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
     let Object::Stream(stream) = &*doc.resolve(entry) else { return None };
     let bytes = stream.decoded_within(64 * 1024).ok()?;
-    let closing = if crate::restack::replay_opening_valid(&bytes) {
+    let closing = if crate::restack::replay_opening_valid(&bytes, false) {
         false
     } else if crate::restack::replay_closing_valid(&bytes) {
         true
@@ -461,10 +461,35 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
 pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<(), EditError> {
     let a = find(doc, page, index)?;
     let p = page_list(doc).swap_remove(page);
-    // An item's stream starts from the page's initial graphics state: `place_tagged` closes
-    // everything drawn before it, so it draws the same on its own.
+    let raw = contents(doc, &p)?;
+    let mut isolated = vec![Object::Ref(a.obj)];
+    // Restack can keep inherited state (including a clip) in an opening/closing replay pair
+    // around the item's occurrence. Keep that pair with the selected item so the drag preview
+    // draws the same pixels as the committed page.
+    if let Some(pos) = raw.iter().position(|entry| entry.as_ref() == Some(&a.obj)) {
+        let entry_refs: Vec<Option<pdfcraft_cos::ObjRef>> = raw
+            .iter()
+            .map(|entry| match entry {
+                Object::Ref(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = raw
+            .iter()
+            .map(|entry| replay_wrapper(doc, entry).map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing)))
+            .collect();
+        if let (Some(open), Some(close)) = (pos.checked_sub(1), pos.checked_add(1))
+            && close < raw.len()
+            && crate::restack::replay_owner_at(&entry_refs, &wrappers, open) == Some(pos)
+            && crate::restack::replay_owner_at(&entry_refs, &wrappers, close) == Some(pos)
+        {
+            isolated = vec![raw[open].clone(), raw[pos].clone(), raw[close].clone()];
+        }
+    }
+    // An unwrapped item's stream starts from the page's initial graphics state: `place_tagged`
+    // closes everything drawn before it, so it draws the same on its own.
     doc.update_dict(p.obj, |d| {
-        d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(a.obj)]));
+        d.set(b"Contents".to_vec(), Object::Array(isolated));
         d.remove(b"Annots");
     })?;
     Ok(())
