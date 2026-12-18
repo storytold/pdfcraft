@@ -1,5 +1,6 @@
-//! Use print production: the overprint preview switch for the open document. The catalog command
-//! `view.overprint_preview` (palette, shortcuts) does the same; automation has `view_overprint_preview`.
+//! Use print production: the overprint preview switch for the open document. The registry command
+//! `view.overprint_preview` (View ▸ Page display, the palette) does the same; automation has
+//! `view_overprint_preview`.
 
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -39,9 +40,13 @@ pub(super) fn switch(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let note = if state.is_none() {
         tl!("Open a PDF to preview how its inks print.")
     } else if pdfx {
-        tl!("Shows overlapping inks the way they print. This is a PDF/X file. The file itself doesn't change.")
+        tl!(
+            "Shows inks set to overprint mixed as they would print on a press. This is a PDF/X file. Printing from here, thumbnails and the file itself don't change. A page is drawn at about 4 megapixels, so a deep zoom looks softer."
+        )
     } else {
-        tl!("Shows overlapping inks the way they print. The file itself doesn't change.")
+        tl!(
+            "Shows inks set to overprint mixed as they would print on a press. Printing from here, thumbnails and the file itself don't change. A page is drawn at about 4 megapixels, so a deep zoom looks softer."
+        )
     };
     Text::new(note.to_string()).shade(Shade::Muted).show(ui);
 }

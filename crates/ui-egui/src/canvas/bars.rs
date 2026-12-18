@@ -346,7 +346,10 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
             }
             pdfcraft_render::RenderWarning::OverprintPreviewOff(why) => match why {
                 pdfcraft_render::InkFallback::ViewSettings => {
-                    tl!("it's drawn without overprint preview, which can't follow a view setting that is on (a password, hidden layers or comments, changed fields, or reading colours)")
+                    tl!("it's drawn without overprint preview, which draws the page as the file has it: not with comments or layers hidden, fields changed, reading colours, or a password")
+                }
+                pdfcraft_render::InkFallback::TooManyInks => {
+                    tl!("it's drawn without overprint preview, which draws at most 32 spot inks on a page")
                 }
                 pdfcraft_render::InkFallback::TooSlow => tl!("it's drawn without overprint preview, which took too long on this page"),
                 pdfcraft_render::InkFallback::Busy => tl!("it's drawn without overprint preview, which was busy with other pages"),
@@ -358,15 +361,20 @@ fn warned_pages_bar(view: &mut DocView, ui: &mut egui::Ui) {
         .collect::<Vec<_>>()
         .join("; ");
     let n = warned.len();
+    // A page only drawn without the overprint preview isn't a fault in it: the bar informs.
+    let preview_only = warned.iter().all(|(_, kinds)| kinds.iter().all(|k| matches!(k, pdfcraft_render::RenderWarning::OverprintPreviewOff(_))));
     let text = if n == 1 {
         crate::i18n::fmt(tl!("Page {page}: {what}."), &[("page", &page), ("what", &what)])
+    } else if preview_only {
+        crate::i18n::fmt(tl!("{n} pages, page {page} first: {what}."), &[("n", &n.to_string()), ("page", &page), ("what", &what)])
     } else {
         crate::i18n::fmt(
             tl!("{n} pages have render warnings, page {page} first: {what}."),
             &[("n", &n.to_string()), ("page", &page), ("what", &what)],
         )
     };
-    if bar(Tone::Warn, IconId::new("triangle-alert"), text).dismiss().show(ui).dismissed {
+    let (tone, icon) = if preview_only { (Tone::Info, "info") } else { (Tone::Warn, "triangle-alert") };
+    if bar(tone, IconId::new(icon), text).dismiss().show(ui).dismissed {
         view.warn_notice_dismissed.extend(warned.iter().map(|(page, _)| *page));
     }
 }

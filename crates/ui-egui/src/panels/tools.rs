@@ -195,12 +195,13 @@ fn tool_detail(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static ToolGroup) 
         edit_panel(app, ui, g);
         return;
     }
+    // Overprint preview works today: it comes before the milestone banner, which is about the list below.
+    if g.id == "print_production" {
+        caption_row(ui, tl!("Preview"), true);
+        super::overprint::switch(app, ui);
+    }
     if let Availability::Planned(m) = g.availability {
         Notice::new(Tone::Info, format!("{} {m}. {}", tl!("Coming in milestone"), tl!("Items marked Ready work today."))).show(ui);
-    }
-    // Advanced colour stays inside the print production tools.
-    if g.id == "print_production" {
-        super::overprint::switch(app, ui);
     }
     if g.id == "measure" {
         Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| crate::measure_ui::panel(app, ui));

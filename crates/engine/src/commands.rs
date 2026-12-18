@@ -282,9 +282,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     // Split view (Acrobat's Window ▸ Split): the current document in two panes, or back to one;
     // a tab's right-click menu also splits right or down with any tab.
     c("view.split", "Split", VIEW, Some(Shortcut::cmd("\\")), Document, "columns-2"),
-    // Print production: the open document drawn ink by ink, as it prints. A switch in Use print
-    // production; the palette and shortcuts reach it here.
-    c("view.overprint_preview", "Overprint preview", None, None, Document, "layers"),
+    // Print production: the open document drawn ink by ink, as it prints. View ▸ Page display, the
+    // palette and a switch in Use print production.
+    c("view.overprint_preview", "Overprint preview", VIEW, None, Document, "layers"),
     // A document can hide the toolbars, menu and panels (ISO 32000-2 Table 147); this brings them
     // back for its tab, and with nothing hidden hides them.
     c(

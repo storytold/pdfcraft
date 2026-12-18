@@ -1121,9 +1121,8 @@ impl Prefs<'_> {
             choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
-            choice_row("view.overprint_preview", tl!("Show overprint preview"), d.overprint_default, &overprint_table()).help(tl!(
-                "Draws overlapping inks the way they print. Applies to files opened from now on; switch one open file under Use print production."
-            )),
+            choice_row("view.overprint_preview", tl!("Show overprint preview"), d.overprint_default, &overprint_table())
+                .help(tl!("For files opened from now on. View ▸ Page display switches an open one.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),

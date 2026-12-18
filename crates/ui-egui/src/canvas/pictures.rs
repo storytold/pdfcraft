@@ -2,7 +2,7 @@
 //! framework's texture contract for. Revisions say when a picture is out of date; render jobs own what they read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use craft::behavior::kurbo::Size;
 use craft::pages::ui::{PageRevision, PageSource};
@@ -104,7 +104,7 @@ impl RenderReports {
         let mut reports = self.lock();
         reports.serial = reports.serial.wrapping_add(1);
         PageReports {
-            reports: self.clone(),
+            reports: Arc::downgrade(&self.0),
             page,
             epoch: reports.epoch,
             page_epoch: reports.page_epochs.get(&page).copied().unwrap_or(0),
@@ -164,9 +164,10 @@ impl RenderReports {
 }
 
 /// What one render job reports about its page: [`RenderReports`] for a job that began at a given
-/// moment, which writes nothing once the reports it began under no longer stand.
+/// moment, which writes nothing once the reports it began under no longer stand. It doesn't keep
+/// the reports alive: once their view closes, [`gone`](Self::gone) tells its job to stop.
 pub struct PageReports {
-    reports: RenderReports,
+    reports: Weak<Mutex<Reports>>,
     page: usize,
     epoch: u64,
     page_epoch: u64,
@@ -176,10 +177,16 @@ pub struct PageReports {
 impl PageReports {
     /// Runs `write` on the reports unless they were cleared, or the page forgotten, since this job began.
     fn write(&self, write: impl FnOnce(&mut Reports)) {
-        let mut reports = self.reports.lock();
+        let Some(reports) = self.reports.upgrade() else { return };
+        let mut reports = reports.lock().unwrap_or_else(PoisonError::into_inner);
         if reports.epoch == self.epoch && reports.page_epochs.get(&self.page).copied().unwrap_or(0) == self.page_epoch {
             write(&mut reports);
         }
+    }
+
+    /// Whether the view these reports belong to has closed: its picture is no longer wanted.
+    pub fn gone(&self) -> bool {
+        self.reports.strong_count() == 0
     }
 
     /// The page could not be rendered.
@@ -321,7 +328,10 @@ impl<'a> DocPages<'a> {
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
-            if cancel.is_cancelled() {
+            // A closed view's loader is never read again: a picture made for it would stay in its
+            // queue for good, so a job whose view closed makes none.
+            let unwanted = || cancel.is_cancelled() || reports.as_ref().is_some_and(PageReports::gone);
+            if unwanted() {
                 return Err(LoadFailure::Missing);
             }
             let mut renderer = PageRenderer::new(bytes, config);
@@ -329,8 +339,8 @@ impl<'a> DocPages<'a> {
                 renderer = renderer.share_inks(inks);
             }
             let req = RenderRequest { page, kind: RequestKind::Pixels, tile, scale, tag, preview: false };
-            let out = renderer.render_cancellable(req, &|| cancel.is_cancelled());
-            if cancel.is_cancelled() {
+            let out = renderer.render_cancellable(req, &unwanted);
+            if unwanted() {
                 return Err(LoadFailure::Missing);
             }
             if let Some(reports) = &reports {
@@ -536,7 +546,23 @@ mod tests {
         request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
         let ThumbRender::Later(job) = pages.render(&0usize, &request) else { panic!("a page renders later") };
         assert!(job(&craft::host::queue::Cancel::new()).is_ok(), "the tile is drawn the usual way");
-        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::OverprintPreviewOff(pdfcraft_render::InkFallback::Failed)])]);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::OverprintPreviewOff(pdfcraft_render::InkFallback::TooManyInks)])]);
+    }
+
+    /// A job whose view closed before it ran makes no picture: its view's loader is never read
+    /// again, so a picture would stay queued there for good.
+    #[test]
+    fn a_job_for_a_closed_view_makes_no_picture() {
+        let mut session = Session::new();
+        let id = session.open_new("inks.pdf", spot_inks_pdf(40)).expect("opens");
+        let reports = RenderReports::default();
+        let job = {
+            let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+            let ThumbRender::Later(job) = pages.render(&0usize, &ThumbRequest::for_cell(256.0, 1.0)) else { panic!("a page renders later") };
+            job
+        };
+        drop(reports);
+        assert!(matches!(job(&craft::host::queue::Cancel::new()), Err(LoadFailure::Missing)), "the closed view's job stops");
     }
 
     use crate::PdfCraftApp;
