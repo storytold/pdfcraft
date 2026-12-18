@@ -7153,6 +7153,7 @@ mod elsewhere;
 mod form_matrix;
 mod hidden_scope;
 mod identification;
+mod image_xmp;
 mod inline_images;
 mod limits;
 mod metadata_fail_closed;
@@ -7163,6 +7164,7 @@ mod refusal_pages;
 mod surviving_references;
 mod text_state;
 mod unparsed;
+mod xmp_thumbnails;
 
 /// `[(FIRSTARR)] [(LASTARR)] TJ` is malformed (a surplus array operand), but the operator still
 /// draws only the one immediately before it (LASTARR, 7 glyphs, 35 pt wide from x = 10) -- not

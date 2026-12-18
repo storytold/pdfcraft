@@ -5844,6 +5844,46 @@ fn form_page_with(content: &str) -> Document {
     Document::open(Arc::new(out)).unwrap()
 }
 
+/// One page drawing `/X0`, a 2×2 grey image or a Form, with its `/Subtype` written in place or as
+/// a reference to the name (#10134).
+fn subtype_page(form: bool, by_reference: bool) -> Document {
+    let subtype = match (form, by_reference) {
+        (false, false) => "/Image",
+        (true, false) => "/Form",
+        (false, true) => "6 0 R",
+        (true, true) => "7 0 R",
+    };
+    let xobject = if form {
+        stream(&format!("/Type /XObject /Subtype {subtype} /BBox [0 0 1 1]"), "0 0 1 1 re f")
+    } else {
+        stream(&format!("/Type /XObject /Subtype {subtype} /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8"), "abcd")
+    };
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X0 5 0 R >> >> >>",
+        &stream("", "q 100 0 0 100 100 100 cm /X0 Do Q"),
+        &xobject,
+        "/Image",
+        "/Form",
+    ])
+}
+
+/// An image or Form whose `/Subtype` is a reference to the name is listed as when the name is
+/// written in place (#10134): by `page_images`, and for an image by `reading_images` too.
+#[test]
+fn an_xobject_whose_subtype_is_given_by_reference_is_listed() {
+    let listed = |images: Vec<images::PageImage>| images.into_iter().map(|i| (i.is_form, i.rect, i.width, i.height)).collect::<Vec<_>>();
+    for form in [false, true] {
+        let direct = listed(images::page_images(&subtype_page(form, false), 0).unwrap());
+        assert_eq!(direct.len(), 1, "form {form}");
+        assert_eq!(listed(images::page_images(&subtype_page(form, true), 0).unwrap()), direct, "form {form}");
+    }
+    let direct = listed(images::reading_images(&subtype_page(false, false), 0).unwrap());
+    assert_eq!(direct.len(), 1);
+    assert_eq!(listed(images::reading_images(&subtype_page(false, true), 0).unwrap()), direct);
+}
+
 /// A path segment operator before any `m` (or `re`) has no subpath to extend: the image scan used
 /// to call `BezPath`'s `line_to`/`curve_to`/`close_path` on an empty path, which panics by contract,
 /// taking `object_list`, `page_images` and the Office export's image walk down with it (#3581).
@@ -7913,6 +7953,52 @@ fn form_artwork_edits_only_the_selected_placement() {
     }
     doc.set(artwork, broken);
     assert!(images::page_images(&doc, 0).unwrap().is_empty());
+}
+
+/// #6145: a Form whose /BBox gives its top first, [0 842 595 0] as some writers put it, is the
+/// same rectangle (ISO 32000-2 §7.9.5) and drawn just the same, so it is Form artwork like any:
+/// listed, moved and deleted. It used to be skipped as empty, so a logo and rules drawn through it
+/// could not be selected. Corners in any order are one box; one with no area is still skipped.
+#[test]
+fn form_artwork_with_its_bbox_corners_in_another_order_is_listed() {
+    for bbox in [[10, 70, 110, 20], [110, 20, 10, 70], [110, 70, 10, 20], [10, 20, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"1 0 0 rg 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"q 1 0 0 1 40 80 cm /Figure Do Q")));
+        let mut doc = reopen(&doc);
+        let imgs = images::page_images(&doc, 0).unwrap();
+        assert_eq!(imgs.len(), 1, "BBox {bbox:?}");
+        assert!(imgs[0].is_form && close(imgs[0].rect, [50.0, 100.0, 150.0, 150.0]), "BBox {bbox:?}: {:?}", imgs[0].rect);
+        let target = [60.0, 110.0, 160.0, 160.0];
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(images::rect_to_rect(imgs[0].rect, target))).unwrap();
+        let doc = reopen(&doc);
+        assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, target), "BBox {bbox:?}: moved");
+    }
+    // No area, in either order: still skipped.
+    for bbox in [[10, 20, 10, 70], [10, 70, 110, 70]] {
+        let mut doc = fixture();
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        form.set(b"BBox".to_vec(), Object::Array(bbox.map(Object::Int).to_vec()));
+        let artwork = doc.add(Object::Stream(Stream::flate(form, b"0 g 10 20 100 50 re f")));
+        doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+            let mut xo = Dict::new();
+            xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+            d.set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+        doc.set(pdfcraft_cos::ObjRef::new(7, 0), Object::Stream(Stream::flate(Dict::new(), b"/Figure Do")));
+        assert!(images::page_images(&reopen(&doc), 0).unwrap().is_empty(), "BBox {bbox:?}");
+    }
 }
 
 /// A page of [`fixture`] drawing Form artwork `form` (with `dict`'s entries and `content`) twice,
@@ -17232,6 +17318,31 @@ fn an_edit_that_changes_nothing_leaves_the_paragraph_as_it_is() {
     assert!(before.matches(&doc), "nothing was written, the unused fallback font included");
     text::rewrite_block(&mut doc, 0, 0, Some(&format!("{own}!")), &text::BlockStyle::default()).unwrap();
     assert!(!page_fonts(&doc, &pdfcraft_model::pages(&doc)[0]).contains(b"PCJp"), "a rewrite tidies it away");
+}
+
+/// #6145: a paragraph whose gap after its bullet is a tab (drawn as a glyph with `/ActualText`
+/// U+0009, as Word writes a list) edits whatever is typed. No font has a tab glyph: the paragraph
+/// rewritten run by run handed the tab to a substitute font that can't show it either, and every
+/// edit was refused with "the source font cannot show the replacement text". It is written as a
+/// space, as the paragraph rewritten in one style writes it.
+#[test]
+fn a_paragraph_with_a_tab_edits_when_rewritten_run_by_run() {
+    // A subset with glyphs for a and b only (F2), as the reporter's file has a subset of Arial.
+    let content = "BT /F2 11 Tf 60 500 Td (ab) Tj /Span << /ActualText <feff0009> >> BDC (a) Tj EMC 14 0 Td (ba) Tj ET";
+    // Only the tab: U+000B and U+000C are row breaks, so they split the paragraph instead.
+    let control = '\t';
+    let mut doc = text_page(content);
+    let before = text::text_blocks(&doc, 0).unwrap();
+    assert!(before[0].text.contains('\t'), "the tab reads back: {:?}", before[0].text);
+    // A line break is rewritten run by run.
+    let replacement = format!("{}\nab{control}ba", before[0].text);
+    text::replace_block(&mut doc, 0, 0, &replacement).unwrap_or_else(|e| panic!("{control:?}: {e}"));
+    let doc = reopen(&doc);
+    let after: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(after.len(), 2, "{control:?}: {after:?}");
+    assert!(after.iter().all(|l| l.starts_with("ab") && l.ends_with("ba") && !l.contains(control)), "{control:?}: {after:?}");
+    // Written as a space, not dropped.
+    assert_eq!(after[1], "ab ba", "{control:?}: {after:?}");
 }
 
 /// A page that names one font under 300 resource names builds its metrics once: each alias
