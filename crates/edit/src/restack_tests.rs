@@ -415,6 +415,8 @@ fn restacking_under_a_huge_scale_keeps_a_tiny_offset() {
     let before = sorted(&doc);
     assert!(restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Image, index: 0 }, Restack::Front).unwrap());
     let after = sorted(&reopen(&doc));
+    assert_eq!(after.len(), 2, "both pictures must survive the rewrite: {before:?} -> {after:?}");
+    assert_eq!(before.len(), 2);
     for (a, b) in after.iter().zip(&before) {
         assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5), "{before:?} -> {after:?}");
     }

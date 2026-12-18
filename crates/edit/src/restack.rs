@@ -499,8 +499,8 @@ fn frames_at(ops: &[Op], positions: &BTreeSet<usize>, masked: &BTreeSet<Vec<u8>>
                 if op.is("\"")
                     && let (Some(word), Some(character)) = (op.operands.first(), op.operands.get(1))
                 {
-                    now.paint.text.insert("Tw", Op::new("Tw", vec![word.clone()]));
-                    now.paint.text.insert("Tc", Op::new("Tc", vec![character.clone()]));
+                    now.paint.text.insert("Tw", Rc::new(Op::new("Tw", vec![word.clone()])));
+                    now.paint.text.insert("Tc", Rc::new(Op::new("Tc", vec![character.clone()])));
                 }
             }
             b"gs" => {
@@ -1927,7 +1927,26 @@ impl Sheet {
                         .get(e)
                         .cloned()
                         .ok_or_else(|| EditError::Invalid("the page's content streams changed while restacking".into()))?;
-                    contents.push(entry);
+                    if let Some(owner_entry) = self.wrapper_of.get(e).copied().flatten() {
+                        let occurrence = entry_positions
+                            .get(&owner_entry)
+                            .copied()
+                            .and_then(|i| i64::try_from(i).ok())
+                            .ok_or_else(|| EditError::Invalid("the restacked page's wrapper has no owner entry".into()))?;
+                        let mut dict = doc
+                            .resolve(&entry)
+                            .as_dict()
+                            .cloned()
+                            .ok_or_else(|| EditError::Invalid("the restacked page's wrapper is not a stream".into()))?;
+                        dict.remove(b"Length");
+                        dict.remove(b"Filter");
+                        dict.remove(b"DecodeParms");
+                        dict.set(b"PCOccurrence".to_vec(), Object::Int(occurrence));
+                        let bytes = self.streams.get(e).map(|s| s.data.clone()).unwrap_or_default();
+                        contents.push(Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes)))));
+                    } else {
+                        contents.push(entry);
+                    }
                 }
             }
         }
@@ -1990,9 +2009,6 @@ fn restack_inner(
         }
     }
     let selected: Vec<&Level> = indexes.iter().filter_map(|i| levels.get(*i)).collect();
-    if let Some(Unit::Blocked(why)) = selected.iter().map(|level| &level.unit).find(|unit| matches!(unit, Unit::Blocked(_))) {
-        return Err(EditError::Invalid(why.clone()));
-    }
     if selected.iter().any(|level| matches!(level.unit, Unit::Only)) {
         return Ok((false, Vec::new()));
     }
@@ -2054,6 +2070,9 @@ fn restack_inner(
     if nothing_to_do {
         return Ok((false, Vec::new()));
     }
+    if let Some(Unit::Blocked(why)) = selected.iter().map(|level| &level.unit).find(|unit| matches!(unit, Unit::Blocked(_))) {
+        return Err(EditError::Invalid(why.clone()));
+    }
     // Forward has no destination above the last level: resolve that before checks that only apply
     // to a move. Interleaved levels below still make the one-level move ambiguous.
     if matches!(direction, Restack::Forward) && last + 1 >= levels.len() {
@@ -2112,7 +2131,16 @@ fn restack_inner(
             let op = match levels.get(last + 1) {
                 Some(anchor) => {
                     let anchor_index = last + 1;
-                    let op = sheet.place_after(anchor.end, &keep)?;
+                    let cut = match &anchor.unit {
+                        Unit::Entry(e) => sheet
+                            .wrappers_of(*e)
+                            .into_iter()
+                            .filter(|w| *w > *e)
+                            .max()
+                            .map_or(anchor.end, |w| sheet.entry_ops.get(w + 1).copied().unwrap_or(sheet.ops.len())),
+                        _ => anchor.end,
+                    };
+                    let op = sheet.place_after(cut, &keep)?;
                     // One level means the neighbour only: a cut moved past a shared sequence or
                     // clipped scope would also cross another independent level.
                     let unchecked: Vec<&Level> = unselected_levels
