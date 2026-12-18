@@ -155,6 +155,29 @@ fn unsupported_owned_references_refuse_without_changing_document_or_saved_data()
     }
 }
 
+/// A `/Stm` naming another page's content stream is not a form: the edit refuses rather than
+/// rewriting the other page's content that has the same MCID, and the readout calls it unreadable.
+#[test]
+fn a_stm_naming_another_pages_contents_refuses_and_changes_neither_page() {
+    let page2 = "/Figure <</MCID 0>> BDC 30 30 20 20 re f EMC";
+    let extra = [
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 12 0 R >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{}\nendstream", page2.len(), page2),
+    ];
+    let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+    for decorative in [true, false] {
+        let mut doc = collision_with("<< /Type /MCR /MCID 0 /Stm 12 0 R /Pg 3 0 R >>", &extra);
+        let before = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+        let streams = [stream(&doc, 4), stream(&doc, 10), stream(&doc, 12)];
+        assert!(mutate(&mut doc, decorative, 8).is_err(), "decorative={decorative} must refuse");
+        assert!(!doc.is_modified());
+        assert_eq!([stream(&doc, 4), stream(&doc, 10), stream(&doc, 12)], streams);
+        assert_eq!(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), before);
+        let content = pdfcraft_a11y::tag_content(&doc, ObjRef::new(8, 0)).unwrap();
+        assert!(content.iter().all(|item| item.stream == pdfcraft_a11y::ContentSource::Unreadable), "{content:?}");
+    }
+}
+
 #[test]
 fn page_only_owned_references_still_become_artifacts() {
     let cases: Vec<(&str, Vec<&str>)> = vec![

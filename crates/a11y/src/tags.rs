@@ -30,11 +30,12 @@ pub struct TagInfo {
 pub enum ContentSource {
     /// The page's own content.
     Page,
-    /// The stream an MCR's `/Stm` names (a form XObject, or another stream), whose content holds
-    /// the mark and numbers its MCIDs on its own.
+    /// The form XObject an MCR's `/Stm` names, whose content holds the mark and numbers its MCIDs
+    /// on its own.
     Stream(ObjRef),
-    /// An MCR whose `/Stm` is not a reference, so the stream holding its content can't be found.
-    /// Such a mark is never taken for the page's content.
+    /// An MCR whose `/Stm` is not a reference or names no form XObject (such as another page's
+    /// content stream), so the stream holding its content can't be found. Such a mark is never
+    /// taken for the page's content.
     Unreadable,
 }
 
@@ -244,10 +245,12 @@ pub fn tag_content(doc: &Document, object: ObjRef) -> Result<Vec<TagContentItem>
                 (None, _) => ContentSource::Page,
                 (Some(_), _) if alt::stm_unreadable(stm) => ContentSource::Unreadable,
                 (Some(_), Some(i)) => match alt::content_stream(stm, streams.entry(i).or_insert_with(|| alt::page_streams(doc, dict))) {
-                    Some(form) => ContentSource::Stream(form),
+                    Some(form) if alt::is_form(doc, form, &pages) => ContentSource::Stream(form),
+                    Some(_) => ContentSource::Unreadable,
                     None => ContentSource::Page,
                 },
-                (Some(form), None) => ContentSource::Stream(form),
+                (Some(form), None) if alt::is_form(doc, form, &pages) => ContentSource::Stream(form),
+                (Some(_), None) => ContentSource::Unreadable,
             };
             let text = match (page, stream) {
                 (_, ContentSource::Unreadable) => None,

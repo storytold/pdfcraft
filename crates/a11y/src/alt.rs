@@ -187,6 +187,13 @@ pub(crate) fn content_stream(stm: Option<ObjRef>, streams: &HashSet<ObjRef>) -> 
     stm.filter(|r| !streams.contains(r))
 }
 
+/// Whether `r` names a form XObject: a stream with `/Subtype /Form` that is no page's own content.
+/// A `/Stm` naming another page's content stream, or any other stream, names no form.
+pub(crate) fn is_form(doc: &Document, r: ObjRef, pages: &[pdfcraft_model::Page]) -> bool {
+    matches!(&*doc.get(r), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form"))
+        && !pages.iter().any(|p| page_streams(doc, Some(&p.dict)).contains(&r))
+}
+
 /// The marked content an element owns directly, with each mark's effective page (`page` unless an
 /// MCR sets `/Pg` of its own) and whether its `/Stm` is one of that page's own streams.
 fn mcids(
@@ -289,7 +296,7 @@ fn mutation_mcids(doc: &Document, tag: &Dict, page: Option<ObjRef>, pages: &[pdf
                         Some(s) => {
                             let s =
                                 self.live(s).filter(|s| matches!(&*self.doc.get(*s), Object::Stream(_))).ok_or(MutationContentError::Unsupported)?;
-                            match pg {
+                            let stm = match pg {
                                 Some(p) => {
                                     let (doc, pages) = (self.doc, self.pages);
                                     let own = self
@@ -299,7 +306,13 @@ fn mutation_mcids(doc: &Document, tag: &Dict, page: Option<ObjRef>, pages: &[pdf
                                     content_stream(Some(s), own)
                                 }
                                 None => Some(s),
+                            };
+                            // Anything but the page's own content must be a form, or an edit could
+                            // rewrite another page's content that has the same MCID.
+                            if stm.is_some_and(|s| !is_form(self.doc, s, self.pages)) {
+                                return Err(MutationContentError::Unsupported);
                             }
+                            stm
                         }
                     };
                     let id = dict.get(b"MCID").and_then(Object::as_int).filter(|id| *id >= 0).ok_or(MutationContentError::Unsupported)?;
