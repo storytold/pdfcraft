@@ -83,7 +83,8 @@ impl<'a> Inspector<'a> {
         dests.iter().find(|(key, _)| text_string(key) == name).map(|(_, dest)| dest)
     }
 
-    /// A name tree's leaves keyed by their raw key bytes (first occurrence wins).
+    /// A name tree's leaves keyed by their raw key bytes (first occurrence wins), within
+    /// [`pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES`] for the catalog destinations.
     pub(super) fn name_tree_raw(
         &self,
         node: &'a Dictionary,

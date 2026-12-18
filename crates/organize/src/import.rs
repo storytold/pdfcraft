@@ -30,13 +30,15 @@ mod carry;
 mod combine;
 mod copy;
 mod destinations;
+#[cfg(test)]
+pub(crate) use destinations::take_visits as take_destination_visits;
 mod fields;
 
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
-    CombineOutcome, Combiner, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with, combine_with,
-    extract_pages, split, split_ranges,
+    CombineOutcome, Combiner, Extractor, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with,
+    combine_with, extract_pages, split, split_ranges,
 };
 pub(crate) use copy::{Copier, copy_object};
 use copy::{MAX_COPY_DEPTH, SKIP_ON_PAGE};

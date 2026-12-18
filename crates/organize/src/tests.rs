@@ -2017,6 +2017,51 @@ fn combine_keeps_the_first_target_of_a_shared_name_and_both_local_links() {
 }
 
 #[test]
+fn combine_keeps_the_first_destination_across_both_catalog_tables() {
+    let modern = doc_c();
+    let mut legacy = modern.clone();
+    let target_page = pages(&legacy).unwrap()[1].obj;
+    let root = legacy.root().unwrap();
+    legacy
+        .update_dict(root, |catalog| {
+            catalog.remove(b"Names");
+            let mut dests = Dict::new();
+            dests.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")]));
+            catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+        })
+        .unwrap();
+
+    for (first, second, first_is_legacy) in [(&legacy, &modern, true), (&modern, &legacy, false)] {
+        let out = full_roundtrip(&combine(&[("First", first), ("Second", second)]).unwrap());
+        let ps = pages(&out).unwrap();
+        assert_eq!(copied_destination(&out, b"chap2", first_is_legacy).unwrap()[0], Object::Ref(ps[1].obj));
+        assert!(copied_destination(&out, b"chap2", !first_is_legacy).is_none());
+        for (link_page, target_page) in [(0, 1), (2, 3)] {
+            assert_eq!(annots(&out, link_page)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(ps[target_page].obj));
+        }
+    }
+}
+
+#[test]
+fn split_and_size_planning_reuse_the_source_destination_scan() {
+    let source = doc_c();
+    crate::import::take_destination_visits();
+    let parts = split(&source, &SplitBy::PageCount(1)).unwrap();
+    assert_eq!(crate::import::take_destination_visits(), 1, "both split parts share one catalog scan");
+    assert!(copied_destination(&parts[0], b"chap2", false).is_none());
+    assert_eq!(copied_destination(&parts[1], b"chap2", false).unwrap()[0], Object::Ref(pages(&parts[1]).unwrap()[0].obj));
+
+    // The engine first asks for the per-page size estimates and then asks for the planned part.
+    let extractor = Extractor::new(&source).unwrap();
+    assert_eq!(crate::import::take_destination_visits(), 1);
+    extractor.extract(&[0]).unwrap();
+    extractor.extract(&[1]).unwrap();
+    let planned = extractor.extract(&[0, 1]).unwrap();
+    assert_eq!(crate::import::take_destination_visits(), 0, "estimates and final parts use the same source index");
+    assert_eq!(copied_destination(&planned, b"chap2", false).unwrap()[0], Object::Ref(pages(&planned).unwrap()[1].obj));
+}
+
+#[test]
 fn layers_are_registered_with_their_default_state() {
     let out = full_roundtrip(&extract_pages(&doc_c(), &[1]).unwrap());
     let props = out.resolve(catalog(&out).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();

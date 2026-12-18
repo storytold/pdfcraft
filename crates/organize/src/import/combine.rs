@@ -1,5 +1,5 @@
 use super::carry::{Mark, add_outline, collect_attachments, kept_bookmarks, set_attachments, source_outline, write_outline_level};
-use super::destinations::Destinations;
+use super::destinations::{DestinationIndex, Destinations};
 use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
 
 /// A new document containing copies of `pages` from `src` (Extract Pages / Split).
@@ -7,6 +7,37 @@ use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, Or
 /// source declares (PDF/X: its output intents and identification, #263), and the bookmarks that
 /// go to the copied pages, along with their named destinations.
 pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, OrganizeError> {
+    extract_using(src, pages, |copies| {
+        let mut destinations = Destinations::default();
+        destinations.collect(src, copies)?;
+        Ok(destinations)
+    })
+}
+
+/// Copies several independent selections from one source without rereading the destination
+/// catalog for each selection. Use this for Split and for its per-page size estimates.
+pub struct Extractor<'a> {
+    src: &'a Document,
+    destinations: DestinationIndex,
+}
+
+impl<'a> Extractor<'a> {
+    /// Index the source's named destinations once for this extraction job.
+    pub fn new(src: &'a Document) -> Result<Self, OrganizeError> {
+        Ok(Self { src, destinations: DestinationIndex::new(src)? })
+    }
+
+    /// Copy the selected pages, their applicable names and the other extractable document data.
+    pub fn extract(&self, pages: &[usize]) -> Result<Document, OrganizeError> {
+        extract_using(self.src, pages, |copies| self.destinations.copied(copies))
+    }
+}
+
+fn extract_using(
+    src: &Document,
+    pages: &[usize],
+    destinations: impl FnOnce(&HashMap<ObjRef, ObjRef>) -> Result<Destinations, OrganizeError>,
+) -> Result<Document, OrganizeError> {
     let mut out = Document::new_empty();
     let mut labels = Vec::new();
     let mut has_labels = false;
@@ -15,9 +46,7 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
     // same-named field roots stays one field, as it was), so Extract and Split never rename.
     let imported = import_pages_mapped(&mut out, src, pages, 0, FieldConflicts::Merge)?;
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
-    let mut destinations = Destinations::default();
-    destinations.collect(src, &imported.page_map);
-    destinations.write(&mut out)?;
+    destinations(&imported.page_map)?.write(&mut out)?;
     // The bookmarks of these pages come along, mapped to the copies (#4020).
     let outline = kept_bookmarks(source_outline(src, imported.page_map));
     if !outline.is_empty() {
@@ -75,7 +104,12 @@ pub fn split_ranges(page_count: usize, by: &SplitBy) -> Vec<std::ops::Range<usiz
 /// Split a document into several new documents.
 pub fn split(src: &Document, by: &SplitBy) -> Result<Vec<Document>, OrganizeError> {
     let n = crate::page_count(src)?;
-    split_ranges(n, by).into_iter().map(|r| extract_pages(src, &r.collect::<Vec<_>>())).collect()
+    let ranges = split_ranges(n, by);
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let extractor = Extractor::new(src)?;
+    ranges.into_iter().map(|r| extractor.extract(&r.collect::<Vec<_>>())).collect()
 }
 
 /// What combining produced, beyond the document: the fields renamed to keep colliding names
@@ -203,7 +237,7 @@ impl Combiner {
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
-        self.destinations.collect(src, &imported.page_map);
+        self.destinations.collect(src, &imported.page_map)?;
         if let Some(first) = imported.pages.first() {
             let outline = source_outline(src, imported.page_map);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
@@ -306,7 +340,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
-        destinations.collect(file.src, &imported.page_map);
+        destinations.collect(file.src, &imported.page_map)?;
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
         }
