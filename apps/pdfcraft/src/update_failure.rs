@@ -183,6 +183,54 @@ impl egui::Plugin for Receipt {
     }
 }
 
+/// The bounded notice can start or end mid-path. Reconstruct diagnostics from known helper
+/// phrases and numbers only, since even the first error can contain a private file name.
+pub(super) fn support_summary(message: &str) -> String {
+    const INSTALLER: &str = "the Windows Installer stopped with error ";
+    let mut summary = if let Some(code) = message.strip_prefix(INSTALLER).and_then(|s| s.split(';').next()?.parse::<i32>().ok()) {
+        format!("{INSTALLER}{code}")
+    } else {
+        let reason = [
+            "couldn't replace",
+            "couldn't create",
+            "couldn't start",
+            "couldn't schedule the update",
+            "couldn't find this program",
+            "the previous files of a failed update",
+            "Access is denied",
+            "disk full",
+            "Could not install",
+        ]
+        .into_iter()
+        .find(|reason| message.starts_with(reason))
+        .or_else(|| message.contains("isn't signed").then_some("signature check failed"))
+        .or_else(|| message.contains("was still running after a minute").then_some("application still running"))
+        .unwrap_or("details available in the local notice");
+        reason.to_owned()
+    };
+    if let Some((_, rest)) = message.split_once("(os error ")
+        && let Some(code) = rest.split_once(')').and_then(|(n, _)| n.parse::<i32>().ok())
+    {
+        summary.push_str(&format!(" ({})", io::Error::from_raw_os_error(code)));
+    }
+    if message.contains("couldn't put back ") {
+        summary.push_str("; couldn't put back previous files");
+    }
+    if let Some((_, path)) =
+        message.split_once("The previous files are in ").or_else(|| message.split_once("the previous files of a failed update are in "))
+    {
+        let path = path.split(';').next().unwrap_or_default();
+        let leaf = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        summary.push_str(". Recovery: [redacted]");
+        if let Some(stamp) = leaf.strip_prefix("launcher-update-recovery-").and_then(|s| s.parse::<u128>().ok()) {
+            summary.push_str(&format!(r"\launcher-update-recovery-{stamp}"));
+        } else if path.ends_with(r"\launcher-update\backup") || path.ends_with("/launcher-update/backup") {
+            summary.push_str(r"\launcher-update\backup");
+        }
+    }
+    summary.chars().take(600).collect()
+}
+
 /// A long record can end with the only copy of the recovery path. Read at most 4 KiB from
 /// each end of the same file, then limit the notice by Unicode characters.
 fn read_message(mut file: impl Read + Seek, len: u64) -> io::Result<String> {
@@ -208,7 +256,20 @@ fn read_message(mut file: impl Read + Seek, len: u64) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{WINDOW, claim, pending, read_message};
+    use super::{WINDOW, claim, pending, read_message, support_summary};
+
+    #[test]
+    fn only_updater_generated_recovery_names_reach_the_log() {
+        let backup =
+            support_summary(r"the previous files of a failed update are in C:\private\launcher-update\backup; move them out of the way first");
+        assert!(backup.ends_with(r"[redacted]\launcher-update\backup"));
+        assert!(!backup.contains("private"));
+        for path in [r"C:\PdfCraft\private-recovery-folder", "//private/launcher-update-recovery-private", "private\nforged"] {
+            let summary = support_summary(&format!("disk full. The previous files are in {path}"));
+            assert!(summary.contains("disk full") && summary.ends_with("[redacted]"));
+            assert!(!summary.contains("private") && !summary.contains("forged"));
+        }
+    }
     use craft::platform::temp::TempDir;
     use craft_update::paths::write_atomic;
 
