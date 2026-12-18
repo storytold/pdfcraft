@@ -23,6 +23,7 @@ use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, SaveOptions, St
 pub mod colour;
 mod font_names;
 pub mod range;
+pub mod report;
 pub mod spool;
 #[cfg(test)]
 mod tests;
