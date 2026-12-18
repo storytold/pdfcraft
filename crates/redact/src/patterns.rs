@@ -641,7 +641,7 @@ fn whole_phone(found: &[char]) -> bool {
 
 fn ipv4(s: &[char], i: usize) -> Option<usize> {
     if !digit(s.get(i))
-        || word(i.checked_sub(1).and_then(|p| s.get(p)))
+        || token(i.checked_sub(1).and_then(|p| s.get(p)))
         || s.get(i.wrapping_sub(1)) == Some(&'.') && digit(i.checked_sub(2).and_then(|p| s.get(p)))
     {
         return None;
@@ -664,7 +664,7 @@ fn ipv4(s: &[char], i: usize) -> Option<usize> {
             j += 1;
         }
     }
-    if digit(s.get(j)) || word(s.get(j)) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) {
+    if digit(s.get(j)) || token(s.get(j)) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) {
         return None;
     }
     Some(j - i)
@@ -681,8 +681,26 @@ fn hex_group(s: &[char], mut j: usize) -> Option<usize> {
     Some(j)
 }
 
+/// A character that belongs to an identifier-like token: a letter, a digit or `_`.
+fn token(c: Option<&char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || *c == '_')
+}
+
 fn hex_tail(s: &[char], j: usize) -> bool {
-    word(s.get(j)) || s.get(j) == Some(&':')
+    token(s.get(j)) || s.get(j) == Some(&':')
+}
+
+/// Whether the single `:` at `colon` ends a label ("IPv6:", "Address:"): the token before it is
+/// not made of hex digits alone, so what follows the colon is a fresh address and not the
+/// continuation of one.
+fn label_colon(s: &[char], colon: usize) -> bool {
+    let mut k = colon;
+    let mut non_hex = false;
+    while k > 0 && token(s.get(k - 1)) {
+        k -= 1;
+        non_hex |= !s[k].is_ascii_hexdigit();
+    }
+    k < colon && non_hex
 }
 
 /// The dotted IPv4 tail starting at `start`, whose first octet is the hex group just read:
@@ -710,12 +728,20 @@ fn ipv4_tail(s: &[char], start: usize) -> Option<usize> {
 }
 
 fn ipv6(s: &[char], i: usize) -> Option<usize> {
-    if i > 0 && (word(s.get(i - 1)) || s[i - 1] == ':' || s[i - 1] == '.' && digit(i.checked_sub(2).and_then(|p| s.get(p)))) {
-        return None;
+    if i > 0 {
+        let prev = s[i - 1];
+        if token(Some(&prev)) || prev == '.' && digit(i.checked_sub(2).and_then(|p| s.get(p))) {
+            return None;
+        }
+        // A ':' before the start is part of a longer colon run or address, unless it ends a label.
+        if prev == ':' && !label_colon(s, i - 1) {
+            return None;
+        }
     }
     let mut j = i;
     let mut groups = 0usize;
     let mut compressed = false;
+    let mut trailing_colon = false;
     if s.get(j) == Some(&':') {
         if s.get(j + 1) != Some(&':') {
             return None;
@@ -748,8 +774,14 @@ fn ipv6(s: &[char], i: usize) -> Option<usize> {
             if !s.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
                 break;
             }
-        } else {
+        } else if s.get(j + 1).is_some_and(|c| c.is_ascii_hexdigit()) {
             j += 1;
+        } else if token(s.get(j + 1)) {
+            return None;
+        } else {
+            // A colon after the address ("2001:db8::1: failed") is punctuation, not part of it.
+            trailing_colon = true;
+            break;
         }
     }
     if compressed {
@@ -759,7 +791,7 @@ fn ipv6(s: &[char], i: usize) -> Option<usize> {
     } else if groups != 8 {
         return None;
     }
-    if hex_tail(s, j) || s.get(j) == Some(&'.') && digit(s.get(j + 1)) {
+    if (!trailing_colon && hex_tail(s, j)) || (s.get(j) == Some(&'.') && digit(s.get(j + 1))) {
         return None;
     }
     Some(j - i)
@@ -1402,6 +1434,30 @@ mod tests {
         assert_eq!(found(Pattern::Ipv6, "::.1"), Vec::<String>::new());
         assert_eq!(found(Pattern::Ipv6, "Host ::.1 today"), Vec::<String>::new());
         assert_eq!(found(Pattern::Ipv6, "::"), ["::"]);
+    }
+
+    #[test]
+    fn ipv6_ends_before_a_colon_and_starts_after_a_label() {
+        // A colon after the address is punctuation.
+        assert_eq!(found(Pattern::Ipv6, "host 2001:db8::1: failed"), ["2001:db8::1"]);
+        assert_eq!(found(Pattern::Ipv6, "Listen ::1: connection refused"), ["::1"]);
+        assert_eq!(found(Pattern::Ipv6, "1:2:3:4:5:6:7:8: z"), ["1:2:3:4:5:6:7:8"]);
+        // An address straight after a label is found, but not inside a longer run of groups.
+        assert_eq!(found(Pattern::Ipv6, "IPv6:2001:db8::1"), ["2001:db8::1"]);
+        assert_eq!(found(Pattern::Ipv6, "Address:fe80::1"), ["fe80::1"]);
+        assert_eq!(found(Pattern::Ipv6, "1:2:3:4:5:6:7:8::"), Vec::<String>::new());
+        assert_eq!(found(Pattern::Ipv6, "std::vector"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ip_addresses_are_not_found_inside_identifiers_with_underscores() {
+        for s in ["foo_1.2.3.4", "1.2.3.4_", "foo_1.2.3.4_bar"] {
+            assert_eq!(found(Pattern::Ipv4, s), Vec::<String>::new(), "{s}");
+        }
+        for s in ["x_::1", "::1_", "x_fe80::1"] {
+            assert_eq!(found(Pattern::Ipv6, s), Vec::<String>::new(), "{s}");
+        }
+        assert_eq!(found(Pattern::Ipv4, "(1.2.3.4)"), ["1.2.3.4"]);
     }
 
     #[test]
