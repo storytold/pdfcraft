@@ -204,10 +204,8 @@ mod live_file_dialog_tests {
         let root = root.to_path_buf();
         let guard: crate::agent_scope::Guard =
             Arc::new(move |path, _| path.starts_with(&root).then_some(()).ok_or_else(|| "outside the test folder".into()));
-        let Reply::Done(reply) = crate::agent_scope::confine(Some(&guard), || app.answer(ctx, &req)) else {
-            panic!("expected a completed reply");
-        };
-        assert_eq!(reply["ok"], true, "{reply}");
+        let reply = crate::agent_scope::confine(Some(&guard), || app.answer(ctx, &req));
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == true), "expected a successful completed reply");
     }
 
     #[test]
