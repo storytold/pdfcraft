@@ -7972,3 +7972,32 @@ to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `b00e3b24a` merged (2026-12-18)
+
+`origin/main` moved four PR merges past `5894943a1` to `b00e3b24a` (#10310 redact interpreter
+saved graphics states bounded and deeper content refused, #10312 Clear redaction counts after
+signing so the next Save writes in place, #10313 Discard a Recognize text result when the
+document was signed while it ran, #10342 Mark a click's document-script errors as such; five
+branch commits, 9 files +177/−17: engine document/session save, redact interp/tests, ui-egui
+editing/save, script_dialog, sign_ui, js_ui, ocr_ui). `merge-tree` rc 0 for both branches;
+merged `--no-ff` as `14f3ebfbd` (`feat/collab-adapter-projection`) and `9c6301f48`
+(`collab/integration`). Both heads are 0 behind `origin/main` and their trees match; `.github`
+(fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin `copoka/craft-libs@83724dbd`
+are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `9c6301f48`: `cargo xtask ci` 9/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check,
+deny and parity green; nextest 10855 run, 10850 passed (26 slow), 5 failed, 33 skipped — the
+five failures are known timing cases (adapter `a_second_tab_reads_the_page_room_without_writing_its_store`
+ModDate second boundary, forms `many_options_and_values_match_in_linear_time` 3.04 s, edit
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so` 61.3 s, sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 41.5 s, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 207.9 s) and each passes
+isolated on the same tree (0.04 s / 0.97 s / 18.05 s / 11.82 s / 34.00 s); the other red is
+the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable
+1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
