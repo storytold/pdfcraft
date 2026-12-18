@@ -819,7 +819,17 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
                 ed.choose_size(size);
                 changed = true;
             }
-            Some(Special::Script(script)) => changed |= ed.toggle_rise(script),
+            Some(Special::Script(script)) => {
+                let raised = ed.toggle_rise(script);
+                // Nothing is raised for text too small to read as off the baseline: say so, as text_script does.
+                if !raised && ed.script_too_small(script) {
+                    app.notify(match script {
+                        pdfcraft_engine::text_script::Script::Super => tl!("The text is too small to draw as superscript.").to_string(),
+                        pdfcraft_engine::text_script::Script::Sub => tl!("The text is too small to draw as subscript.").to_string(),
+                    });
+                }
+                changed |= raised;
+            }
             Some(Special::Font(pick)) => match pick {
                 FontPick::KeepSource => {
                     ed.keep_source_font();

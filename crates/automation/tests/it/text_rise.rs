@@ -66,6 +66,19 @@ fn script(doc: u64, script: &str, range: [usize; 2]) -> Value {
     json!({ "doc": doc, "page": 1, "paragraph": 1, "script": script, "range": range })
 }
 
+/// Text drawn at size 0 has text, so it is not refused as having none.
+#[test]
+fn text_drawn_at_size_zero_is_not_refused_as_having_no_text() {
+    let dir = workdir("size-zero");
+    std::fs::write(dir.join("a.pdf"), page("BT /F1 0 Tf 72 700 Td (Say hello world) Tj ET")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    match a.call("text_script", &script(doc, "superscript", [4, 9])) {
+        Err(ToolError::InvalidArgs(m)) => assert!(!m.contains("has no text") && m.contains("size"), "{m}"),
+        other => panic!("expected a refusal: {other:?}"),
+    }
+}
+
 #[test]
 fn text_too_small_to_raise_is_refused_as_too_small() {
     let dir = workdir("tiny");

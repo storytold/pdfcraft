@@ -449,8 +449,10 @@ impl LineEditor {
         };
         // Rows aligned on their own, sent with every rewrite of the paragraph while it is open
         // (a colour or size change too): nothing in the page records them, so a rewrite without
-        // them would undo them. Alone, they are sent only when they changed.
-        if l.aligns != o.aligns || self.text != self.original || style != pdfcraft_engine::BlockStyle::default() {
+        // them would undo them. Alone, they are sent only when they changed. A pending raised or
+        // lowered range is a rewrite too, though the ranges are added below: the raised run is
+        // narrower, and a row it reaches would lose its alignment.
+        if l.aligns != o.aligns || self.text != self.original || !self.rise.is_empty() || style != pdfcraft_engine::BlockStyle::default() {
             style.aligns = l.aligns.clone();
         }
         // With only a caret, a pending script stands for the selection: the character formatting goes to the raised
@@ -509,9 +511,29 @@ impl LineEditor {
     /// The script the selection (all of the text without one) is raised or lowered in by text rise.
     pub(crate) fn script(&self) -> Option<pdfcraft_engine::text_script::Script> {
         let (block, _) = self.source.as_ref()?;
-        let spans = block.edited_spans(&self.text);
+        let spans = self.run_spans(block);
         let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
         self.runs(&spans)?.script(selection.as_ref())
+    }
+
+    /// The runs that draw the text in the box: the page's own map while the text is what the page
+    /// has, else the map of the typed text ([`pdfcraft_engine::TextBlock::edited_spans`], which
+    /// for a text over 4 MB is one span, tagged with the first line).
+    fn run_spans<'b>(&self, block: &'b pdfcraft_engine::TextBlock) -> std::borrow::Cow<'b, [(Range<usize>, usize)]> {
+        if self.text == block.editor_text {
+            std::borrow::Cow::Borrowed(block.spans.as_slice())
+        } else {
+            std::borrow::Cow::Owned(block.edited_spans(&self.text))
+        }
+    }
+
+    /// Whether Superscript or Subscript on the selection (all of the text without one) would draw
+    /// some run too small to read as raised or lowered.
+    pub(crate) fn script_too_small(&self, script: pdfcraft_engine::text_script::Script) -> bool {
+        let Some((block, _)) = self.source.as_ref() else { return false };
+        let spans = self.run_spans(block);
+        let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
+        self.runs(&spans).is_some_and(|runs| runs.too_small(selection.as_ref(), script))
     }
 
     /// Format text ▸ Superscript or Subscript on the selection, or all of the text without one:
@@ -519,7 +541,7 @@ impl LineEditor {
     /// on the baseline when they already are. Whether anything is to change.
     pub(crate) fn toggle_rise(&mut self, script: pdfcraft_engine::text_script::Script) -> bool {
         let Some((block, _)) = self.source.as_ref() else { return false };
-        let spans = block.edited_spans(&self.text);
+        let spans = self.run_spans(block);
         let selection = self.selection.filter(|s| !s.is_empty()).map(|s| selected_bytes(&self.text, &s));
         let rise = self.runs(&spans).map(|runs| runs.rise_ranges(selection.as_ref(), script)).unwrap_or_default();
         let changed = !rise.is_empty();
@@ -1715,8 +1737,9 @@ mod tests {
         (app, ed)
     }
 
-    /// A size picked with Superscript is the size the run is raised from: 20 pt gives a 12 pt run
-    /// raised 6.8 pt, not the raise worked out from the size the paragraph had.
+    /// A size picked with Superscript is the size the run is raised from: the run is the picked
+    /// size times the size ratio and raised by the rise share of the picked size, not worked out
+    /// from the size the paragraph had.
     #[test]
     fn a_size_picked_with_superscript_is_the_size_it_is_raised_from() {
         let (app, mut ed) = preview_app();
@@ -1727,10 +1750,55 @@ mod tests {
         ed.choose_size(20.0);
         let ranges = ed.style().ranges;
         assert!(!ranges.is_empty());
+        let ratios = pdfcraft_engine::text_script::ScriptRatios::default();
         for r in &ranges {
             let (size, rise) = (r.size.unwrap_or_default(), r.rise.unwrap_or_default());
-            assert!((size - 12.0).abs() < 1e-9 && (rise - 6.8).abs() < 1e-9, "{ranges:?}");
+            assert!(size < 20.0 && rise > 0.0, "smaller than the picked size and raised: {ranges:?}");
+            assert!((size - 20.0 * ratios.size).abs() < 1e-9 && (rise - 20.0 * ratios.superscript_rise).abs() < 1e-9, "{ranges:?}");
         }
+    }
+
+    /// Superscript alone rewrites the paragraph, so the rows' own alignments go with it: the
+    /// raised run is narrower, and a row it reaches would lose its alignment otherwise.
+    #[test]
+    fn a_pending_script_sends_the_rows_alignments() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        ed.source = Some((doc.text_blocks(0).remove(0), doc.text_lines(0)));
+        ed.selection = Some(TextSelection::new(0, 7));
+        ed.look.aligns = vec![Some(pdfcraft_engine::TextAlign::Center), Some(pdfcraft_engine::TextAlign::Right)];
+        ed.look0.aligns = ed.look.aligns.clone();
+        assert!(ed.style().aligns.is_empty(), "nothing is sent for no change");
+        assert!(ed.toggle_rise(pdfcraft_engine::text_script::Script::Super));
+        assert_eq!(ed.style().aligns, ed.look.aligns);
+    }
+
+    /// With the text as the page has it, the runs come from the page's own map, whatever its size.
+    #[test]
+    fn the_runs_of_untyped_text_are_the_pages_own() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let block = doc.text_blocks(0).remove(0);
+        ed.text = block.editor_text.clone();
+        assert_eq!(ed.run_spans(&block).as_ref(), block.spans.as_slice());
+        ed.text.push('x');
+        assert_eq!(ed.run_spans(&block).as_ref(), block.edited_spans(&ed.text).as_slice());
+    }
+
+    /// Superscript on text too small to read as raised changes nothing, and says why.
+    #[test]
+    fn a_script_on_text_too_small_to_raise_is_reported_as_too_small() {
+        let (app, mut ed) = preview_app();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let mut lines = doc.text_lines(0);
+        lines.iter_mut().for_each(|l| l.size = 0.0000001);
+        ed.source = Some((doc.text_blocks(0).remove(0), lines));
+        ed.selection = Some(TextSelection::new(0, 7));
+        let script = pdfcraft_engine::text_script::Script::Super;
+        assert!(!ed.toggle_rise(script));
+        assert!(ed.script_too_small(script));
+        ed.choose_size(12.0);
+        assert!(!ed.script_too_small(script));
     }
 
     /// Text drawn too small to raise can be raised once a size it can be raised from is picked.

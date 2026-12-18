@@ -132,7 +132,7 @@ fn run_of(h: &Harness<'static, pdfcraft_ui_egui::PdfCraftApp>, id: pdfcraft_engi
 }
 
 /// Superscript on hidden (`3 Tr`) text raises it, and the rewrite shows it, as any edit of
-/// hidden text does: the characters stay, and Undo puts the hidden text back.
+/// hidden text does: the characters stay, and it is one undoable Edit text step.
 #[test]
 fn superscript_on_hidden_text_raises_it_and_shows_it() {
     let (mut h, id) = open_editor("BT /F1 24 Tf 3 Tr 40 150 Td (Q QQ) Tj ET");

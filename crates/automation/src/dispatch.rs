@@ -1140,12 +1140,12 @@ fn rise_ranges(
     name: &str,
 ) -> Result<Vec<Value>> {
     use pdfcraft_engine::text_script::{MIN_SCRIPT_SHIFT, Script};
-    // A run drawn smaller on the baseline reads as plain text, so the next call would shrink
-    // it again. Clearing text already in `script` does not use the distance.
+    // A smaller shift is refused as a policy: the run would be drawn smaller yet look as if it sat
+    // on the baseline. Clearing text already in `script` does not use the distance.
     if runs.script(range) != Some(script) && runs.ratios.rise(script).abs() < MIN_SCRIPT_SHIFT {
         let key = if script == Script::Super { "superscript_rise" } else { "subscript_drop" };
         return Err(ToolError::InvalidArgs(format!(
-            "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a run on the baseline does not read as {name}"
+            "{key} must be at least {MIN_SCRIPT_SHIFT} for {name}: a smaller shift would leave the run looking as if it were on the baseline"
         )));
     }
     if runs.too_small(range, script) {
@@ -1159,7 +1159,12 @@ fn rise_ranges(
         .map(|r| json!({ "range": [r.range.start, r.range.end], "size": r.size, "rise": r.rise }))
         .collect();
     if ranges.is_empty() {
-        return Err(ToolError::InvalidArgs("nothing to change: the range has no text".into()));
+        // Text drawn at a size of 0 has no size to raise it from, though the range does have text.
+        return Err(ToolError::InvalidArgs(if runs.has_text(range) {
+            format!("nothing to change: the text is drawn at a size of 0, so it cannot be drawn as {name}")
+        } else {
+            "nothing to change: the range has no text".into()
+        }));
     }
     if ranges.len() > crate::json::MAX_STYLE_RANGES {
         return Err(ToolError::InvalidArgs(format!(
