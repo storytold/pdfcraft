@@ -558,6 +558,7 @@ fn text_lines_in(
             l.actual_text |= s.actual_text;
             l.clips |= s.state.render_mode >= 4;
             l.path_clipped |= s.path_clipped;
+            l.hides |= s.state.render_mode == 3;
             if l.unreadable_mode.is_none() {
                 l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
             }
@@ -587,6 +588,7 @@ fn text_lines_in(
                 actual_text: s.actual_text,
                 clips: s.state.render_mode >= 4,
                 path_clipped: s.path_clipped,
+                hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
                 runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
                 soft_break: s.soft_break,
@@ -682,6 +684,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.actual_text |= s.actual_text;
         l.clips |= s.state.render_mode >= 4;
         l.path_clipped |= s.path_clipped;
+        l.hides |= s.state.render_mode == 3;
         if l.unreadable_mode.is_none() {
             l.unreadable_mode = s.state.unreadable.as_deref().map(str::to_owned);
         }
@@ -710,6 +713,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             actual_text: s.actual_text,
             clips: s.state.render_mode >= 4,
             path_clipped: s.path_clipped,
+            hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
             runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
             soft_break: s.soft_break,
