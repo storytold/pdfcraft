@@ -42,6 +42,8 @@ impl TextFilter {
 
 mod search;
 
+pub use search::SearchText;
+
 /// Whether `(x, y)` lies in or on the convex quadrilateral `quad`, whichever way it winds. A
 /// quad with a NaN corner, or no area, holds nothing.
 fn quad_contains(quad: &[[f32; 2]; 4], x: f32, y: f32) -> bool {
@@ -189,6 +191,12 @@ impl PageText {
     /// Search with Acrobat's find options, returning at most `limit` glyph ranges.
     pub fn find_opts_limited(&self, needle: &str, case_sensitive: bool, whole_words: bool, limit: usize) -> Vec<std::ops::Range<usize>> {
         search::find(self, needle, case_sensitive, whole_words, limit)
+    }
+
+    /// The page's text prepared for search in one case mode ([`SearchText`]), for many searches:
+    /// [`Self::find_opts`] prepares it again for each.
+    pub fn search_text(&self, case_sensitive: bool) -> SearchText {
+        SearchText::new(self, case_sensitive)
     }
 
     /// Glyph ranges of the matches a character matcher finds in the page text (words and lines
