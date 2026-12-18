@@ -8152,3 +8152,26 @@ is resolved and #9753/#9770 stay MERGEABLE.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `78522f062` merged (2026-12-18)
+
+`origin/main` moved four commits past `a05f4d973` to `78522f062` (merge #10458
+plus #10195 print-as-image: keep the shared scale for monochrome and
+low-resolution print, pin the shared scale's limits; 2 files +130/−9:
+`crates/engine/src/print_raster.rs`, `crates/engine/src/tests.rs`).
+`merge-tree` rc 0 for both branches; merged `--no-ff` as `51dc51851`
+(`collab/integration`) and `ef36304bf` (`feat/collab-adapter-projection`). Both
+heads are 0 behind `origin/main` and their trees match (`e5ba4aefa6`); `.github`
+(fork base), `Cargo.toml`/`Cargo.lock` and pins `copoka/craft-libs@83724dbd` and
+`craft-crdt c87184c6` are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, umask 022) at merge head
+`51dc51851`: `cargo xtask ci` 10/11 — fmt, pdf-deps, cli-no-default-features,
+layers 41, wasm (33 crates), i18n-report, license-check, deny and parity green;
+nextest 11104 run, 11104 passed (10 slow), 33 skipped, 0 failed; the one red is
+the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy
+under stable 1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land
+(both OPEN); the local page-room slice 1.37–1.43 is closed.
