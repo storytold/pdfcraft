@@ -2441,14 +2441,18 @@ fn data_instances_are_added_and_removed_in_the_packet() {
     // Remove the second row: the third's value moves up.
     let mut second = parent.clone();
     second.push(("row".into(), 1));
-    assert!(remove_data_instance(&mut doc, &second).unwrap().written);
+    let removal = remove_data_instance(&mut doc, &second).unwrap();
+    assert!(removal.written);
+    assert_eq!(removal.removed, [second]);
     let data = crate::script::data_of(&doc).unwrap();
     assert_eq!(data.count(&parent, "row"), 3);
     assert_eq!(data.text_at(&p), None, "the row holding 42 is gone");
     // Removing what isn't there is nothing.
     let mut tenth = parent.clone();
     tenth.push(("row".into(), 9));
-    assert!(!remove_data_instance(&mut doc, &tenth).unwrap().written);
+    let skipped = remove_data_instance(&mut doc, &tenth).unwrap();
+    assert!(!skipped.written);
+    assert!(skipped.removed.is_empty());
     // The layout follows the data: three rows of fields.
     let (tpl, _) = parse(&scripted_template()).unwrap();
     rerender(&mut doc, &tpl).unwrap();
