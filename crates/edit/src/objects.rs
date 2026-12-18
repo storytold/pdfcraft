@@ -13,7 +13,8 @@ mod clip;
 pub use clip::{CopiedObjects, copy_objects, paste_objects};
 
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
-const MAX_PAGE_OBJECTS: usize = 10_000;
+pub(crate) const MAX_PAGE_OBJECTS: usize = 10_000;
+pub(crate) const MAX_PAGE_OPERATIONS: usize = 100_000;
 pub(crate) const MAX_COORDINATE: f64 = 1e9;
 /// The deepest graphics state stack the mixed-object inventory reads. A page transform wraps the
 /// existing content in one more saved state, so it has to check the peak of the wrapped sequence
@@ -396,7 +397,7 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<ContentStream>, Ed
             remaining.checked_sub(bytes.len()).ok_or_else(|| EditError::Invalid("the page content is too large for group selection".into()))?;
         let parsed = pdfcraft_content::parse(&bytes);
         operations = operations.saturating_add(parsed.ops.len());
-        if operations > 100_000 {
+        if operations > MAX_PAGE_OPERATIONS {
             return Err(EditError::Invalid("this page has too many content operations for group selection".into()));
         }
         for op in parsed.ops {

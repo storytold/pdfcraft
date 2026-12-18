@@ -192,6 +192,32 @@ fn added_page() -> Document {
     ])
 }
 
+/// A one-page document with one unfiltered content stream holding `body`.
+fn single_content_page(body: &str) -> Document {
+    document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
+    ])
+}
+
+/// A one-page document whose `/Contents` lists `count` separate small streams, each drawing an
+/// empty saved graphics state.
+fn page_with_small_content_streams(count: usize) -> Document {
+    let body = "q\nQ\n";
+    let refs = (4..4 + count).map(|i| format!("{i} 0 R")).collect::<Vec<_>>().join(" ");
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents [{refs}] >>").into_bytes(),
+    ];
+    for _ in 0..count {
+        objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes());
+    }
+    document(objs)
+}
+
 /// A text item to add, at `rect` in display space.
 fn text_item(text: &str, rect: [f64; 4]) -> crate::Content {
     crate::Content::Text(crate::AddedText { rect, text: text.into(), ..Default::default() })
@@ -540,6 +566,92 @@ fn a_wrapper_that_would_nest_the_graphics_state_past_the_limit_is_refused() {
     assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no object was added");
 }
 
+/// The inventory reads at most 10,000 `/Contents` entries. Wrapping adds its opener and closer,
+/// so a page with 9,998 entries still becomes a listable 10,000-stream page.
+#[test]
+fn a_page_at_the_stream_limit_after_wrapping_is_accepted_and_lists() {
+    let mut doc = page_with_small_content_streams(9_998);
+    crate::editable_objects(&doc, 0).expect("the page is listable before the wrapper");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let entries = content_entries(&doc, 0);
+    assert_eq!(entries.len(), 10_000, "the wrapper's two streams are listed beside the page's own");
+    let rewritten = streams(&doc, 0);
+    assert_eq!(rewritten.first().map(String::as_str), Some("q\n1 0 0 1 10 20 cm\n"));
+    assert_eq!(rewritten.last().map(String::as_str), Some("\nQ\n"));
+    crate::editable_objects(&doc, 0).expect("the wrapped page at the stream limit still lists");
+}
+
+/// One more original stream is still listable on its own, but the wrapper's two would take it
+/// past the inventory's stream limit. The transform refuses it before adding anything.
+#[test]
+fn a_wrapper_that_would_push_the_stream_count_past_the_limit_is_refused() {
+    let mut doc = page_with_small_content_streams(9_999);
+    crate::editable_objects(&doc, 0).expect("9,999 content streams are still within the inventory limit");
+    let entries_before = content_entries(&doc, 0);
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!doc.is_modified());
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "a wrapper past the stream limit is refused: {refused:?}");
+    assert!(!doc.is_modified(), "a refused wrapper writes nothing");
+    assert_eq!(content_entries(&doc, 0), entries_before, "no wrapper stream was added or replaced");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no object was added");
+}
+
+/// The inventory reads at most 100,000 operations across the wrapped page's streams. The wrapper
+/// contributes its `q`, `cm` and `Q`, so 99,997 original operations land exactly on the limit.
+#[test]
+fn a_page_whose_wrapped_operations_reach_the_limit_is_accepted_and_lists() {
+    let body = "0 j\n".repeat(99_997);
+    let mut doc = single_content_page(&body);
+    crate::editable_objects(&doc, 0).expect("the content is within the inventory limit before wrapping");
+    assert!(transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(content_entries(&doc, 0).len(), 3, "the wrapper's two streams surround the content");
+    crate::editable_objects(&doc, 0).expect("the wrapped page at exactly 100,000 operations still lists");
+}
+
+/// 99,998 operations are listable before the transform, but the wrapper's three would make
+/// 100,001. It is refused before wrapping, replacing content or recording anything.
+#[test]
+fn a_wrapper_that_would_push_the_operation_count_past_the_limit_is_refused() {
+    let body = "0 j\n".repeat(99_998);
+    let mut doc = single_content_page(&body);
+    crate::editable_objects(&doc, 0).expect("99,998 operations are within the inventory limit before wrapping");
+    let entries_before = content_entries(&doc, 0);
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!doc.is_modified());
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "a wrapper past the operation limit is refused: {refused:?}");
+    assert!(!doc.is_modified(), "a refused wrapper writes nothing");
+    assert_eq!(content_entries(&doc, 0), entries_before, "no wrapper stream was added or replaced");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no object was added");
+}
+
+/// The joined scan can treat an unterminated comment in one stream as swallowing the start of
+/// the next, but the inventory counts each stream separately. The wrapper's budget must use that
+/// same stream-by-stream count so it does not accept a page that cannot be listed afterwards.
+#[test]
+fn a_comment_spanning_streams_does_not_hide_operations_from_the_wrapper_limit() {
+    let body = "0 j\n".repeat(99_998);
+    let mut doc = document(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] >>".to_vec(),
+        b"<< /Length 18 >>\nstream\n% no newline here!\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()).into_bytes(),
+    ]);
+    crate::editable_objects(&doc, 0).expect("99,998 operations counted per stream are within the inventory limit");
+    let entries_before = content_entries(&doc, 0);
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!doc.is_modified());
+    let refused = transform_page_content(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "the wrapper's three operations exceed the limit: {refused:?}");
+    assert!(!doc.is_modified(), "a refused wrapper writes nothing");
+    assert_eq!(content_entries(&doc, 0), entries_before, "no wrapper stream was added or replaced");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no object was added");
+}
+
 /// A page can have many unmatched `Q`s without ever saving a state: they are no-ops in the
 /// original, and the rewrite deletes them before the wrapper's single `q` is added. If they were
 /// padded instead, the wrapper would exceed the inventory's limit; removing them keeps the page
@@ -764,7 +876,7 @@ fn a_singular_matrix_still_flattens_a_page_without_added_items() {
 
 #[test]
 fn wrapping_a_page_copies_only_the_streams_of_its_added_items() {
-    let large = "0 0 m 1 1 l S\n".repeat(100_000);
+    let large = format!("% {}\n0 0 m 1 1 l S\n", "x".repeat(100_000));
     let marked = "q 1 0 0 1 0 0 cm 10 10 30 20 re f Q";
     let mut objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
@@ -1447,6 +1559,56 @@ fn a_placed_item_from_a_recorded_basis_composes_another_transform() {
     close_to(&numbers_in(&doc, &params, b"Rect"), &[25.0, 23.0, 65.0, 43.0], "the twice moved box");
     close_to(&numbers_in(&doc, &params, b"PCPlacement"), &crate::transform::followed(first, second), "the wrapper placements composed in order");
     close_to(&added_object_box(&doc, 0), &[25.0, 23.0, 65.0, 43.0], "the reported user-space box");
+}
+
+/// Two invertible shears can compose to a matrix whose determinant is zero in f64. Once the item
+/// records the first shear, applying it again would leave a placement later edits cannot invert.
+/// The second transform refuses before writing and leaves the first placement and box intact.
+#[test]
+fn a_second_transform_with_a_singular_composed_placement_is_refused() {
+    let mut doc = added_page();
+    let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &image).unwrap();
+    let near_singular = [1.0, 1.0, 1.0, 1.00000001, 0.0, 0.0];
+    assert!(transform_page_content(&mut doc, 0, near_singular).unwrap());
+    let mut doc = reopen(&doc);
+    let before_entries = content_entries(&doc, 0);
+    let before_params = added_parameters(&doc, 0);
+    let before_placement = numbers_in(&doc, &before_params, b"PCPlacement");
+    let before_rect = numbers_in(&doc, &before_params, b"Rect");
+    close_to(&before_placement, &near_singular, "the placement recorded by the first transform");
+    let before_box = added_object_box(&doc, 0);
+    let saved = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!doc.is_modified());
+    let refused = transform_page_content(&mut doc, 0, near_singular);
+    assert!(matches!(refused, Err(EditError::Invalid(_))), "a singular composed placement is refused: {refused:?}");
+    assert!(!doc.is_modified(), "a refused composed placement writes nothing");
+    assert_eq!(content_entries(&doc, 0), before_entries, "no wrapper or copied stream was added");
+    let after_params = added_parameters(&doc, 0);
+    assert_eq!(after_params, before_params, "the recorded parameters are unchanged");
+    assert_eq!(numbers_in(&doc, &after_params, b"PCPlacement"), before_placement, "the previous placement is intact");
+    assert_eq!(numbers_in(&doc, &after_params, b"Rect"), before_rect, "the previous box is intact");
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), saved, "no object was added");
+    assert_eq!(added_object_box(&doc, 0), before_box, "the item is still listed at its previous box");
+}
+
+/// An ordinary shear composed with itself stays invertible, so repeated transforms still succeed
+/// and the recorded placement picks up the second shear.
+#[test]
+fn an_ordinary_repeated_shear_evolves_the_recorded_placement() {
+    let mut doc = added_page();
+    let image = image_item(&mut doc, [20.0, 20.0, 60.0, 40.0]);
+    crate::add_content(&mut doc, 0, &image).unwrap();
+    let shear = [1.0, 0.1, 0.0, 1.0, 0.0, 0.0];
+    assert!(transform_page_content(&mut doc, 0, shear).unwrap());
+    assert!(transform_page_content(&mut doc, 0, shear).unwrap());
+    let doc = reopen(&doc);
+    let params = added_parameters(&doc, 0);
+    let placement = numbers_in(&doc, &params, b"PCPlacement");
+    close_to(&placement, &[1.0, 0.2, 0.0, 1.0, 0.0, 0.0], "the two shears composed in order");
+    assert_ne!(placement, shear, "the placement evolved with the second transform");
+    close_to(&numbers_in(&doc, &params, b"Rect"), &[20.0, 24.0, 60.0, 52.0], "the twice sheared box");
+    close_to(&added_object_box(&doc, 0), &[20.0, 24.0, 60.0, 52.0], "the listed item after both shears");
 }
 
 /// A translation-only placement keeps cancelling in the stream exactly as before.

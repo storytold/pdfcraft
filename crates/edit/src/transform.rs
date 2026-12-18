@@ -51,9 +51,9 @@ fn transform_page_content_with(
     }
     let p = page_dict(doc, page)?;
     // Read only the stream references and dictionaries here. Wrapping passes every plain stream
-    // through unchanged, so its bytes are never needed: decoding (and keeping) them would cost
-    // their full inflated size and could refuse a page whose filter this build cannot decode but
-    // the reader that displayed it did. Only marked added-item streams are decoded below.
+    // through unchanged. The page's content is decoded once below to scan it for unmatched `Q`
+    // operators; only marked added-item streams are decoded here, so a plain stream whose filter
+    // this build cannot decode is not refused here.
     let Some(entries) = PageStreams::dictionaries(doc, &p.dict) else {
         return Err(EditError::Invalid(format!("the content of page {} could not be read", page.saturating_add(1))));
     };
@@ -87,7 +87,7 @@ fn transform_page_content_with(
             page.saturating_add(1)
         )));
     }
-    let RewrittenContent { data: rewritten, peak } = balanced_content(&streams, page)?;
+    let RewrittenContent { data: rewritten, peak, operations } = balanced_content(&streams, page)?;
     // The wrapper saves one state before the content starts, so its own `q` adds one level to the
     // deepest nesting the content reaches. The inventory refuses a page once its save stack goes
     // past `MAX_GRAPHICS_STATE_DEPTH`; refuse the same pages here before annotations or content
@@ -95,6 +95,21 @@ fn transform_page_content_with(
     if peak.saturating_add(1) > crate::objects::MAX_GRAPHICS_STATE_DEPTH {
         return Err(EditError::Invalid(format!(
             "wrapping the content of page {} would nest the graphics state deeper than the object list supports",
+            page.saturating_add(1)
+        )));
+    }
+    // The inventory also refuses a page with more than 10,000 content streams or more than
+    // 100,000 parsed operations. Wrapping adds an opener and a closer (one `q`, one `cm`, one `Q`
+    // between them); refuse before writing rather than leave a page that can no longer be listed.
+    if entries.len().saturating_add(2) > crate::objects::MAX_PAGE_OBJECTS {
+        return Err(EditError::Invalid(format!(
+            "wrapping the content of page {} would leave more content streams than the object list supports",
+            page.saturating_add(1)
+        )));
+    }
+    if operations.saturating_add(3) > crate::objects::MAX_PAGE_OPERATIONS {
+        return Err(EditError::Invalid(format!(
+            "wrapping the content of page {} would leave more content operations than the object list supports",
             page.saturating_add(1)
         )));
     }
@@ -208,6 +223,8 @@ struct RewrittenContent {
     data: Option<Vec<Vec<u8>>>,
     /// The deepest save stack the effective content reaches on its own.
     peak: usize,
+    /// How many operators the inventory reads in the content once the unmatched `Q`s are removed.
+    operations: usize,
 }
 
 /// Scan the page's existing content in `/Contents` order. Returns the rewritten bytes of the
@@ -244,7 +261,15 @@ fn balanced_content(streams: &[crate::text::ContentStream], page: usize) -> Resu
         }
     }
     let rewritten = unmatched.iter().any(|&u| u).then(|| crate::text::splice(&pieces, &ops, |i| (Vec::new(), !unmatched[i])));
-    Ok(RewrittenContent { data: rewritten, peak })
+    // Count the operators the way `objects::checked_streams` will read the wrapped page: one
+    // stream at a time. The joined parse above can swallow operators after a stream ends in an
+    // unterminated comment, so its count can be smaller than the inventory's even though the
+    // rewrite kept those bytes. The rewritten pieces include the removed unmatched `Q`s.
+    let operations = match &rewritten {
+        Some(data) => data.iter().map(|bytes| pdfcraft_content::parse(bytes).ops.len()).sum(),
+        None => streams.iter().map(|stream| pdfcraft_content::parse(&stream.data).ops.len()).sum(),
+    };
+    Ok(RewrittenContent { data: rewritten, peak, operations })
 }
 
 /// `first` composed with `then` (`first × then`, the PDF row-vector convention): a point is
@@ -442,6 +467,14 @@ fn placed_added_item(
     let placement = already.map_or(m, |old| followed(old, m));
     if !placement.iter().all(|v| v.is_finite()) {
         return Err(EditError::Invalid("an added item's placement cannot be represented".into()));
+    }
+    // A second transform composes on top of the record already there. Each matrix can be
+    // invertible on its own while the composition cancels in f64 (for example
+    // `[1,1,1,1.00000001,0,0]` applied twice); storing that would make the next regeneration or
+    // move fail on the recorded placement, so refuse this transform before writing anything and
+    // leave the previous record as it was.
+    if inverted(placement).is_none() {
+        return Err(EditError::Invalid("an added item's composed placement would have a singular linear part".into()));
     }
     let rect = match source {
         Some(source) => {
