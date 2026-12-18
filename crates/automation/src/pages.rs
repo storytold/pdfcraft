@@ -77,6 +77,8 @@ impl Automation {
         // (tools that change one drop this cache so the next render reads it again).
         let config =
             self.session.render_config(id).unwrap_or_else(|| RenderConfig { password: doc.password.as_deref().map(Arc::from), ..Default::default() });
+        // `page_render` shows the page as the viewer does, overprint preview included.
+        let config = RenderConfig { overprint_preview: self.session.overprint_preview(id).unwrap_or(false), ..config };
         let fresh = || (doc.display.clone(), PageRenderer::new(doc.display.clone(), config.clone()));
         let entry = self.renderers.entry(id).or_insert_with(fresh);
         if !Arc::ptr_eq(&entry.0, &doc.display) {
@@ -554,7 +556,7 @@ pub(crate) fn rendered_content(out: &pdfcraft_render::RenderedPage, page: usize)
 
 /// What a render warning means, in the words `pdfcraft-cli render` prints for it.
 fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
-    use pdfcraft_render::RenderWarning;
+    use pdfcraft_render::{InkFallback, RenderWarning};
     match warning {
         RenderWarning::ContentTruncated => {
             "content past the page's safety budget, or a picture whose JBIG2 mask is past a decoder limit, was skipped"
@@ -562,6 +564,15 @@ fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str 
         RenderWarning::ColourFallback => "a colour that could not be computed was painted in a fallback colour",
         RenderWarning::MalformedIndexedImage => "an image with a malformed Indexed colour table may be drawn wrongly or not at all",
         RenderWarning::Type3WidthsMissing => "a Type 3 font has no /Widths; its glyphs were spaced by the widths their glyph procedures give",
+        RenderWarning::OverprintPreviewOff(why) => match why {
+            InkFallback::ViewSettings => {
+                "overprint preview is off for this page: a view setting it can't follow is on (a password, hidden layers or comments, reading colours, an explicit JBIG2 allowance, or fields the document's scripts show)"
+            }
+            InkFallback::TooManyInks => "overprint preview is off for this page: it paints more than 32 spot inks, the most that are separated",
+            InkFallback::TooSlow => "overprint preview is off for this page: drawing it ink by ink took too long",
+            InkFallback::Busy => "overprint preview is off for this page: other pages were being drawn ink by ink",
+            _ => "overprint preview is off for this page: it could not be separated into inks",
+        },
     }
 }
 

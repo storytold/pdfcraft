@@ -52,6 +52,10 @@ pub struct Document {
     pub(crate) sig_cache: Arc<pdfcraft_sign::DigestCache>,
     pub(crate) editor: Option<Editor>,
     pub(crate) config: RenderConfig,
+    /// Whether the view draws pages ink by ink ([`Session::set_overprint_preview`]). Only the
+    /// view's configurations take it ([`crate::view_config`]); `config` never does, so exports,
+    /// printing and OCR draw the page as usual.
+    pub(crate) overprint_preview: bool,
     /// What field scripts printed or asked for (see [`Session::take_js_output`]).
     pub(crate) js_output: js::JsOutput,
     pub(crate) js_runtime: js::Runtime,

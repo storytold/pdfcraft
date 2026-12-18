@@ -66,6 +66,7 @@ mod ocr;
 mod open_action;
 mod optimize;
 mod organize_drag;
+mod overprint_preview;
 mod page_view;
 mod pageboxes;
 mod pages_panel_drop;

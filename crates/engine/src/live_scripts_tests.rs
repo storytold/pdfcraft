@@ -346,3 +346,25 @@ fn a_script_refused_before_it_runs_keeps_the_pages_timers() {
     assert!(refused.error.is_some(), "the script is refused");
     assert_eq!(s.next_timer(id), Some(10.0), "and the interval still runs");
 }
+
+#[test]
+fn switching_the_overprint_preview_keeps_the_fields_the_scripts_turned() {
+    let mut s = Session::new();
+    let id = s.open("animation.pdf", None, Arc::new(animation_pdf()), None).unwrap();
+    s.show_page(id, 0, 1000.0);
+    s.run_timers(id, 1100.0);
+    assert_eq!(shown(&s, id, 0, 100, 150), GREEN);
+    assert!(s.set_overprint_preview(id, true));
+    let pool = &s.get(id).unwrap().renderer;
+    pool.set_queue(vec![pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() }]);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let page = loop {
+        if let Some(page) = pool.try_recv() {
+            break page;
+        }
+        assert!(std::time::Instant::now() < deadline, "no render");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let i = ((150 * page.width + 100) * 4) as usize;
+    assert_eq!(page.rgba[i..i + 4], GREEN, "the frame the script turned to stays");
+}
