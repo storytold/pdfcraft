@@ -780,7 +780,8 @@ fn search_results_list(ui: &mut egui::Ui, t: &Tokens, query: &str, typed: bool, 
                         let label = format!("{} › {}", tab.label(), text);
                         let highlighted = i == state.highlight.min(last);
                         let row = egui::Button::selectable(highlighted, RichText::new(&label).color(t.text)).truncate();
-                        let resp = ui.add_sized([width, 0.0], row).on_hover_text(&label);
+                        // Left-aligned like a menu, so a short row lines up with the truncated ones.
+                        let resp = ui.add(row.min_size(egui::vec2(width, 0.0))).on_hover_text(&label);
                         if highlighted && typed_or_moved {
                             resp.scroll_to_me(None);
                         }
@@ -1210,7 +1211,7 @@ fn font_list(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, name: egui::Id, d
                 let mut row = |ui: &mut egui::Ui, font: UiFont| {
                     let label = font.label().to_owned();
                     let button = egui::Button::selectable(font == current, label.clone()).truncate();
-                    if ui.add_sized([ROW_WIDTH, 0.0], button).on_hover_text(&label).clicked() {
+                    if ui.add(button.min_size(egui::vec2(ROW_WIDTH, 0.0))).on_hover_text(&label).clicked() {
                         picked = Some(font);
                         ui.close();
                     }
