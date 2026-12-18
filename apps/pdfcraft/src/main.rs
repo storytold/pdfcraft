@@ -891,7 +891,7 @@ fn app_creator<'a>(
         // a file error shows with it instead of replacing it.
         #[cfg(windows)]
         if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
-            notify_failed_update(&mut app, &paths);
+            notify_failed_update(&mut app, &cc.egui_ctx, &paths);
         }
         for (k, v) in options {
             let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
@@ -920,11 +920,15 @@ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::De
 
 /// Show the reason the Windows update helper left for the next launch (#5546).
 #[cfg(windows)]
-fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
-    if let Some(shown) = update_failure::take(paths) {
+fn notify_failed_update(app: &mut PdfCraftApp, ctx: &egui::Context, paths: &craft_update::Paths) {
+    use pdfcraft_ui_egui::i18n;
+
+    if let Some((claim, shown)) = update_failure::pending(paths) {
         // The helper's message can include a private recovery path. Keep it in the local notice.
         log::warn!("the last update didn't install");
-        app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
+        let title = i18n::fmt(i18n::t("The last update didn't install: {error}"), &[("error", &shown)]);
+        app.notify(title.clone());
+        claim.acknowledge_after_display(ctx, title);
     }
 }
 
