@@ -17,9 +17,14 @@ fn n(v: f64) -> String {
 }
 
 /// `s` with an indirect `/Filter` (or one in a filter array) made direct, so the decoder sees
-/// the filter chain instead of an empty one. Only validated filter names up to the decoder's
-/// chain limit are copied; anything else keeps the stream as it was. `/DecodeParms` stays to
-/// `decoding_view`, which the decoder goes through and which resolves them too.
+/// the filter chain instead of an empty one. Only validated filter names are copied: the raw
+/// array is bounded by `MAX_CHAIN + 1` because one `/Crypt` entry is left out by
+/// `Stream::filters` and does not count toward the chain limit. Anything else keeps the stream
+/// as it was. `/DecodeParms` stays to `decoding_view`, which the decoder goes through and which
+/// resolves them too.
+///
+/// Related: #10039 moves resolving `/Filter` references into craft-libs' COS layer, at which
+/// point this helper can go.
 fn direct_filter<'a>(doc: &Document, s: &'a Stream) -> std::borrow::Cow<'a, Stream> {
     let Some(filter) = s.dict.get(b"Filter") else { return std::borrow::Cow::Borrowed(s) };
     let needs = match filter {
@@ -33,15 +38,17 @@ fn direct_filter<'a>(doc: &Document, s: &'a Stream) -> std::borrow::Cow<'a, Stre
     let resolved = doc.resolve(filter);
     let direct = match &*resolved {
         Object::Name(name) => Some(Object::Name(name.clone())),
-        Object::Array(items) if items.len() <= pdfcraft_filters::MAX_CHAIN => {
-            let names: Option<Vec<Object>> = items
+        Object::Array(items) if items.len() <= pdfcraft_filters::MAX_CHAIN + 1 => {
+            let names: Option<Vec<Vec<u8>>> = items
                 .iter()
                 .map(|i| match &*doc.resolve(i) {
-                    Object::Name(name) => Some(Object::Name(name.clone())),
+                    Object::Name(name) => Some(name.clone()),
                     _ => None,
                 })
                 .collect();
-            names.map(Object::Array)
+            names
+                .filter(|names| names.iter().filter(|name| name.as_slice() != b"Crypt").count() <= pdfcraft_filters::MAX_CHAIN)
+                .map(|names| Object::Array(names.into_iter().map(Object::Name).collect()))
         }
         _ => None,
     };
