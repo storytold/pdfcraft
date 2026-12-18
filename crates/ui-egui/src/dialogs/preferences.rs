@@ -423,12 +423,16 @@ impl PdfCraftApp {
         let PreferencesSession { state, draft, selection, host, answers } = &mut session;
         let ctx = ui.ctx().clone();
         let output = {
-            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-            let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
             // The row's help text isn't a live region: say macOS's answer once, when it comes (#8573).
             // Not in a measuring pass, where the announcement is dropped and the answer would be lost.
+            // The answer is taken before the texts are built: macOS marks it after storing the
+            // status, so texts built after the take read that status, not the one before it.
             #[cfg(target_os = "macos")]
-            if !craft::ui::runtime::measure::active(&ctx) && crate::platform::macos_default_app::take_answer() {
+            let answered = !craft::ui::runtime::measure::active(&ctx) && crate::platform::macos_default_app::take_answer();
+            #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+            let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
+            #[cfg(target_os = "macos")]
+            if answered {
                 use craft::ui::runtime::access::{Politeness, announce};
                 announce(&ctx, prefs.texts.default_app.status.clone(), Politeness::Polite);
             }
