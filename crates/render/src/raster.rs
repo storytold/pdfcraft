@@ -454,9 +454,10 @@ fn render_page<'a>(
                 if config.reject_oversize && (!(req.scale.is_finite() && req.scale > 0.0) || req.scale > scale) {
                     return Err((
                         format!(
-                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale})",
+                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale}, about {max_dpi} dpi for this page)",
                             req.page.saturating_add(1),
-                            req_scale = req.scale
+                            req_scale = req.scale,
+                            max_dpi = (scale * 72.0).floor()
                         ),
                         false,
                     ));

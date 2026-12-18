@@ -2000,6 +2000,9 @@ trailer << /Root 1 0 R >>
     let mut renderer = PageRenderer::new(Arc::new(pdf.to_vec()), config);
     let whole = renderer.render(RenderRequest { page: 0, scale: 4.0, ..Default::default() });
     assert!(whole.error.as_deref().is_some_and(|error| error.contains("exceeds renderer limits")));
+    // The limit is also named in dpi (72 * the maximum scale, rounded down), which is what the CLI's --dpi takes.
+    let max_dpi = (effective_scale(14_400.0, 14_400.0, 4.0) * 72.0).floor();
+    assert!(whole.error.as_deref().is_some_and(|error| error.contains(&format!("about {max_dpi} dpi"))), "{:?}", whole.error);
     let tile = renderer.render(RenderRequest { page: 0, tile: Some(Tile { x: 0, y: 0, w: 32, h: 32 }), scale: 4.0, ..Default::default() });
     assert!(tile.error.is_none(), "tiled rendering must remain available: {:?}", tile.error);
     assert_eq!((tile.width, tile.height), (32, 32));
