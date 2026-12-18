@@ -224,7 +224,17 @@ mod native {
 
     impl Drop for WorkDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // On Windows a `soffice.bin` that outlives the launcher can still hold the folder as
+            // its current folder (or hold files in it) for a moment, so a first removal may fail.
+            // Retry briefly; a folder that still can't be removed stays in the temporary folder.
+            for attempt in 0..5 {
+                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                    break;
+                }
+                if attempt < 4 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
         }
     }
 
