@@ -113,6 +113,7 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
     let Ok(Some(packet)) = datasets_packet(doc) else { return Ok(Vec::new()) };
     let Some(data) = parse_datasets_packet(&packet) else { return Ok(Vec::new()) };
     Ok(with_template(doc, None, |tpl| {
+        let own_node = tpl.is_some_and(|t| t.match_template);
         let mut candidates: Vec<(String, DataPath, String)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         if let Some(t) = tpl {
@@ -196,8 +197,12 @@ fn password_dataset_wants(doc: &Document) -> Result<Vec<Want>, XfaError> {
         candidates
             .into_iter()
             .filter_map(|(som, path, default)| {
+                // In `matchTemplate` mode a field binds an element only, never an attribute.
+                if own_node && data.get(&path).is_none() {
+                    return None;
+                }
                 let cur = data.value_at(&path)?;
-                (!cur.is_empty() && cur != default).then_some(Want { som, path, text: default, ensure: false })
+                (!cur.is_empty() && cur != default).then_some(Want { som, path, text: default, ensure: false, own_node })
             })
             .collect()
     }))
