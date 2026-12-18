@@ -2433,6 +2433,42 @@ fn a_page_change_while_thumbnails_are_dragged_does_not_scroll_the_pages_panel() 
     assert_eq!(thumbnail_rect(&h, 1), first, "the panel stays put under the drag");
 }
 
+/// A view rotation turns the Pages panel's thumbnails too: a quarter turn makes a portrait card landscape.
+#[test]
+fn rotating_the_view_turns_the_pages_panel_thumbnails() {
+    let mut h = pages_panel_harness(&[(200, 300); 3]);
+    let before = thumbnail_rect(&h, 1);
+    assert!(before.height() > before.width(), "a portrait page makes a portrait card");
+    h.execute("view.rotate.cw");
+    h.run_steps(4);
+    let after = thumbnail_rect(&h, 1);
+    assert!(after.width() > after.height(), "the quarter-turned page makes a landscape card");
+}
+
+/// Turns the view a quarter `times`, letting the panel settle after each.
+fn turn(h: &mut Harness<'static, PdfCraftApp>, times: usize) {
+    for _ in 0..times {
+        h.execute("view.rotate.cw");
+        h.run_steps(4);
+    }
+}
+
+/// Turning the view changes the card shape; the Pages panel scrolls the current page back into view.
+#[test]
+fn rotating_the_view_keeps_a_far_current_page_in_view_in_the_pages_panel() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    h.state_mut().views[0].go_to_page(24);
+    h.run_steps(4);
+    assert!(thumbnail_in_view(&h, 25));
+    turn(&mut h, 1);
+    assert_eq!(h.state().views[0].current(), 24);
+    assert!(thumbnail_in_view(&h, 25), "after 90");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 180");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 270");
+}
+
 /// #444, #186: a mouse-wheel notch scrolls as far as the scroll speed preference says;
 /// trackpad (point) scrolling keeps its own speed. The choice is saved.
 #[test]
