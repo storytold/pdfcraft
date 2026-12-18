@@ -270,7 +270,7 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
     let saved = app.persist();
     let mut restored = PiDFApp::new();
     restored.restore(&saved);
-    assert_eq!((restored.text_size, restored.link_preview_size, restored.ui_font), (120, 150, pidf_ui_egui::theme::UiFont::Ubuntu));
+    assert_eq!((restored.text_size, restored.link_preview_size, restored.ui_font.clone()), (120, 150, pidf_ui_egui::theme::UiFont::Ubuntu));
     let hostile = saved
         .replace("\"text_size\":120", "\"text_size\":400")
         .replace("\"link_preview_size\":150", "\"link_preview_size\":-3")
@@ -278,7 +278,7 @@ fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
     assert_ne!(hostile, saved, "the saved settings name both");
     let mut checked = PiDFApp::new();
     checked.restore(&hostile);
-    assert_eq!((checked.text_size, checked.link_preview_size, checked.ui_font), (100, 100, pidf_ui_egui::theme::UiFont::Inter));
+    assert_eq!((checked.text_size, checked.link_preview_size, checked.ui_font.clone()), (100, 100, pidf_ui_egui::theme::UiFont::Inter));
 }
 
 /// The same three as view options (the command line and the control channel), checked.
@@ -288,10 +288,14 @@ fn text_size_preview_size_and_font_are_view_options() {
     app.set_option("ui-font", "hack").unwrap();
     app.set_option("text-size", "110%").unwrap();
     app.set_option("link-preview-size", "75").unwrap();
-    assert_eq!((app.ui_font, app.text_size, app.link_preview_size), (pidf_ui_egui::theme::UiFont::Hack, 110, 75));
+    assert_eq!((app.ui_font.clone(), app.text_size, app.link_preview_size), (pidf_ui_egui::theme::UiFont::Hack, 110, 75));
     for (key, bad) in [("ui-font", "comic-sans"), ("text-size", "115"), ("link-preview-size", "500%")] {
         let e = app.set_option(key, bad).unwrap_err();
         assert!(e.contains("must be one of"), "{key}: {e}");
     }
-    assert_eq!((app.ui_font, app.text_size, app.link_preview_size), (pidf_ui_egui::theme::UiFont::Hack, 110, 75), "a refusal changes nothing");
+    assert_eq!(
+        (app.ui_font.clone(), app.text_size, app.link_preview_size),
+        (pidf_ui_egui::theme::UiFont::Hack, 110, 75),
+        "a refusal changes nothing"
+    );
 }

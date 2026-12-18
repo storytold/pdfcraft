@@ -115,14 +115,15 @@ pub fn top_bar_cursors(h: &mut Harness<'static, PiDFApp>, what: egui::Rect) -> V
 pub fn preferences_tab(h: &mut Harness<'static, PiDFApp>, label: &str) {
     use egui_kittest::kittest::Queryable;
     h.get_by_role_and_label(egui::accesskit::Role::Tab, label).click();
-    h.run_steps(3);
+    // The dialog may grow to fit the tab's settings over the next frames.
+    h.run_steps(8);
 }
 
 /// Show the Preferences tab at `index` (0 is General & Interface), in any interface language.
 pub fn preferences_tab_at(h: &mut Harness<'static, PiDFApp>, index: usize) {
     use egui_kittest::kittest::Queryable;
     h.query_all_by_role(egui::accesskit::Role::Tab).nth(index).expect("a Preferences tab").click();
-    h.run_steps(3);
+    h.run_steps(8);
 }
 
 /// Pick `value` in the drop-down list named `list` (a Preferences setting, say), with clicks.

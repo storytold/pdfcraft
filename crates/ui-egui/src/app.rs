@@ -14,6 +14,7 @@ pub mod customize;
 mod files;
 mod frame;
 mod input;
+pub(crate) mod installed_fonts;
 mod keys;
 mod links;
 mod prefs;
@@ -325,6 +326,9 @@ impl PiDFApp {
             fonts_ready: false,
             fonts_cjk: theme::CjkPreference::Default,
             fonts_ui: theme::UiFont::Inter,
+            fonts_installed: None,
+            installed_fonts: Default::default(),
+            font_dirs: None,
             left_last_frame: LeftPanel::AllTools,
             control: None,
             bookmark_rename: None,
@@ -612,20 +616,25 @@ impl PiDFApp {
         }
         self.check_restored_recent();
         self.poll_toc_runs();
+        self.poll_installed_fonts();
         // Chinese wants its own faces before the Japanese ones (one baseline per line).
         let cjk = theme::CjkPreference::for_language(lang.code());
         if !self.styled {
             egui_extras::install_image_loaders(ctx);
-            theme::install_fonts_for(ctx, cjk, self.ui_font);
-            (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font);
+            theme::install_fonts_for(ctx, cjk, &self.ui_font, self.installed_fonts.faces_for(&self.ui_font));
+            (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font.clone());
+            self.fonts_installed = self.installed_fonts.loaded_name().map(str::to_owned);
             self.apply_theme(ctx);
             self.styled = true;
         } else {
             self.fonts_ready = true;
-            if cjk != self.fonts_cjk || self.ui_font != self.fonts_ui {
+            // An installed family's faces arrive from a worker after it is picked.
+            let installed = self.installed_fonts.loaded_name().map(str::to_owned);
+            if cjk != self.fonts_cjk || self.ui_font != self.fonts_ui || installed != self.fonts_installed {
                 // Same family names as before, so named fonts stay valid while the new set loads.
-                theme::install_fonts_for(ctx, cjk, self.ui_font);
-                (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font);
+                theme::install_fonts_for(ctx, cjk, &self.ui_font, self.installed_fonts.faces_for(&self.ui_font));
+                (self.fonts_cjk, self.fonts_ui) = (cjk, self.ui_font.clone());
+                self.fonts_installed = installed;
             }
         }
         self.sync_theme(ctx);

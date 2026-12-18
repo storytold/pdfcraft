@@ -54,6 +54,7 @@ mod fonts;
 mod forms;
 mod identity;
 mod inferred_preview;
+mod installed_fonts;
 mod javascript;
 mod layer_actions;
 mod link_preview;

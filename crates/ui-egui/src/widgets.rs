@@ -15,8 +15,8 @@ pub(crate) const FIELD_TEXT_INSET: f32 = FIELD_MARGIN.left as f32;
 /// Outer height of a single-line field, including its inset.
 const FIELD_MIN_HEIGHT: f32 = 30.0;
 /// Padding inside every modal.
-const DIALOG_PAD_X: i8 = 24;
-const DIALOG_PAD_Y: i8 = 20;
+pub(crate) const DIALOG_PAD_X: i8 = 24;
+pub(crate) const DIALOG_PAD_Y: i8 = 20;
 
 fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     let t = Tokens::get(ctx);
@@ -36,7 +36,7 @@ pub fn modal(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) ->
 /// Room left between a dialog's card and each side of the window, in points.
 const DIALOG_WINDOW_MARGIN: f32 = 8.0;
 /// The narrowest a dialog's contents are made, even in a window narrower than that allows.
-const DIALOG_MIN_WIDTH: f32 = 160.0;
+pub(crate) const DIALOG_MIN_WIDTH: f32 = 160.0;
 
 /// The content width a dialog asks for (`wanted`), made to fit the window side to side. A
 /// modal is centred on its own width, so a 610 pt Preferences in the 480 pt smallest window

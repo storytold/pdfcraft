@@ -144,7 +144,7 @@ impl PiDFApp {
             // Null follows the system's text scaling.
             "ui_scale": self.ui_scale,
             "text_size": self.text_size,
-            "ui_font": self.ui_font,
+            "ui_font": self.ui_font.saved(),
             "link_preview_size": self.link_preview_size,
             "link_preview_hover": self.link_preview_hover,
             "inferred_previews": self.inferred_previews,

@@ -176,7 +176,7 @@ fn several_values_are_a_drop_down_list() {
     // From the keyboard: focus Units, Space opens it, Tab reaches its values, Enter picks one.
     assert_eq!(h.state().units, pidf_ui_egui::units::Unit::Inches);
     h.get_by_role_and_label(Role::ComboBox, "Units").scroll_to_me();
-    h.run_steps(3);
+    h.run_steps(4);
     h.get_by_role_and_label(Role::ComboBox, "Units").focus();
     h.run_steps(2);
     h.key_press(Key::Enter);

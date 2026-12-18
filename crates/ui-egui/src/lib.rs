@@ -798,6 +798,13 @@ pub struct PiDFApp {
     fonts_cjk: theme::CjkPreference,
     /// The interface face installed with them.
     fonts_ui: theme::UiFont,
+    /// The installed family whose faces they hold, if any.
+    fonts_installed: Option<String>,
+    /// Preferences ▸ Interface font ▸ Fonts on this device: the installed families, read on a
+    /// worker, and the picked one's faces (`app/installed_fonts.rs`).
+    installed_fonts: app::installed_fonts::InstalledFonts,
+    /// Folders to look for installed fonts in, instead of this system's (tests).
+    pub font_dirs: Option<Vec<std::path::PathBuf>>,
     /// The tool panel last frame: one chosen in Read brings the tools back (`leave_read_for_chosen_tool`).
     left_last_frame: LeftPanel,
     /// The window title last sent to the platform.

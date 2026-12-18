@@ -117,6 +117,9 @@ impl PrefTab {
                 tl!("The size of the interface's text alone; Interface size zooms everything."),
                 tl!("Interface font"),
                 tl!("Fonts that come with PiDF. Characters a font lacks are drawn in Inter."),
+                tl!(
+                    "Fonts that come with PiDF are listed first, then the fonts installed on this device. Characters a font lacks are drawn in Inter."
+                ),
                 tl_ctx!("theme", "Appearance"),
                 tl!("Appearance mode"),
                 tl!("Light theme"),
@@ -250,6 +253,7 @@ fn search_results(query: &str) -> Vec<(PrefTab, &'static str)> {
             }
         }
     }
+    out.truncate(MAX_RESULTS);
     out
 }
 
@@ -526,6 +530,7 @@ impl<'a> PrefSearchContext<'a> {
 
     /// One of several values (`options`, each with its name), as a drop-down list beside the
     /// setting's name. Returns whether the value changed.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one setting row")]
     pub fn choice<T: PartialEq + Copy>(
         &mut self,
         ui: &mut egui::Ui,
@@ -543,6 +548,7 @@ impl<'a> PrefSearchContext<'a> {
     }
 
     /// [`Self::choice`] with names made up as they are drawn ("90%").
+    #[expect(clippy::too_many_arguments, reason = "the parts of one setting row")]
     pub fn choice_dynamic<T: PartialEq + Copy>(
         &mut self,
         ui: &mut egui::Ui,
@@ -906,9 +912,13 @@ pub(crate) fn settings_scroll(
 fn tab_list(ui: &mut egui::Ui, t: &Tokens, current: PrefTab, counts: Option<[usize; 7]>) -> Option<PrefTab> {
     let font = theme::medium(13.0);
     let bold = theme::semibold(13.0);
-    let label_w = PrefTab::ALL.iter().map(|tab| widgets::text_width(ui, tab.label(), &bold)).fold(0.0, f32::max);
+    let widest = PrefTab::ALL.iter().map(|tab| widgets::text_width(ui, tab.label(), &bold)).fold(0.0, f32::max);
     let badge_w = if counts.is_some() { 28.0 } else { 0.0 };
-    let width = 12.0 + 16.0 + 8.0 + label_w + badge_w + 12.0;
+    let chrome = 12.0 + 16.0 + 8.0 + badge_w + 12.0;
+    // At most 40% of the dialog: in a narrow window a long tab name is cut with "…" (and shown
+    // whole on hover) rather than squeeze the settings.
+    let width = (chrome + widest).min((ui.available_width() * 0.4).max(chrome + 40.0));
+    let label_w = width - chrome;
     let row_h = (ui.fonts_mut(|f| f.row_height(&bold)) + 14.0).max(30.0);
     let mut chosen = None;
     ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
@@ -955,6 +965,7 @@ fn tab_list(ui: &mut egui::Ui, t: &Tokens, current: PrefTab, counts: Option<[usi
                 fg,
                 label_w + 4.0,
             );
+            let resp = if label_w + 0.5 < widest { resp.on_hover_text(tab.label()) } else { resp };
             if count > 0 {
                 let text = count.to_string();
                 let galley = ui.painter().layout_no_wrap(text, theme::semibold(11.0), t.accent_text);
@@ -1136,18 +1147,114 @@ fn card_appearance(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut P
     crate::appearance::preferences_section_with_context(ui, app, t, ctx);
 }
 
-/// Preferences ▸ Appearance ▸ Interface font: the fonts PiDF ships.
+/// Preferences ▸ Appearance ▸ Interface font: the fonts PiDF ships, then, where there are any, a
+/// line, "Fonts on this device" and every family installed here (`app/installed_fonts.rs`).
 fn interface_font(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut PrefSearchContext) {
-    let options: Vec<(crate::theme::UiFont, String)> = crate::theme::UiFont::offered().into_iter().map(|f| (f, f.label().to_owned())).collect();
-    ctx.choice_dynamic(
-        ui,
-        t,
-        "interface-font",
-        tl!("Interface font"),
-        Some(tl!("Fonts that come with PiDF. Characters a font lacks are drawn in Inter.")),
-        &mut app.ui_font,
-        &options,
-    );
+    let device = crate::app::installed_fonts::device_fonts_offered();
+    let description = if device {
+        tl!("Fonts that come with PiDF are listed first, then the fonts installed on this device. Characters a font lacks are drawn in Inter.")
+    } else {
+        tl!("Fonts that come with PiDF. Characters a font lacks are drawn in Inter.")
+    };
+    ctx.setting(ui, t, tl!("Interface font"), Some(description), |ui, name| font_list(ui, app, t, name, device));
+    if let crate::theme::UiFont::Installed(name) = &app.ui_font
+        && app.installed_fonts.missing.as_deref() == Some(name.as_str())
+    {
+        let notice =
+            crate::i18n::fmt(tl!("{name} isn't installed on this device, so Inter is used until another font is picked."), &[("name", name)]);
+        ctx.secondary_dynamic(ui, &notice, t);
+    }
+}
+
+/// The interface font's drop-down list. It scrolls, with a filter field at the top; a long family
+/// name is cut with "…" and shown whole on hover. Names are drawn in the interface font, not in
+/// their own (which would read every font). A section with nothing in it isn't shown.
+fn font_list(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, name: egui::Id, device: bool) {
+    use crate::theme::UiFont;
+    const ROW_WIDTH: f32 = 300.0;
+    let filter_id = egui::Id::unique("pidf_interface_font_filter");
+    let opened_id = egui::Id::unique("pidf_interface_font_opened");
+    let mut filter: String = ui.data(|d| d.get_temp(filter_id)).unwrap_or_default();
+    let was_open: bool = ui.data(|d| d.get_temp(opened_id)).unwrap_or(false);
+    let shipped = UiFont::offered();
+    let shipped_names: Vec<String> = shipped.iter().map(|f| f.label().to_lowercase()).collect();
+    let scan = app.installed_fonts.scan.clone();
+    let scanning = app.installed_fonts.is_scanning();
+    let current = app.ui_font.clone();
+    let missing = matches!(&current, UiFont::Installed(n) if app.installed_fonts.missing.as_deref() == Some(n.as_str()));
+    let selected = if missing { crate::i18n::fmt(tl!("{name} (not installed)"), &[("name", current.label())]) } else { current.label().to_owned() };
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width =
+        (widgets::text_width(ui, &selected, &font) + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + 8.0).clamp(160.0, ROW_WIDTH);
+    let mut picked = None;
+    let shown = craft_ui::ComboBox::from_id_salt("interface-font")
+        .selected_text(selected.clone())
+        .width(width)
+        .truncate()
+        .height(320.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui_with_header(
+            ui,
+            |ui| {
+                let edit = ui.add(widgets::line(&mut filter).hint_text(tl!("Filter fonts")).desired_width(ROW_WIDTH));
+                edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Filter fonts")));
+                // The filter has the keyboard as the list opens: type to narrow it.
+                if !was_open {
+                    edit.request_focus();
+                }
+                filter.trim().to_lowercase()
+            },
+            |ui, needle| {
+                ui.set_width(ROW_WIDTH);
+                let shows = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
+                let mut row = |ui: &mut egui::Ui, font: UiFont| {
+                    let label = font.label().to_owned();
+                    let button = egui::Button::selectable(font == current, label.clone()).truncate();
+                    if ui.add_sized([ROW_WIDTH, 0.0], button).on_hover_text(&label).clicked() {
+                        picked = Some(font);
+                        ui.close();
+                    }
+                };
+                for font in shipped.iter().filter(|f| shows(f.label())) {
+                    row(ui, font.clone());
+                }
+                if !device {
+                    return;
+                }
+                let families: Vec<&str> = scan
+                    .as_ref()
+                    .map(|s| s.families.iter().map(|f| f.name.as_str()).filter(|n| !shipped_names.contains(&n.to_lowercase()) && shows(n)).collect())
+                    .unwrap_or_default();
+                let heading = |ui: &mut egui::Ui| {
+                    ui.add_space(2.0);
+                    ui.separator();
+                    ui.label(RichText::new(tl!("Fonts on this device")).font(theme::semibold(11.0)).color(t.text_muted));
+                };
+                if scan.is_none() && scanning {
+                    heading(ui);
+                    ui.label(RichText::new(tl!("Scanning fonts…")).font(theme::regular(12.0)).color(t.text_muted));
+                } else if !families.is_empty() {
+                    heading(ui);
+                    for family in families {
+                        if let Some(font) = UiFont::installed(family) {
+                            row(ui, font);
+                        }
+                    }
+                }
+                if scan.as_ref().is_some_and(|s| s.incomplete) {
+                    ui.label(RichText::new(tl!("The list may be incomplete.")).font(theme::regular(11.5)).color(t.text_muted));
+                }
+            },
+        );
+    let open = shown.inner.is_some();
+    shown.response.labelled_by(name).on_hover_text(&selected);
+    ui.data_mut(|d| {
+        d.insert_temp(filter_id, filter);
+        d.insert_temp(opened_id, open);
+    });
+    if let Some(font) = picked {
+        app.ui_font = font;
+    }
 }
 
 /// Documents and view.
@@ -1418,10 +1525,10 @@ fn date_format(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut PrefS
     use pidf_engine::dates::{DATE_FORMATS, DATE_LANGUAGES, MAX_DATE_FORMAT_CHARS};
     ctx.label(ui, tl!("Date format"), theme::semibold(12.5), t.text);
     let sample = |app: &PiDFApp, f: &str| format!("{}   {f}", app.date_text(Some(f)).unwrap_or_default());
-    ui.horizontal(|ui| {
-        let label = ctx.label_primary(ui, tl!("Fill & Sign dates"), t);
-        let current = app.session.date_format().to_string();
-        let selected = if DATE_FORMATS.contains(&current.as_str()) { sample(app, &current) } else { tl!("Custom").to_string() };
+    // Each as a setting row, the control at the right, so the rows fit the dialog's width.
+    let current = app.session.date_format().to_string();
+    let selected = if DATE_FORMATS.contains(&current.as_str()) { sample(app, &current) } else { tl!("Custom").to_string() };
+    ctx.setting(ui, t, tl!("Fill & Sign dates"), None, |ui, name| {
         craft_ui::ComboBox::from_id_salt("date-format")
             .selected_text(selected)
             .width(240.0)
@@ -1434,29 +1541,28 @@ fn date_format(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut PrefS
                 }
             })
             .response
-            .labelled_by(label.id);
+            .labelled_by(name);
     });
-    ui.horizontal(|ui| {
-        let label = ctx.label_primary(ui, tl!("Pattern"), t);
-        let mut text = app.date_format_draft.clone().unwrap_or_else(|| app.session.date_format().to_string());
-        let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(160.0).char_limit(MAX_DATE_FORMAT_CHARS)).labelled_by(label.id);
-        if edit.changed() {
-            let _ = app.session.set_date_format(&text);
-            app.date_format_draft = Some(text.clone());
-        }
-        if !edit.has_focus() && pidf_engine::dates::check_date_format(&text).is_ok() {
-            app.date_format_draft = None;
-        }
-        match app.date_text(Some(&text)) {
-            Ok(today) => {
-                let today_str = crate::i18n::fmt(tl!("Today: {date}"), &[("date", &today)]);
-                ctx.secondary_dynamic(ui, &today_str, t);
-            }
-            Err(e) => {
-                ctx.label_dynamic(ui, &e, theme::regular(13.0), Color32::from_rgb(0xD1, 0x3B, 0x3B));
-            }
-        };
+    let mut text = app.date_format_draft.clone().unwrap_or_else(|| app.session.date_format().to_string());
+    let edit = ctx.setting(ui, t, tl!("Pattern"), None, |ui, name| {
+        ui.add(egui::TextEdit::singleline(&mut text).desired_width(160.0).char_limit(MAX_DATE_FORMAT_CHARS)).labelled_by(name)
     });
+    if edit.changed() {
+        let _ = app.session.set_date_format(&text);
+        app.date_format_draft = Some(text.clone());
+    }
+    if !edit.has_focus() && pidf_engine::dates::check_date_format(&text).is_ok() {
+        app.date_format_draft = None;
+    }
+    match app.date_text(Some(&text)) {
+        Ok(today) => {
+            let today_str = crate::i18n::fmt(tl!("Today: {date}"), &[("date", &today)]);
+            ctx.secondary_dynamic(ui, &today_str, t);
+        }
+        Err(e) => {
+            ctx.label_dynamic(ui, &e, theme::regular(13.0), Color32::from_rgb(0xD1, 0x3B, 0x3B));
+        }
+    };
     let bad = app.date_text(None).map(|today| pidf_engine::dates::unwritable(&today)).unwrap_or_default();
     if !bad.is_empty() {
         let bad_msg = crate::i18n::fmt(
@@ -1465,20 +1571,19 @@ fn date_format(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut PrefS
         );
         ctx.label_dynamic(ui, &bad_msg, theme::regular(13.0), Color32::from_rgb(0xD1, 0x3B, 0x3B));
     }
-    ui.horizontal(|ui| {
-        let label = ctx.label_primary(ui, tl!("Language"), t);
-        let (follow, selected, current, names) = {
-            let drawable = |text: &str| picker_text_is_drawable(ui, text);
-            let interface = crate::i18n::current().picker_name(drawable);
-            let follow = crate::i18n::fmt(tl!("Same as interface ({language})"), &[("language", interface)]);
-            let current = app.session.date_language().map(str::to_string);
-            let selected = DATE_LANGUAGES
-                .iter()
-                .find(|l| current.as_deref() == Some(l.code))
-                .map_or_else(|| follow.clone(), |l| date_language_picker_name(l, drawable).to_string());
-            let names = DATE_LANGUAGES.iter().map(|l| (l, date_language_picker_name(l, drawable))).collect::<Vec<_>>();
-            (follow, selected, current, names)
-        };
+    let (follow, selected, current, names) = {
+        let drawable = |text: &str| picker_text_is_drawable(ui, text);
+        let interface = crate::i18n::current().picker_name(drawable);
+        let follow = crate::i18n::fmt(tl!("Same as interface ({language})"), &[("language", interface)]);
+        let current = app.session.date_language().map(str::to_string);
+        let selected = DATE_LANGUAGES
+            .iter()
+            .find(|l| current.as_deref() == Some(l.code))
+            .map_or_else(|| follow.clone(), |l| date_language_picker_name(l, drawable).to_string());
+        let names = DATE_LANGUAGES.iter().map(|l| (l, date_language_picker_name(l, drawable))).collect::<Vec<_>>();
+        (follow, selected, current, names)
+    };
+    ctx.setting(ui, t, tl!("Language"), None, |ui, name| {
         craft_ui::ComboBox::from_id_salt("date-language")
             .selected_text(selected)
             .width(240.0)
@@ -1494,7 +1599,7 @@ fn date_format(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, ctx: &mut PrefS
                 }
             })
             .response
-            .labelled_by(label.id);
+            .labelled_by(name);
     });
     let date_help = crate::i18n::fmt(
         tl!(

@@ -27,7 +27,7 @@ pub(super) mod word_count_ui;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use preferences::{PrefTab, select_tab as select_preferences_tab};
+pub(crate) use preferences::{PrefTab, select_tab as select_preferences_tab, selected_tab as selected_preferences_tab};
 pub(crate) use prompts::{PromptButton, save_prompt_key, shorten_middle};
 use prompts::{full_screen_prompt, link_prompt, password, remote_link_prompt, save_prompt, unlock};
 
@@ -160,7 +160,7 @@ fn dialogs(app: &mut PiDFApp, ctx: &egui::Context) {
             Dialog::Properties(_) => 640.0,
             Dialog::Print => 820.0,
             Dialog::FieldProps | Dialog::BulkFieldProps => 600.0,
-            Dialog::Preferences => PREFERENCES_WIDTH,
+            Dialog::Preferences => preferences_size(ctx).width.unwrap_or(PREFERENCES_WIDTH),
             Dialog::About => 820.0,
             Dialog::PinTool => 540.0,
             _ => 520.0,
@@ -1476,18 +1476,94 @@ fn dialog_signature(ui: &mut egui::Ui, app: &mut PiDFApp, req: &mut Pending) -> 
 /// The width Preferences asks for (narrower in a narrower window: [`widgets::dialog_width`]).
 const PREFERENCES_WIDTH: f32 = 820.0;
 
+/// Preferences' size for the session: the width and the settings' height the user dragged it to
+/// with its corner grip, or the width it grew to so its settings fit. `None`: the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PreferencesSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+}
+
+fn preferences_size_id() -> egui::Id {
+    egui::Id::unique("pidf_preferences_size")
+}
+
+pub(crate) fn preferences_size(ctx: &egui::Context) -> PreferencesSize {
+    ctx.data(|d| d.get_temp(preferences_size_id())).unwrap_or_default()
+}
+
+/// What the settings' width depends on: the interface font (and whether an installed one's faces
+/// are in), the text size, the interface size, the language, and the tab shown. When it changes,
+/// Preferences grows to fit them (it never shrinks on its own).
+fn preferences_fit_key(app: &PiDFApp, ctx: &egui::Context) -> String {
+    let installed = app.installed_fonts.loaded_name().unwrap_or_default();
+    let tab = selected_preferences_tab(ctx);
+    format!("{}|{installed}|{}|{}|{}|{tab:?}", app.ui_font.saved(), app.text_size, app.language, ctx.pixels_per_point())
+}
+
+/// Frames Preferences keeps fitting its settings after a change: the new fonts and the controls'
+/// widths take a few frames to settle.
+const PREFERENCES_FIT_FRAMES: u8 = 6;
+
 fn dialog_preferences(ui: &mut egui::Ui, app: &mut PiDFApp, req: &mut Pending) -> bool {
-    ui.set_width(widgets::dialog_width(ui.ctx(), PREFERENCES_WIDTH));
-    let t = Tokens::get(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let mut size = preferences_size(&ctx);
+    let width = widgets::dialog_width(&ctx, size.width.unwrap_or(PREFERENCES_WIDTH));
+    ui.set_width(width);
+    let t = Tokens::get(&ctx);
     preferences::preferences_header(ui, &t);
     ui.add_space(10.0);
     // The settings outgrow a short window: they scroll rather than run off the screen, and the
     // OK row stays below them, in reach however far they are scrolled.
-    let room = (ui.ctx().content_rect().height() - 120.0 - preferences::PREFERENCES_BUTTON_ROW - 40.0).max(preferences::PREFERENCES_MIN_SCROLL);
-    let max = room.min(preferences::PREFERENCES_BODY_HEIGHT);
-    preferences::preferences_body(ui, app, &t, max);
+    let room = (ctx.content_rect().height() - 120.0 - preferences::PREFERENCES_BUTTON_ROW - 40.0).max(preferences::PREFERENCES_MIN_SCROLL);
+    let max = size.height.map_or_else(|| room.min(preferences::PREFERENCES_BODY_HEIGHT), |h| h.clamp(preferences::PREFERENCES_MIN_SCROLL, room));
+    let out = preferences::preferences_body(ui, app, &t, max);
+    // Right after the font, a text size or the language changes (and as it opens), Preferences
+    // grows to its settings' width, so no text is cut off, up to the window's. Then the user may
+    // size it as they like.
+    let key = preferences_fit_key(app, &ctx);
+    let key_id = egui::Id::unique("pidf_preferences_fit_key");
+    let frames_id = egui::Id::unique("pidf_preferences_fit_frames");
+    let mut frames: u8 = ctx.data(|d| d.get_temp(frames_id)).unwrap_or(0);
+    if ctx.data(|d| d.get_temp::<String>(key_id)).as_deref() != Some(key.as_str()) {
+        ctx.data_mut(|d| d.insert_temp(key_id, key));
+        frames = PREFERENCES_FIT_FRAMES;
+    }
+    if frames > 0 {
+        // Measured once the new fonts and the controls' widths have settled, and grown in one
+        // step, so the dialog doesn't creep.
+        let over = out.content_size.x - out.inner_rect.width();
+        if frames == 1 && over > 0.5 {
+            size.width = Some(widgets::dialog_width(&ctx, width + over.ceil() + 1.0));
+        }
+        frames -= 1;
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(frames_id, frames));
     req.close = preferences::preferences_buttons(ui);
+    resize_grip(ui, &t, &mut size, width, max, room);
+    ctx.data_mut(|d| d.insert_temp(preferences_size_id(), size));
     false
+}
+
+/// The grip at Preferences' bottom-right corner: dragging it sizes the dialog (which stays
+/// centred, so it grows by twice the drag), within the window.
+fn resize_grip(ui: &mut egui::Ui, t: &Tokens, size: &mut PreferencesSize, width: f32, height: f32, room: f32) {
+    // In the card's own margin, clear of the OK button.
+    let card = ui.min_rect().expand2(egui::vec2(f32::from(widgets::DIALOG_PAD_X), f32::from(widgets::DIALOG_PAD_Y)));
+    let corner = card.right_bottom() - egui::vec2(4.0, 4.0);
+    let grip = egui::Rect::from_min_max(corner - egui::vec2(14.0, 14.0), corner);
+    let resp = ui.interact(grip, egui::Id::unique("pidf_preferences_resize"), egui::Sense::drag());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+    let stroke = egui::Stroke::new(1.0, if resp.hovered() || resp.dragged() { t.text } else { t.text_faint });
+    for k in [4.0, 8.0, 12.0] {
+        ui.painter().line_segment([grip.right_bottom() - egui::vec2(k, 0.0), grip.right_bottom() - egui::vec2(0.0, k)], stroke);
+    }
+    if resp.dragged() {
+        let d = resp.drag_delta();
+        size.width = Some(widgets::dialog_width(ui.ctx(), (width + 2.0 * d.x).max(widgets::DIALOG_MIN_WIDTH)));
+        size.height = Some((height + 2.0 * d.y).clamp(preferences::PREFERENCES_MIN_SCROLL, room));
+    }
 }
 
 /// `Dialog::NumberPages` content. Returns `false` when it has its own buttons and no footer is wanted.

@@ -13,11 +13,12 @@ use std::sync::{Arc, OnceLock};
 
 use egui::FontData;
 
+pub(crate) mod families;
 #[cfg(all(unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod fontconfig;
 
 /// Larger files are not read: a font path is still untrusted input.
-const MAX_BYTES: u64 = 32 << 20;
+pub(crate) const MAX_BYTES: u64 = 32 << 20;
 /// Chinese system faces are big collections (PingFang, STHeiti), so they get a higher cap.
 const MAX_HAN_BYTES: u64 = 96 << 20;
 /// Faces tried in a collection (`.ttc`).
@@ -41,6 +42,12 @@ const HANGUL_PROBE: char = '\u{D7A3}';
 const HANS_PROBE: char = '\u{6B22}';
 /// 說 (U+8AAA): Traditional only, absent from the Japanese craft-fonts faces.
 const HANT_PROBE: char = '\u{8AAA}';
+
+/// Whether installed fonts are turned off for this run (`PIDF_SYSTEM_FONTS=0`, which published
+/// screenshots use).
+pub(crate) fn switched_off() -> bool {
+    std::env::var_os("PIDF_SYSTEM_FONTS").is_some_and(|v| v == "0")
+}
 
 /// What the installed face is wanted for, from the interface language.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

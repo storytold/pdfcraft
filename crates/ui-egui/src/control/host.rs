@@ -144,6 +144,8 @@ impl Host for crate::PiDFApp {
             },
             "home": self.active.is_none(),
             "mode": format!("{:?}", self.mode),
+            // The interface font picked, as it is saved (the list of installed fonts is never reported).
+            "ui_font": self.ui_font.saved(),
             "comment_tool_pinned": self.comment_prefs.pinned,
             // Home's pinned folders, in order, and whether each is folded down to its heading.
             "pinned_folders": self.pinned.folders.iter().map(|f| json!({ "folder": f, "collapsed": self.pinned.collapsed.contains(f) })).collect::<Vec<_>>(),

@@ -417,19 +417,32 @@ impl PiDFApp {
                 // Within 0.5..=2.5 by the filter, so hundredths fit a u16.
                 self.set_dark_gamma((gamma * 100.0).round() as u16);
             }
-            // Appearance ▸ Interface font: inter, ubuntu, biz-udp-gothic, jetbrains-mono, hack.
+            // Appearance ▸ Interface font: a font PiDF ships (inter, ubuntu, biz-udp-gothic,
+            // jetbrains-mono, hack), or a font installed on this device, by its family name
+            // (`installed:` before it is optional).
             ("ui-font", _) => {
-                let names = || {
-                    crate::theme::UiFont::offered()
-                        .iter()
-                        .map(|f| serde_json::to_value(f).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                use crate::theme::{INSTALLED_PREFIX, UiFont};
+                let shipped = UiFont::from_saved(value).filter(|f| !matches!(f, UiFont::Installed(_)) && f.available());
+                let installed = || {
+                    let name = value.strip_prefix(INSTALLED_PREFIX).unwrap_or(value);
+                    let family = self.installed_fonts.scan.as_ref()?.family(name)?;
+                    UiFont::installed(&family.name)
                 };
-                self.ui_font = serde_json::from_value::<crate::theme::UiFont>(serde_json::Value::String(value.to_owned()))
-                    .ok()
-                    .filter(|f| f.available())
-                    .ok_or_else(|| format!("ui-font must be one of {}", names()))?;
+                self.ui_font = match shipped.or_else(installed) {
+                    Some(font) => font,
+                    None => {
+                        let names = UiFont::offered().iter().map(UiFont::saved).collect::<Vec<_>>().join(", ");
+                        // The installed fonts haven't been read yet: read them, for a second try.
+                        let reading = self.installed_fonts.scan.is_none() && crate::app::installed_fonts::device_fonts_offered();
+                        if reading {
+                            self.start_font_scan();
+                        }
+                        let hint = if reading { "; the fonts on this device are still being read, try again in a moment" } else { "" };
+                        return Err(format!(
+                            "ui-font must be one of {names}, or the name of a font installed on this device (Preferences ▸ Appearance ▸ Interface font lists them){hint}"
+                        ));
+                    }
+                };
             }
             // Appearance ▸ Interface text size and Documents and view ▸ Reference preview size, in percent.
             ("text-size" | "link-preview-size", _) => {

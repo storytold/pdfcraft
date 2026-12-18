@@ -246,6 +246,13 @@ opt-in control channel (`pidf-cli ui --control F set key=theme-file value=<path>
 Every error names the field and what is allowed (`colors.txt: is not a theme colour; allowed: …`,
 `settings.zoom: is not a preset setting; allowed: …`). Tests: `tests/it/ui_customization.rs`.
 
+A preset that still holds `default-mode` (retired: PDFs always open in Read) loads, the setting
+left out. The interface font is set in a running app through its control channel, not in a
+preset: `set key=ui-font value=<font>` takes a font PiDF ships (`inter`, `ubuntu`,
+`biz-udp-gothic`, `jetbrains-mono`, `hack`) or the family name of a font installed on that
+device, and `ui.state.ui_font` reports the choice as it is saved (`installed:<name>` for an
+installed family). The list of installed fonts stays in the app; no tool reports it.
+
 ## Adding a tool
 
 1. Add the engine capability first, with its tests (the tool is a thin adapter).

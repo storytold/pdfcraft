@@ -1843,8 +1843,17 @@ evidence = [
     "crates/ui-egui/src/theme/tests.rs::the_interface_font_leads_every_text_stack_with_inter_behind_it",
     "crates/ui-egui/tests/it/preferences_layout.rs::text_size_preview_size_and_font_are_view_options",
     "crates/ui-egui/tests/it/preferences_layout.rs::text_size_preview_size_and_font_are_offered_saved_and_checked",
+    "crates/ui-egui/src/theme/tests.rs::every_saved_interface_font_loads_and_an_installed_family_has_its_own_form",
+    "crates/ui-egui/src/theme/tests.rs::an_installed_family_draws_once_its_faces_are_in",
+    "crates/ui-egui/src/platform/system_fonts/families/tests.rs::families_are_found_once_each_sorted_and_bad_files_are_left_out",
+    "crates/ui-egui/src/platform/system_fonts/families/tests.rs::the_limits_end_the_scan_early_and_say_so",
+    "crates/ui-egui/src/app/installed_fonts.rs::the_scan_runs_on_a_worker_when_preferences_opens",
+    "crates/ui-egui/tests/it/installed_fonts.rs::installed_fonts_follow_the_shipped_ones_and_a_pick_is_drawn_saved_and_restored",
+    "crates/ui-egui/tests/it/installed_fonts.rs::a_saved_font_that_is_not_installed_draws_inter_and_keeps_its_name",
+    "crates/ui-egui/tests/it/installed_fonts.rs::the_filter_narrows_the_list",
+    "crates/ui-egui/tests/it/installed_fonts.rs::preferences_fit_their_settings_after_the_font_or_text_size_changes",
 ]
-notes = "Interface text sits on one ramp of sizes (caption 12, secondary 13, body 14, subtitle 16, title 18, heading 20) instead of a dozen half-point sizes. Preferences ▸ Appearance ▸ Interface text size scales that text alone from 90% to 130% (Interface size, in General, zooms the whole interface). Appearance ▸ Interface font (and the ui-font view option) draws the interface in a face this build already ships under an allowed licence: Inter (default), Ubuntu Light and Hack (bundled with egui), JetBrains Mono, and BIZ UDPGothic when built with craft-fonts; Inter fills in characters a face lacks, and code keeps JetBrains Mono. Faces with one weight serve bold text too. New faces must be added to craft-fonts under an allowed licence first (AGENTS.md §1.4)."
+notes = "Appearance ▸ Interface font lists the faces PiDF ships, then (desktop, unless PIDF_SYSTEM_FONTS=0) every font family installed on this device that can draw the interface (TTF/OTF/TTC with outlines, the Latin letters, digits and punctuation; no symbol or emoji fonts), read on a worker when Preferences opens, with a filter field; the pick is saved as installed:<name> and drawn with Inter behind it, and a saved family that isn't installed draws Inter with a notice and keeps its name. Installed fonts are read at runtime only, never embedded, and the list is never saved or reported. Preferences grows to fit its settings after a font, text size or language change, and can be resized from its corner. Interface text sits on one ramp of sizes (caption 12, secondary 13, body 14, subtitle 16, title 18, heading 20) instead of a dozen half-point sizes. Preferences ▸ Appearance ▸ Interface text size scales that text alone from 90% to 130% (Interface size, in General, zooms the whole interface). Appearance ▸ Interface font (and the ui-font view option) draws the interface in a face this build already ships under an allowed licence: Inter (default), Ubuntu Light and Hack (bundled with egui), JetBrains Mono, and BIZ UDPGothic when built with craft-fonts; Inter fills in characters a face lacks, and code keeps JetBrains Mono. Faces with one weight serve bold text too. New faces must be added to craft-fonts under an allowed licence first (AGENTS.md §1.4)."
 
 
 [[feature]]

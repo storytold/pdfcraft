@@ -479,3 +479,59 @@ fn theme_file_tokens_reach_the_context() {
     assert_eq!(ctx.global_style().visuals.panel_fill, t.panel);
     assert_eq!(ctx.global_style().visuals.selection.stroke.color, t.accent);
 }
+
+/// Every interface font settings have saved still loads, by the same text; an installed family is
+/// saved as `installed:<name>`, and anything else (a font from nowhere, an empty or overlong name,
+/// control characters) doesn't load.
+#[test]
+fn every_saved_interface_font_loads_and_an_installed_family_has_its_own_form() {
+    let shipped = [
+        ("inter", UiFont::Inter),
+        ("ubuntu", UiFont::Ubuntu),
+        ("biz-udp-gothic", UiFont::BizUdpGothic),
+        ("jetbrains-mono", UiFont::JetBrainsMono),
+        ("hack", UiFont::Hack),
+    ];
+    for (text, font) in shipped {
+        assert_eq!(UiFont::from_saved(text), Some(font.clone()));
+        assert_eq!(font.saved(), text);
+        assert_eq!(serde_json::to_value(&font).unwrap(), serde_json::json!(text));
+        assert_eq!(serde_json::from_value::<UiFont>(serde_json::json!(text)).unwrap(), font);
+    }
+    let calibri = UiFont::Installed("Calibri".into());
+    assert_eq!(calibri.saved(), "installed:Calibri");
+    assert_eq!(UiFont::from_saved("installed:Calibri"), Some(calibri.clone()));
+    assert_eq!(serde_json::from_value::<UiFont>(serde_json::json!("installed:Calibri")).unwrap(), calibri);
+    assert_eq!(calibri.label(), "Calibri");
+    let long = format!("installed:{}", "x".repeat(MAX_FAMILY_NAME + 1));
+    for bad in ["comic-sans", "Calibri", "installed:", "installed:   ", "installed:a\u{7}b", long.as_str(), ""] {
+        assert_eq!(UiFont::from_saved(bad), None, "{bad:?}");
+        assert!(serde_json::from_value::<UiFont>(serde_json::json!(bad)).is_err());
+    }
+    assert!(serde_json::from_value::<UiFont>(serde_json::json!(5)).is_err());
+}
+
+/// An installed family leads the stacks once its faces are in the definitions, with Inter behind
+/// it; until they are (its files not read yet, or not installed here), nothing changes: Inter.
+#[test]
+fn an_installed_family_draws_once_its_faces_are_in() {
+    let calibri = UiFont::Installed("Calibri".into());
+    let plain = font_definitions();
+    let mut without = font_definitions();
+    calibri.apply(&mut without);
+    assert_eq!(plain.families, without.families, "no faces: Inter");
+    let mut fonts = font_definitions();
+    let inter = egui::FontData::from_static(include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"));
+    for name in INSTALLED_FACES {
+        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(inter.clone()));
+    }
+    calibri.apply(&mut fonts);
+    for (family, face) in [
+        (FontFamily::Proportional, "installed-regular"),
+        (FontFamily::Name("medium".into()), "installed-medium"),
+        (FontFamily::Name("semibold".into()), "installed-semibold"),
+    ] {
+        assert_eq!(fonts.families[&family][0], face);
+    }
+    assert_eq!(fonts.families[&FontFamily::Proportional][1], "Inter", "Inter for what it lacks");
+}

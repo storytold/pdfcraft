@@ -214,7 +214,7 @@ pub fn hand(resp: Response) -> Response {
 }
 
 pub fn install_fonts(ctx: &egui::Context) {
-    install_fonts_for(ctx, CjkPreference::Default, UiFont::Inter);
+    install_fonts_for(ctx, CjkPreference::Default, &UiFont::Inter, None);
 }
 
 /// The interface language's claim on the CJK fallback faces.
@@ -241,46 +241,106 @@ impl CjkPreference {
 /// Install the interface fonts with the CJK fallback order for the UI language (Chinese
 /// first for Chinese, Japanese first otherwise) and `ui_font` as the interface's face. Call it
 /// when either changes; the new faces take effect next frame.
-pub fn install_fonts_for(ctx: &egui::Context, cjk: CjkPreference, ui_font: UiFont) {
+///
+/// For a family installed on this machine, `installed` holds its regular, medium and semibold
+/// faces once they have been read and checked; without them the interface stays in Inter.
+pub fn install_fonts_for(ctx: &egui::Context, cjk: CjkPreference, ui_font: &UiFont, installed: Option<&[std::sync::Arc<FontData>; 3]>) {
     let mut fonts = installed_font_definitions(cjk);
+    if let (UiFont::Installed(_), Some(faces)) = (ui_font, installed) {
+        for (name, face) in INSTALLED_FACES.iter().zip(faces) {
+            fonts.font_data.insert((*name).to_owned(), face.clone());
+        }
+    }
     ui_font.apply(&mut fonts);
     ctx.set_fonts(fonts);
 }
 
-/// Preferences ▸ Appearance ▸ Interface font: the faces the interface can be drawn in. Only faces
-/// this build already ships under an allowed licence (AGENTS.md §1.2–1.4): Inter, the interface's
+/// Preferences ▸ Appearance ▸ Interface font: the faces the interface can be drawn in. First the
+/// faces this build ships under an allowed licence (AGENTS.md §1.2–1.4): Inter, the interface's
 /// own; Ubuntu Light and Hack, which egui bundles (`ATTRIBUTION.toml`, `epaint_default_fonts`);
 /// JetBrains Mono, the code face; and BIZ UDPGothic, from the craft-fonts build input when the
-/// build has it. A new face goes into craft-fonts first, never into this repository.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// build has it. A new shipped face goes into craft-fonts first, never into this repository.
+///
+/// Then any family installed on this machine ([`UiFont::Installed`]), read at runtime to draw the
+/// interface and never embedded or shipped (`platform/system_fonts/families.rs`).
+///
+/// Saved as text: the shipped faces by the names settings have always used (`inter`, `ubuntu`,
+/// `biz-udp-gothic`, `jetbrains-mono`, `hack`), an installed family as `installed:` and its name
+/// ([`INSTALLED_PREFIX`], the first and so far only version of that form).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UiFont {
     #[default]
     Inter,
     Ubuntu,
     BizUdpGothic,
-    #[serde(rename = "jetbrains-mono")]
     JetBrainsMono,
     Hack,
+    /// A family installed on this machine, by its name. Drawn once its files are read; until then,
+    /// and on a machine that doesn't have it, the interface is drawn in Inter and the name is kept.
+    Installed(String),
 }
 
+/// How an installed family's name is saved: `installed:Calibri`.
+pub const INSTALLED_PREFIX: &str = "installed:";
+
+/// The longest installed family name kept (a settings file is untrusted input).
+pub const MAX_FAMILY_NAME: usize = 128;
+
+/// The names [`UiFont::apply`] gives an installed family's regular, medium and semibold faces in
+/// the font definitions.
+pub const INSTALLED_FACES: [&str; 3] = ["installed-regular", "installed-medium", "installed-semibold"];
+
 impl UiFont {
+    /// The faces this build may ship, in the order Preferences lists them.
     pub const ALL: [UiFont; 5] = [UiFont::Inter, UiFont::Ubuntu, UiFont::BizUdpGothic, UiFont::JetBrainsMono, UiFont::Hack];
 
     /// The face's name, as Preferences shows it (a typeface's name, never translated).
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             UiFont::Inter => "Inter",
             UiFont::Ubuntu => "Ubuntu Light",
             UiFont::BizUdpGothic => "BIZ UDPGothic",
             UiFont::JetBrainsMono => "JetBrains Mono",
             UiFont::Hack => "Hack",
+            UiFont::Installed(name) => name,
+        }
+    }
+
+    /// An installed family, if `name` is one that can be kept: trimmed, not empty, at most
+    /// [`MAX_FAMILY_NAME`] characters and without control characters.
+    pub fn installed(name: &str) -> Option<UiFont> {
+        let name = name.trim();
+        let ok = !name.is_empty() && name.chars().count() <= MAX_FAMILY_NAME && !name.chars().any(char::is_control);
+        ok.then(|| UiFont::Installed(name.to_owned()))
+    }
+
+    /// How the choice is saved.
+    pub fn saved(&self) -> String {
+        match self {
+            UiFont::Inter => "inter".into(),
+            UiFont::Ubuntu => "ubuntu".into(),
+            UiFont::BizUdpGothic => "biz-udp-gothic".into(),
+            UiFont::JetBrainsMono => "jetbrains-mono".into(),
+            UiFont::Hack => "hack".into(),
+            UiFont::Installed(name) => format!("{INSTALLED_PREFIX}{name}"),
+        }
+    }
+
+    /// The choice saved as `text`; `None` for anything else.
+    pub fn from_saved(text: &str) -> Option<UiFont> {
+        match text {
+            "inter" => Some(UiFont::Inter),
+            "ubuntu" => Some(UiFont::Ubuntu),
+            "biz-udp-gothic" => Some(UiFont::BizUdpGothic),
+            "jetbrains-mono" => Some(UiFont::JetBrainsMono),
+            "hack" => Some(UiFont::Hack),
+            other => other.strip_prefix(INSTALLED_PREFIX).and_then(UiFont::installed),
         }
     }
 
     /// The faces' names in the font definitions for regular, medium and semibold text. A face with
     /// one weight serves all three, as egui draws no synthetic bold.
-    fn faces(self) -> Option<[String; 3]> {
+    fn faces(&self) -> Option<[String; 3]> {
         let one = |name: &str| Some([name.to_owned(), name.to_owned(), name.to_owned()]);
         match self {
             UiFont::Inter => Some(["Inter".into(), "Inter-Medium".into(), "Inter-SemiBold".into()]),
@@ -294,25 +354,27 @@ impl UiFont {
                 let bold = style("Bold").unwrap_or_else(|| regular.clone());
                 Some([regular.clone(), regular, bold])
             }
+            UiFont::Installed(_) => Some(INSTALLED_FACES.map(str::to_owned)),
         }
     }
 
-    /// Whether this build has the face (BIZ UDPGothic needs craft-fonts).
-    pub fn available(self) -> bool {
+    /// Whether this build has the face (BIZ UDPGothic needs craft-fonts). An installed family is
+    /// looked for on the machine instead, when the font list is read.
+    pub fn available(&self) -> bool {
         self.faces().is_some()
     }
 
     /// The faces this build can offer, in [`Self::ALL`]'s order.
     pub fn offered() -> Vec<UiFont> {
-        Self::ALL.into_iter().filter(|f| f.available()).collect()
+        Self::ALL.into_iter().filter(UiFont::available).collect()
     }
 
     /// Make this the interface's face in `fonts`: first in the proportional family and in the
     /// medium and semibold ones, with Inter and the rest after it for the characters it lacks.
     /// Monospaced text keeps JetBrains Mono. Nothing changes for Inter, or for a face `fonts`
-    /// doesn't hold.
-    pub fn apply(self, fonts: &mut FontDefinitions) {
-        if self == UiFont::Inter {
+    /// doesn't hold (an installed family whose files haven't been read: [`install_fonts_for`]).
+    pub fn apply(&self, fonts: &mut FontDefinitions) {
+        if *self == UiFont::Inter {
             return;
         }
         let Some([regular, medium, semibold]) = self.faces() else { return };
@@ -326,6 +388,19 @@ impl UiFont {
             stack.retain(|n| *n != name);
             stack.insert(0, name);
         }
+    }
+}
+
+impl serde::Serialize for UiFont {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.saved())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for UiFont {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        UiFont::from_saved(&text).ok_or_else(|| serde::de::Error::custom("not an interface font"))
     }
 }
 

@@ -42,6 +42,11 @@
 //!   `ui.state.comment_tool_pinned` reports the same preference.
 //!   `folder-collapsed=<folder>=on|off` folds a pinned folder on Home down to its heading or
 //!   opens it again; `ui.state.pinned_folders` lists each pinned folder and whether it is.
+//!   `ui-font` picks the interface font (Preferences ▸ Appearance ▸ Interface font): a font PiDF
+//!   ships (`inter`, `ubuntu`, `biz-udp-gothic`, `jetbrains-mono`, `hack`) or the family name of
+//!   a font installed on this device (also as `installed:<name>`); an unknown name is refused with
+//!   where to see the choices. `ui.state.ui_font` reports the choice as it is saved. The list of
+//!   installed fonts is never reported.
 //! - `ui.open {path}`: open a file. A file whose tab is already open focuses it
 //!   (`"focused": true`) instead of adding a tab; native opens report `pending: true` until
 //!   they complete and are listed in `ui.state.pending_opens`; only a failed open replies `Err`.

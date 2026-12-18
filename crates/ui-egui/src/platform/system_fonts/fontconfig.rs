@@ -98,6 +98,13 @@ pub(super) fn config_path() -> PathBuf {
     dir.join(file)
 }
 
+/// The font folders the configuration at `config_path` names (with its includes), not walked.
+pub(super) fn font_dirs(config_path: &Path) -> Vec<PathBuf> {
+    let mut config = Directories::default();
+    config.include(config_path, 0);
+    config.dirs
+}
+
 pub(super) fn font_files(config_path: &Path) -> Vec<PathBuf> {
     // Use the dependency's XML parser, but own include resolution and directory filtering.
     // Missing or malformed configuration must not prevent the ordinary fallback paths.
