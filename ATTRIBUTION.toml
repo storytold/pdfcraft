@@ -2675,7 +2675,7 @@ source = "Contributor-original (see assets/app-icon/README.md)"
 licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "icon"
-usage = "Linux hicolor theme icon (packaging/linux/io.github.sourishmaniyar.pidf.desktop)"
+usage = "Linux hicolor theme icon (packaging/linux/io.github.sourishmaniyar.pidf.desktop); embedded as PiDF's mark on Home's community card and in the About dialog (crates/ui-egui/src/widgets.rs, app_mark)"
 sha256 = "4e9363290ee553aa63b54d84d6d0a46d5f26abb9e64e112594549f01af6de6f4"
 
 [[asset]]

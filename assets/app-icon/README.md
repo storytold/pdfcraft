@@ -41,7 +41,8 @@ Licence: [LICENSE.txt](LICENSE.txt) (`MIT OR Apache-2.0`, like the repo).
 
 Where it shows: `apps/pidf/src/main.rs` sets the window icon (Dock, taskbar, Alt-Tab, launcher) and the
 Wayland app id `io.github.sourishmaniyar.pidf`; `packaging/linux/io.github.sourishmaniyar.pidf.desktop` names the
-hicolor icon.
+hicolor icon. The 128 px hicolor render is also PiDF's mark inside the app: Home's community card and
+the About dialog (`app_mark` in `crates/ui-egui/src/widgets.rs`).
 
 Windows PDF files use resource 2 (`"pidf.exe",-2`) when PiDF is chosen as the default
 reader; the app keeps resource 1. The document outline is adapted from Lucide `file-text`

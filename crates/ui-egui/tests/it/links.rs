@@ -2,7 +2,7 @@
 //! nothing else.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pidf_engine::links;
 use pidf_ui_egui::{Dialog, PiDFApp};
 
@@ -46,6 +46,23 @@ fn home_community_card_closes_for_this_run() {
     assert!(h.query_by_label("PiDF on GitHub").is_none());
     // Not remembered: a fresh app shows the card again.
     assert!(!PiDFApp::new().community_card_closed);
+}
+
+/// The community card's mark is PiDF's app icon (the 128 px render), not an empty box, and is
+/// read out as "PiDF logo". Light and dark, at the largest text size.
+#[test]
+fn the_community_card_draws_the_app_icon() {
+    for (dark, text_size) in [(false, 100), (true, 130)] {
+        let h = harness(move |app| {
+            app.set_option("theme", if dark { "dark" } else { "light" }).unwrap();
+            app.text_size = text_size;
+        });
+        let mark = h.get_by_label("PiDF logo");
+        assert_eq!(mark.accesskit_node().role(), egui::accesskit::Role::Image);
+        let texture = h.ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(egui::Id::unique("pidf-app-mark")));
+        let size = texture.flatten().map(|t| t.size());
+        assert_eq!(size, Some([128, 128]), "the icon was decoded and drawn (dark: {dark})");
+    }
 }
 
 #[test]
