@@ -373,6 +373,37 @@ fn tools_and_rail_sides_swap_in_one_preferences_ok_while_tools_is_closed() {
     assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
 }
 
+/// The same swap the other way, taken by one Apply: the window stays open, Cancel after it keeps what Apply took,
+/// and the closed Tools pane opens on the side picked.
+#[test]
+fn tools_and_rail_sides_swap_back_in_one_preferences_apply_while_tools_is_closed() {
+    use pdfcraft_ui_egui::side_panels::command;
+    use serde_json::json;
+    let mut h = harness(|_| {});
+    command(h.state_mut(), false, &json!({"rail_side": "left", "panel": "tools", "edge": "right"})).expect("the sides are set");
+    command(h.state_mut(), false, &json!({"panel": "comments", "open": true})).expect("Comments opens");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": false})).expect("Tools closes");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("right".to_owned(), "left".to_owned()));
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    pick_preference(&mut h, None, "Tools panel side", "Left");
+    pick_preference(&mut h, None, "Navigation rail side", "Right");
+    assert_eq!(side(&mut h, "rail_side"), "left", "the picks wait for Apply");
+    h.get_by_label("Apply").click();
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some();
+    assert!(shown(&h), "Apply keeps the window open");
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(!shown(&h), "Cancel closes the window");
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()), "Cancel keeps what Apply took");
+    command(h.state_mut(), false, &json!({"panel": "tools", "open": true})).expect("Tools opens");
+    h.run_steps(3);
+    assert_eq!((side(&mut h, "tools_side"), side(&mut h, "rail_side")), ("left".to_owned(), "right".to_owned()));
+}
+
 /// Every piece of text painted on the last frame: its whole text, whether it was cut with "…",
 /// and where it was drawn.
 fn painted_text(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, bool, egui::Rect)> {

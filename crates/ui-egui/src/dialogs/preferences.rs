@@ -923,8 +923,10 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.language = d.language;
         i18n::set_current(Lang::from_pref(&self.app.language));
         self.app.ui_scale = d.ui_scale;
-        crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
+        // The rail first: it carries the side panels with it, and a closed Tools pane can be recorded beside one of
+        // them, so the Tools side is set against the rail's final place and both end on the sides picked.
         crate::side_panels::set_rail_side(self.app, if d.rail_right { DockSide::End } else { DockSide::Start })?;
+        crate::side_panels::set_tools_on_right(self.app, d.tools_right)?;
         self.app.rail_controls_top = d.controls_top;
         self.app.animation_effects = d.animation;
         self.app.reopen_last_session = d.reopen_last_session;

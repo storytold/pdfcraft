@@ -699,14 +699,16 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
-/// Preferences names its Appearance card once: the theme settings in it have no second
-/// "Appearance" heading, and Show Page Edge Shadows is in that card, below its title.
+/// Preferences names its Appearance page once: the theme settings in it have no second
+/// "Appearance" heading, and Show Page Edge Shadows is on that page, below its title.
 #[test]
 fn preferences_name_the_appearance_card_once() {
     let label = egui::accesskit::Role::Label;
     let mut h = harness(&[]);
     assert!(h.execute("app.preferences"));
     h.run_steps(3);
+    // Preferences is paged: Appearance is a page of its own, shown from the page list.
+    crate::support::preferences_page(&mut h, "Appearance");
     assert_eq!(h.query_all_by_role_and_label(label, "Appearance").count(), 1, "one Appearance heading");
     let card = h.get_by_role_and_label(label, "Appearance").rect().top();
     assert!(h.get_by_label("Show Page Edge Shadows").rect().top() > card, "the shadows box is in the Appearance card");
