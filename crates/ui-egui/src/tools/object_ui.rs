@@ -39,8 +39,8 @@ pub(crate) struct ObjectSelection {
     /// The pending graphic is found again by its place in the drawing order, not by its box: a
     /// resize past the crop box is listed clipped to it.
     pending_by_index: bool,
-    /// The pending objects come from a move: `MoveObjects` reports no new graphic indexes, so a
-    /// moved graphic clears the selection instead of guessing by listed order.
+    /// The pending objects come from a move: moved graphics are remapped by the verified identities
+    /// the move left, and clear the selection when one was not found.
     pending_move: bool,
     pub notice: Option<String>,
     input_blocked: bool,
@@ -158,6 +158,7 @@ impl ObjectSelection {
             let moved = std::mem::take(&mut self.pending_move);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
+                let moved_graphics = moved.then(|| doc.moved_graphics(page)).flatten();
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
@@ -174,9 +175,11 @@ impl ObjectSelection {
                                 && o.rect[3] <= old.rect[3] + 0.01;
                         }
                         if moved && old.target.kind == ObjectKind::Graphic {
-                            // The move reports no new index for the moved graphic, so no guess is
-                            // made: the selection clears rather than risking another graphic.
-                            return false;
+                            // The move reports the verified new index of each moved graphic.
+                            let target = moved_graphics
+                                .and_then(|map| map.iter().find(|(old_index, _)| *old_index == old.target.index))
+                                .and_then(|(_, new_index)| *new_index);
+                            return target.is_some_and(|index| o.target == ObjectTarget { kind: ObjectKind::Graphic, index });
                         }
                         o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });

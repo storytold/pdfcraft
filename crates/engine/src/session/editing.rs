@@ -541,6 +541,7 @@ impl Session {
         }
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.moved_graphics = cx.moved_graphics.take().map(|(page, map)| (doc.generation, page, map));
         if crate::history::applies_redactions(&edit)
             && let Some(editor) = doc.editor.as_mut()
         {

@@ -94,6 +94,17 @@ impl PageGraphic {
     pub(crate) fn cut_by(&self, crop: [f64; 4]) -> bool {
         self.members_cut || rect_cut_by_crop(self.painted_rect, crop)
     }
+
+    /// Whether this graphic is `old` translated by `offset`, with the same clip and shape kind.
+    pub(crate) fn matches_move_of(&self, old: &PageGraphic, offset: [f64; 2]) -> bool {
+        let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.01);
+        let shifted = |r: [f64; 4]| [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+        near(self.painted_rect, shifted(old.painted_rect))
+            && near(self.path_rect, shifted(old.path_rect))
+            && near(self.clip, old.clip)
+            && self.whole_scope == old.whole_scope
+            && self.outline == old.outline
+    }
 }
 
 fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
@@ -318,6 +329,13 @@ const MAX_PATH_POINTS: usize = 400_000;
 /// where the last began. `None` once the outline holds more than [`MAX_PATH_POINTS`] pieces.
 fn subpaths(segs: &[Seg], points: &mut usize) -> Option<Vec<Vec<P>>> {
     subpaths_with_tolerance(segs, points, CURVE_TOLERANCE)
+}
+
+fn polygons_bounds(polygons: &[Vec<P>]) -> Option<[f64; 4]> {
+    let b = polygons.iter().flatten().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |b, p| {
+        [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+    });
+    (b[2] > b[0] && b[3] > b[1]).then_some(b)
 }
 
 fn subpaths_with_tolerance(segs: &[Seg], points: &mut usize, tolerance: f64) -> Option<Vec<Vec<P>>> {
@@ -2034,26 +2052,33 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     let mut polygons = None;
                     let mut listed_fill = true;
                     let mut visible_rect = rect;
-                    if painted && stroking && !combined && !dash.is_empty() {
+                    let mut dash_extent = None;
+                    if painted && stroking && !dash.is_empty() {
                         let Some(extent) =
                             dashed_stroke_bounds(&segments.segs, &dash, dash_phase, matches!(keyword, b"s"), reach, &path_matrix, &mut work)
                         else {
                             return Err(EditError::Invalid("a dashed stroke on this page can't be measured, so its graphics can't be listed".into()));
                         };
-                        match extent.and_then(|extent| intersection(extent, rect)) {
-                            Some(extent) => visible_rect = extent,
-                            None => listed_fill = false,
+                        let extent = extent.and_then(|extent| intersection(extent, rect));
+                        if combined {
+                            dash_extent = extent;
+                        } else {
+                            match extent {
+                                Some(extent) => visible_rect = extent,
+                                None => listed_fill = false,
+                            }
                         }
                     }
-                    if listed_fill && (fill_only || background_candidate) {
+                    if listed_fill && (fill_only || combined || background_candidate) {
                         let mut tolerance = CURVE_TOLERANCE;
                         let mut polys = subpaths_with_tolerance(&segments.segs, &mut points, tolerance).ok_or_else(|| {
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
-                        if fill_only {
+                        let fill_bounds = if fill_only || combined {
+                            let even_odd = matches!(keyword, b"f*" | b"B*" | b"b*");
                             let has_curves = segments.segs.iter().any(|seg| matches!(seg, Seg::Curve(..)));
                             let bounds = loop {
-                                let Some(bounds) = visible_fill_bounds(&polys, keyword == b"f*", &shapes, shape_head, rect, &mut work) else {
+                                let Some(bounds) = visible_fill_bounds(&polys, even_odd, &shapes, shape_head, rect, &mut work) else {
                                     return Err(EditError::Invalid(
                                         "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
                                     ));
@@ -2068,25 +2093,61 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                                     )
                                 })?;
                             };
-                            match bounds {
-                                Some(bounds) => visible_rect = bounds,
-                                None => listed_fill = false,
+                            Some(bounds)
+                        } else {
+                            None
+                        };
+                        if let Some(bounds) = fill_bounds {
+                            if combined {
+                                match (bounds, dash_extent) {
+                                    (Some(fill), Some(dash)) => visible_rect = union(fill, dash),
+                                    (Some(fill), None) => visible_rect = fill,
+                                    (None, Some(dash)) => visible_rect = dash,
+                                    (None, None) => listed_fill = false,
+                                }
+                            } else {
+                                match bounds {
+                                    Some(bounds) => visible_rect = bounds,
+                                    None => listed_fill = false,
+                                }
                             }
                         }
+                        let full_fill = polygons_bounds(&polys);
                         polygons = Some(polys);
+                        if listed_fill {
+                            if runs.len() >= MAX_PAGE_GRAPHICS {
+                                return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
+                            }
+                            let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
+                            let painted_rect = if fill_only { full_fill.unwrap_or(bounds) } else { bounds };
+                            scopes[scope].painted = true;
+                            // Only one filled rectangle is the shortcut: under either fill rule, an
+                            // outline with a cutout paints less than its box covers.
+                            let background = background_candidate
+                                && polygons
+                                    .as_ref()
+                                    .is_some_and(|polys| polys.len() == 1 && axis_rect(&polys[0]).is_some_and(|r| covers_page(clip, crop, r)));
+                            runs.push(Run {
+                                start: path_start.unwrap_or(index),
+                                end: index + 1,
+                                rect: visible_rect,
+                                painted_rect,
+                                path_rect,
+                                scope,
+                                matrix: path_matrix,
+                                clip,
+                                background,
+                                outline: shape_head.is_some(),
+                            });
+                        }
                     }
-                    if listed_fill {
+                    if listed_fill && polygons.is_none() {
                         if runs.len() >= MAX_PAGE_GRAPHICS {
                             return Err(EditError::Invalid(format!("the page paints more than {MAX_PAGE_GRAPHICS} graphics")));
                         }
                         let path_rect = path_box.or_else(|| path.any_rect()).unwrap_or(bounds);
                         scopes[scope].painted = true;
-                        // Only one filled rectangle is the shortcut: under either fill rule, an
-                        // outline with a cutout paints less than its box covers.
-                        let background = background_candidate
-                            && polygons
-                                .as_ref()
-                                .is_some_and(|polys| polys.len() == 1 && axis_rect(&polys[0]).is_some_and(|r| covers_page(clip, crop, r)));
+                        let background = background_candidate;
                         runs.push(Run {
                             start: path_start.unwrap_or(index),
                             end: index + 1,

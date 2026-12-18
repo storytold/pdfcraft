@@ -255,7 +255,8 @@ pub fn object_inventory_with_layers(doc: &Document, page: usize, layers: &[(pdfc
 
 /// Move selected mixed objects by a user-space vector as one atomic operation. All targets
 /// refer to the original inventories. A refusal leaves the graph, including overlay, untouched.
-pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], offset: [f64; 2]) -> Result<(), EditError> {
+/// Returns each moved graphic index with its verified new index (None when it is no longer listed).
+pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], offset: [f64; 2]) -> Result<Vec<(usize, Option<usize>)>, EditError> {
     move_objects_with_layers(doc, page, targets, offset, &[])
 }
 
@@ -266,7 +267,7 @@ pub fn move_objects_with_layers(
     targets: &[ObjectTarget],
     offset: [f64; 2],
     layers: &[(pdfcraft_cos::ObjRef, bool)],
-) -> Result<(), EditError> {
+) -> Result<Vec<(usize, Option<usize>)>, EditError> {
     if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
         return Err(EditError::Invalid("select between 1 and 1000 objects to move".into()));
     }
@@ -275,6 +276,7 @@ pub fn move_objects_with_layers(
     }
     let before = object_inventory_with_layers(doc, page, layers)?;
     let graphics_listed = !before.graphics_omitted;
+    let old_graphics = if graphics_listed { Some(crate::graphics::page_graphics_with_layers(doc, page, layers)?) } else { None };
     let inventory: BTreeMap<_, _> = before.objects.into_iter().map(|o| (o.target, o)).collect();
     let mut unique = BTreeSet::new();
     for target in targets {
@@ -293,7 +295,8 @@ pub fn move_objects_with_layers(
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
-    crate::graphics::translate_graphics_with_layers(&mut work, page, &indexes(ObjectKind::Graphic), offset, layers)?;
+    let graphic_indexes = indexes(ObjectKind::Graphic);
+    crate::graphics::translate_graphics_with_layers(&mut work, page, &graphic_indexes, offset, layers)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
     let after = object_inventory_with_layers(&work, page, layers)?;
@@ -301,8 +304,52 @@ pub fn move_objects_with_layers(
     if graphics_listed && after.graphics_omitted {
         return Err(EditError::Invalid("after this move the page's graphics could no longer be listed as objects".into()));
     }
+    let moved_graphics = if let Some(old) = old_graphics {
+        let new = crate::graphics::page_graphics_with_layers(&work, page, layers)?;
+        map_moved_graphics(&old, &new, &graphic_indexes, offset)
+    } else {
+        graphic_indexes.iter().map(|index| (*index, None)).collect()
+    };
     *doc = work;
-    Ok(())
+    Ok(moved_graphics)
+}
+
+/// Verify each moved graphic against the new inventory, preserving drawing order. A graphic that
+/// no longer matches any listed drawing (hidden, split or merged) maps to None.
+fn map_moved_graphics(
+    old: &[crate::graphics::PageGraphic],
+    new: &[crate::graphics::PageGraphic],
+    moved: &[usize],
+    offset: [f64; 2],
+) -> Vec<(usize, Option<usize>)> {
+    let moved: BTreeSet<usize> = moved.iter().copied().collect();
+    let (n, m) = (old.len(), new.len());
+    let mut best = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let shift = if moved.contains(&i) { offset } else { [0.0, 0.0] };
+            let mut value = best[i + 1][j].max(best[i][j + 1]);
+            if new[j].matches_move_of(&old[i], shift) {
+                value = value.max(1 + best[i + 1][j + 1]);
+            }
+            best[i][j] = value;
+        }
+    }
+    let mut mapped = vec![None; n];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        let shift = if moved.contains(&i) { offset } else { [0.0, 0.0] };
+        if new[j].matches_move_of(&old[i], shift) && best[i][j] == 1 + best[i + 1][j + 1] {
+            mapped[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if best[i + 1][j] >= best[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    moved.into_iter().map(|index| (index, mapped.get(index).copied().flatten())).collect()
 }
 
 struct AddedGeometry {

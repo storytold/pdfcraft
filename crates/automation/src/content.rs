@@ -353,9 +353,9 @@ impl Automation {
         let items = objects
             .iter()
             .map(|o| {
-                let rect = crate::comments::rect_to_view(info, o.rect.map(|v| v as f32));
+                let rect = crate::comments::rect_to_view_f64(info, o.rect);
                 let mut v = json!({"kind":o.target.kind.as_str(),"index":o.target.index.saturating_add(1),"type":o.content_type,
-                "rect":rect.map(|v|(f64::from(v)*100.0).round()/100.0)});
+                "rect":rect.map(|v|(v*100.0).round()/100.0)});
                 if copy {
                     v["text"] = json!(o.text);
                 }
@@ -476,10 +476,10 @@ impl Automation {
             .filter(|_| index < count)
             .ok_or_else(|| bad(format!("page {} has no graphic {}; call object_list again", page + 1, index + 1)))?;
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
-        let rect = crate::comments::rect_to_view(info, graphic.rect.map(|v| v as f32));
+        let rect = crate::comments::rect_to_view_f64(info, graphic.rect);
         let mut out = self.apply(a, Edit::DeletePageGraphic { page, index })?;
         out["index"] = json!(index + 1);
-        out["rect"] = json!(rect.map(|v| (f64::from(v) * 100.0).round() / 100.0));
+        out["rect"] = json!(rect.map(|v| (v * 100.0).round() / 100.0));
         Ok(out)
     }
 

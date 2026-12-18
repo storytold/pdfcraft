@@ -87,6 +87,8 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// The document generation and page of the last successful move's verified graphic indexes.
+    pub(crate) moved_graphics: Option<(u64, usize, Vec<(usize, Option<usize>)>)>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
@@ -478,6 +480,13 @@ impl Document {
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The verified old-to-new graphic index mapping a move left on `page`, when it describes the
+    /// current document generation.
+    pub fn moved_graphics(&self, page: usize) -> Option<&[(usize, Option<usize>)]> {
+        let (generation, moved_page, map) = self.moved_graphics.as_ref()?;
+        (*generation == self.generation && *moved_page == page).then_some(map.as_slice())
     }
 
     /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,

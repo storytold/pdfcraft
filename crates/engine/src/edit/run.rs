@@ -401,6 +401,8 @@ pub(crate) struct EditCtx {
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
     /// Viewer layer visibility, so graphic indexes resolve as listed in the inventory.
     pub(crate) layers: Vec<(pdfcraft_cos::ObjRef, bool)>,
+    /// Verified graphic index mapping from a successful [`Edit::MoveObjects`] on a page.
+    pub(crate) moved_graphics: Option<(usize, Vec<(usize, Option<usize>)>)>,
 }
 
 impl EditCtx {
@@ -1132,7 +1134,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_edit::resize_graphic_with_layers(doc, *page, *index, *rect, &cx.layers)?;
         }
         Edit::MoveObjects { page, objects, offset } => {
-            pdfcraft_edit::move_objects_with_layers(doc, *page, objects, *offset, &cx.layers)?;
+            let moved = pdfcraft_edit::move_objects_with_layers(doc, *page, objects, *offset, &cx.layers)?;
+            cx.moved_graphics = Some((*page, moved));
         }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset, &cx.layers)?,
