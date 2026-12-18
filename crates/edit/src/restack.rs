@@ -88,6 +88,63 @@ fn is_paint(op: &Op) -> bool {
     matches!(op.op.as_slice(), b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"Do" | b"sh" | b"BI" | b"Tj" | b"TJ" | b"'" | b"\"")
 }
 
+/// Whether `data` is the opening replay stream restack writes: `q` and graphics-state,
+/// clip-path and paint-state operators only, with no painting operator.
+pub(crate) fn replay_opening_valid(data: &[u8]) -> bool {
+    fn state_op(op: &Op) -> bool {
+        matches!(
+            op.op.as_slice(),
+            b"cm"
+                | b"gs"
+                | b"m"
+                | b"l"
+                | b"c"
+                | b"v"
+                | b"y"
+                | b"h"
+                | b"re"
+                | b"W"
+                | b"W*"
+                | b"n"
+                | b"CS"
+                | b"cs"
+                | b"G"
+                | b"g"
+                | b"RG"
+                | b"rg"
+                | b"K"
+                | b"k"
+                | b"SC"
+                | b"sc"
+                | b"SCN"
+                | b"scn"
+                | b"w"
+                | b"J"
+                | b"j"
+                | b"M"
+                | b"d"
+                | b"ri"
+                | b"i"
+                | b"Tf"
+                | b"Tc"
+                | b"Tw"
+                | b"Tz"
+                | b"TL"
+                | b"Ts"
+                | b"Tr"
+        )
+    }
+    let pieces = Pieces::join(&[data]);
+    let ops = pieces.parse().ops;
+    let mut ops = ops.iter();
+    ops.next().is_some_and(|op| op.is("q")) && ops.all(state_op)
+}
+
+/// Whether `data` is the closing replay stream restack writes: a lone `Q`.
+pub(crate) fn replay_closing_valid(data: &[u8]) -> bool {
+    data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied())
+}
+
 /// Whether `op` builds or consumes the current path.
 fn is_path_op(op: &Op) -> bool {
     matches!(
@@ -596,6 +653,8 @@ struct Sheet {
     /// The first operator of each entry, and `ops.len()` past the last.
     entry_ops: Vec<usize>,
     paint_ops: usize,
+    /// Operator indexes of every paint operator, in order.
+    paint_positions: Vec<usize>,
     scopes: Scopes,
 }
 
@@ -719,6 +778,8 @@ impl Sheet {
                 occurrence_index.entry(*id).or_default().push(i);
             }
         }
+        let is_opening = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_opening_valid(&s.data));
+        let is_closing = |i: usize| streams.get(i).is_some_and(|s| s.read == Read::Whole && replay_closing_valid(&s.data));
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
         let mut wrapper_of = Vec::with_capacity(entries.len());
@@ -727,15 +788,6 @@ impl Sheet {
             let owner = wrapper_meta[pos].as_ref().and_then(|(owner, occurrence)| {
                 let Object::Ref(id) = owner else { return None };
                 let only = occurrence_index.get(id).map(Vec::as_slice).unwrap_or(&[]);
-                if let [single] = only {
-                    return Some(*single);
-                }
-                // For repeated references, trust the saved occurrence only when this wrapper is
-                // paired with the opposite wrapper around that owner entry. Otherwise recover the
-                // unique owner the pair surrounds, or leave ownership unknown rather than discard
-                // another occurrence's wrappers.
-                let is_closing =
-                    |i: usize| streams.get(i).is_some_and(|s| s.data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied()));
                 let owner_matches = |i: usize| {
                     wrapper_meta
                         .get(i)
@@ -751,8 +803,20 @@ impl Sheet {
                     } else {
                         return false;
                     };
-                    owner_matches(open) && owner_matches(close) && !is_closing(open) && is_closing(close)
+                    open < entries.len()
+                        && close < entries.len()
+                        && owner_matches(open)
+                        && owner_matches(close)
+                        && is_opening(open)
+                        && is_closing(close)
                 };
+                if let [single] = only {
+                    return paired(*single).then_some(*single);
+                }
+                // For repeated references, trust the saved occurrence only when this wrapper is
+                // paired with the opposite wrapper around that owner entry. Otherwise recover the
+                // unique owner the pair surrounds, or leave ownership unknown rather than discard
+                // another occurrence's wrappers.
                 if let Some(i) = occurrence
                     && only.contains(&i)
                     && paired(i)
@@ -787,7 +851,8 @@ impl Sheet {
                 entry_ops[e] = entry_ops[e + 1];
             }
         }
-        let paint_ops = ops.iter().filter(|op| is_paint(op)).count();
+        let paint_positions: Vec<usize> = ops.iter().enumerate().filter_map(|(i, op)| is_paint(op).then_some(i)).collect();
+        let paint_ops = paint_positions.len();
         let scopes = Scopes::new(&ops, &props_with_structure)?;
         Ok(Self {
             page,
@@ -806,6 +871,7 @@ impl Sheet {
             op_entry,
             entry_ops,
             paint_ops,
+            paint_positions,
             scopes,
         })
     }
@@ -870,7 +936,10 @@ impl Sheet {
     }
 
     fn clean_range(&self, range: Range<usize>, owned: &BTreeSet<usize>) -> bool {
-        (range.start..range.end.min(self.ops.len())).all(|i| !self.ops.get(i).is_some_and(is_paint) || owned.contains(&i))
+        let end = range.end.min(self.ops.len());
+        let start = self.paint_positions.partition_point(|&i| i < range.start.min(end));
+        let end = self.paint_positions.partition_point(|&i| i < end);
+        self.paint_positions[start..end].iter().all(|i| owned.contains(i))
     }
 
     /// Whether `range` closes every `q` and `BT` it opens and closes none it did not open.
@@ -2321,8 +2390,8 @@ fn restack_inner(
         Place::Offset(_) => pos.min(sheet.ops.len()),
     };
     // What isn't read whole hides what the content after it is drawn in.
-    if sheet.scopes.list.iter().any(|scope| !scope.closed && scope.start < cut && sheet.ops.get(scope.start).is_some_and(|op| op.is("BT"))) {
-        return Err(EditError::Invalid("the object would land inside a text object that is never closed".into()));
+    if sheet.scopes.list.iter().any(|scope| !scope.closed && scope.start < cut) {
+        return Err(EditError::Invalid("the object would land inside a content scope that is never closed".into()));
     }
     drawn_before_damage(&sheet.streams, at_entry)?;
     let positions = sheet.frame_positions(&selected);

@@ -27,10 +27,23 @@ fn key_ambiguous(key: &BlockKey, blocks: &[TextBlock], buckets: &std::collection
     let rect = key.rect();
     let (Some(x), Some(y), Some(w), Some(h)) = (cell(rect[0]), cell(rect[1]), cell(rect[2]), cell(rect[3])) else { return false };
     let mut found = 0usize;
+    if let Some(group) = buckets.get(&(key.text(), x, y, w, h)) {
+        for &j in group {
+            if key.matches(&blocks[j]) {
+                found += 1;
+                if found > 1 {
+                    return true;
+                }
+            }
+        }
+    }
     for dx in -1..=1 {
         for dy in -1..=1 {
             for dw in -1..=1 {
                 for dh in -1..=1 {
+                    if dx == 0 && dy == 0 && dw == 0 && dh == 0 {
+                        continue;
+                    }
                     let (Some(cx), Some(cy), Some(cw), Some(ch)) = (x.checked_add(dx), y.checked_add(dy), w.checked_add(dw), h.checked_add(dh))
                     else {
                         continue;
@@ -55,19 +68,38 @@ fn ambiguous_blocks(blocks: &[TextBlock]) -> Vec<bool> {
     let cell = |v: f64| v.is_finite().then(|| (v / BLOCK_TOLERANCE).floor() as i64);
     let buckets = block_buckets(blocks);
     let mut out = vec![false; blocks.len()];
+    let matches = |i: usize, j: usize| {
+        j != i && blocks[i].text == blocks[j].text && blocks[i].rect.iter().zip(blocks[j].rect).all(|(a, c)| (a - c).abs() <= BLOCK_TOLERANCE)
+    };
     for (i, b) in blocks.iter().enumerate() {
         let (Some(x), Some(y), Some(w), Some(h)) = (cell(b.rect[0]), cell(b.rect[1]), cell(b.rect[2]), cell(b.rect[3])) else { continue };
+        if let Some(group) = buckets.get(&(b.text.as_str(), x, y, w, h)) {
+            let mut any = false;
+            for &j in group {
+                if matches(i, j) {
+                    out[j] = true;
+                    any = true;
+                }
+            }
+            if any {
+                out[i] = true;
+                continue;
+            }
+        }
         'neighbors: for dx in -1..=1 {
             for dy in -1..=1 {
                 for dw in -1..=1 {
                     for dh in -1..=1 {
+                        if dx == 0 && dy == 0 && dw == 0 && dh == 0 {
+                            continue;
+                        }
                         let (Some(cx), Some(cy), Some(cw), Some(ch)) = (x.checked_add(dx), y.checked_add(dy), w.checked_add(dw), h.checked_add(dh))
                         else {
                             continue;
                         };
                         let Some(group) = buckets.get(&(b.text.as_str(), cx, cy, cw, ch)) else { continue };
                         for &j in group {
-                            if j != i && b.rect.iter().zip(blocks[j].rect).all(|(a, c)| (a - c).abs() <= BLOCK_TOLERANCE) {
+                            if matches(i, j) {
                                 out[i] = true;
                                 out[j] = true;
                                 break 'neighbors;

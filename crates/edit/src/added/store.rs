@@ -394,7 +394,13 @@ fn replay_wrapper(doc: &Document, entry: &Object) -> Option<(ObjRef, usize, bool
     let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
     let Object::Stream(stream) = &*doc.resolve(entry) else { return None };
     let bytes = stream.decoded_within(64 * 1024).ok()?;
-    let closing = bytes.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied());
+    let closing = if crate::restack::replay_opening_valid(&bytes) {
+        false
+    } else if crate::restack::replay_closing_valid(&bytes) {
+        true
+    } else {
+        return None;
+    };
     Some((*owner, occurrence, closing))
 }
 
