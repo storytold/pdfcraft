@@ -31,16 +31,46 @@ fn name_limit_error() -> OrganizeError {
 
 impl Destinations {
     pub(super) fn collect(&mut self, src: &Document, pages: &HashMap<ObjRef, ObjRef>) -> Result<(), OrganizeError> {
+        self.collect_in_order(src, pages, None)
+    }
+
+    /// Grouped Combine copies each source together, but destination precedence follows the final page order.
+    pub(super) fn collect_ranked(
+        &mut self,
+        src: &Document,
+        pages: &HashMap<ObjRef, ObjRef>,
+        positions: &HashMap<ObjRef, usize>,
+    ) -> Result<(), OrganizeError> {
+        self.collect_in_order(src, pages, Some(positions))
+    }
+
+    fn collect_in_order(
+        &mut self,
+        src: &Document,
+        pages: &HashMap<ObjRef, ObjRef>,
+        positions: Option<&HashMap<ObjRef, usize>>,
+    ) -> Result<(), OrganizeError> {
         if pages.is_empty() {
             return Ok(());
         }
         let mut result = Ok(());
         visit(src, |table, key, value| {
-            if result.is_ok()
-                && !self.entries(table).contains_key(key)
-                && let Some(target) = Target::parse(src, value, |page| pages.contains_key(&page))
-                && let Some(&page) = pages.get(&target.page)
-            {
+            let previous = self.entries(table).get(key);
+            if result.is_err() || (positions.is_none() && previous.is_some()) {
+                return;
+            }
+            let Some(target) = Target::parse(src, value, |page| pages.contains_key(&page)) else { return };
+            let Some(&page) = pages.get(&target.page) else { return };
+            if let Some(previous) = previous {
+                let previous = previous.as_array().and_then(|parts| parts.first()).and_then(Object::as_ref);
+                let earlier = positions.is_some_and(|positions| {
+                    previous.and_then(|page| positions.get(&page)).zip(positions.get(&page)).is_some_and(|(old, new)| new < old)
+                });
+                if earlier && let Some(entry) = self.entries_mut(table).get_mut(key) {
+                    // The key was counted when it was first inserted.
+                    *entry = target.copied(page);
+                }
+            } else {
                 result = self.insert(table, key, target.copied(page), MAX_NAMED_DESTINATION_KEY_BYTES);
             }
         });
@@ -51,6 +81,13 @@ impl Destinations {
         match table {
             Table::Tree => &self.tree,
             Table::Legacy => &self.legacy,
+        }
+    }
+
+    fn entries_mut(&mut self, table: Table) -> &mut BTreeMap<Vec<u8>, Object> {
+        match table {
+            Table::Tree => &mut self.tree,
+            Table::Legacy => &mut self.legacy,
         }
     }
 
@@ -68,11 +105,7 @@ impl Destinations {
             }
             self.tree_bytes = bytes;
         }
-        let entries = match table {
-            Table::Tree => &mut self.tree,
-            Table::Legacy => &mut self.legacy,
-        };
-        entries.insert(key.to_vec(), value);
+        self.entries_mut(table).insert(key.to_vec(), value);
         Ok(())
     }
 

@@ -446,20 +446,25 @@ fn a_gotor_link_to_a_named_destination_opens_at_its_page() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-ui-gotor-named-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("target.pdf"), named_pages()).unwrap();
-    for (destination, page) in [("/there", 2), ("(there)", 1), ("(legacy-only)", 2)] {
+    for (destination, page) in [("/there", 2), ("(there)", 1), ("/legacy-only", 2)] {
         let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", destination);
         click_and_allow_remote_link(&mut h);
         // The name is looked up off the UI thread, so the tab may open before it moves there.
         support::wait_until(&mut h, "remote document at its destination", |app| app.views.len() == 2 && app.views[1].current() == page);
         assert!(support::shown_notice(&h).is_none(), "{destination}: applied, so nothing to warn about");
     }
-    // A name the target doesn't define still opens it at its first page, with the warning.
-    let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "/elsewhere");
-    click_and_allow_remote_link(&mut h);
-    assert!(support::step_until(&mut h, |h| h.state().views.len() == 2 && support::shown_notice(h).is_some()), "remote document and the warning");
-    assert_eq!(h.state().views[1].current(), 0);
-    let notice = support::shown_notice(&h);
-    assert!(notice.as_deref().is_some_and(|text| text.contains("named destination was not applied")), "{notice:?}");
+    // An absent key in the link's table does not jump to the other table's page.
+    for destination in ["/elsewhere", "(legacy-only)"] {
+        let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", destination);
+        click_and_allow_remote_link(&mut h);
+        assert!(
+            support::step_until(&mut h, |h| h.state().views.len() == 2 && support::shown_notice(h).is_some()),
+            "{destination}: remote document and the warning"
+        );
+        assert_eq!(h.state().views[1].current(), 0, "{destination}");
+        let notice = support::shown_notice(&h);
+        assert!(notice.as_deref().is_some_and(|text| text.contains("named destination was not applied")), "{destination}: {notice:?}");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

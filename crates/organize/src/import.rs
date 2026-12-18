@@ -469,8 +469,8 @@ fn resources_with_ancestors(src: &Document, page: &Dict) -> Option<Object> {
     merged.filter(|_| added).map(Object::Dict)
 }
 
-/// Prefer the destination's typed table. Accept the other table for a local malformed
-/// reference only when its typed table has no entry, matching the renderer.
+/// Match the renderer: a typed destination names its exact key in one table. Do not
+/// rewire a missing key to an independent target from the other table.
 fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> {
     let catalog = src.get(src.root()?).as_dict().cloned()?;
     let legacy = || {
@@ -482,7 +482,7 @@ fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> 
         let tree = names.as_dict()?.get(b"Dests")?;
         name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
     };
-    if legacy_name { legacy().or_else(tree) } else { tree().or_else(legacy) }
+    if legacy_name { legacy() } else { tree() }
 }
 
 /// Name trees are read once per node: a node listed twice (or a cycle) is skipped.

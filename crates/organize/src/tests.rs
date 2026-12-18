@@ -2030,6 +2030,11 @@ fn combine_keeps_first_destination_in_each_catalog_table() {
             catalog.set(b"Dests".to_vec(), Object::Dict(dests));
         })
         .unwrap();
+    // The legacy clone names its dictionary key with a PDF name, not the modern link's string.
+    let link_page = pages(&legacy).unwrap()[0].obj;
+    let mut links = annots(&legacy, 0);
+    links[0].set(b"Dest".to_vec(), Object::name("chap2"));
+    legacy.update_dict(link_page, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
 
     for (first, second, first_is_legacy) in [(&legacy, &modern, true), (&modern, &legacy, false)] {
         let out = full_roundtrip(&combine(&[("First", first), ("Second", second)]).unwrap());
@@ -2039,6 +2044,24 @@ fn combine_keeps_first_destination_in_each_catalog_table() {
         for (link_page, target_page) in [(0, 1), (2, 3)] {
             assert_eq!(annots(&out, link_page)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(ps[target_page].obj));
         }
+    }
+}
+
+#[test]
+fn grouped_combine_keeps_the_earliest_copied_target_in_each_table() {
+    let source = || {
+        let mut doc = doc_c();
+        let target = pages(&doc).unwrap()[1].obj;
+        let mut legacy = Dict::new();
+        legacy.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
+        doc.update_dict(doc.root().unwrap(), |root| root.set(b"Dests".to_vec(), Object::Dict(legacy))).unwrap();
+        doc
+    };
+    let (a, b) = (source(), source());
+    let out = full_roundtrip(&crate::combine_grouped(&[(0, "A", &a, Some(&[0])), (1, "B", &b, Some(&[1])), (0, "A", &a, Some(&[1]))]).unwrap());
+    let first_target = pages(&out).unwrap()[1].obj;
+    for legacy in [false, true] {
+        assert_eq!(copied_destination(&out, b"chap2", legacy).unwrap()[0], Object::Ref(first_target));
     }
 }
 

@@ -37,6 +37,10 @@ pub(crate) trait Structure {
         self.trailer().get(b"Root").and_then(Object::as_reference).and_then(|id| self.get_dictionary(id))
     }
 
+    fn legacy_destinations(&self) -> Result<Option<LegacyDestinations<'_>>> {
+        Ok(legacy_destination_dictionary(self)?.map(|dict| LegacyDestinations { dict, piece_info: None }))
+    }
+
     fn page_ids(&self) -> Vec<ObjectId> {
         let mut pages = Vec::new();
         let Ok(root) = self.catalog().and_then(|c| c.get(b"Pages")).and_then(Object::as_reference) else { return pages };
@@ -107,6 +111,28 @@ pub(crate) trait Structure {
     }
 }
 
+fn legacy_destination_dictionary(doc: &(impl Structure + ?Sized)) -> Result<Option<&Dictionary>> {
+    let Some(table) = doc.catalog()?.get(b"Dests").ok() else { return Ok(None) };
+    Ok(Some(doc.dereference(table)?.1.as_dict()?))
+}
+
+/// This dictionary's keys are caller-defined destination names, not PDF metadata fields.
+#[derive(Clone, Copy)]
+pub(crate) struct LegacyDestinations<'a> {
+    dict: &'a Dictionary,
+    piece_info: Option<&'a Object>,
+}
+
+impl<'a> LegacyDestinations<'a> {
+    pub(crate) fn get(self, name: &[u8]) -> Option<&'a Object> {
+        self.dict.get(name).ok().or(self.piece_info.filter(|_| name == PRIVATE_DATA))
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = (&'a [u8], &'a Object)> {
+        self.dict.iter().map(|(key, value)| (key.as_slice(), value)).chain(self.piece_info.map(|value| (PRIVATE_DATA, value)))
+    }
+}
+
 impl Structure for lopdf::Document {
     fn trailer(&self) -> &Dictionary {
         &self.trailer
@@ -138,6 +164,7 @@ pub(crate) struct LazyStructure {
     // Sorted slots keep returned references stable, without allocating by the largest
     // input object number (which can be sparse or hostile). Only queried objects fill slots.
     objects: Vec<Slot>,
+    legacy_piece_info: OnceLock<Result<Option<Object>>>,
     failed: AtomicBool,
 }
 
@@ -151,7 +178,18 @@ impl LazyStructure {
         }
         let trailer = convert_dict(source.trailer(), 0).map_err(|e| e.to_string())?;
         let objects = source.object_numbers().into_iter().map(|n| (n, OnceLock::new())).collect();
-        Ok(Self { source, trailer, objects, failed: AtomicBool::new(false) })
+        Ok(Self { source, trailer, objects, legacy_piece_info: OnceLock::new(), failed: AtomicBool::new(false) })
+    }
+
+    fn legacy_piece_info(&self) -> Result<Option<Object>> {
+        let Some(root) = self.source.trailer().get(b"Root") else { return Ok(None) };
+        let catalog = self.source.resolve(root);
+        let Some(table) = catalog.as_dict().and_then(|d| d.get(b"Dests")) else { return Ok(None) };
+        // Bypass the generic metadata stripping for just the one destination entry, not for
+        // the catalog, pages, forms or arbitrary dictionaries. Do not retain another table.
+        let resolved = table.as_ref().map(|_| self.source.resolve(table));
+        let table = resolved.as_deref().unwrap_or(table);
+        table.as_dict().and_then(|table| table.get(PRIVATE_DATA)).map(|dest| convert(dest, 0)).transpose()
     }
 
     pub(crate) fn failed(&self) -> bool {
@@ -166,6 +204,12 @@ impl Structure for LazyStructure {
     fn encrypted(&self) -> bool {
         self.source.security().is_some() || self.trailer.has(b"Encrypt")
     }
+    fn legacy_destinations(&self) -> Result<Option<LegacyDestinations<'_>>> {
+        let Some(dict) = legacy_destination_dictionary(self)? else { return Ok(None) };
+        let piece_info = self.legacy_piece_info.get_or_init(|| self.legacy_piece_info()).as_ref().map_err(|_| Error::RecursionLimit)?.as_ref();
+        Ok(Some(LegacyDestinations { dict, piece_info }))
+    }
+
     /// The object `id`, read from the lazy source and converted once, then kept; a failed
     /// conversion marks the structure so the caller can fall back to the eager loader.
     fn get_object(&self, id: ObjectId) -> Result<&Object> {

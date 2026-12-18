@@ -330,6 +330,14 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         slices.push((at, file.pages.len(), pages.len()));
         file.pages.extend(pages);
     }
+    // Before copying each file as a group, assign its copies their eventual run positions.
+    let mut positions_by_file = vec![Vec::new(); files.len()];
+    let mut next = 0;
+    for &(file, _, len) in &slices {
+        positions_by_file[file].extend(next..next + len);
+        next += len;
+    }
+    let mut positions = HashMap::new();
     let mut out = Document::new_empty();
     let mut marks = Vec::new();
     let mut attachments = Vec::new();
@@ -338,12 +346,13 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut renamed_fields = Vec::new();
     let mut standard: Option<(crate::pdfx::PrintStandard, &Document, HashMap<ObjRef, ObjRef>)> = None;
     let mut agreed = true;
-    for (_, file) in &files {
+    for ((_, file), ranks) in files.iter().zip(positions_by_file) {
         let at = crate::page_count(&out)?;
         let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
+        positions.extend(imported.pages.iter().copied().zip(ranks));
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
-        destinations.collect(file.src, &imported.page_map)?;
+        destinations.collect_ranked(file.src, &imported.page_map, &positions)?;
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
         }
