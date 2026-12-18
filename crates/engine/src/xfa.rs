@@ -24,8 +24,9 @@ const MAX_RELAYOUTS_PER_EVENT: usize = 50;
 const MAX_ALERTS_PER_EVENT: usize = 100;
 const MAX_CONSOLE_PER_EVENT: usize = 1_000;
 const MAX_ERRORS_PER_EVENT: usize = 100;
-/// Most `xfa.host.resetData` calls one event carries out: each scans the whole form.
-const MAX_RESETS_PER_EVENT: usize = 1_000;
+/// Most resets one event carries out, each a scan of the whole form: consecutive
+/// `xfa.host.resetData` calls are applied together, in one scan, and count once.
+pub(crate) const MAX_RESETS_PER_EVENT: usize = 1_000;
 
 /// Time the scripts of one event may take in all before the rest are skipped: opening (and
 /// the calculations every change runs) is held tighter than a click.
@@ -317,9 +318,70 @@ impl ResetRun {
         }
     }
 
+    /// A call that will not be applied (the event's resets are spent): counted, its names
+    /// left unprepared.
+    fn skip(&mut self) {
+        self.calls += 1;
+    }
+
     /// The names to reset; none for the whole form.
     fn names(&self) -> &[String] {
         if self.whole { &[] } else { &self.names }
+    }
+}
+
+/// The resets one event may still carry out, and the `resetData` calls it left undone. A run
+/// of consecutive calls is one scan of the form and counts once against
+/// [`MAX_RESETS_PER_EVENT`] (which holds where the clock can't, in the browser); a run past
+/// that, or past the event's time budget, is skipped whole, and the event says so.
+#[derive(Default)]
+struct ResetBudget {
+    scans: usize,
+    /// Calls skipped past [`MAX_RESETS_PER_EVENT`].
+    over_count: usize,
+    /// Calls skipped because the clock was spent, and its budget then (the clock is swapped
+    /// before the event ends).
+    timed_out: usize,
+    budget_ms: Option<u64>,
+}
+
+impl ResetBudget {
+    /// Is the event out of resets: past the count, or (`late`) past its time budget?
+    fn spent(&self, late: bool) -> bool {
+        late || self.scans >= MAX_RESETS_PER_EVENT
+    }
+
+    /// May a run of `calls` consecutive resets scan the form? If not, its calls are counted as
+    /// skipped, for [`Self::report`].
+    fn admit(&mut self, calls: usize, late: bool, budget_ms: u64) -> bool {
+        if late {
+            self.timed_out += calls;
+            self.budget_ms = Some(budget_ms);
+            false
+        } else if self.scans >= MAX_RESETS_PER_EVENT {
+            self.over_count += calls;
+            false
+        } else {
+            self.scans += 1;
+            true
+        }
+    }
+
+    /// The event's errors for the calls left undone.
+    fn report(&self, errors: &mut Vec<String>) {
+        if self.over_count > 0 {
+            errors.push(format!(
+                "The form's scripts were stopped: more than {MAX_RESETS_PER_EVENT} resets were asked for; {} more resets were skipped",
+                self.over_count
+            ));
+        }
+        if let (true, Some(ms)) = (self.timed_out > 0, self.budget_ms) {
+            errors.push(format!(
+                "The form's scripts were stopped: the scripts took more than {} seconds; {} more resets were skipped",
+                ms / 1000,
+                self.timed_out
+            ));
+        }
     }
 }
 
@@ -510,13 +572,8 @@ struct Runner<'a, 'b> {
     clock: Clock,
     runs: usize,
     skipped: usize,
-    /// `resetData` calls this event made, and those left undone (past [`MAX_RESETS_PER_EVENT`] or
-    /// the event's time budget, which is kept as it was then: the clock is swapped before the end).
-    resets: usize,
-    resets_skipped: usize,
-    /// Of those, the ones left undone because the clock was spent, and its budget then.
-    resets_timed_out: usize,
-    reset_skip_budget_ms: Option<u64>,
+    /// The resets this event carried out, and the `resetData` calls it left undone.
+    resets: ResetBudget,
     relayouts: usize,
     relayouts_skipped: bool,
     /// The form was laid out again since its layout:ready scripts last ran: they run once more
@@ -573,10 +630,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             clock: Clock::start(budget_ms),
             runs: 0,
             skipped: 0,
-            resets: 0,
-            resets_skipped: 0,
-            resets_timed_out: 0,
-            reset_skip_budget_ms: None,
+            resets: ResetBudget::default(),
             relayouts: 0,
             relayouts_skipped: false,
             laid_out: false,
@@ -1026,33 +1080,22 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::ResetData(names) => {
                     // A script resetting several subforms in a row (`resetData` once for each)
                     // resets them together: the same fields end up at their defaults.
-                    // A script may ask for thousands of resets, each a scan of the form: each call
-                    // counts, and past [`MAX_RESETS_PER_EVENT`] (which holds where the clock can't,
-                    // in the browser) or the event's time budget it is skipped, and the event says
-                    // so. A skipped call's names are not prepared.
-                    let late = self.clock.spent();
-                    if late || self.resets >= MAX_RESETS_PER_EVENT {
-                        self.resets_skipped += 1;
-                        if late {
-                            self.resets_timed_out += 1;
-                            self.reset_skip_budget_ms = Some(self.clock.budget_ms);
-                        }
+                    // A script may ask for thousands of resets with other changes between them, each
+                    // a scan of the form: past [`MAX_RESETS_PER_EVENT`] scans or the event's time
+                    // budget a run is skipped ([`ResetBudget`]). Once the event is out of resets, a
+                    // call's names are not prepared.
+                    let run = pending_reset.get_or_insert_with(ResetRun::default);
+                    if self.resets.spent(self.clock.spent()) {
+                        run.skip();
                     } else {
-                        self.resets += 1;
-                        pending_reset.get_or_insert_with(ResetRun::default).add(names);
+                        run.add(names);
                     }
                     let next_is_reset = effects.get(at.saturating_add(1)).is_some_and(|e| matches!(e, XfaEffect::ResetData(_)));
                     if !next_is_reset && let Some(run) = pending_reset.take() {
                         // The deadline may have passed while the names were gathered or the pending
-                        // changes were written (flushed first, as `reset` would): the batch is then
-                        // skipped, and its accepted calls counted as timed out (calls skipped before
-                        // are not counted again).
+                        // changes were written (flushed first, as `reset` would): it is checked after.
                         self.flush()?;
-                        if self.clock.spent() {
-                            self.resets_skipped += run.calls;
-                            self.resets_timed_out += run.calls;
-                            self.reset_skip_budget_ms = Some(self.clock.budget_ms);
-                        } else {
+                        if self.resets.admit(run.calls, self.clock.spent(), self.clock.budget_ms) {
                             self.reset(run.names())?;
                         }
                     }
@@ -1267,19 +1310,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             };
             self.run.out.errors.push(format!("The form's scripts were stopped: {why}; {} more were skipped", self.skipped));
         }
-        let over_the_count = self.resets_skipped - self.resets_timed_out;
-        if over_the_count > 0 {
-            self.run.out.errors.push(format!(
-                "The form's scripts were stopped: more than {MAX_RESETS_PER_EVENT} resets were asked for; {over_the_count} more resets were skipped"
-            ));
-        }
-        if let (true, Some(ms)) = (self.resets_timed_out > 0, self.reset_skip_budget_ms) {
-            self.run.out.errors.push(format!(
-                "The form's scripts were stopped: the scripts took more than {} seconds; {} more resets were skipped",
-                ms / 1000,
-                self.resets_timed_out
-            ));
-        }
+        self.resets.report(&mut self.run.out.errors);
         if self.dropped_output > 0 {
             self.run.out.errors.push(format!("The form's scripts produced too much output; {} more messages were left out", self.dropped_output));
         }
@@ -1742,6 +1773,33 @@ mod tests {
         first.add(&[]);
         first.add(&v(&["a"]));
         assert!(first.names().is_empty());
+    }
+
+    /// An event's resets are bounded by scans of the form, not by calls: past
+    /// [`MAX_RESETS_PER_EVENT`] runs, or once the time budget is spent, a run is refused, and
+    /// the event reports each refused call under its cause.
+    #[test]
+    fn reset_runs_past_the_count_or_the_time_budget_are_skipped_and_reported() {
+        let mut b = ResetBudget::default();
+        assert!(b.admit(1_500, false, 5_000), "a long run of calls is one scan");
+        for _ in 1..MAX_RESETS_PER_EVENT {
+            assert!(b.admit(1, false, 5_000));
+        }
+        assert!(b.spent(false));
+        assert!(!b.admit(3, false, 5_000), "one scan more than the count");
+        let mut errors = Vec::new();
+        b.report(&mut errors);
+        assert!(
+            errors.len() == 1 && errors[0].contains(&format!("more than {MAX_RESETS_PER_EVENT} resets")) && errors[0].contains("3 more"),
+            "{errors:?}"
+        );
+
+        let mut late = ResetBudget::default();
+        assert!(late.spent(true));
+        assert!(!late.admit(2, true, 5_000), "a run past the deadline");
+        let mut errors = Vec::new();
+        late.report(&mut errors);
+        assert!(errors.len() == 1 && errors[0].contains("more than 5 seconds") && errors[0].contains("2 more"), "{errors:?}");
     }
 
     /// Adding a name to a run costs the same however many it holds: two runs of 60,000
