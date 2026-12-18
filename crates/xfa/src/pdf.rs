@@ -1961,6 +1961,89 @@ mod tests {
         existing_fields(doc, &catalog)
     }
 
+    /// A document whose image XObject carries the hash `[7; 32]`, and a page showing it.
+    fn image_page(doc: &mut Document) -> ObjRef {
+        let mut d = Dict::new();
+        d.set(IMAGE_SHA_KEY.to_vec(), Object::String(PdfString::literal(hex32(&[7; 32]))));
+        d.set(b"Subtype".to_vec(), Object::name("Image"));
+        let img = doc.add(Object::Stream(Stream::from_raw(d, Vec::new())));
+        let mut xo = Dict::new();
+        xo.set(b"Im".to_vec(), Object::Ref(img));
+        page_with(doc, Object::Dict(xo))
+    }
+
+    /// A page whose resources list `xobjects`.
+    fn page_with(doc: &mut Document, xobjects: Object) -> ObjRef {
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), xobjects);
+        let mut page = Dict::new();
+        page.set(b"Resources".to_vec(), Object::Dict(res));
+        doc.add(Object::Dict(page))
+    }
+
+    /// An XObject dictionary of 1,000 entries that are not images.
+    fn non_images(doc: &mut Document) -> ObjRef {
+        let null = doc.add(Object::Null);
+        let mut xo = Dict::new();
+        for i in 0..1_000 {
+            xo.set(format!("X{i}").into_bytes(), Object::Ref(null));
+        }
+        doc.add(Object::Dict(xo))
+    }
+
+    fn pages(doc: &mut Document, kids: Vec<ObjRef>) -> ObjRef {
+        let mut d = Dict::new();
+        d.set(b"Kids".to_vec(), Object::Array(kids.into_iter().map(Object::Ref).collect()));
+        doc.add(Object::Dict(d))
+    }
+
+    #[test]
+    fn a_page_listed_many_times_leaves_room_for_a_later_image() {
+        // One page of 1,000 non-image entries listed 200 times: read every time, its 200,000
+        // entries would spend the examination limit before the last page's image.
+        let mut doc = Document::new_empty();
+        let xo = non_images(&mut doc);
+        let page = page_with(&mut doc, Object::Ref(xo));
+        let last = image_page(&mut doc);
+        let mut kids = vec![page; 200];
+        kids.push(last);
+        let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).contains_key(&[7; 32]));
+    }
+
+    #[test]
+    fn one_xobject_dictionary_under_many_aliases_is_read_once() {
+        // 200 pages each reach one XObject dictionary of 1,000 non-image entries through a
+        // reference of their own to it. It is read once, so the last page's image is found.
+        let mut doc = Document::new_empty();
+        let xo = non_images(&mut doc);
+        let mut kids: Vec<ObjRef> = (0..200)
+            .map(|_| {
+                let alias = doc.add(Object::Ref(xo));
+                page_with(&mut doc, Object::Ref(alias))
+            })
+            .collect();
+        kids.push(image_page(&mut doc));
+        let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).contains_key(&[7; 32]));
+    }
+
+    #[test]
+    fn the_image_search_stops_at_the_examination_limit() {
+        // 101 distinct XObject dictionaries of 1,000 entries each pass `MAX_IMAGES_EXAMINED`
+        // before the last page: its image is not looked at, and nothing else goes wrong.
+        let mut doc = Document::new_empty();
+        let mut kids: Vec<ObjRef> = (0..=MAX_IMAGES_EXAMINED / 1_000)
+            .map(|_| {
+                let xo = non_images(&mut doc);
+                page_with(&mut doc, Object::Ref(xo))
+            })
+            .collect();
+        kids.push(image_page(&mut doc));
+        let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).is_empty());
+    }
+
     #[test]
     fn parse_hex32_rejects_non_hex_digits() {
         for prefix in ["+f", "-f", " f"] {
