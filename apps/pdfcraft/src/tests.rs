@@ -262,14 +262,24 @@ fn update_recovery_paths_stay_out_of_the_support_log() {
     let paths = craft_update::Paths::under(root.path());
     let logger = logs::install(logs::LogNames::new("pdfcraft")).unwrap();
     let log = logger.attach_dir(&paths.logs()).unwrap();
-    let recovery = r"C:\PdfCraft\private-recovery-folder";
-    let record = format!("Could not install {} The previous files are in {recovery}", "x".repeat(10_000));
+    let recovery = r"\\private-server\private-recovery-folder\launcher-update-recovery-123";
+    let record = format!(
+        "couldn't replace C:\\Users\\private-account\\PdfCraft.exe (Access is denied. (os error 5)) {}\n\
+         forged entry. The previous files are in {recovery}",
+        "x".repeat(10_000)
+    );
     std::fs::write(paths.logs().join("self-update-error.txt"), record).unwrap();
     assert!(update_notices(crate::startup::test_app(), &paths).iter().any(|notice| notice.contains(recovery)));
+    let installer = "the Windows Installer stopped with error 1603";
+    std::fs::write(paths.logs().join("self-update-error.txt"), installer).unwrap();
+    assert!(update_notices(crate::startup::test_app(), &paths).iter().any(|notice| notice.contains(installer)));
     logger.stderr_only();
     let logged = std::fs::read_to_string(log).unwrap();
-    assert!(logged.contains("didn't install"));
-    assert!(!logged.contains("private-recovery-folder"));
+    let warning = logged.lines().find(|line| line.contains("didn't install") && line.contains("couldn't replace")).unwrap();
+    assert!(warning.contains("os error 5") && warning.contains(r"[redacted]\launcher-update-recovery-123"));
+    assert!(warning.chars().count() < 700);
+    assert!(logged.contains(installer));
+    assert!(!logged.contains("private-") && !logged.contains("forged entry"));
 }
 
 #[cfg(windows)]

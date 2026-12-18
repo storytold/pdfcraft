@@ -919,8 +919,7 @@ fn notify_failed_update(app: &mut PdfCraftApp, ctx: &egui::Context, paths: &craf
 
     let mut notices = Vec::new();
     for (claim, shown) in update_failure::pending(paths) {
-        // The helper's message can include a private recovery path. Keep it in the local notice.
-        log::warn!("the last update didn't install");
+        log::warn!("the last update didn't install: {}", update_failure::support_summary(&shown));
         let title = i18n::fmt(i18n::t("The last update didn't install: {error}"), &[("error", &shown)]);
         app.notify_local(ctx, title.clone());
         notices.push((claim, title));
