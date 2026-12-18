@@ -4,8 +4,8 @@
 //! craft-prepress: [`craft_prepress::plates`] separates the page into one plate per process and
 //! spot ink with `OP`, `op` and `OPM` honoured (ISO 32000-2 §8.6.7, §11.7.4), and
 //! [`craft_prepress::Plates::composite`] combines the plates into sRGB through the same bundled
-//! CMYK conversion the usual raster uses, so an ink that overlaps nothing looks as it does
-//! without the preview; only where inks overprint does the page change. The plates
+//! CMYK conversion the usual raster uses, so a process ink that overlaps nothing looks as it does
+//! without the preview (a spot ink is mixed from its Lab alternate, so it can differ slightly). The plates
 //! render at most [`craft_prepress::MAX_PLATE_PIXELS`] across the page, so a deeper zoom is
 //! resampled from them.
 //!
@@ -396,7 +396,7 @@ fn start_separation(bytes: &Arc<Vec<u8>>, mut job: Running) -> bool {
 }
 
 /// Converts no colour itself, so [`craft_prepress::Plates::composite`] uses the bundled CMYK
-/// conversion: the usual raster's, so an ink alone keeps its usual colour.
+/// conversion: the usual raster's, so a process ink alone keeps its usual colour.
 struct Bundled;
 
 impl CmykConversion for Bundled {
