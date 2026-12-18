@@ -3741,6 +3741,38 @@ fn image_and_a_tail(catalog: &str, image: &str, image_dict: &str, tail: &[u8]) -
     ])
 }
 
+/// #10335: content that saves the graphics state deeper than the stack the redaction keeps is
+/// refused, not followed with ever more memory, and the proof counts it; content within the stack
+/// is redacted as before.
+#[test]
+fn content_saving_the_graphics_state_too_deep_is_refused() {
+    let depth = |levels: usize| {
+        let mut content = b"q ".repeat(levels);
+        content.extend_from_slice(b"BT /F1 12 Tf 100 100 Td (SECRET) Tj ET ");
+        content.extend(b"Q ".repeat(levels));
+        content
+    };
+    let rect = [[90.0, 90.0, 200.0, 120.0]];
+    let mut doc = one_page(&depth(100), "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    apply(&mut doc, None).expect("within the stack");
+    assert!(!content(&doc, 0).contains("SECRET"));
+
+    let deep = depth(crate::verify::limits::MAX_GS_STACK + 1);
+    let mut doc = one_page(&deep, "", vec![]);
+    mark(&mut doc, 0, &rect, "");
+    let result = apply(&mut doc, None);
+    assert!(
+        matches!(&result, Err(RedactError::PageRefused { page: 1, reason }) if reason.starts_with("the content saves the graphics state more than 4096 levels deep")),
+        "{result:?}"
+    );
+    // The proof counts it on its own, away from any text: a mark clear of the words finds
+    // nothing on the shallow page and the too-deep stack on the deep one.
+    let clear = [[250.0, 250.0, 290.0, 290.0]];
+    assert_eq!(under(&mut one_page(&depth(100), "", vec![]), 0, &clear), 0);
+    assert!(under(&mut one_page(&deep, "", vec![]), 0, &clear) >= 1, "the proof counts what it can't follow");
+}
+
 /// What the page draws can't be told when content the redaction leaves as it was holds bytes the
 /// parser can't read: the redaction of an image is refused. In a content stream of the page, the
 /// walk reads past them and refuses the page itself (`Unreadable`). In a form without resources of
