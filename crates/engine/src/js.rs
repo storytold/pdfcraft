@@ -1034,7 +1034,7 @@ impl Session {
             Trigger::OnBlur => "Blur",
             other => other.label(),
         };
-        let before = doc.content_generation;
+        let before = doc.generation;
         let mut out = JsOutput::default();
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
