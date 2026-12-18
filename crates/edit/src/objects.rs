@@ -61,6 +61,50 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
     object_inventory(doc, page).map(|inventory| inventory.objects)
 }
 
+/// How many pasted graphics did not become visible, selectable objects on the destination page.
+/// A pasted graphic is found by the new or changed graphics it produces after `before`, so valid
+/// grouping of several pasted graphics does not count as a loss and bounding-box overlap alone
+/// does not hide one clipped away or classified as page background.
+#[allow(clippy::too_many_arguments)]
+pub fn pasted_graphics_lost(
+    before: &[EditableObject],
+    after: &[EditableObject],
+    graphics: &[[f64; 4]],
+    offset: [f64; 2],
+    crop: Option<[f64; 4]>,
+) -> usize {
+    let approx = |a: [f64; 4], b: [f64; 4]| (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6);
+    let width = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
+    let overlap = |a: [f64; 4], b: [f64; 4]| {
+        let x = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+        let y = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+        x * y > 1e-6 * width(a).max(width(b)).max(1.0)
+    };
+    let mut old: Vec<[f64; 4]> = before.iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.rect).collect();
+    let mut fresh = Vec::new();
+    for rect in after.iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.rect) {
+        if let Some(pos) = old.iter().position(|r| approx(*r, rect)) {
+            old.remove(pos);
+        } else {
+            fresh.push(rect);
+        }
+    }
+    graphics
+        .iter()
+        .filter(|r| {
+            let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+            let visible = match crop {
+                Some(crop) => [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])],
+                None => moved,
+            };
+            if visible[2] <= visible[0] || visible[3] <= visible[1] {
+                return true;
+            }
+            !fresh.iter().any(|rect| overlap(*rect, visible))
+        })
+        .count()
+}
+
 /// [`editable_objects`] with viewer layer visibility overrides for vector graphics.
 pub fn editable_objects_with_layers(doc: &Document, page: usize, layers: &[(pdfcraft_cos::ObjRef, bool)]) -> Result<Vec<EditableObject>, EditError> {
     object_inventory_with_layers(doc, page, layers).map(|inventory| inventory.objects)

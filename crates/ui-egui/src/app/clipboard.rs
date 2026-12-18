@@ -51,9 +51,15 @@ pub(crate) fn print_refused() -> &'static str {
 pub(crate) enum ObjectClipMark {
     Text(String),
     Picture(u64),
+    /// The system clipboard holds a hidden marker for graphic-only copied objects.
+    Marker,
     #[default]
     None,
 }
+
+/// Hidden text written for copied objects that have no text or picture of their own, so a paste
+/// event still arrives; a later external copy replaces it and no longer matches.
+pub(crate) const OBJECT_CLIP_MARKER: &str = "\u{200B}\u{2060}\u{200B}";
 
 fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -341,13 +347,13 @@ impl PdfCraftApp {
         {
             ObjectClipMark::Picture(picture_hash(*w as usize, *h as usize, rgba))
         } else {
-            // Nothing text or image-based goes to the system clipboard: clear it so an older
-            // copy or a later copy in another application cannot be mistaken for this artwork.
-            // If clearing fails, report failure without storing the new clipboard state or cutting.
-            if self.clipboard.write(&[]).is_err() {
+            // Nothing text or image-based goes to the system clipboard: write a hidden marker so a
+            // later paste event is delivered and can still recognize this object transfer. If
+            // writing fails, report failure without storing the new clipboard state or cutting.
+            if self.clipboard.write_text(OBJECT_CLIP_MARKER).is_err() {
                 return false;
             }
-            ObjectClipMark::None
+            ObjectClipMark::Marker
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
         if cut && let Some(delete) = pdfcraft_engine::Edit::delete_objects(page, targets) {
@@ -359,17 +365,15 @@ impl PdfCraftApp {
     /// Whether Paste's `text` and `image` (what the clipboard holds, if anything) are the objects
     /// copied in Edit a PDF, rather than something copied since, here or in another application.
     fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>) -> bool {
-        let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
-            ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
+        match &self.object_clip_mark {
+            ObjectClipMark::Text(copied) => image.is_none() && text.is_some_and(|text| text.replace("\r\n", "\n").trim_end() == copied.trim_end()),
+            ObjectClipMark::Picture(hash) => {
+                text.is_none_or(str::is_empty)
+                    && image.is_some_and(|image| picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash)
+            }
+            ObjectClipMark::Marker => text.is_some_and(|text| text == OBJECT_CLIP_MARKER) && image.is_none(),
             ObjectClipMark::None => false,
-            ObjectClipMark::Picture(_) => false,
-        });
-        let image_is_ours = image.is_none_or(|image| match &self.object_clip_mark {
-            ObjectClipMark::Picture(hash) => picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash,
-            ObjectClipMark::None => false,
-            ObjectClipMark::Text(_) => false,
-        });
-        text_is_ours && image_is_ours
+        }
     }
 
     /// Paste in Edit a PDF: the copied objects onto the current page of tab `i`, as page content
@@ -404,14 +408,8 @@ impl PdfCraftApp {
         }
         let graphics_listed = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
         let after = self.session.get(id).map(|d| d.editable_objects(page));
-        let lost_graphics = match (&after, graphics_listed, page_crop) {
-            (Some(Ok(_)), true, Some(crop)) => pasted_graphics
-                .iter()
-                .filter(|r| {
-                    let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-                    !(moved[0] < crop[2] && moved[2] > crop[0] && moved[1] < crop[3] && moved[3] > crop[1])
-                })
-                .count(),
+        let lost_graphics = match (&after, graphics_listed) {
+            (Some(Ok(after)), true) => pdfcraft_engine::pasted_graphics_lost(&before, after, &pasted_graphics, offset, page_crop),
             _ => 0,
         };
         if let (Some(Ok(after)), Some(view)) = (after, self.views.get_mut(i)) {

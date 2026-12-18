@@ -277,7 +277,7 @@ impl Session {
             }
         }
         let refused = o.execution_refused;
-        let generation = self.get(id).map(Document::edit_generation);
+        let generation = self.get(id).map(Document::content_generation);
         let layers = |s: &Session| s.get(id).map(|d| d.info.layers.iter().map(|l| l.visible).collect::<Vec<_>>());
         let layers_before = layers(self);
         // Page actions and timers run while the document is read: they add or show no template
@@ -292,7 +292,7 @@ impl Session {
             }
             Err(e) => run.output.errors.push(e.to_string()),
         }
-        run.edited |= self.get(id).map(Document::edit_generation) != generation;
+        run.edited |= self.get(id).map(Document::content_generation) != generation;
         run.layers |= layers(self) != layers_before;
         if discard {
             self.invalidate_javascript(id);

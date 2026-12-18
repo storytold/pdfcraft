@@ -206,6 +206,7 @@ impl PdfCraftApp {
                 let info = &doc.info;
                 let view = &mut self.views[i];
                 view.session.applied_editor = None;
+                view.session.applied_draft = None;
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
@@ -294,6 +295,13 @@ impl PdfCraftApp {
                         ed.focus = true;
                         view.session.line_editor = Some(ed);
                         view.session.pending_text_open = None;
+                    }
+                    // An added-text box that couldn't be committed keeps its typing too.
+                    if matches!(edit, Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. })
+                        && let Some((draft, select_added)) = view.session.applied_draft.take()
+                    {
+                        view.session.content.draft = Some(draft);
+                        view.session.content.select_added = select_added;
                     }
                 }
                 let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };

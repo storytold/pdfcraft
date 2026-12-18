@@ -209,23 +209,93 @@ fn replay(
     graphics: &[std::ops::Range<usize>],
 ) -> Result<Vec<Op>, EditError> {
     let Some(&last) = keep.last() else { return Err(EditError::Invalid("the selected objects draw nothing to copy".into())) };
+    // Matching saved-state scopes and which of them can carry the crop directly. A retained scope
+    // whose kept paint is all selected graphics can reuse its own save; scopes enclosing several
+    // selected graphics stay state-only, so pasted icons don't merge into one object.
+    let mut q_end = BTreeMap::new();
+    let mut q_parent = BTreeMap::new();
+    let mut q_stack = Vec::new();
+    for (i, op) in ops.iter().enumerate().take(last.saturating_add(1)) {
+        if op.is("q") {
+            q_parent.insert(i, q_stack.last().copied());
+            q_stack.push(i);
+        } else if op.is("Q") {
+            if let Some(q) = q_stack.pop() {
+                q_end.insert(q, i);
+            }
+        }
+    }
+    let mut graphic_mask = vec![false; ops.len()];
+    for range in graphics {
+        if let Some(covered) = graphic_mask.get_mut(range.start.min(range.end)..range.end.min(ops.len())) {
+            covered.fill(true);
+        }
+    }
+    let mut crop_scope_candidates = BTreeSet::new();
+    let mut state_only_scopes = BTreeSet::new();
+    for &q in q_parent.keys() {
+        let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
+        let own_graphic = graphics.iter().any(|r| r.start == q);
+        let contained = graphics.iter().filter(|r| r.start > q && r.start <= end && r.end <= end.saturating_add(1)).count();
+        if contained >= 2 && !own_graphic {
+            state_only_scopes.insert(q);
+        }
+        let mut has_kept = false;
+        let mut all_graphics = true;
+        for i in (q + 1)..=end.min(last) {
+            if keep.contains(&i) {
+                has_kept = true;
+                if !graphic_mask.get(i).copied().unwrap_or(false) {
+                    all_graphics = false;
+                    break;
+                }
+            }
+        }
+        if has_kept && all_graphics && !own_graphic && contained >= 1 {
+            crop_scope_candidates.insert(q);
+        }
+    }
+    let mut crop_scope_starts = BTreeSet::new();
+    for &q in &crop_scope_candidates {
+        let mut parent = q_parent.get(&q).copied().flatten();
+        let mut covered = false;
+        while let Some(p) = parent {
+            if crop_scope_candidates.contains(&p) {
+                covered = true;
+                break;
+            }
+            parent = q_parent.get(&p).copied().flatten();
+        }
+        if !covered {
+            crop_scope_starts.insert(q);
+        }
+    }
+    let in_crop_scope = |start: usize| {
+        crop_scope_starts.iter().any(|&q| {
+            let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
+            start > q && start <= end
+        })
+    };
     let mut crop_starts = BTreeMap::new();
     let mut crop_ends = BTreeSet::new();
     let mut in_scope_starts = BTreeSet::new();
     let mut in_scope_ranges = Vec::new();
+    let mut reused_ranges = Vec::new();
     if let Some(crop) = crop {
         for range in graphics {
-            crop_starts.insert(range.start, crop);
             if closes_own_scope(ops, range) {
                 in_scope_starts.insert(range.start);
                 in_scope_ranges.push(range.clone());
+            } else if in_crop_scope(range.start) {
+                reused_ranges.push(range.clone());
             } else {
+                crop_starts.insert(range.start, crop);
                 crop_ends.insert(range.end);
             }
         }
     }
     let mut out = Vec::new();
-    let (mut depth, mut in_text) = (0usize, false);
+    let (mut depth, mut crop_open, mut in_text) = (0usize, 0, false);
     let (mut path, mut clips) = (Vec::new(), false);
     let mut matrix_stack = Vec::new();
     let mut ctm = Matrix::IDENTITY;
@@ -238,8 +308,12 @@ fn replay(
         if let Some(&crop) = crop_starts.get(&i)
             && !in_scope_starts.contains(&i)
         {
+            if depth.saturating_add(crop_open) >= MAX_NESTING {
+                return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
+            }
             out.push(Op::new("q", Vec::new()));
             push_crop(&mut out, ctm, ctm_ok, crop)?;
+            crop_open += 1;
             state_log.clear();
             logging = true;
         }
@@ -255,6 +329,13 @@ fn replay(
                     && in_scope_starts.contains(&i)
                 {
                     push_crop(&mut out, ctm, ctm_ok, crop)?;
+                }
+                if crop_scope_starts.contains(&i) {
+                    push_crop(&mut out, ctm, ctm_ok, crop.unwrap_or([0.0; 4]))?;
+                }
+                if state_only_scopes.contains(&i) {
+                    out.push(Op::new("BT", Vec::new()));
+                    out.push(Op::new("ET", Vec::new()));
                 }
             }
             // An unmatched `Q` restores nothing; the renderer ignores it too.
@@ -281,7 +362,7 @@ fn replay(
                 if kept || clips {
                     // A clip set by copied artwork may outlive the graphic's crop wrapper: replay
                     // it again after the wrapper when its original graphics-state scope still holds.
-                    if kept && clips && !in_scope_ranges.iter().any(|r| r.contains(&i)) {
+                    if kept && clips && !in_scope_ranges.iter().any(|r| r.contains(&i)) && !reused_ranges.iter().any(|r| r.contains(&i)) {
                         surviving_clips.push((path.clone(), depth));
                     }
                     out.append(&mut path);
@@ -349,6 +430,7 @@ fn replay(
         }
         if crop_ends.contains(&(i + 1)) {
             out.push(Op::new("Q", Vec::new()));
+            crop_open = crop_open.saturating_sub(1);
             if logging {
                 let persisted: Vec<Op> = state_log.drain(..).filter(|(d, _)| *d == depth).map(|(_, op)| op).collect();
                 out.extend(persisted);

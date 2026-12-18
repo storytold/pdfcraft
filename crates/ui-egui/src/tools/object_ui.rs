@@ -714,14 +714,27 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
         PressPhase::Down { .. } => {
             // A press on an inline vector graphic selects it alone; a drag from there moves it.
             if let Owner::Graphic { index } = press.owner {
-                // A paragraph open for typing is applied before the graphic takes the press; simply
-                // dropping its editor would lose the passage typed so far.
+                // A paragraph or added-text box open for typing is applied before the graphic takes
+                // the press; simply dropping its editor would lose the passage typed so far.
                 // `take_paragraph_edit` keeps the draft for restoration if the engine refuses the edit.
-                let commit = if session.line_editor.as_ref().is_some_and(|ed| ed.has_changes()) {
+                if session.content.hold_blocked() {
+                    return None;
+                }
+                let paragraph = if session.line_editor.as_ref().is_some_and(|ed| ed.has_changes()) {
                     super::edit_text_ui::take_paragraph_edit(session)
                 } else {
                     None
                 };
+                let saved_draft = session.content.draft.clone();
+                let saved_select_added = session.content.select_added;
+                let draft = if session.content.draft.is_some() { session.content.finish_draft(doc.added()) } else { None };
+                if paragraph.is_none()
+                    && draft.is_some()
+                    && let Some(saved) = saved_draft
+                {
+                    session.applied_draft = Some((saved, saved_select_added));
+                }
+                let commit = paragraph.or(draft);
                 leave_single(session);
                 if commit.is_some() {
                     // The edit changes the generation and can insert graphics before the clicked

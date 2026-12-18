@@ -593,18 +593,10 @@ impl Automation {
             if contains_graphic {
                 result["selectionLost"] = json!(true);
             }
-        } else if let (Some(before), Some(_)) = (before_inventory, after_inventory)
+        } else if let (Some(before), Some(after)) = (before_inventory.as_ref(), after_inventory.as_ref())
             && !before.graphics_omitted
         {
-            let lost = page_crop.map_or(0, |crop| {
-                pasted_graphics
-                    .iter()
-                    .filter(|r| {
-                        let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-                        !(moved[0] < crop[2] && moved[2] > crop[0] && moved[1] < crop[3] && moved[3] > crop[1])
-                    })
-                    .count()
-            });
+            let lost = pdfcraft_engine::pasted_graphics_lost(&before.objects, &after.objects, &pasted_graphics, offset, page_crop);
             if lost > 0 {
                 result["placementLost"] = json!(lost);
                 result["selectionLost"] = json!(true);

@@ -93,13 +93,14 @@ lands at the same position in `rect`; stroked paths adjust their points so the p
 including the stroke, fits `rect`. A
 stroked graphic is resized by rewriting its path coordinates (a transform around a stroke would
 scale its line, unevenly when the box changes shape), so a graphic that carries a non-rectangular
-clip of its own is refused, whether filled or stroked; fill-only artwork with a rectangular own
-clip is resized as one piece, clip and all. A path that also
+clip of its own is refused, whether filled or stroked, and a stroked graphic with an internal
+rectangular clip is also refused. Fill-only artwork with a rectangular own clip is resized as one
+piece, clip and all. A path that also
 clips the content after it can be neither resized nor moved, since that would move or scale the
 clip of that content; the edit, or a group move that includes it, is refused.
-A whole `q … Q` graphic moves and scales as one piece, so a clip box that wraps its artwork (as
-pasted or exported icons often have) travels with it: enlarging is not cut off at the old box,
-and moving does not leave the clip behind.
+A whole `q … Q` graphic moves with its clip, so a clip box that wraps its artwork (as pasted or
+exported icons often have) travels with it; a fill-only whole `q … Q` graphic also scales as one
+piece, so enlarging is not cut off at the old box.
 A degenerate or unchanged box and a stale index are refused without changing the document, as is
 a resize that would take the graphic entirely off the page, leave a clip cutting it short, or
 split it or drop it from the list. A box that the page edge partly cuts is accepted, and the

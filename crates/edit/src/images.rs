@@ -2853,9 +2853,7 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         let inverse = scope.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
         let [a, b, c, d, _, _] = inverse.0;
         let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
-        if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-            return Err(EditError::Invalid("the image move is too large".into()));
-        }
+        let local_ok = local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12);
         if let Some((at, cm)) = enclosing_transform(&ops, start, end, hidden) {
             let folded = local.then(&cm);
             if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
@@ -2866,30 +2864,23 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         // Just inside the scope: before its clip, or before the `Do` when it has none.
         let at = if start == end { start } else { start + 1 };
         let existing = ops.get(at).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>()).map(Matrix);
-        match existing {
-            Some(cm) => {
-                // An in-scope `cm` is applied before the local translation (as the editor-crop
-                // path folds it); `local.then(&cm)` would scale the translation too.
-                let folded = cm.then(&local);
-                if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                    folds.insert(at, folded);
-                } else {
-                    // Keep the validated translation separate inside the saved scope, before the
-                    // existing `cm`, so a large scale that cancels later does not reject the move.
-                    if start == end {
-                        wrapped.insert(at);
-                    }
-                    inserts.entry(at).or_insert(local);
-                }
-            }
-            None => {
-                if start == end {
-                    wrapped.insert(at);
-                }
-                // Two selected images cannot share a scope, but one translation would move both.
-                inserts.entry(at).or_insert(local);
+        if let Some(cm) = existing {
+            // An in-scope `cm` is applied before the local translation (as the editor-crop
+            // path folds it); `local.then(&cm)` would scale the translation too.
+            let folded = cm.then(&local);
+            if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+                folds.insert(at, folded);
+                continue;
             }
         }
+        if !local_ok {
+            return Err(EditError::Invalid("the image move is too large".into()));
+        }
+        if start == end {
+            wrapped.insert(at);
+        }
+        // Two selected images cannot share a scope, but one translation would move both.
+        inserts.entry(at).or_insert(local);
     }
     let data = crate::text::splice(&pieces, &ops, |index| {
         if let Some(matrix) = crop_starts.remove(&index) {

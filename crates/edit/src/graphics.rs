@@ -192,6 +192,8 @@ struct Saved {
     matrix_ok: bool,
     clip: [f64; 4],
     stroke_width: f64,
+    dash: Vec<f64>,
+    dash_phase: f64,
     /// The newest non-rectangular clip in effect, how many edges the ones in effect hold, and how
     /// many shapes existed: the ones made inside the scope go with it.
     shape_head: Option<usize>,
@@ -599,12 +601,12 @@ fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize)
         let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
         let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
         for b in &all_edges[i + 1..] {
-            if b[0].max(b[2]) < ax0 || b[0].min(b[2]) > ax1 || b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
-                continue;
-            }
             *work += 1;
             if *work > MAX_CLIP_WORK {
                 return None;
+            }
+            if b[0].max(b[2]) < ax0 || b[0].min(b[2]) > ax1 || b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
+                continue;
             }
             if let Some(y) = segment_intersection_y(a, *b)
                 && y > rect[1]
@@ -637,19 +639,21 @@ fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize)
     Some(false)
 }
 
-/// Whether the fill polygons and all active clips share a positive-area region inside `rect`.
-fn visible_fill_has_area(
+/// The bounds of the filled region that the fill polygons and all active clips leave visible
+/// inside `rect`; `Some(None)` when nothing is visible, and `None` when the work budget cannot
+/// establish the bounds.
+fn visible_fill_bounds(
     polygons: &[Vec<P>],
     even_odd: bool,
     shapes: &[ClipShape],
     head: Option<usize>,
     rect: [f64; 4],
     work: &mut usize,
-) -> Option<bool> {
+) -> Option<Option<[f64; 4]>> {
     let edges: Vec<[f64; 4]> =
         polygons.iter().flat_map(|poly| (0..poly.len()).map(|i| (poly[i], poly[(i + 1) % poly.len()]))).map(|(a, b)| [a.0, a.1, b.0, b.1]).collect();
     if edges.is_empty() {
-        return Some(false);
+        return Some(None);
     }
     let fill = ClipShape { edges, even_odd, bbox: rect, parent: None };
     let mut active = Vec::new();
@@ -658,29 +662,109 @@ fn visible_fill_has_area(
         active.push(i);
         at = shapes[i].parent;
     }
-    let inside_all = |p: P, work: &mut usize| -> bool {
-        p.0 >= rect[0]
-            && p.0 <= rect[2]
-            && p.1 >= rect[1]
-            && p.1 <= rect[3]
-            && fill.contains(p, work)
-            && active.iter().all(|i| shapes[*i].contains(p, work))
-    };
-    for i in 1..=5 {
-        let x = rect[0] + (rect[2] - rect[0]) * i as f64 / 6.0;
-        for j in 1..=5 {
-            let y = rect[1] + (rect[3] - rect[1]) * j as f64 / 6.0;
-            if inside_all((x, y), work) {
-                return Some(true);
-            }
-            if *work > MAX_CLIP_WORK {
-                return None;
-            }
-        }
+    // A single filled rectangle under a rectangular clip keeps its box fast path.
+    if active.is_empty()
+        && polygons.len() == 1
+        && let Some(fill_rect) = axis_rect(&polygons[0])
+    {
+        return Some(intersection(fill_rect, rect));
     }
     let mut regions: Vec<RegionShape<'_>> = active.iter().map(|i| RegionShape { edges: &shapes[*i].edges, even_odd: shapes[*i].even_odd }).collect();
     regions.push(RegionShape { edges: &fill.edges, even_odd });
-    region_has_area(&regions, rect, work)
+    let mut ys = vec![rect[1], rect[3]];
+    let mut all_edges: Vec<[f64; 4]> = Vec::new();
+    for shape in &regions {
+        *work += 1;
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
+        all_edges.extend_from_slice(shape.edges);
+        for e in shape.edges {
+            let [x0, y0, x1, y1] = *e;
+            for y in [y0, y1] {
+                if y > rect[1] && y < rect[3] {
+                    ys.push(y);
+                }
+            }
+            let dx = x1 - x0;
+            if dx != 0.0 {
+                for xb in [rect[0], rect[2]] {
+                    let t = (xb - x0) / dx;
+                    if t > 0.0 && t < 1.0 {
+                        let y = y0 + (y1 - y0) * t;
+                        if y > rect[1] && y < rect[3] {
+                            ys.push(y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..all_edges.len() {
+        let a = all_edges[i];
+        let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
+        let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
+        for b in &all_edges[i + 1..] {
+            *work += 1;
+            if *work > MAX_CLIP_WORK {
+                return None;
+            }
+            if b[0].max(b[2]) < ax0 || b[0].min(b[2]) > ax1 || b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
+                continue;
+            }
+            if let Some(y) = segment_intersection_y(a, *b)
+                && y > rect[1]
+                && y < rect[3]
+            {
+                ys.push(y);
+            }
+        }
+    }
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.dedup();
+    let intervals_at = |y: f64, work: &mut usize| -> Option<Vec<(f64, f64)>> {
+        let mut common = vec![(rect[0], rect[2])];
+        for shape in &regions {
+            let intervals = scanline_inside(shape.edges, shape.even_odd, y, rect, work)?;
+            common = intersect_intervals(&common, &intervals);
+            if common.is_empty() {
+                break;
+            }
+        }
+        Some(common)
+    };
+    let mut bounds: Option<[f64; 4]> = None;
+    for band in ys.windows(2) {
+        let (lo, hi) = (band[0], band[1]);
+        if hi <= lo {
+            continue;
+        }
+        let y1 = lo + (hi - lo) * 0.25;
+        let y2 = lo + (hi - lo) * 0.75;
+        let first = intervals_at(y1, work)?;
+        let second = intervals_at(y2, work)?;
+        if first.is_empty() && second.is_empty() {
+            continue;
+        }
+        if first.len() != second.len() {
+            return None;
+        }
+        for ((a0, a1), (b0, b1)) in first.into_iter().zip(second) {
+            let (d0, d1) = ((b0 - a0) / (y2 - y1), (b1 - a1) / (y2 - y1));
+            let (l0, l1) = (a0 - d0 * (y1 - lo), b0 + d0 * (hi - y2));
+            let (r0, r1) = (a1 - d1 * (y1 - lo), b1 + d1 * (hi - y2));
+            let xmin = l0.min(l1);
+            let xmax = r0.max(r1);
+            if xmax <= xmin {
+                continue;
+            }
+            bounds = Some(match bounds {
+                Some(b) => [b[0].min(xmin), b[1].min(lo), b[2].max(xmax), b[3].max(hi)],
+                None => [xmin, lo, xmax, hi],
+            });
+        }
+    }
+    Some(bounds)
 }
 
 /// Liang-Barsky: whether the segment `e` touches the box `b`.
@@ -1044,6 +1128,189 @@ fn line_width_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op:
 /// `w / 2` in user space; its page-space reach on each axis is that circle's extent under the
 /// transform, so a stretch along one axis does not widen the other. A zero width is a hairline of
 /// [`HAIRLINE_REACH`].
+/// A `d` operator's dash array and phase, when both are valid non-negative numbers.
+fn dash_operator(op: &Op) -> Option<(Vec<f64>, f64)> {
+    let Object::Array(array) = op.operands.first()? else { return None };
+    let mut dash = Vec::with_capacity(array.len());
+    for value in array.iter() {
+        let v = value.as_f64()?;
+        if !v.is_finite() || v < 0.0 || v > MAX_COORDINATE {
+            return None;
+        }
+        dash.push(v);
+    }
+    let phase = op.operands.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    (phase.is_finite() && phase >= 0.0 && phase <= MAX_COORDINATE).then_some((dash, phase))
+}
+
+/// A `gs` operator's `/D` dash array and phase, when the named ExtGState sets a valid dash pattern.
+fn dash_state_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op: &Op) -> Option<(Vec<f64>, f64)> {
+    if !op.is("gs") {
+        return None;
+    }
+    let Object::Name(name) = op.operands.first()? else { return None };
+    let raw = gstates?.get(name.as_slice())?;
+    let dict = doc.resolve(raw);
+    let dash_entry = doc.resolve(dict.as_dict()?.get(b"D")?).as_ref().clone();
+    let Object::Array(items) = dash_entry else { return None };
+    let mut dash = Vec::new();
+    let mut phase = 0.0;
+    if let Some(first) = items.first() {
+        let resolved = doc.resolve(first);
+        if let Object::Array(array) = resolved.as_ref() {
+            for value in array.iter() {
+                let v = doc.resolve(value).as_f64()?;
+                if !v.is_finite() || v < 0.0 || v > MAX_COORDINATE {
+                    return None;
+                }
+                dash.push(v);
+            }
+            if let Some(v) = items.get(1) {
+                phase = doc.resolve(v).as_f64().unwrap_or(0.0);
+            }
+        } else {
+            for value in items.iter() {
+                let v = doc.resolve(value).as_f64()?;
+                if !v.is_finite() || v < 0.0 || v > MAX_COORDINATE {
+                    return None;
+                }
+                dash.push(v);
+            }
+        }
+    }
+    (phase.is_finite() && phase >= 0.0 && phase <= MAX_COORDINATE).then_some((dash, phase))
+}
+
+/// Whether a dashed stroke's ink meets the visible clip region inside `rect`. Curves are tested
+/// by their end chord, and a non-rectangular clip is sampled; when visibility cannot be confirmed
+/// it answers `Some(false)` so the graphic is omitted rather than guessed.
+fn dashed_stroke_meets(
+    segs: &[Seg],
+    dash: &[f64],
+    phase: f64,
+    matrix: &Matrix,
+    rect: [f64; 4],
+    shapes: &[ClipShape],
+    head: Option<usize>,
+    work: &mut usize,
+) -> Option<bool> {
+    let inverse = matrix.invert()?;
+    let mut active = Vec::new();
+    let mut at = head;
+    while let Some(i) = at {
+        active.push(i);
+        at = shapes[i].parent;
+    }
+    let visible_point = |p: P, work: &mut usize| -> bool {
+        p.0 >= rect[0] && p.0 <= rect[2] && p.1 >= rect[1] && p.1 <= rect[3] && active.iter().all(|i| shapes[*i].contains(p, work))
+    };
+    let mut on_dash = |a: P, b: P, work: &mut usize| -> Option<bool> {
+        if active.is_empty() {
+            return Some(segment_meets_box([a.0, a.1, b.0, b.1], rect));
+        }
+        for k in 0..=4 {
+            let t = k as f64 / 4.0;
+            if visible_point((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t), work) {
+                return Some(true);
+            }
+            if *work > MAX_CLIP_WORK {
+                return None;
+            }
+        }
+        Some(false)
+    };
+    let total: f64 = dash.iter().sum();
+    if total <= 0.0 {
+        return Some(true);
+    }
+    let n = dash.len();
+    let mut idx = 0usize;
+    let mut rem_start = phase.rem_euclid(total);
+    while rem_start >= dash[idx] && dash[idx] > 0.0 {
+        rem_start -= dash[idx];
+        idx = (idx + 1) % n;
+    }
+    let mut idx = idx;
+    let mut remaining = dash[idx] - rem_start;
+    let mut on = idx % 2 == 0;
+    let mut current: Option<P> = None;
+    let mut start: Option<P> = None;
+    let mut edge = |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize| -> Option<bool> {
+        let (la, lb) = (inverse.apply(from.0, from.1), inverse.apply(to.0, to.1));
+        let length = (lb.0 - la.0).hypot(lb.1 - la.1);
+        if !length.is_finite() || length <= 0.0 {
+            return Some(false);
+        }
+        let dir = ((lb.0 - la.0) / length, (lb.1 - la.1) / length);
+        let mut used = 0.0;
+        while used < length - 1e-12 {
+            let step = remaining.min(length - used).max(0.0);
+            if *on && step > 1e-12 {
+                let t0 = used;
+                let t1 = used + step;
+                let a = (la.0 + dir.0 * t0, la.1 + dir.1 * t0);
+                let b = (la.0 + dir.0 * t1, la.1 + dir.1 * t1);
+                let (pa, pb) = (matrix.apply(a.0, a.1), matrix.apply(b.0, b.1));
+                if on_dash(pa, pb, work)? {
+                    return Some(true);
+                }
+            }
+            used += step;
+            *remaining -= step;
+            if *remaining <= 1e-12 {
+                *idx = (*idx + 1) % n;
+                *remaining = dash[*idx].max(0.0);
+                *on = !*on;
+                if *remaining <= 1e-12 {
+                    *on = !*on;
+                }
+            }
+        }
+        Some(false)
+    };
+    for seg in segs {
+        match *seg {
+            Seg::Move(p) => {
+                current = Some(p);
+                start = Some(p);
+                let mut p0 = phase.rem_euclid(total);
+                idx = 0;
+                while dash[idx] > 0.0 && p0 >= dash[idx] {
+                    p0 -= dash[idx];
+                    idx = (idx + 1) % n;
+                }
+                remaining = dash[idx] - p0;
+                on = idx % 2 == 0;
+            }
+            Seg::Line(p) => {
+                if let Some(from) = current {
+                    if edge(from, p, &mut idx, &mut remaining, &mut on, work)? {
+                        return Some(true);
+                    }
+                }
+                current = Some(p);
+            }
+            Seg::Curve(_, _, p) => {
+                if let Some(from) = current {
+                    if edge(from, p, &mut idx, &mut remaining, &mut on, work)? {
+                        return Some(true);
+                    }
+                }
+                current = Some(p);
+            }
+            Seg::Close => {
+                if let (Some(from), Some(to)) = (current, start) {
+                    if edge(from, to, &mut idx, &mut remaining, &mut on, work)? {
+                        return Some(true);
+                    }
+                }
+                current = start;
+            }
+        }
+    }
+    Some(false)
+}
+
 fn stroke_reach(width: f64, matrix: &Matrix) -> [f64; 2] {
     if width == 0.0 {
         return [HAIRLINE_REACH; 2];
@@ -1123,6 +1390,8 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut matrix_ok = true;
     let mut clip = crop;
     let mut stroke_width = 1.0f64;
+    let mut dash: Vec<f64> = Vec::new();
+    let mut dash_phase = 0.0f64;
     let gstates = extgstates(doc, &p.dict);
     let oc_cfg = oc_config(doc, layers);
     let mut hidden_oc = 0usize;
@@ -1180,7 +1449,17 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     // Do not remove a `q` with the path it happens to contain.
                     path_bad = true;
                 }
-                saved.push(Saved { matrix, matrix_ok, clip, stroke_width, shape_head, clip_edges, shapes: shapes.len() });
+                saved.push(Saved {
+                    matrix,
+                    matrix_ok,
+                    clip,
+                    stroke_width,
+                    dash: dash.clone(),
+                    dash_phase,
+                    shape_head,
+                    clip_edges,
+                    shapes: shapes.len(),
+                });
                 stack.push(id);
                 continue;
             }
@@ -1191,6 +1470,8 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     matrix_ok = s.matrix_ok;
                     clip = s.clip;
                     stroke_width = s.stroke_width;
+                    dash = s.dash;
+                    dash_phase = s.dash_phase;
                     shape_head = s.shape_head;
                     clip_edges = s.clip_edges;
                     shapes.truncate(s.shapes);
@@ -1252,6 +1533,15 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             }
         } else if keyword == b"w" || keyword == b"gs" {
             stroke_width = line_width_operator(doc, gstates.as_ref(), op).unwrap_or(stroke_width);
+            if let Some((array, phase)) = dash_state_operator(doc, gstates.as_ref(), op) {
+                dash = array;
+                dash_phase = phase;
+            }
+        } else if keyword == b"d" {
+            if let Some((array, phase)) = dash_operator(op) {
+                dash = array;
+                dash_phase = phase;
+            }
         } else if keyword == b"cm" {
             apply_matrix(&mut matrix, &mut matrix_ok, op);
         } else if keyword == b"n" || paint_operator(keyword) {
@@ -1278,6 +1568,11 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     && let Some(rect) = intersection(bounds, clip)
                 {
                     match shapes_meet(&shapes, shape_head, rect, &mut work) {
+                        Some(true) if stroking && !dash.is_empty() && (shape_head.is_some() || bounds != rect) => {
+                            let stroke_visible =
+                                dashed_stroke_meets(&segments.segs, &dash, dash_phase, &path_matrix, rect, &shapes, shape_head, &mut work);
+                            (stroke_visible == Some(true)).then_some(rect)
+                        }
                         Some(true) => Some(rect),
                         Some(false) => None,
                         None => {
@@ -1297,16 +1592,20 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     let background_candidate = fills && shape_head.is_none() && covers_page(clip, crop, rect);
                     let mut polygons = None;
                     let mut listed_fill = true;
+                    let mut visible_rect = rect;
                     if fill_only || background_candidate {
                         let polys = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
                         if fill_only {
-                            listed_fill = visible_fill_has_area(&polys, keyword == b"f*", &shapes, shape_head, rect, &mut work).ok_or_else(|| {
+                            match visible_fill_bounds(&polys, keyword == b"f*", &shapes, shape_head, rect, &mut work).ok_or_else(|| {
                                 EditError::Invalid(
                                     "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
                                 )
-                            })?;
+                            })? {
+                                Some(bounds) => visible_rect = bounds,
+                                None => listed_fill = false,
+                            }
                         }
                         polygons = Some(polys);
                     }
@@ -1325,7 +1624,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                         runs.push(Run {
                             start: path_start.unwrap_or(index),
                             end: index + 1,
-                            rect,
+                            rect: visible_rect,
                             painted_rect: bounds,
                             path_rect,
                             scope,
