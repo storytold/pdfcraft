@@ -5,13 +5,14 @@
 
 use std::collections::HashMap;
 
-use chrono::NaiveDate;
 use craft::behavior::kurbo::{Point, Rect, Vec2};
 use craft::behavior::{CanvasView, Cursor, CursorIcon};
 use craft::pages::ui::PlacedPage;
 use craft::review::annotate::{marker_rect, pick_at};
 use craft::review::ui::AnnotateTool;
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule, Placement, ThreadId};
+
+pub(crate) use pdfcraft_engine::dates::pdf_date_seconds;
 
 use super::geometry::{CARET_SIZE, frame, on_text, reshapable, resizable};
 use super::popups::has_popup;
@@ -701,37 +702,4 @@ pub(crate) fn edit_anchor(info: &DocInfo, a: &Annotation) -> [f64; 2] {
 pub(crate) fn screen_to_user_rect(cx: &PageCx<'_>, r: egui::Rect) -> [f64; 4] {
     let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|c| cx.to_user(c));
     corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, c| [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[0]), b[3].max(c[1])])
-}
-
-/// A PDF date (`D:YYYYMMDDHHmmSS` with an optional `Z` or `±HH'mm'` zone) as Unix seconds. Missing parts take the PDF
-/// defaults (month and day 1, time 0, zone UTC); text that is not a date gives `None`.
-pub(crate) fn pdf_date_seconds(text: &str) -> Option<i64> {
-    let text = text.trim();
-    let body = text.strip_prefix("D:").unwrap_or(text);
-    let digits_len = body.bytes().take_while(u8::is_ascii_digit).count();
-    let (digits, zone) = body.split_at_checked(digits_len)?;
-    if digits_len < 4 || digits_len % 2 != 0 {
-        return None;
-    }
-    let part = |from: usize, len: usize, default: u32| -> Option<u32> {
-        if digits_len <= from { Some(default) } else { digits.get(from..from + len)?.parse().ok() }
-    };
-    let year: i32 = digits.get(..4)?.parse().ok()?;
-    let local = NaiveDate::from_ymd_opt(year, part(4, 2, 1)?, part(6, 2, 1)?)?.and_hms_opt(part(8, 2, 0)?, part(10, 2, 0)?, part(12, 2, 0)?)?;
-    local.and_utc().timestamp().checked_sub(zone_seconds(zone)?)
-}
-
-/// The seconds a PDF date's zone (`Z`, `+HH'mm'`, `-HH'mm'`, or none) lies east of UTC.
-fn zone_seconds(zone: &str) -> Option<i64> {
-    let mut chars = zone.chars();
-    let sign = match chars.next() {
-        None | Some('Z') => return Some(0),
-        Some('+') => 1,
-        Some('-') => -1,
-        Some(_) => return None,
-    };
-    let digits: String = chars.filter(char::is_ascii_digit).collect();
-    let part = |from: usize| -> Option<i64> { if digits.len() <= from { Some(0) } else { digits.get(from..from + 2)?.parse().ok() } };
-    let (hours, minutes) = (part(0)?, part(2)?);
-    (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
 }
