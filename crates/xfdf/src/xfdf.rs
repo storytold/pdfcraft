@@ -694,6 +694,26 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
     bounds
 }
 
+/// Each comment's rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
+/// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
+/// rect (#7684).
+pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    let mut out = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_some() {
+            return;
+        }
+        if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
+            && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+        {
+            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
+            out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
+        }
+    });
+    out
+}
+
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
 /// line ends and callout leader (what a copy placed elsewhere needs).
 fn translate(d: &mut Dict, dx: f64, dy: f64) {
@@ -815,10 +835,24 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     for (name, vals) in values {
         let Some(f) = by_name.get(name.as_str()).and_then(|&i| all.get(i)) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
+        // Form data names a button by its export value, its `/Opt` entry where the field has one
+        // per button, as export writes it; an on-state name is read only where no export value
+        // matches (Field::state_for_export). With `/Opt [(1) (2)]` and states `/0 /1`, "1" is the
+        // first button, not the state `/1` of the second (ISO 32000-2 Table 230).
+        let button = (!first.is_empty() && first != "Off").then(|| f.state_for_export(&first)).flatten().map(str::to_owned);
         let v = match f.kind {
             FieldKind::Text => FieldValue::Text(first),
-            FieldKind::CheckBox => f.check_box_value(Some(first.as_str())),
-            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then_some(first)),
+            // The check box setter trims a name it is given, so a state with spaces around it is
+            // named by a widget that has it: every kid with that state turns on either way.
+            FieldKind::CheckBox => match button {
+                Some(state) if state.trim() != state => match f.widgets.iter().position(|w| w.on_state.as_deref() == Some(state.as_str())) {
+                    Some(i) => FieldValue::Widget(i),
+                    None => FieldValue::Text(state),
+                },
+                Some(state) => FieldValue::Text(state),
+                None => f.check_box_value(Some(first.as_str())),
+            },
+            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
             // (as export_data writes them); split it into the field's options unless the whole
             // cell is one option.

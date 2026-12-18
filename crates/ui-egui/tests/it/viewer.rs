@@ -1425,7 +1425,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let dir = Dir(std::env::temp_dir().join(format!("pdfcraft-title-dirty-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // The Save pick is answered with b.pdf's own name, so the title changes only by the mark.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
     assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
@@ -1641,6 +1641,42 @@ fn advanced_search_lists_results_with_context() {
     h.state_mut().choose_right_panel(None);
     h.run_steps(2);
     assert!(!h.state().views[i].find.as_ref().unwrap().in_panel);
+}
+
+/// The Search panel heads each page's results with the page's label, as the page box does.
+#[test]
+fn advanced_search_heads_results_with_page_labels() {
+    let mut h = harness();
+    let i = h.state().active.unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::NumberPages { from: 0, to: 1, style: pdfcraft_engine::LabelStyle::LowerRoman, prefix: String::new(), first: 1 },
+    );
+    h.run_steps(2);
+    let labels: Vec<String> = {
+        let s = h.state();
+        s.session.get(s.views[i].id).unwrap().info.pages.iter().map(|p| p.label.clone()).collect()
+    };
+    assert_eq!(labels, ["i", "ii"]);
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    // Background rendering and text extraction can take seconds on a loaded CI runner (FreeBSD VM).
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(2);
+    h.get_by_label("2 instances");
+    h.get_by_label("Page i");
+    h.get_by_label("Page ii");
+    for number in ["Page 1", "Page 2"] {
+        assert!(h.query_by_label(number).is_none(), "{number}: the label, not the page number");
+    }
 }
 
 #[test]
@@ -2245,9 +2281,13 @@ fn in_panel_view(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> bool {
 }
 
 /// Whether page `n`'s thumbnail is wholly in the Pages panel's view. The panel builds only the thumbnails near its
-/// view, so one it has not built is out of sight.
+/// view, so one it has not built is out of sight. The platform reports a node the view cuts off down to the view's
+/// edge (none at all for one scrolled wholly out), so a thumbnail shorter than the tallest one built is cut off.
 fn thumbnail_in_view(h: &Harness<'static, PdfCraftApp>, n: usize) -> bool {
-    h.query_all_by_label(&format!("Page {n}")).find(is_thumbnail).is_some_and(|node| in_panel_view(h, node.rect()))
+    let tallest = h.query_all_by_role(egui::accesskit::Role::ListItem).map(|node| node.rect().height()).fold(0.0, f32::max);
+    h.query_all_by_label(&format!("Page {n}"))
+        .find(is_thumbnail)
+        .is_some_and(|node| in_panel_view(h, node.rect()) && node.rect().height() >= tallest - 0.5)
 }
 
 #[test]

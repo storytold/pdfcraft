@@ -436,22 +436,34 @@ enum Rule {
     Union,
 }
 
+fn inside(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3]
+}
+
+/// A rectangle contained in another adds nothing to the union. Keep the first of equal ones.
+fn outer_rects(rects: &[[f64; 4]]) -> Vec<[f64; 4]> {
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| !rects.iter().enumerate().any(|(j, o)| j != *i && inside(r, o) && (!inside(o, r) || j < *i)))
+        .map(|(_, r)| *r)
+        .collect()
+}
+
 /// [`painted`] for a fill that paints every part of its rectangles, holes included: their union,
 /// so rectangles of different heights side by side still cover a word together.
 pub(crate) fn painted_whole(rects: Vec<([f64; 4], i8)>, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
-    let own: Vec<[f64; 4]> = rects.iter().map(|(r, _)| *r).collect();
     // Past the subpaths whose region is worked out, the union is the rectangles themselves.
-    if own.len() <= 1 || own.len() > MAX_EXACT_SUBPATHS {
-        return Ok(own);
+    if rects.len() <= 1 || rects.len() > MAX_EXACT_SUBPATHS {
+        return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
-    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole;
-    // every rectangle is painted whole, so each stays a cover too, and a piece of the union is
-    // added only where no rectangle holds it.
-    let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-    let pieces = painted_by(rects, Rule::Union, work)?;
-    let mut out = own.clone();
-    out.extend(pieces.into_iter().filter(|p| !own.iter().any(|r| inside(p, r))));
-    Ok(out)
+    let mut own: Vec<_> = rects.iter().map(|(r, _)| *r).collect();
+    // The union's pieces can cut a rectangle into bands, each too thin for a word it covers whole.
+    // Keep the original rectangles, including a contained one that can join a neighbour (#10034).
+    let mut pieces = painted_by(rects, Rule::Union, work)?;
+    pieces.retain(|p| !own.iter().any(|r| inside(p, r)));
+    own.extend(pieces);
+    Ok(own)
 }
 
 fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Result<Vec<[f64; 4]>, AuditError> {
@@ -460,14 +472,8 @@ fn painted_by(rects: Vec<([f64; 4], i8)>, rule: Rule, work: &mut usize) -> Resul
         return Ok(rects.into_iter().map(|(r, _)| r).collect());
     }
     if rule == Rule::NonZero && same_winding {
-        // The union: a rectangle inside another (or the same one again) adds nothing to it, and
-        // would only report the same cover twice.
-        let inside = |a: &[f64; 4], b: &[f64; 4]| b[0] <= a[0] && b[1] <= a[1] && a[2] <= b[2] && a[3] <= b[3];
-        let kept = rects
-            .iter()
-            .enumerate()
-            .filter(|(i, (r, _))| !rects.iter().enumerate().any(|(j, (o, _))| j != *i && inside(r, o) && (!inside(o, r) || j < *i)));
-        return Ok(kept.map(|(_, (r, _))| *r).collect());
+        let boxes: Vec<_> = rects.into_iter().map(|(r, _)| r).collect();
+        return Ok(outer_rects(&boxes));
     }
     let edges = |lo: usize, hi: usize| {
         let mut v: Vec<f64> = rects.iter().flat_map(|(r, _)| [r[lo], r[hi]]).collect();
@@ -646,8 +652,14 @@ impl<'a> Walker<'a> {
             // A skewed rectangle's box overstates any hole it cuts, and a subpath that is no
             // rectangle paints over holes unseen (#9421): the fill paints the union of its
             // rectangles, holes and all.
+            let exact_whole = whole && rects.len() <= MAX_EXACT_SUBPATHS;
             let painted = if whole { painted_whole(rects, &mut self.whole_work)? } else { painted(rects, even_odd, &mut self.path_work)? };
-            let painted = join_touching(painted);
+            let mut painted = join_touching(painted);
+            // Only now is a contained cover redundant. The union may have added many bands,
+            // so bound the pairwise comparison on the joined result too.
+            if exact_whole && (2..=MAX_PAIRWISE).contains(&painted.len()) {
+                painted = outer_rects(&painted);
+            }
             self.other_paint |= has_shape && painted.is_empty() && !matches!(gs.clip, Clip::Empty);
             if self.out.len().saturating_add(painted.len()) > MAX_PAGE_RECTS {
                 return Err(AuditError::TooManyComparisons);

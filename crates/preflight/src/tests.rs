@@ -1845,7 +1845,8 @@ fn extended_graphics_states_are_checked() {
             ],
             "",
         );
-        let issues = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.5");
+        // 6.2.6 is the rendering intent's.
+        let issues = verify(&doc, Level::A2b).into_iter().filter(|i| matches!(i.clause, "6.2.5" | "6.2.6"));
         issues.inspect(|i| assert!(!i.fixable, "{}", i.message)).map(|i| i.message).collect()
     };
     let tr = "A graphics state has a transfer function (TR)";
@@ -2395,6 +2396,139 @@ fn a_form_cut_short_on_one_page_is_read_again_on_the_next() {
     let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
     let said: Vec<String> = verify(&build(&objs, ""), Level::A2b).into_iter().filter(|i| i.clause == "6.2.10").map(|i| i.message).collect();
     assert_eq!(said, ["Page 2 has transparency but no device-independent blending colour space or PDF/A output intent"]);
+}
+
+/// 6.1.13 and ISO 32000-1 Table C.1: graphics states are nested at most 28 deep with `q` and `Q`.
+/// A page's `/Contents` streams count as one stream; each form counts from zero.
+#[test]
+fn graphics_state_nesting_is_limited_clause_6_1_13() {
+    let limits =
+        |doc: &Document| -> Vec<String> { verify(doc, Level::A2b).into_iter().filter(|i| i.clause == "6.1.13").map(|i| i.message).collect() };
+    let stream = |content: &str| format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let form =
+        |content: &str| format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let page = |parts: &[String], xobject: Option<String>| {
+        let mut objects =
+            vec!["<< /Type /Catalog /Pages 2 0 R >>".to_owned(), "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned()];
+        let first = 4 + usize::from(xobject.is_some());
+        let refs: Vec<String> = (0..parts.len()).map(|i| format!("{} 0 R", first + i)).collect();
+        let resources = if xobject.is_some() { "/Resources << /XObject << /X 4 0 R >> >>" } else { "" };
+        objects.push(format!("<< /Type /Page /Parent 2 0 R /Contents [{}] {resources} >>", refs.join(" ")));
+        objects.extend(xobject);
+        objects.extend(parts.iter().map(|p| stream(p)));
+        let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+        build(&refs, "")
+    };
+    let deep = |n: usize| format!("{}{}", "q ".repeat(n), "Q ".repeat(n));
+    let message = ["Content nests graphics states (q) more than 28 deep"];
+    assert!(limits(&page(&[deep(28)], None)).is_empty());
+    assert_eq!(limits(&page(&[deep(29)], None)), message);
+    // Closed states don't count, nor does a Q with none open, nor a q inside a string.
+    assert!(limits(&page(&[format!("Q Q {} {} BT (q q q q) Tj ET", deep(28), deep(28))], None)).is_empty());
+    // The parts of a page's contents are one stream: 15 and 14 deep.
+    let (a, b) = ("q ".repeat(15), format!("{}{}", "q ".repeat(14), "Q ".repeat(29)));
+    assert_eq!(limits(&page(&[a.clone(), b], None)), message);
+    assert!(limits(&page(&[a, "Q ".repeat(15), deep(28)], None)).is_empty());
+    // A form drawn 20 deep, nesting 20 itself, is two streams within the limit; 29 in the form isn't.
+    let drawn = format!("{} /X Do {}", "q ".repeat(20), "Q ".repeat(20));
+    assert!(limits(&page(std::slice::from_ref(&drawn), Some(form(&deep(20))))).is_empty());
+    assert_eq!(limits(&page(&[drawn], Some(form(&deep(29))))), message);
+}
+
+/// 6.2.6: a rendering intent is one of the four of ISO 32000-1 Table 70, wherever it is given: a
+/// graphics state's /RI, an image XObject's or an inline image's /Intent, and the ri operator.
+#[test]
+fn rendering_intents_are_standard_wherever_given_clause_6_2_6() {
+    let intents = |resources: &str, content: &str, image: &str| -> Vec<String> {
+        let page = format!("<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] /Resources << /XObject << /Im 6 0 R >> {resources} >> >>");
+        let (first, second) = content.split_at(content.find('|').unwrap_or(content.len()));
+        let second = second.trim_start_matches('|');
+        let image = format!(
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {image} /Length 1 >>\nstream\n\u{0}\nendstream"
+        );
+        let doc = build(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                &page,
+                &format!("<< /Length {} >>\nstream\n{first}\nendstream", first.len()),
+                &format!("<< /Length {} >>\nstream\n{second}\nendstream", second.len()),
+                &image,
+            ],
+            "",
+        );
+        let issues = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.6");
+        issues.inspect(|i| assert!(!i.fixable, "{}", i.message)).map(|i| i.message).collect()
+    };
+    let none: [&str; 0] = [];
+    // The four, wherever given.
+    for intent in ["AbsoluteColorimetric", "RelativeColorimetric", "Saturation", "Perceptual"] {
+        let gs = format!("/ExtGState << /G << /RI /{intent} >> >>");
+        let inline = format!("/{intent} ri BI /W 1 /H 1 /CS /G /BPC 8 /Intent /{intent} ID \u{0} EI");
+        assert_eq!(intents(&gs, &inline, &format!("/Intent /{intent}")), none, "{intent}");
+    }
+    // An image XObject's, an inline image's, the operator's, a graphics state's.
+    assert_eq!(intents("", "", "/Intent /Custom"), ["An image has the rendering intent Custom, which isn't a standard one"]);
+    assert_eq!(
+        intents("", "BI /W 1 /H 1 /CS /G /BPC 8 /Intent /Mine ID \u{0} EI", ""),
+        ["An image has the rendering intent Mine, which isn't a standard one"]
+    );
+    assert_eq!(intents("", "/Custom ri", ""), ["Content sets the rendering intent Custom, which isn't a standard one"]);
+    assert_eq!(
+        intents("/ExtGState << /G << /RI /Custom >> >>", "", ""),
+        ["A graphics state has the rendering intent Custom, which isn't a standard one"]
+    );
+    // Not names; a null /Intent is none.
+    assert_eq!(
+        intents("", "(Perceptual) ri", "/Intent 3"),
+        ["An image has a rendering intent that isn't a name", "Content sets a rendering intent that isn't a name"]
+    );
+    assert_eq!(intents("", "", "/Intent null"), none);
+    // A page's Contents parts are one stream: the operand ends one part, the operator starts the next.
+    assert_eq!(intents("", "/Custom|ri", ""), ["Content sets the rendering intent Custom, which isn't a standard one"]);
+    // Strings and image data aren't operators.
+    assert_eq!(intents("", "BT (/Custom ri) Tj ET", ""), none);
+}
+
+/// Content whose `/DecodeParms` is an object of its own is decoded with them: a PNG predictor left
+/// undone would hide the `ri` operator.
+#[test]
+fn rendering_intents_are_read_through_indirect_decode_parameters() {
+    use std::io::Write as _;
+    let raw = b"/Custom ri";
+    // PNG Sub predictor (ISO 32000-2 Table 10, PNG type 1), one row: each byte less the one before.
+    let mut row = vec![1u8];
+    row.extend(raw.iter().enumerate().map(|(i, b)| b.wrapping_sub(if i == 0 { 0 } else { raw[i - 1] })));
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    z.write_all(&row).unwrap();
+    let data = z.finish().unwrap();
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+    ];
+    let mut content = format!("<< /Filter /FlateDecode /DecodeParms 5 0 R /Length {} >>\nstream\n", data.len()).into_bytes();
+    content.extend_from_slice(&data);
+    content.extend_from_slice(b"\nendstream");
+    objects.push(content);
+    objects.push(format!("<< /Predictor 12 /Columns {} >>", raw.len()).into_bytes());
+    let mut out = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let doc = Document::open(std::sync::Arc::new(out)).unwrap();
+    let found: Vec<String> = verify(&doc, Level::A2b).into_iter().filter(|i| i.clause == "6.2.6").map(|i| i.message).collect();
+    assert_eq!(found, ["Content sets the rendering intent Custom, which isn't a standard one"]);
 }
 
 #[test]
