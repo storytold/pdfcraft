@@ -163,9 +163,10 @@ fn stand_in_for_a_padded_lookup() {
         return;
     }
     // 2^25 × 1 gray from one byte, which the lookup table takes (more pixels than its 256
-    // entries). `/Decode [0.5 1]` is not the default, so the fast path is skipped; the padding is
-    // decoded zero, so the drawn image is black on the white page.
-    let page = render(pdf(LOOKUP_WIDTH, 1, "/BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [0.5 1]", &[0]));
+    // entries). `/Decode [0 0.5]` is neither the default nor its inverse, so the fast path is
+    // skipped; it maps the zero sample and padding to 0, so the drawn image is black on the white
+    // page.
+    let page = render(pdf(LOOKUP_WIDTH, 1, "/BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [0 0.5]", &[0]));
     let centre = pixel(&page, 100, 100);
     assert!(centre.iter().all(|c| *c < 64), "the image is drawn: {centre:?}");
     println!("peak-kib={}", peak_kib());
