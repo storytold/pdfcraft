@@ -465,8 +465,12 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
     let mut isolated = vec![Object::Ref(a.obj)];
     // Restack can keep inherited state (including a clip) in an opening/closing replay pair
     // around the item's occurrence. Keep that pair with the selected item so the drag preview
-    // draws the same pixels as the committed page.
-    if let Some(pos) = raw.iter().position(|entry| entry.as_ref() == Some(&a.obj)) {
+    // draws the same pixels as the committed page. Pick the occurrence by Added index, as
+    // restack does, so two references to the same stream preview their own occurrence.
+    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|item| item.page == page).collect();
+    let occurrence = added.iter().take(index + 1).filter(|item| item.obj == a.obj).count().saturating_sub(1);
+    let position = raw.iter().enumerate().filter(|(_, entry)| entry.as_ref() == Some(&a.obj)).nth(occurrence).map(|(i, _)| i);
+    if let Some(pos) = position {
         let entry_refs: Vec<Option<pdfcraft_cos::ObjRef>> = raw
             .iter()
             .map(|entry| match entry {

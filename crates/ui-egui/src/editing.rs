@@ -404,6 +404,9 @@ fn re_resolve_restacked_selection(
             Some(object) => {
                 if let Some(editor) = session.line_editor.as_mut().filter(|e| e.page == old.page) {
                     editor.block = object.target.index;
+                    if let Some(block) = doc.text_blocks(old.page).get(editor.block).cloned() {
+                        editor.remap_source(block, doc.text_lines(old.page));
+                    }
                 }
             }
             None => session.line_editor = None,

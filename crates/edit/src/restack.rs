@@ -997,7 +997,11 @@ impl Sheet {
     /// Whether a byte position lies strictly inside an operator's source span, so cutting or
     /// inserting there would split that operator.
     fn split_operator_at(&self, at: usize) -> bool {
-        self.ops.iter().any(|op| op.span.start < at && at < op.span.end)
+        let i = self.ops.partition_point(|op| op.span.start < at);
+        i > 0 && {
+            let op = &self.ops[i - 1];
+            op.span.start < at && at < op.span.end
+        }
     }
 
     /// Every scope active at the position before operator `pos`, outermost first.
@@ -2077,6 +2081,7 @@ impl Sheet {
             buf.extend_from_slice(bytes);
         };
         let data = self.data();
+        let mut removal_index = 0usize;
 
         for e in 0..self.entries.len() {
             // A cut in an earlier entry whose bytes were all removed belongs before this entry.
@@ -2106,10 +2111,14 @@ impl Sheet {
             }
             let entry = self.entry_range(e);
             // Removals are sorted and merged: walk them once against this entry's bounds instead
-            // of rescanning every fragment a previous removal added.
+            // of rescanning every fragment a previous removal added. Carry the cursor across base
+            // streams so earlier streams' removals are not visited again for every later entry.
+            while removal_index < removals.len() && removals[removal_index].end <= entry.start {
+                removal_index += 1;
+            }
             let mut segments = Vec::new();
             let mut at = entry.start;
-            for removal in &removals {
+            for removal in &removals[removal_index..] {
                 if removal.end <= at {
                     continue;
                 }
@@ -2505,6 +2514,11 @@ fn restack_inner(
             (op, op)
         }
     };
+    // The final cut must stay outside every compatibility section, including an unclosed one at
+    // EOF for a Front move, so later moves never inherit part of a section.
+    if compat_section_before(&sheet.ops, pos).is_some() {
+        return Err(EditError::Invalid("the object can't be inserted outside a compatibility section; it can't be restacked alone".into()));
+    }
     // An insertion cut inside a graphics or text scope that is never closed would inherit that scope.
     if sheet.scopes.list.iter().any(|s| !s.closed && s.start < pos) {
         return Err(EditError::Invalid("the object would land inside a scope that is never closed; it can't be restacked alone".into()));

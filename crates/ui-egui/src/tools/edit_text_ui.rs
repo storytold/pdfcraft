@@ -619,6 +619,11 @@ impl LineEditor {
         doc.text_blocks(page).get(self.block) == Some(source) && doc.text_lines(page) == *lines
     }
 
+    /// Remap the stored source after a restack without replacing the typed draft or its history.
+    pub(crate) fn remap_source(&mut self, block: pdfcraft_engine::TextBlock, lines: Vec<pdfcraft_engine::TextLine>) {
+        self.source = Some((block, lines));
+    }
+
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
     pub(crate) fn refresh_source(&mut self, block: &pdfcraft_engine::TextBlock, lines: Vec<pdfcraft_engine::TextLine>) {
         self.source_rect = block.rect.map(|v| v as f32);
