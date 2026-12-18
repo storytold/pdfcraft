@@ -8,9 +8,10 @@
 //! Workers discard its caches/results and fall back to private parsers. There is no shared
 //! rebuild loop, and a timed-out shared initialization is never started again in that pool.
 
-use std::collections::HashSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -22,18 +23,15 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use work_queue::{ResultReceiver, WorkQueue};
 
-use hayro::hayro_interpret::font::{FontData, FontQuery, Glyph};
-use hayro::hayro_interpret::hayro_cmap::CidFamily;
-use hayro::hayro_interpret::pattern::Pattern;
-use hayro::hayro_interpret::{
-    BlendMode, CacheKey, ClipPath, Context, Device, GlyphDrawMode, Image, InterpreterCache, InterpreterSettings, InterpreterWarning, Paint,
-    PathDrawMode, SoftMask, TransformExt, interpret_page,
-};
-use hayro::hayro_syntax::Pdf;
-use hayro::hayro_syntax::page::Page;
-use hayro::vello_cpu::color::AlphaColor;
-use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
-use hayro::{RenderCache, RenderSettings, render_into, render_size};
+use craft_pdf::interpret::font::{FontData, FontQuery};
+use craft_pdf::interpret::hayro_cmap::CidFamily;
+use craft_pdf::interpret::{ExtendedWarning, InterpreterSettings, InterpreterWarning};
+use craft_pdf::raster::{self as shared_raster, Options as RasterOptions, RenderCache};
+use craft_pdf::syntax::Pdf;
+#[cfg(test)]
+use hayro::vello_cpu::color::palette::css::WHITE;
+#[cfg(test)]
+use hayro::{RenderSettings, render_into};
 
 use crate::{Pixels, ReadingColors};
 
@@ -64,7 +62,7 @@ impl Stopwatch {
 }
 
 /// Per-document rendering configuration.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RenderConfig {
     /// User or owner password for encrypted documents.
     pub password: Option<Arc<str>>,
@@ -94,7 +92,7 @@ pub struct RenderConfig {
     /// Draw a CID font of an Adobe CJK collection that the PDF does not embed with one face already
     /// installed on this machine (see `system_font`). Off by default and on only for on-screen
     /// viewer and preview rasters: exports, printing and OCR render without it, so nothing drawn with an
-    /// installed font is saved or printed (AGENTS.md §1.2, §1.4).
+    /// installed font is saved or printed (licences.md; docs/development.md "Fonts and attribution").
     pub system_fonts: bool,
     /// The render is output for printing (print as image): the configuration's auto state for
     /// the View event (ISO 32000-2 §8.11.4.4) is not applied, since printing is not viewing.
@@ -113,7 +111,7 @@ impl RenderConfig {
     /// This configuration for a raster that is only shown on screen (the viewer, Combine
     /// thumbnails, figure previews): installed CJK faces may draw fonts the PDF doesn't embed.
     /// Never use it for anything that can be saved, printed, recognised or returned to an agent
-    /// (AGENTS.md §1.2, §1.4).
+    /// (licences.md; docs/development.md "Fonts and attribution").
     #[must_use]
     pub fn on_screen(self) -> Self {
         Self { system_fonts: true, ..self }
@@ -308,7 +306,7 @@ pub enum RenderWarning {
 pub struct RenderStats {
     /// Number of parser construction attempts.
     pub parser_builds: u64,
-    /// Number of page interpretations for pixels or SVG, including tiled requests.
+    /// Number of pixel page interpretations, including tiled requests.
     pub page_interpretations: u64,
     /// Number of render requests accepted for processing.
     pub render_requests: u64,
@@ -419,32 +417,34 @@ fn render_page<'a>(
     if req.kind == RequestKind::Text {
         return match catch_unwind(AssertUnwindSafe(|| crate::text::extract_page(pdf, req.page, settings))) {
             Ok(Some(t)) => Ok((0, 0, Pixels::default(), Some(Arc::new(t)))),
-            Ok(None) => Err((format!("page {} does not exist", req.page + 1), false)),
-            Err(panic) => Err((format!("text extraction crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)),
+            Ok(None) => Err((format!("page {} does not exist", req.page.saturating_add(1)), false)),
+            Err(panic) => Err((format!("text extraction crashed on page {}: {}", req.page.saturating_add(1), panic_message(&panic)), true)),
         };
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let (page, w, h) = drawable_page(pdf, req.page)?;
+        let pages = pdf.pages();
+        let page = pages.get(req.page).ok_or_else(|| (format!("page {} does not exist", req.page.saturating_add(1)), false))?;
+        let (w, h) = page.render_dimensions();
+        if !(w.is_finite() && h.is_finite()) || w < 0.5 || h < 0.5 {
+            return Err((format!("page {} has an empty or invalid page box ({w}×{h} pt)", req.page.saturating_add(1)), false));
+        }
         // Reading colours: the page clears to the setting's background, and solid text and
         // line-art paints are remapped (images and patterns never are). Off renders as before.
-        let (bg_color, color_replacement) = match reading.params {
-            Some(p) => (AlphaColor::from_rgb8(p.background[0], p.background[1], p.background[2]), Some(hayro::ColorReplacement::from(p))),
-            None => (WHITE, None),
+        let (background, color_replacement) = match reading.params {
+            Some(p) => ([p.background[0], p.background[1], p.background[2], 255], Some(shared_raster::ColorReplacement::from(p))),
+            None => ([255; 4], None),
         };
-        let bg_color = if config.transparent { TRANSPARENT } else { bg_color };
-        let rs = match req.tile {
+        let background = if config.transparent { [0; 4] } else { background };
+        let options = match req.tile {
             // Tiles are bounded by construction, so the page itself may be arbitrarily large.
             Some(t) => {
                 let scale = req.scale.clamp(0.01, 400.0);
                 let (tw, th) = (t.w.clamp(1, 4096), t.h.clamp(1, 4096));
-                RenderSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    width: Some(tw as u16),
-                    height: Some(th as u16),
-                    x_offset: t.x as f32,
-                    y_offset: t.y as f32,
-                    bg_color,
+                RasterOptions {
+                    scale: [scale, scale],
+                    size: Some([tw, th]),
+                    offset: [t.x as f32, t.y as f32],
+                    background,
                     color_replacement,
                     ..Default::default()
                 }
@@ -452,238 +452,57 @@ fn render_page<'a>(
             None => {
                 let scale = effective_scale(w, h, req.scale);
                 if config.reject_oversize && (!(req.scale.is_finite() && req.scale > 0.0) || req.scale > scale) {
-                    return Err(format!(
-                        "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale})",
-                        req.page + 1,
-                        req_scale = req.scale
+                    return Err((
+                        format!(
+                            "requested page {} raster scale {req_scale} exceeds renderer limits (maximum scale {scale})",
+                            req.page.saturating_add(1),
+                            req_scale = req.scale
+                        ),
+                        false,
                     ));
                 }
                 // hayro floors the size when none is given, losing the partial edge pixels. The
-                // scale keeps each side within MAX_SIDE (give or take float noise), so it fits u16.
-                let side = |pt: f32| device_pixels(pt, scale).min(MAX_SIDE as u32) as u16;
-                RenderSettings {
-                    x_scale: scale,
-                    y_scale: scale,
-                    width: Some(side(w)),
-                    height: Some(side(h)),
-                    bg_color,
+                // scale keeps each side within MAX_SIDE (give or take float noise), so it fits u32.
+                let side = |pt: f32| device_pixels(pt, scale).min(MAX_SIDE as u32);
+                RasterOptions {
+                    scale: [scale, scale],
+                    size: Some([side(w), side(h)]),
+                    offset: [0.0, 0.0],
+                    background,
                     color_replacement,
                     ..Default::default()
                 }
             }
         };
         // Rendered straight into a buffer of whole pixels, which the GUI takes over as is.
-        let (w, h) = render_size(page, &rs);
-        if u64::from(w).checked_mul(u64::from(h)).is_none_or(|pixels| pixels > MAX_PIXELS as u64) {
-            return Err(format!("page {} raster size {w}x{h} exceeds renderer pixel limit", req.page + 1));
-        }
-        let mut pixels = Pixels::zeroed(w.into(), h.into()).ok_or_else(|| format!("page {} is too large to render", req.page + 1))?;
+        let [w, h] = shared_raster::dimensions(page, &options).map_err(|error| match error {
+            shared_raster::Error::OutputLimit => {
+                let [rw, rh] = options.size.unwrap_or([0, 0]);
+                (format!("page {} raster size {rw}x{rh} exceeds renderer pixel limit", req.page.saturating_add(1)), false)
+            }
+            other => (other.to_string(), false),
+        })?;
+        let (pw, ph) = (
+            usize::try_from(w).map_err(|_| (format!("page {} is too large to render", req.page.saturating_add(1)), false))?,
+            usize::try_from(h).map_err(|_| (format!("page {} is too large to render", req.page.saturating_add(1)), false))?,
+        );
+        let mut pixels = Pixels::zeroed(pw, ph).ok_or_else(|| (format!("page {} is too large to render", req.page.saturating_add(1)), false))?;
         // Previews render at low detail (tiny images are skipped); finals always draw all.
         let mut preview_settings = settings.clone();
         preview_settings.preview = req.preview;
         // A print preview shows what prints, and printing is not the View event.
         preview_settings.view_auto_state &= req.tag & PRINT_TAG == 0;
-        render_into(page, cache, &preview_settings, &rs, pixels.bytes_mut());
-        Ok((w.into(), h.into(), pixels, None))
+        shared_raster::render_into(page, cache, &preview_settings, &options, pixels.bytes_mut()).map_err(|error| match error {
+            shared_raster::Error::BackendPanic => (format!("renderer crashed on page {}", req.page.saturating_add(1)), true),
+            other => (other.to_string(), false),
+        })?;
+        Ok((w, h, pixels, None))
     }));
     match result {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err((e, false)),
-        Err(panic) => Err((format!("renderer crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)),
+        Ok(Err(e)) => Err(e),
+        Err(panic) => Err((format!("renderer crashed on page {}: {}", req.page.saturating_add(1), panic_message(&panic)), true)),
     }
-}
-
-/// Page `page` and its size in points, refusing a page box that is empty or not finite.
-fn drawable_page(pdf: &Pdf, page: usize) -> Result<(&Page<'_>, f32, f32), String> {
-    let p = pdf.pages().get(page).ok_or_else(|| format!("page {} does not exist", page.saturating_add(1)))?;
-    let (w, h) = p.render_dimensions();
-    if !(w.is_finite() && h.is_finite()) || w < 0.5 || h < 0.5 {
-        return Err(format!("page {} has an empty or invalid page box ({w}×{h} pt)", page.saturating_add(1)));
-    }
-    Ok((p, w, h))
-}
-
-/// `r` cut to the `w` × `h` page, or `None` when less than a hundredth of a point of it is left.
-fn on_page(r: kurbo::Rect, w: f32, h: f32) -> Option<kurbo::Rect> {
-    let cut = r.intersect(kurbo::Rect::new(0.0, 0.0, w.into(), h.into()));
-    (cut.width() >= 0.01 && cut.height() >= 0.01).then_some(cut)
-}
-
-/// The most SVG text one page may become, by [`SvgSize`]'s estimate. hayro-svg shares only
-/// glyphs, clips, masks and patterns, and writes out every other draw, so a page that draws one
-/// form millions of times would otherwise grow the SVG until memory runs out.
-pub const MAX_SVG_BYTES: u64 = 256 << 20;
-
-/// The most SVG one pixel of an image or shading raster becomes: a PNG of 4-byte pixels with
-/// each row's filter byte is at most 5 bytes a pixel and base64 makes 4 of every 3, and an image
-/// whose soft mask has another size also writes the mask as a PNG.
-const PIXEL_BYTES: u64 = 8;
-
-/// [`SvgSize`]'s estimate of the SVG `page` becomes, stopping soon after it passes
-/// [`MAX_SVG_BYTES`].
-fn svg_size(page: &Page<'_>, w: f32, h: f32, settings: &InterpreterSettings) -> u64 {
-    let stop = Arc::new(AtomicBool::new(false));
-    let settings = InterpreterSettings { cancelled: Some(stop.clone()), ..settings.clone() };
-    let cache = InterpreterCache::new();
-    let mut ctx =
-        Context::new(page.initial_transform(true).to_kurbo(), kurbo::Rect::new(0.0, 0.0, w.into(), h.into()), &cache, page.xref(), settings);
-    let mut size = SvgSize { bytes: 0, stop, seen: HashSet::new(), masked: false, blended: false };
-    interpret_page(page, &mut ctx, &mut size);
-    size.bytes
-}
-
-/// A device that only adds up about how much SVG each draw becomes: an element with its paint
-/// and transform about 128 bytes, each path segment at most 64, each image pixel
-/// [`PIXEL_BYTES`], and the group hayro-svg wraps each path and glyph in while a soft mask or
-/// blend mode is set. A shading fill adds the raster hayro-svg draws of its whole box, unclipped.
-/// Tiling cells, outline glyph paths, Type 3 glyphs and soft masks are counted once per key
-/// hayro-svg writes them under, as it does. Past [`MAX_SVG_BYTES`] it sets `stop`, the interpreter's cancel flag.
-struct SvgSize {
-    bytes: u64,
-    stop: Arc<AtomicBool>,
-    seen: HashSet<u128>,
-    masked: bool,
-    blended: bool,
-}
-
-impl SvgSize {
-    fn element(&mut self, extra: u64) {
-        self.bytes = self.bytes.saturating_add(128).saturating_add(extra);
-        if self.bytes > MAX_SVG_BYTES {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-    }
-
-    fn add_path(&mut self, path: &kurbo::BezPath) {
-        self.element(64u64.saturating_mul(path.elements().len() as u64));
-    }
-
-    /// Whether `key` is new, so what hayro-svg writes once for it is still to count.
-    fn first(&mut self, key: u128) -> bool {
-        !self.stop.load(Ordering::Relaxed) && self.seen.insert(key)
-    }
-
-    /// A pattern paint of `path` drawn with `transform`, keyed and sized as hayro-svg's
-    /// `write_paint` and `render_shading_texture` do.
-    fn paint<'a>(&mut self, paint: &Paint<'a>, path: &kurbo::BezPath, transform: kurbo::Affine, line_width: Option<f32>) {
-        use kurbo::Shape as _;
-        let Paint::Pattern(pattern) = paint else { return };
-        match pattern.as_ref() {
-            Pattern::Shading(s) => {
-                let mut b = path.bounding_box();
-                if let Some(w) = line_width {
-                    b = b.inflate(f64::from(w), f64::from(w));
-                }
-                let b = (transform * b.to_path(0.0)).bounding_box();
-                let bits = |lo: f64, hi: f64| (u128::from(lo.to_bits()) << 64) | u128::from(hi.to_bits());
-                if self.first((s.cache_key(), (bits(b.x0, b.x1), bits(b.y0, b.y1))).cache_key()) {
-                    // A side that is not finite is past any budget (the cast saturates).
-                    let side = |v: f64| if v.is_finite() { v.max(1.0).ceil() } else { f64::MAX };
-                    self.element((side(b.width()) * side(b.height()) * PIXEL_BYTES as f64) as u64);
-                }
-            }
-            Pattern::Tiling(t) => {
-                if self.first((t.cache_key(), transform.inverse().cache_key()).cache_key()) {
-                    let _ = t.interpret(self, kurbo::Affine::translate((-t.bbox.x0, -t.bbox.y0)), false);
-                }
-            }
-        }
-    }
-
-    /// The group hayro-svg's `with_group` wraps a path or glyph in.
-    fn group(&mut self) {
-        if self.masked || self.blended {
-            self.element(0);
-        }
-    }
-
-    fn mask(&mut self, mask: Option<SoftMask<'_>>) {
-        if let Some(mask) = mask
-            && self.first(mask.cache_key())
-        {
-            mask.interpret(self);
-        }
-    }
-}
-
-impl<'a> Device<'a> for SvgSize {
-    fn set_soft_mask(&mut self, mask: Option<SoftMask<'a>>) {
-        self.masked = mask.is_some();
-        self.mask(mask);
-    }
-    fn set_blend_mode(&mut self, mode: BlendMode) {
-        self.blended = mode != BlendMode::Normal;
-    }
-    fn draw_path(&mut self, path: &kurbo::BezPath, transform: kurbo::Affine, paint: &Paint<'a>, mode: &PathDrawMode) {
-        self.group();
-        self.add_path(path);
-        let line_width = match mode {
-            PathDrawMode::Stroke(s) => Some(s.line_width),
-            PathDrawMode::Fill(_) => None,
-        };
-        self.paint(paint, path, transform, line_width);
-    }
-    fn push_clip_path(&mut self, clip: &ClipPath) {
-        self.add_path(&clip.path);
-    }
-    fn push_transparency_group(&mut self, _: f32, mask: Option<SoftMask<'a>>, _: BlendMode) {
-        self.element(0);
-        self.mask(mask);
-    }
-    fn draw_glyph(&mut self, glyph: &Glyph<'a>, transform: kurbo::Affine, glyph_transform: kurbo::Affine, paint: &Paint<'a>, mode: &GlyphDrawMode) {
-        // hayro-svg writes the group even around a glyph it then leaves out.
-        self.group();
-        self.element(0);
-        let line_width = match mode {
-            GlyphDrawMode::Invisible | GlyphDrawMode::Clip => return,
-            GlyphDrawMode::Stroke(s) => Some(s.line_width),
-            GlyphDrawMode::Fill => None,
-        };
-        match glyph {
-            Glyph::Outline(o) => {
-                let outline = o.outline();
-                // hayro-svg writes the path into `<defs>` once per glyph and glyph transform.
-                if self.first((o.identifier().cache_key(), glyph_transform.cache_key()).cache_key()) {
-                    self.add_path(&outline);
-                }
-                // It sizes a glyph's paint from its outline before the glyph transform.
-                if matches!(paint, Paint::Pattern(_)) {
-                    self.paint(paint, &outline, transform, line_width);
-                }
-            }
-            Glyph::Type3(t) => {
-                let key = ((t.cache_key(), transform.cache_key()), (glyph_transform.cache_key(), paint.cache_key())).cache_key();
-                if self.first(key) {
-                    t.interpret(self, transform, glyph_transform, paint);
-                }
-            }
-        }
-    }
-    fn draw_image(&mut self, image: Image<'a, '_>, transform: kurbo::Affine) {
-        let (w, h) = (image.width(), image.height());
-        self.element(PIXEL_BYTES.saturating_mul(u64::from(w)).saturating_mul(u64::from(h)));
-        // hayro-svg draws an image mask filled with a pattern as its box path filled with that
-        // paint, in a group masked by the image.
-        if let Image::Stencil(s) = &image
-            && !self.stop.load(Ordering::Relaxed)
-        {
-            use kurbo::Shape as _;
-            let rect = kurbo::Rect::new(0.0, 0.0, f64::from(w), f64::from(h)).to_path(0.1);
-            // Only the paint is wanted, so ask for the smallest decode the codec allows.
-            s.with_stencil(
-                |_, paint| {
-                    if matches!(paint, Paint::Pattern(_)) {
-                        self.element(0);
-                        self.add_path(&rect);
-                        self.paint(paint, &rect, transform, None);
-                    }
-                },
-                Some((1, 1)),
-            );
-        }
-    }
-    fn pop_clip_path(&mut self) {}
-    fn pop_transparency_group(&mut self) {}
 }
 
 fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)>, warnings: Vec<RenderWarning>) -> RenderedPage {
@@ -695,20 +514,30 @@ fn finish(req: RenderRequest, start: Stopwatch, r: Result<Output, (String, bool)
 }
 
 fn warning_settings(settings: &InterpreterSettings, warnings: Arc<Mutex<Vec<RenderWarning>>>) -> InterpreterSettings {
-    let target = warnings;
+    let target = warnings.clone();
+    let extended_target = warnings;
     InterpreterSettings {
         warning_sink: Arc::new(move |warning| {
             // Nested forms, Type 3 glyphs and patterns are interpreted again and each reports the
-            // exhausted budget, or the colours that fell back, and several images can share one
-            // malformed colour space: each warning is recorded once per page.
+            // exhausted budget: each warning is recorded once per page.
             let warning = match warning {
                 InterpreterWarning::ContentTruncated => RenderWarning::ContentTruncated,
-                InterpreterWarning::ColorFallback => RenderWarning::ColourFallback,
-                InterpreterWarning::MalformedIndexedImage => RenderWarning::MalformedIndexedImage,
-                InterpreterWarning::Type3WidthsMissing => RenderWarning::Type3WidthsMissing,
                 InterpreterWarning::UnsupportedFont | InterpreterWarning::ImageDecodeFailure => return,
             };
             let mut warnings = lock(&target);
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }),
+        extended_warning_sink: Arc::new(move |warning| {
+            // Colours that fell back, malformed indexed colour spaces, and Type 3 fonts without
+            // `/Widths`: each warning is recorded once per page.
+            let warning = match warning {
+                ExtendedWarning::ColorFallback => RenderWarning::ColourFallback,
+                ExtendedWarning::MalformedIndexedImage => RenderWarning::MalformedIndexedImage,
+                ExtendedWarning::Type3WidthsMissing => RenderWarning::Type3WidthsMissing,
+            };
+            let mut warnings = lock(&extended_target);
             if !warnings.contains(&warning) {
                 warnings.push(warning);
             }
@@ -721,18 +550,23 @@ fn take_warnings(warnings: &Mutex<Vec<RenderWarning>>) -> Vec<RenderWarning> {
     std::mem::take(&mut *lock(warnings))
 }
 
+/// Largest SVG, in estimated bytes, that [`PageRenderer::svg`] and [`PageRenderer::svg_region`]
+/// write: the SVG is held whole in memory.
+pub const MAX_SVG_BYTES: u64 = craft_pdf_svg::svg::MAX_BYTES;
+
 /// A single-threaded renderer over one parsed document (used by the CLI and tests).
 pub struct PageRenderer {
     bytes: Arc<Vec<u8>>,
     config: RenderConfig,
-    pdf: Option<Pdf>,
+    /// The parsed document, or what to tell the user when it could not be opened.
+    pdf: Result<Pdf, String>,
     settings: InterpreterSettings,
     stats: RenderStats,
 }
 
 impl PageRenderer {
     pub fn new(bytes: Arc<Vec<u8>>, config: RenderConfig) -> Self {
-        let pdf = parse(&bytes, config.password.as_deref());
+        let pdf = load(&bytes, config.password.as_deref());
         let settings = config.settings();
         Self { bytes, config, pdf, settings, stats: RenderStats { parser_builds: 1, ..RenderStats::default() } }
     }
@@ -748,7 +582,7 @@ impl PageRenderer {
 
     /// Extract one page for statistics, with semantic exclusions. Never rasterizes or panics.
     pub fn filtered_text(&mut self, page: usize, filter: crate::text::TextFilter) -> Result<crate::PageText, String> {
-        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
+        let pdf = self.pdf.as_ref().map_err(String::clone)?;
         self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
         catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_filtered(pdf, page, &self.settings, filter)))
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
@@ -775,39 +609,39 @@ impl PageRenderer {
         if !(x1 > x0 && y1 > y0) {
             return Err(format!("the area [{x0}, {y0}, {x1}, {y1}] is empty or inverted (x0 < x1 and y0 < y1 are needed)"));
         }
-        self.svg_of(page, Some(kurbo::Rect::new(x0.into(), y0.into(), x1.into(), y1.into())))
+        self.svg_of(page, Some(rect))
     }
 
-    fn svg_of(&mut self, page: usize, rect: Option<kurbo::Rect>) -> Result<String, String> {
-        let pdf = self.pdf.as_ref().ok_or("the document could not be parsed")?;
-        self.stats.page_interpretations = self.stats.page_interpretations.saturating_add(1);
-        let r = catch_unwind(AssertUnwindSafe(|| {
-            let (p, w, h) = drawable_page(pdf, page)?;
-            let region = match rect {
-                None => None,
-                Some(r) => Some(on_page(r, w, h).ok_or_else(|| format!("the area misses page {} ({w}×{h} pt)", page.saturating_add(1)))?),
-            };
-            // hayro-svg holds the whole document in one String, so size it before writing it. A
-            // region is sized as its whole page, which only ever over-counts.
-            if svg_size(p, w, h, &self.settings) > MAX_SVG_BYTES {
-                return Err(format!("too complex to export as SVG (over {} MiB); export it as PNG or JPEG instead", MAX_SVG_BYTES >> 20));
+    fn svg_of(&mut self, page: usize, region: Option<[f32; 4]>) -> Result<String, String> {
+        use craft_pdf_svg::svg::{Error, Options, page_to_svg};
+        let pdf = self.pdf.as_ref().map_err(String::clone)?;
+        let pages = pdf.pages();
+        let p = pages.get(page).ok_or_else(|| format!("page {} does not exist", page.saturating_add(1)))?;
+        let (w, h) = p.render_dimensions();
+        // The estimate and the write each interpret the page.
+        self.stats.page_interpretations = self.stats.page_interpretations.saturating_add(2);
+        let options = Options { region, max_bytes: MAX_SVG_BYTES, ..Options::default() };
+        match page_to_svg(p, &self.settings, &options) {
+            Ok(svg) => Ok(svg),
+            Err(Error::InvalidPage) => Err(format!("page {} has an empty or invalid page box ({w}×{h} pt)", page.saturating_add(1))),
+            Err(Error::RegionOffPage) => Err(format!("the area misses page {} ({w}×{h} pt)", page.saturating_add(1))),
+            Err(Error::OutputLimit) => {
+                Err(format!("too complex to export as SVG (over {} MiB); export it as PNG or JPEG instead", MAX_SVG_BYTES >> 20))
             }
-            self.stats.page_interpretations = self.stats.page_interpretations.saturating_add(1);
-            let white = hayro_svg::SvgRenderSettings { bg_color: [255, 255, 255, 255] };
-            Ok(hayro_svg::convert_region(p, &hayro_svg::RenderCache::new(), &self.settings, &white, region))
-        }));
-        r.unwrap_or_else(|panic| {
-            // A fresh parser, as `render` takes after a crash.
-            self.pdf = parse(&self.bytes, self.config.password.as_deref());
-            self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
-            Err(format!("SVG export crashed on page {}: {}", page.saturating_add(1), panic_message(&panic)))
-        })
+            Err(Error::BackendPanic) => {
+                // A fresh parser, as `render` takes after a crash.
+                self.pdf = load(&self.bytes, self.config.password.as_deref());
+                self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
+                Err(format!("SVG export crashed on page {}", page.saturating_add(1)))
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Render one page. Never panics.
     pub fn render(&mut self, req: RenderRequest) -> RenderedPage {
         let start = Stopwatch::start();
-        if self.pdf.is_some() {
+        if self.pdf.is_ok() {
             self.stats.render_requests += 1;
             if req.tile.is_some() {
                 self.stats.tile_requests += 1;
@@ -820,8 +654,9 @@ impl PageRenderer {
                 RequestKind::Text => self.stats.text_interpretations += 1,
             }
         }
-        let Some(pdf) = self.pdf.as_ref() else {
-            return finish(req, start, Err(("the document could not be parsed".into(), false)), Vec::new());
+        let pdf = match self.pdf.as_ref() {
+            Ok(pdf) => pdf,
+            Err(e) => return finish(req, start, Err((e.clone(), false)), Vec::new()),
         };
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
@@ -829,7 +664,7 @@ impl PageRenderer {
         let r = render_page(pdf, &cache, &settings, &self.config, req);
         let warnings = take_warnings(&warnings);
         if matches!(r, Err((_, true))) {
-            self.pdf = parse(&self.bytes, self.config.password.as_deref());
+            self.pdf = load(&self.bytes, self.config.password.as_deref());
             self.stats.parser_builds += 1;
         }
         finish(req, start, r, warnings)
@@ -837,7 +672,18 @@ impl PageRenderer {
 }
 
 fn parse(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Option<Pdf> {
-    catch_unwind(AssertUnwindSafe(|| Pdf::new_with_password(bytes.clone(), password.unwrap_or("")).ok())).ok().flatten()
+    load(bytes, password).ok()
+}
+
+/// [`parse`], saying why a document did not open: a missing or incorrect password in the words
+/// [`inspect`](crate::inspect) uses (ISO 32000-2 §7.6.4.1), anything else as a parse failure.
+/// Never panics.
+fn load(bytes: &Arc<Vec<u8>>, password: Option<&str>) -> Result<Pdf, String> {
+    match crate::backend::open(bytes.clone(), password) {
+        Ok(pdf) => Ok(pdf),
+        Err(e @ (crate::OpenError::NeedsPassword | crate::OpenError::WrongPassword)) => Err(e.to_string()),
+        Err(_) => Err("the document could not be parsed".into()),
+    }
 }
 
 pub(crate) fn panic_message(p: &Box<dyn std::any::Any + Send>) -> String {

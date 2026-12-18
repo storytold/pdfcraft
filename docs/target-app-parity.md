@@ -2,7 +2,7 @@
 
 > **Last reviewed:** 2026-11-15 | **Last updated:** 2026-11-15 | **Change:** minor (craft-libs cutover for codecs, XFA XML, crypt/filters/COS/export/XFDF, PRC and ZIP; print colour management for pictures; M7 line replacement keeps source fonts; auto-tag headings by size and weight; arrow-key comment moves; stream-filter JPEG export; form, signature, optimize, redaction, measurement, PRC-normal and CMYK fixes; v0.21.1 Flatpak fix; scores and estimates unchanged)
 > **Last reviewed:** 2026-10-28 | **Last updated:** 2026-10-28 | **Change:** minor (M10, #4119 partial: Enhance scanned file cleans scanned pages in place: background removal, edge shadow removal, despeckle; estimates unchanged)
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-10-16 · **Change:** minor (J Create and export: SVG export shipped, text only; localization ≈59% → ≈68%; weighted readiness 49.25 → 49.7 ≈ 50%) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-17 · **Change:** minor (J Create and export: SVG export shipped, text only; localization ≈59% → ≈68%; weighted readiness 49.25 → 49.7 ≈ 50%) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 > Integration update 2026-10-30: lossless JBIG2 generic and exact-copy symbol coding are included; no lossy substitution. Combined tests passed at bdf5620; the subsequent review fixes require fresh CI.
 
 > **Last reviewed:** 2026-10-25 · **Last updated:** 2026-10-26 · **Change:** minor (K Optimize and standards no longer lists monochrome downsampling as missing; scores and estimates unchanged)
@@ -55,7 +55,7 @@ never been measured side by side with Acrobat, and the first public releases (0.
 
 - **Target identified from the installed app.** `/Applications/Adobe Acrobat DC/Adobe Acrobat.app`,
   `CFBundleShortVersionString` 26.002.21931. Inspected without launching it and without opening
-  anything inside `Contents/Resources/JavaScripts/` (clean-room rules, `AGENTS.md` §2): the
+  anything inside `Contents/Resources/JavaScripts/` (clean-room rules, clean-room.md): the
   `Info.plist` `CFBundleDocumentTypes` (the formats it opens: see
   [file-format-parity.md](file-format-parity.md)), the `.lproj` folder names (24 localizations,
   plus the MEA/MEH/NAF Middle East and North Africa editions named in `Resources/Sequences/`), the
@@ -299,7 +299,7 @@ licensed OCR or AI model.
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-10-16 | minor | Export to SVG shipped (`create.export-svg`, #2879): J Create and export text updated. Text only: scores, readiness and hours not re-judged (the counts in these tables are the 2026-10-10 measure). |
+| 2026-12-17 | minor | Export to SVG shipped (`create.export-svg`, #2879): J Create and export text updated. Text only: scores, readiness and hours not re-judged (the counts in these tables are the 2026-10-10 measure). |
 | 2026-10-26 | minor | K Optimize and standards no longer lists monochrome downsampling as missing (black-and-white images above 450 ppi are averaged down to 300). Scores and estimates unchanged. |
 | 2026-10-26 | minor | `optimize.mono-compression` became partial (CCITT Group 4), counted on the table's own measurement: K Optimize and standards 15 shipped and 11 partial of 58 (35.3%), no longer listing CCITT as missing; breadth 57.0% unweighted (423 + 75 of 808), mainstream 63.3% (292 + 45 of 497). Estimates unchanged. |
 | 2026-10-25 | minor | Localization current state: Arabic catalogs stay logical, Arabic/Kurdish labels take an explicit RTL direction, and stock chrome mirrors; native/browser RTL input, IME and complex workflows remain unqualified. Native Simplified Chinese uses LXGW WenKai Lite; the web build has no Hans face. Scores and estimates unchanged. |

@@ -28,6 +28,10 @@ fn check_text(len: usize) -> Result<(), XfaError> {
     Ok(())
 }
 
+/// Most XML nodes read when the XDP is parsed for its configuration, as many as the template
+/// parser allows.
+const MAX_XDP_NODES: u32 = 2_000_000;
+
 /// What was found in the XFA entry.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Packets {
@@ -117,6 +121,94 @@ fn to_text(bytes: &[u8]) -> String {
     }
 }
 
+/// Whether the XDP's configuration packet asks for dynamic rendering: `required` at
+/// `config/acrobat/acrobat7/dynamicRender` (Designer writes it for a dynamic form). The packet is
+/// the `config` child of the `xdp` root (a whole-XDP stream, or an array's packets read in order
+/// between its preamble and postamble), or the document itself when it is a bare `config` packet.
+/// An element of that name anywhere else (a data node, inside the template) is not it. XML that
+/// doesn't parse, or has a DTD, asks for nothing.
+pub(crate) fn requires_dynamic_render(xdp: &str) -> bool {
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_XDP_NODES };
+    let Ok(doc) = crate::xml::Document::parse_with_options(xdp, opts) else { return false };
+    let root = doc.root_element();
+    /// `n`'s first child element named `name` (any namespace).
+    fn child<'a>(n: crate::xml::Node<'a>, name: &str) -> Option<crate::xml::Node<'a>> {
+        n.children().find(|c| c.is_element() && c.tag_name().name() == name)
+    }
+    let config = match root.tag_name().name() {
+        "config" => Some(root),
+        "xdp" => child(root, "config"),
+        _ => None,
+    };
+    config
+        .and_then(|c| child(c, "acrobat"))
+        .and_then(|a| child(a, "acrobat7"))
+        .and_then(|a| child(a, "dynamicRender"))
+        .and_then(|d| d.text())
+        .is_some_and(|t| t.trim() == "required")
+}
+
+/// Whether the AcroForm holds a signed signature field (`/FT /Sig` with a value), looked for at
+/// most 32 levels deep and among at most 10 000 fields. A form whose fields go past either limit
+/// counts as signed: what wasn't looked at may be, and laying a signed form out would change
+/// what was signed.
+pub(crate) fn has_signature(doc: &Document) -> bool {
+    let Some(root) = doc.root() else { return false };
+    let catalog = doc.get(root);
+    let Some(acro) = catalog.as_dict().and_then(|c| c.get(b"AcroForm")).map(|a| doc.resolve(a)) else { return false };
+    let Some(fields) = acro.as_dict().and_then(|a| a.get(b"Fields")).map(|f| doc.resolve(f)) else { return false };
+    let Some(fields) = fields.as_array() else { return false };
+    // (field, inherited field type, depth)
+    let mut todo: Vec<(Object, bool, usize)> = fields.iter().map(|f| (f.clone(), false, 0)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut budget = 10_000usize;
+    while let Some((f, sig_above, depth)) = todo.pop() {
+        if budget == 0 || depth > 32 {
+            return true;
+        }
+        if f.as_ref().is_some_and(|r| !seen.insert(r)) {
+            continue;
+        }
+        budget -= 1;
+        let f = doc.resolve(&f);
+        let Some(d) = f.as_dict() else { continue };
+        let sig = d.name(b"FT").map_or(sig_above, |t| t == b"Sig");
+        if sig && d.get(b"V").is_some_and(|v| !matches!(&*doc.resolve(v), Object::Null)) {
+            return true;
+        }
+        if let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k))
+            && let Some(kids) = kids.as_array()
+        {
+            todo.extend(kids.iter().map(|k| (k.clone(), sig, depth + 1)));
+        }
+    }
+    false
+}
+
+/// Longest tag name [`has_template_tag`] looks at: a prefix, a colon and `template`.
+const MAX_TAG_NAME: usize = 64;
+
+/// Whether `xdp` has a start tag whose local name is `template`, written without a prefix
+/// (`<template …>`) or with one (`<xfa:template …>`): XML names the same element either way
+/// (XFA 3.3 §XDP Namespace). A scan, not a parse; [`crate::parse`] then picks the packet by its
+/// namespace.
+fn has_template_tag(xdp: &str) -> bool {
+    let bytes = xdp.as_bytes();
+    let name_byte = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-' | b'.') || *b >= 0x80;
+    bytes.iter().enumerate().filter(|(_, b)| **b == b'<').any(|(i, _)| {
+        let after = bytes.get(i.saturating_add(1)..).unwrap_or_default();
+        let len = after.iter().take(MAX_TAG_NAME + 1).take_while(|b| name_byte(b)).count();
+        let ends = after.get(len).is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'));
+        let name = after.get(..len).unwrap_or_default();
+        let local = match name.iter().position(|b| *b == b':') {
+            // A prefix is a name: it starts with a letter or `_`.
+            Some(p) => name.first().filter(|b| b.is_ascii_alphabetic() || **b == b'_' || **b >= 0x80).and_then(|_| name.get(p.saturating_add(1)..)),
+            None => Some(name),
+        };
+        len <= MAX_TAG_NAME && ends && local == Some(b"template".as_slice())
+    })
+}
+
 /// Read the XFA packets, if the document has any.
 pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
     let Some(root) = doc.root() else { return Ok(None) };
@@ -174,7 +266,7 @@ pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
                 }
                 i += if name.is_some() { 2 } else { 1 };
             }
-            if !xdp.contains("<template") {
+            if !has_template_tag(&xdp) {
                 xdp = template.unwrap_or_default();
             }
         }
@@ -185,7 +277,7 @@ pub fn read_packets(doc: &Document) -> Result<Option<Packets>, XfaError> {
         // Not a stream or an array: an XFA entry all the same, with nothing to lay out.
         _ => {}
     }
-    if !xdp.contains("<template") {
+    if !has_template_tag(&xdp) {
         xdp.clear();
     }
     Ok(Some(Packets { xdp, needs_rendering: needs_rendering.unwrap_or(false), has_fields }))
