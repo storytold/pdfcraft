@@ -9,17 +9,19 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{Bind, Entry, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::dialog::dialog_id;
 use craft::ui::display::Text;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{HueTarget, List, ListRow};
 use craft::ui::notices::Notice;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::requests::PathKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::compare::{Comparison, Kind};
+use pdfcraft_render::OpenError;
 
 use crate::{PdfCraftApp, RightPanel};
 
@@ -39,6 +41,9 @@ pub struct CompareState {
     /// Side by side: the old file on the left, the new on the right, scrolled and zoomed
     /// together.
     pub side_by_side: bool,
+    /// The old file has no tab (it was loaded from disk for the comparison), so it can't be shown
+    /// side by side.
+    pub old_loaded: bool,
     /// The pair's divider and which half leads; the new file leads at first.
     pub views: SyncedViewsState,
     /// Show: whether the text changes are in the list and the shading, and whether the visual
@@ -70,10 +75,12 @@ fn option_key(id: DocId) -> String {
     id.0.to_string()
 }
 
-/// Opens the Compare Files dialog: the older version among the other open documents, the active file
-/// as the new one, and the pages to compare.
+/// Opens the Compare Files dialog: the older version among the other open documents or a file on
+/// disk chosen with Browse… (#10095), the active file as the new one, and the pages to compare.
 pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some((active_i, new)) = app.active_ids() else { return };
+    app.compare_file = None;
+    app.compare_dialog_new = Some(new);
     let others: Vec<(String, String)> =
         app.views.iter().filter(|v| v.id != new).filter_map(|v| app.session.get(v.id).map(|d| (option_key(d.id), d.name.clone()))).collect();
     let old = app.compare_old.map(option_key).filter(|key| others.iter().any(|(k, _)| k == key)).or_else(|| others.first().map(|(k, _)| k.clone()));
@@ -83,6 +90,7 @@ pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     // Passed inline: a closure made apart from the call gets one lifetime for its argument and result.
     let dialog = HostedParamDialog::new(ctx, DIALOG_KEY, fields, move |fields: &mut DialogFields| {
         let chosen = fields.text("old").filter(|o| !o.is_empty()).map(str::to_owned);
+        let file = fields.text("file").is_some_and(|f| !f.trim().is_empty());
         let pages_ok = parse_pages(fields.text("pages").unwrap_or_default(), count).is_ok();
         let options = others.iter().map(|(key, name)| (key.clone(), name.clone().into())).collect();
         let pages = Param::custom("pages", tl!("Pages").to_string(), move |ui, fields, _| {
@@ -100,27 +108,133 @@ pub(crate) fn open_compare_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
         .opens_with(String::new());
         let params = vec![
             Param::new("old", tl!("Old file:").to_string(), ParamKind::choice(options, chosen.clone())),
+            Param::new("file", tl!("Or a file on disk:").to_string(), ParamKind::text(""))
+                .browse(PathKind::open_file(&["pdf"]))
+                .hint(tl!("No file chosen")),
             Param::read_only_text("new", tl!("New file:").to_string(), new_name.clone()),
             pages,
         ];
-        let reason = if chosen.is_none() { tl!("Open the older version first") } else { tl!("Enter valid page numbers") };
+        let reason = if chosen.is_none() && !file {
+            tl!("Choose the older version: an open file, or one on disk with Browse…")
+        } else {
+            tl!("Enter valid page numbers")
+        };
         ParamDialog::new(DIALOG_KEY, tl!("Compare Files").to_string(), params)
             .ok_label(tl!("Compare").into())
-            .ok_enabled(chosen.is_some() && pages_ok)
+            .ok_enabled((chosen.is_some() || file) && pages_ok)
             .ok_reason(reason.into())
             .footer_note(tl!("Text is compared word by word; the differences are shown on the new file.").to_string())
-    });
+            // Bound, so the name Browse… chose (`set_field`) shows in the row.
+            .values(Bind::bound(fields))
+    })
+    .held_ok();
     crate::dialogs::host::open(app, dialog);
 }
 
-/// Once per frame: when the Compare Files dialog answered OK, runs the comparison it asked for.
+/// Once per frame: Browse… asks the host's file picker for the older PDF, and when the Compare
+/// Files dialog answered OK, runs the comparison it asked for. A file on disk is used before an
+/// open document. One that can't be opened is the dialog's answer, and the dialog stays open.
 pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(DIALOG_KEY)) else { return };
-    let chosen = result.fields.text("old").unwrap_or_default();
-    let Some(old) = app.views.iter().map(|v| v.id).find(|id| option_key(*id) == chosen) else { return };
-    app.compare_old = Some(old);
-    app.compare_pages = result.fields.text("pages").unwrap_or_default().to_owned();
-    app.run_compare(ctx);
+    let id = dialog_id(DIALOG_KEY);
+    // Only the close is left here (OK is held and answered below): the chosen bytes go with the dialog.
+    if app.dialogs.take_by_id::<HostedParamDialog>(id).is_some() {
+        app.compare_file = None;
+        return;
+    }
+    if app.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(|d| d.pick_path()).is_some() {
+        let serial = app.dialogs.open_serial(id);
+        let pick = craft::host::PickRequest::open("compare").filter(tl!("PDF files"), &["pdf"]);
+        app.pick_file(pick, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked| {
+            match app.read_picked(picked).map(|files| files.into_iter().next()) {
+                Ok(Some((name, bytes))) => app.compare_picked(serial, name, bytes),
+                Ok(None) => {}
+                Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+            }
+        });
+    }
+    // An open document chosen after Browse… is the older version: the file row empties.
+    let chose_open = app.dialogs.get_mut_by_id::<HostedParamDialog>(id).is_some_and(|d| d.take_edited().iter().any(|key| key == "old"));
+    if chose_open {
+        app.compare_file = None;
+        if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            dialog.set_field("file", FieldValue::Text(String::new()));
+        }
+    }
+    let Some(confirmed) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id).and_then(|d| d.take_ok()) else { return };
+    // The newer version is the one the dialog shows: another active tab (or none) is refused
+    // before anything is loaded.
+    if app.compare_dialog_new.is_none() || app.active_ids().map(|(_, active)| active) != app.compare_dialog_new {
+        if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            dialog.answer_ok(Err(tl!("The active file changed. Cancel and open Compare Files again.").into()));
+        }
+        return;
+    }
+    let file = confirmed.fields.text("file").unwrap_or_default().to_owned();
+    let from_disk = !file.trim().is_empty();
+    let old = if from_disk {
+        app.load_compare_file(&file)
+    } else {
+        let chosen = confirmed.fields.text("old").unwrap_or_default();
+        app.views.iter().map(|v| v.id).find(|id| option_key(*id) == chosen).ok_or_else(|| tl!("Open the older version first").to_string())
+    };
+    // The comparison runs before the dialog closes, so one that fails is the dialog's answer.
+    let answer = old.and_then(|old| {
+        app.compare_old = Some(old);
+        app.compare_pages = confirmed.fields.text("pages").unwrap_or_default().to_owned();
+        let compared = app.try_compare(ctx);
+        if from_disk {
+            match compared {
+                Ok(()) => app.compare_loaded = Some(old),
+                Err(_) => app.session.close(old),
+            }
+        }
+        compared
+    });
+    if let Some(dialog) = app.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+        dialog.answer_ok(answer.map_err(Into::into));
+    }
+}
+
+impl PdfCraftApp {
+    /// Browse… chose `name` for the Compare Files dialog opened as `serial`: the bytes wait for OK
+    /// and the dialog shows the name. "Old file" empties, so choosing any open document, the one
+    /// it showed too, is an edit that wins over the file.
+    fn compare_picked(&mut self, serial: Option<u64>, name: String, bytes: Vec<u8>) {
+        let id = dialog_id(DIALOG_KEY);
+        if self.dialogs.open_serial(id) != serial {
+            return;
+        }
+        self.compare_file = Some((name.clone(), std::sync::Arc::new(bytes)));
+        if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+            dialog.set_field("file", FieldValue::Text(name));
+            dialog.set_field("old", FieldValue::Text(String::new()));
+        }
+    }
+
+    /// The older version Browse… chose, named `name` in the dialog, loaded without a tab (the
+    /// caller keeps it as `compare_loaded`). Refused
+    /// when no file by that name was chosen, or when it can't be opened.
+    fn load_compare_file(&mut self, name: &str) -> Result<DocId, String> {
+        let Some((_, bytes)) = self.compare_file.as_ref().filter(|(chosen, _)| chosen == name) else {
+            return Err(tl!("Choose the file with Browse…").to_string());
+        };
+        let bytes = bytes.clone();
+        let old = self.session.open(name.to_owned(), None, bytes, None).map_err(|e| match e {
+            OpenError::NeedsPassword | OpenError::WrongPassword => crate::i18n::fmt(tl!("{name} is password-protected"), &[("name", name)]),
+            other => crate::i18n::fmt(tl!("Couldn't open {name}: {e}"), &[("name", name), ("e", &other.to_string())]),
+        })?;
+        Ok(old)
+    }
+
+    /// Closes the older version loaded from disk for the last comparison, if there is one.
+    pub(crate) fn release_compare_file(&mut self) {
+        if let Some(loaded) = self.compare_loaded.take() {
+            if self.compare.as_ref().is_some_and(|c| c.old == loaded) {
+                self.compare = None;
+            }
+            self.session.close(loaded);
+        }
+    }
 }
 
 /// The text a change shows in the list.
@@ -172,11 +286,13 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
                 action = Some(PanelAction::Show { text, visual });
             }
         });
-        let entries = [Entry::new(true, tl!("Side by side").to_string()), Entry::new(false, tl!("New file only").to_string())];
-        let mut side = s.side_by_side;
-        Segmented::new(tl!("Layout").to_string(), Bind::bound(&mut side), &entries).show(ui);
-        if side != s.side_by_side {
-            action = Some(PanelAction::SideBySide(side));
+        if !s.old_loaded {
+            let entries = [Entry::new(true, tl!("Side by side").to_string()), Entry::new(false, tl!("New file only").to_string())];
+            let mut side = s.side_by_side;
+            Segmented::new(tl!("Layout").to_string(), Bind::bound(&mut side), &entries).show(ui);
+            if side != s.side_by_side {
+                action = Some(PanelAction::SideBySide(side));
+            }
         }
         Row::new().show(ui, |ui, _| {
             if Button::new(tl!("Mark as comments").to_string()).show(ui).clicked() {
@@ -227,15 +343,24 @@ impl PdfCraftApp {
 
     /// Compare the chosen older document with the active one and show the differences.
     pub fn run_compare(&mut self, ctx: &egui::Context) {
-        let Some((i, new)) = self.active_ids() else { return };
-        let Some(old) = self.compare_old else { return };
+        if let Err(e) = self.try_compare(ctx) {
+            self.notify_error(e);
+        }
+    }
+
+    /// [`run_compare`](Self::run_compare), with the reason it failed. The older version loaded
+    /// from disk for the last comparison is closed once this one stands.
+    fn try_compare(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let Some((i, new)) = self.active_ids() else { return Ok(()) };
+        let Some(old) = self.compare_old else { return Ok(()) };
         let count = self.views.get(i).map_or(0, |v| v.page_count());
-        let pages = match parse_pages(&self.compare_pages, count) {
-            Ok(pages) => pages,
-            Err(e) => return self.notify_error(e.to_string()),
-        };
+        let pages = parse_pages(&self.compare_pages, count).map_err(|e| e.to_string())?;
         match self.session.compare_pages(old, new, &pages) {
             Ok(result) => {
+                if let Some(previous) = self.compare_loaded.filter(|previous| *previous != old) {
+                    self.compare_loaded = None;
+                    self.session.close(previous);
+                }
                 let mut visual = self.session.compare_visual(old, new, 72.0).unwrap_or_default();
                 if !pages.is_empty() {
                     visual.retain(|(page, _)| pages.contains(page));
@@ -251,6 +376,7 @@ impl PdfCraftApp {
                     visual,
                     selected: None,
                     side_by_side,
+                    old_loaded: !self.views.iter().any(|v| v.id == old),
                     views: Default::default(),
                     show_text: true,
                     show_visual: true,
@@ -264,8 +390,9 @@ impl PdfCraftApp {
                 } else {
                     crate::i18n::fmt(tl!("{n} differences found"), &[("n", &n.to_string())])
                 });
+                Ok(())
             }
-            Err(e) => self.notify_error(e),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -320,6 +447,7 @@ impl PdfCraftApp {
             },
             PanelAction::Clear => {
                 self.compare = None;
+                self.release_compare_file();
                 self.views[index].session.compare_marks.clear();
                 if let Some(oi) = self.views.iter().position(|v| v.id == old) {
                     self.views[oi].session.compare_marks.clear();
