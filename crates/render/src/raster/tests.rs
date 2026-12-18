@@ -2008,6 +2008,15 @@ trailer << /Root 1 0 R >>
     assert_eq!((tile.width, tile.height), (32, 32));
 }
 
+/// A page too large for even 1 dpi gets a fractional limit, not "about 0 dpi".
+#[test]
+fn dpi_hint_keeps_fractions_below_one_dpi() {
+    assert_eq!(dpi_hint(0.91022223), "65");
+    assert_eq!(dpi_hint(1.0), "72");
+    assert_eq!(dpi_hint(0.5 / 72.0), "0.50");
+    assert_eq!(dpi_hint(0.0123 / 72.0), "0.012");
+}
+
 fn allocation_budget_page(width: f32, height: f32, content: &str) -> Arc<Vec<u8>> {
     Arc::new(format!("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF", content.len()).into_bytes())
 }
