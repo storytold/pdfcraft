@@ -51,8 +51,9 @@ pub(crate) fn print_refused() -> &'static str {
 pub(crate) enum ObjectClipMark {
     Text(String),
     Picture(u64),
-    /// The system clipboard holds a hidden marker for graphic-only copied objects.
-    Marker,
+    /// The system clipboard holds a hidden marker for graphic-only copied objects, unique per
+    /// copy so another tab's copy does not match it.
+    Marker(String),
     #[default]
     None,
 }
@@ -66,6 +67,17 @@ fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (width, height, rgba).hash(&mut h);
     h.finish()
+}
+
+/// A fresh nonempty hidden marker for one graphic-only copy: the fixed zero-width base keeps
+/// browser paste events arriving, and the per-copy suffix tells this app instance's copy apart
+/// from another tab's.
+fn unique_object_clip_marker() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = crate::platform::wall_time().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{OBJECT_CLIP_MARKER}{nanos:x}-{sequence:x}")
 }
 
 /// The pixels of `image` for egui; `None` when its buffer isn't `width × height × 4` bytes.
@@ -350,10 +362,11 @@ impl PdfCraftApp {
             // Nothing text or image-based goes to the system clipboard: write a hidden marker so a
             // later paste event is delivered and can still recognize this object transfer. If
             // writing fails, report failure without storing the new clipboard state or cutting.
-            if self.clipboard.write_text(OBJECT_CLIP_MARKER).is_err() {
+            let marker = unique_object_clip_marker();
+            if self.clipboard.write_text(&marker).is_err() {
                 return false;
             }
-            ObjectClipMark::Marker
+            ObjectClipMark::Marker(marker)
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
         if cut && let Some(delete) = pdfcraft_engine::Edit::delete_objects(page, targets) {
@@ -371,7 +384,7 @@ impl PdfCraftApp {
                 text.is_none_or(str::is_empty)
                     && image.is_some_and(|image| picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash)
             }
-            ObjectClipMark::Marker => text.is_some_and(|text| text == OBJECT_CLIP_MARKER) && image.is_none(),
+            ObjectClipMark::Marker(marker) => text.is_some_and(|text| text == marker) && image.is_none(),
             ObjectClipMark::None => false,
         }
     }

@@ -82,22 +82,17 @@ pub fn pasted_graphics_loss(
     crop: Option<[f64; 4]>,
 ) -> PastedGraphicsLoss {
     let approx = |a: [f64; 4], b: [f64; 4]| (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6);
-    let width = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
-    let overlap = |a: [f64; 4], b: [f64; 4]| {
-        let x = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
-        let y = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
-        x * y > 1e-6 * width(a).max(width(b)).max(1.0)
-    };
     let mut old: Vec<[f64; 4]> = before.iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.rect).collect();
     let mut fresh = Vec::new();
     for rect in after.iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.rect) {
         if let Some(pos) = old.iter().position(|r| approx(*r, rect)) {
             old.remove(pos);
         } else {
-            fresh.push(rect);
+            fresh.push((rect, false));
         }
     }
     let mut loss = PastedGraphicsLoss { placement: 0, selection: 0 };
+    let mut placed: Vec<Option<[f64; 4]>> = Vec::with_capacity(graphics.len());
     for r in graphics {
         let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
         let visible = match crop {
@@ -107,12 +102,57 @@ pub fn pasted_graphics_loss(
         if visible[2] <= visible[0] || visible[3] <= visible[1] {
             loss.placement += 1;
             loss.selection += 1;
-            continue;
-        }
-        if !fresh.iter().any(|rect| approx(*rect, visible) || overlap(*rect, visible)) {
-            loss.selection += 1;
+            placed.push(None);
+        } else {
+            placed.push(Some(visible));
         }
     }
+    // A listed graphic represents a pasted rectangle only when it is that rectangle, or when the
+    // paste merged several pasted rectangles into exactly their union. Plain overlap does not
+    // make a background rectangle selectable through another graphic.
+    let mut matched = vec![false; placed.len()];
+    for (rect, used) in &mut fresh {
+        let exact: Vec<usize> =
+            placed.iter().enumerate().filter_map(|(i, visible)| (!matched[i] && visible.is_some_and(|v| approx(*rect, v))).then_some(i)).collect();
+        if !exact.is_empty() {
+            for i in exact {
+                matched[i] = true;
+            }
+            *used = true;
+        }
+    }
+    for (rect, used) in &mut fresh {
+        if *used {
+            continue;
+        }
+        let inside: Vec<usize> = placed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, visible)| {
+                (!matched[i]
+                    && visible.is_some_and(|v| v[0] >= rect[0] - 1e-6 && v[1] >= rect[1] - 1e-6 && v[2] <= rect[2] + 1e-6 && v[3] <= rect[3] + 1e-6))
+                .then_some(i)
+            })
+            .collect();
+        if inside.is_empty() {
+            continue;
+        }
+        let union = inside.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |mut u, &i| {
+            let v = placed[i].unwrap_or(*rect);
+            u[0] = u[0].min(v[0]);
+            u[1] = u[1].min(v[1]);
+            u[2] = u[2].max(v[2]);
+            u[3] = u[3].max(v[3]);
+            u
+        });
+        if approx(union, *rect) {
+            for i in inside {
+                matched[i] = true;
+            }
+            *used = true;
+        }
+    }
+    loss.selection += placed.iter().enumerate().filter(|(i, visible)| visible.is_some() && !matched[*i]).count();
     loss
 }
 

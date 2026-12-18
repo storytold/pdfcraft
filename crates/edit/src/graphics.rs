@@ -12,6 +12,7 @@
 //! it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use pdfcraft_content::{Matrix, Op, serialize_ops};
 use pdfcraft_cos::{Document, ObjRef, Object};
@@ -192,7 +193,7 @@ struct Saved {
     matrix_ok: bool,
     clip: [f64; 4],
     stroke_width: f64,
-    dash: Vec<f64>,
+    dash: Arc<[f64]>,
     dash_phase: f64,
     /// The newest non-rectangular clip in effect, how many edges the ones in effect hold, and how
     /// many shapes existed: the ones made inside the scope go with it.
@@ -1181,13 +1182,17 @@ fn dash_state_operator(doc: &Document, gstates: Option<&pdfcraft_cos::Dict>, op:
     (phase.is_finite() && phase >= 0.0 && phase <= MAX_COORDINATE).then_some((dash, phase))
 }
 
-/// Whether a dashed stroke's ink meets the visible clip region inside `rect`. Curves are tested
-/// by their end chord, and a non-rectangular clip is sampled; when visibility cannot be confirmed
-/// it answers `Some(false)` so the graphic is omitted rather than guessed.
-fn dashed_stroke_meets(
+/// Whether a path's stroke ink meets the visible clip region inside `rect`. `dash` is `None`
+/// for a solid stroke; otherwise its dash array and phase. Curves are tested by their end chord,
+/// and a non-rectangular clip is sampled; when visibility cannot be confirmed it answers `None`
+/// so the inventory reports omission rather than guessing. `closed` adds the implicit closing
+/// edge of `s`, `b` and `b*`.
+#[allow(clippy::too_many_arguments)]
+fn stroke_meets(
     segs: &[Seg],
-    dash: &[f64],
-    phase: f64,
+    dash: Option<(&[f64], f64)>,
+    closed: bool,
+    reach: [f64; 2],
     matrix: &Matrix,
     rect: [f64; 4],
     shapes: &[ClipShape],
@@ -1201,32 +1206,82 @@ fn dashed_stroke_meets(
         active.push(i);
         at = shapes[i].parent;
     }
-    let visible_point = |p: P, work: &mut usize| -> bool {
-        p.0 >= rect[0] && p.0 <= rect[2] && p.1 >= rect[1] && p.1 <= rect[3] && active.iter().all(|i| shapes[*i].contains(p, work))
-    };
-    let mut on_dash = |a: P, b: P, work: &mut usize| -> Option<bool> {
+    let grown_rect = [rect[0] - reach[0], rect[1] - reach[1], rect[2] + reach[0], rect[3] + reach[1]];
+    let meets_ink = |a: P, b: P, work: &mut usize| -> Option<bool> {
         *work = work.saturating_add(1);
         if *work > MAX_CLIP_WORK {
             return None;
         }
         if active.is_empty() {
-            return Some(segment_meets_box([a.0, a.1, b.0, b.1], rect));
+            return Some(segment_meets_box([a.0, a.1, b.0, b.1], grown_rect));
         }
-        for k in 0..=4 {
-            let t = k as f64 / 4.0;
-            if visible_point((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t), work) {
-                return Some(true);
-            }
-            if *work > MAX_CLIP_WORK {
-                return None;
+        // Sample along the segment and on the stroke's reach in both axes, so a clip touched
+        // only by the stroke's ink is still found without treating the whole bounding box as ink.
+        for k in 0..=8 {
+            let t = k as f64 / 8.0;
+            let x = a.0 + (b.0 - a.0) * t;
+            let y = a.1 + (b.1 - a.1) * t;
+            for (dx, dy) in [(0.0, 0.0), (reach[0], 0.0), (-reach[0], 0.0), (0.0, reach[1]), (0.0, -reach[1])] {
+                let p = (x + dx, y + dy);
+                if p.0 >= grown_rect[0]
+                    && p.0 <= grown_rect[2]
+                    && p.1 >= grown_rect[1]
+                    && p.1 <= grown_rect[3]
+                    && active.iter().all(|i| shapes[*i].contains(p, work))
+                {
+                    return Some(true);
+                }
+                if *work > MAX_CLIP_WORK {
+                    return None;
+                }
             }
         }
         Some(false)
     };
+    let closing = |current: Option<P>, start: Option<P>, work: &mut usize| -> Option<bool> {
+        if !closed {
+            return Some(false);
+        }
+        match (current, start) {
+            (Some(from), Some(to)) if from != to => meets_ink(from, to, work),
+            _ => Some(false),
+        }
+    };
+    let Some((raw_dash, phase)) = dash else {
+        let (mut current, mut start) = (None, None);
+        for seg in segs {
+            match *seg {
+                Seg::Move(p) => {
+                    current = Some(p);
+                    start = Some(p);
+                }
+                Seg::Line(p) | Seg::Curve(_, _, p) => {
+                    if let Some(from) = current
+                        && meets_ink(from, p, work)?
+                    {
+                        return Some(true);
+                    }
+                    current = Some(p);
+                }
+                Seg::Close => {
+                    if let (Some(from), Some(to)) = (current, start)
+                        && meets_ink(from, to, work)?
+                    {
+                        return Some(true);
+                    }
+                    current = start;
+                }
+            }
+        }
+        if closing(current, start, work)? {
+            return Some(true);
+        }
+        return Some(false);
+    };
     // An odd dash array repeats to its effective even-length cycle, as the PDF dash operator
     // does before the phase is applied.
-    let doubled: Option<Vec<f64>> = (dash.len() % 2 == 1).then(|| dash.iter().chain(dash).copied().collect());
-    let dash: &[f64] = doubled.as_deref().unwrap_or(dash);
+    let doubled: Option<Vec<f64>> = (raw_dash.len() % 2 == 1).then(|| raw_dash.iter().chain(raw_dash).copied().collect());
+    let dash: &[f64] = doubled.as_deref().unwrap_or(raw_dash);
     let total: f64 = dash.iter().sum();
     if total <= 0.0 {
         return Some(true);
@@ -1234,12 +1289,17 @@ fn dashed_stroke_meets(
     let n = dash.len();
     let mut idx = 0usize;
     let mut rem_start = phase.rem_euclid(total);
-    while rem_start >= dash[idx] && dash[idx] > 0.0 {
-        rem_start -= dash[idx];
-        idx = (idx + 1) % n;
+    while rem_start > 0.0 {
+        if dash[idx] <= 0.0 {
+            idx = (idx + 1) % n;
+        } else if rem_start >= dash[idx] {
+            rem_start -= dash[idx];
+            idx = (idx + 1) % n;
+        } else {
+            break;
+        }
     }
-    let mut idx = idx;
-    let mut remaining = dash[idx] - rem_start;
+    let mut remaining = if dash[idx] <= 0.0 { 0.0 } else { dash[idx] - rem_start };
     let mut on = idx % 2 == 0;
     let mut current: Option<P> = None;
     let mut start: Option<P> = None;
@@ -1266,18 +1326,22 @@ fn dashed_stroke_meets(
                 let a = (la.0 + dir.0 * t0, la.1 + dir.1 * t0);
                 let b = (la.0 + dir.0 * t1, la.1 + dir.1 * t1);
                 let (pa, pb) = (matrix.apply(a.0, a.1), matrix.apply(b.0, b.1));
-                if on_dash(pa, pb, work)? {
+                if meets_ink(pa, pb, work)? {
                     return Some(true);
                 }
             }
             used += step;
             *remaining -= step;
             if *remaining <= 1e-12 {
-                *idx = (*idx + 1) % n;
-                *remaining = dash[*idx].max(0.0);
-                *on = !*on;
-                if *remaining <= 1e-12 {
-                    *on = !*on;
+                let mut moved = 0;
+                loop {
+                    *idx = (*idx + 1) % n;
+                    *on = *idx % 2 == 0;
+                    *remaining = dash[*idx].max(0.0);
+                    moved += 1;
+                    if *remaining > 1e-12 || moved > n {
+                        break;
+                    }
                 }
             }
         }
@@ -1289,41 +1353,77 @@ fn dashed_stroke_meets(
                 current = Some(p);
                 start = Some(p);
                 let mut p0 = phase.rem_euclid(total);
-                idx = 0;
-                while dash[idx] > 0.0 && p0 >= dash[idx] {
-                    p0 -= dash[idx];
-                    idx = (idx + 1) % n;
+                let mut i = 0usize;
+                while p0 > 0.0 {
+                    if dash[i] <= 0.0 {
+                        i = (i + 1) % n;
+                    } else if p0 >= dash[i] {
+                        p0 -= dash[i];
+                        i = (i + 1) % n;
+                    } else {
+                        break;
+                    }
                 }
-                remaining = dash[idx] - p0;
+                idx = i;
+                remaining = if dash[idx] <= 0.0 { 0.0 } else { dash[idx] - p0 };
                 on = idx % 2 == 0;
             }
-            Seg::Line(p) => {
-                if let Some(from) = current {
-                    if edge(from, p, &mut idx, &mut remaining, &mut on, work)? {
-                        return Some(true);
-                    }
-                }
-                current = Some(p);
-            }
-            Seg::Curve(_, _, p) => {
-                if let Some(from) = current {
-                    if edge(from, p, &mut idx, &mut remaining, &mut on, work)? {
-                        return Some(true);
-                    }
+            Seg::Line(p) | Seg::Curve(_, _, p) => {
+                if let Some(from) = current
+                    && edge(from, p, &mut idx, &mut remaining, &mut on, work)?
+                {
+                    return Some(true);
                 }
                 current = Some(p);
             }
             Seg::Close => {
-                if let (Some(from), Some(to)) = (current, start) {
-                    if edge(from, to, &mut idx, &mut remaining, &mut on, work)? {
-                        return Some(true);
-                    }
+                if let (Some(from), Some(to)) = (current, start)
+                    && edge(from, to, &mut idx, &mut remaining, &mut on, work)?
+                {
+                    return Some(true);
                 }
                 current = start;
             }
         }
     }
+    if closed
+        && let (Some(from), Some(to)) = (current, start)
+        && from != to
+        && edge(from, to, &mut idx, &mut remaining, &mut on, work)?
+    {
+        return Some(true);
+    }
     Some(false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dashed_stroke_meets(
+    segs: &[Seg],
+    dash: &[f64],
+    phase: f64,
+    closed: bool,
+    reach: [f64; 2],
+    matrix: &Matrix,
+    rect: [f64; 4],
+    shapes: &[ClipShape],
+    head: Option<usize>,
+    work: &mut usize,
+) -> Option<bool> {
+    stroke_meets(segs, Some((dash, phase)), closed, reach, matrix, rect, shapes, head, work)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn solid_stroke_meets(
+    segs: &[Seg],
+    closed: bool,
+    reach: [f64; 2],
+    matrix: &Matrix,
+    rect: [f64; 4],
+    shapes: &[ClipShape],
+    head: Option<usize>,
+    work: &mut usize,
+) -> Option<bool> {
+    stroke_meets(segs, None, closed, reach, matrix, rect, shapes, head, work)
 }
 
 fn stroke_reach(width: f64, matrix: &Matrix) -> [f64; 2] {
@@ -1405,7 +1505,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut matrix_ok = true;
     let mut clip = crop;
     let mut stroke_width = 1.0f64;
-    let mut dash: Vec<f64> = Vec::new();
+    let mut dash: Arc<[f64]> = Arc::from([]);
     let mut dash_phase = 0.0f64;
     let gstates = extgstates(doc, &p.dict);
     let oc_cfg = oc_config(doc, layers);
@@ -1469,7 +1569,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     matrix_ok,
                     clip,
                     stroke_width,
-                    dash: dash.clone(),
+                    dash: Arc::clone(&dash),
                     dash_phase,
                     shape_head,
                     clip_edges,
@@ -1549,12 +1649,12 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
         } else if keyword == b"w" || keyword == b"gs" {
             stroke_width = line_width_operator(doc, gstates.as_ref(), op).unwrap_or(stroke_width);
             if let Some((array, phase)) = dash_state_operator(doc, gstates.as_ref(), op) {
-                dash = array;
+                dash = Arc::from(array);
                 dash_phase = phase;
             }
         } else if keyword == b"d" {
             if let Some((array, phase)) = dash_operator(op) {
-                dash = array;
+                dash = Arc::from(array);
                 dash_phase = phase;
             }
         } else if keyword == b"cm" {
@@ -1583,11 +1683,36 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     && let Some(rect) = intersection(bounds, clip)
                 {
                     match shapes_meet(&shapes, shape_head, rect, &mut work) {
-                        Some(true) if stroking && !dash.is_empty() && (shape_head.is_some() || bounds != rect) => {
-                            let stroke_visible =
-                                dashed_stroke_meets(&segments.segs, &dash, dash_phase, &path_matrix, rect, &shapes, shape_head, &mut work);
+                        Some(true) if stroking && (shape_head.is_some() || bounds != rect) => {
+                            let closed = matches!(keyword, b"s" | b"b" | b"b*");
+                            let clipped = shape_head.is_some() || bounds != rect;
+                            let stroke_visible = if clipped {
+                                if dash.is_empty() {
+                                    solid_stroke_meets(&segments.segs, closed, reach, &path_matrix, rect, &shapes, shape_head, &mut work)
+                                } else {
+                                    dashed_stroke_meets(
+                                        &segments.segs,
+                                        &dash,
+                                        dash_phase,
+                                        closed,
+                                        reach,
+                                        &path_matrix,
+                                        rect,
+                                        &shapes,
+                                        shape_head,
+                                        &mut work,
+                                    )
+                                }
+                            } else {
+                                Some(true)
+                            };
                             let combined = matches!(keyword, b"B" | b"B*" | b"b" | b"b*");
                             if combined && stroke_visible != Some(true) {
+                                if stroke_visible.is_none() {
+                                    return Err(EditError::Invalid(
+                                        "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                                    ));
+                                }
                                 let polys = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                                     EditError::Invalid(
                                         "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
@@ -1601,15 +1726,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                                             )
                                         },
                                     )?;
-                                if fill_visible.is_some() {
-                                    Some(rect)
-                                } else if stroke_visible.is_none() {
-                                    return Err(EditError::Invalid(
-                                        "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
-                                    ));
-                                } else {
-                                    None
-                                }
+                                if let Some(bounds) = fill_visible { Some(bounds) } else { None }
                             } else {
                                 match stroke_visible {
                                     Some(true) => Some(rect),

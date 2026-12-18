@@ -587,6 +587,20 @@ impl Automation {
         self.objects_clipboard = Some(clipboard);
         result["pasted"] = json!(count);
         let after_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
+        let placement_lost = pasted_graphics
+            .iter()
+            .filter(|r| {
+                let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+                let visible = match page_crop {
+                    Some(crop) => [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])],
+                    None => moved,
+                };
+                visible[2] <= visible[0] || visible[3] <= visible[1]
+            })
+            .count();
+        if placement_lost > 0 {
+            result["placementLost"] = json!(placement_lost);
+        }
         let omitted = after_inventory.as_ref().is_some_and(|inv| inv.graphics_omitted);
         if omitted {
             result["graphicsOmitted"] = json!(true);
@@ -597,9 +611,6 @@ impl Automation {
             && !before.graphics_omitted
         {
             let lost = pdfcraft_engine::pasted_graphics_loss(&before.objects, &after.objects, &pasted_graphics, offset, page_crop);
-            if lost.placement > 0 {
-                result["placementLost"] = json!(lost.placement);
-            }
             if lost.selection > 0 {
                 result["selectionLost"] = json!(true);
             }
