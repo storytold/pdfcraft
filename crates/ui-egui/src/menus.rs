@@ -639,13 +639,16 @@ impl PiDFApp {
         // The search and buttons follow the bar in the same row: it takes its titles'
         // width, less when the row is short, where the menus that don't fit move into its "⋯".
         let fit = (ui.available_width() - ROW_AFTER_MENUS).max(MIN_MENUS_WIDTH);
-        let chosen = craft_menu::MenuBarUi::new(&bar)
-            .gate(gate)
-            .label(&translate)
-            .english(&english)
-            .id(egui::Id::unique("pidf-menu-bar"))
-            .shrink_to_fit(fit)
-            .show(ui);
+        let chosen = {
+            let _rows = RoomyMenuRows::new(&ctx);
+            craft_menu::MenuBarUi::new(&bar)
+                .gate(gate)
+                .label(&translate)
+                .english(&english)
+                .id(egui::Id::unique("pidf-menu-bar"))
+                .shrink_to_fit(fit)
+                .show(ui)
+        };
         for command in chosen {
             self.run_menu_command(&ctx, &command);
         }
@@ -685,6 +688,36 @@ impl PiDFApp {
                 log::info!("menu shortcut {:?} kept by {} over {} ({})", clash.shortcut, clash.command.id, clash.system, clash.resolution);
             }
         }
+    }
+}
+
+/// Room above and below a row's text in the menu bar's menus, in points: egui's menu rows touch
+/// with no padding, which reads cramped next to the system's own menus.
+pub const MENU_ROW_PADDING: f32 = 5.0;
+
+/// The menu bar's menus and submenus get taller rows while it draws them, and nothing else does.
+/// Popups take their style from the context, not from the Ui they open from, so the context's
+/// least row height is raised for the time the bar draws (its menus are drawn inside that call)
+/// and put back on drop, also if drawing panics. Context menus, combo boxes and other popups keep
+/// theirs. The native macOS menu bar is AppKit's and is not drawn here.
+struct RoomyMenuRows {
+    ctx: egui::Context,
+    before: std::sync::Arc<egui::Style>,
+}
+
+impl RoomyMenuRows {
+    fn new(ctx: &egui::Context) -> Self {
+        let before = ctx.global_style();
+        let font = egui::TextStyle::Button.resolve(&before);
+        let row = ctx.fonts_mut(|f| f.row_height(&font)) + 2.0 * MENU_ROW_PADDING;
+        ctx.global_style_mut(|s| s.spacing.interact_size.y = s.spacing.interact_size.y.max(row));
+        Self { ctx: ctx.clone(), before }
+    }
+}
+
+impl Drop for RoomyMenuRows {
+    fn drop(&mut self) {
+        self.ctx.set_global_style(self.before.clone());
     }
 }
 

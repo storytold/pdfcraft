@@ -2108,3 +2108,33 @@ fn home_recent_context_menu_reveals_the_target_without_opening_or_removing_it() 
         "the selected path is checked and the existing reveal error is shown"
     );
 }
+
+/// The menu bar's menus and their submenus have roomier rows than egui's touching ones; other
+/// popups (here a tab's context menu) keep theirs.
+#[test]
+fn menu_bar_rows_have_room_and_context_menus_keep_theirs() {
+    use egui::accesskit::Role;
+    let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    let font = egui::TextStyle::Button.resolve(&h.ctx.global_style());
+    let text = h.ctx.fonts_mut(|f| f.row_height(&font));
+    let least = text + 2.0 * pidf_ui_egui::MENU_ROW_PADDING - 0.5;
+    // File, and its Export submenu.
+    support::open_menu(&mut h, "File");
+    let rows: Vec<f32> = h.query_all_by(|n| n.role() == Role::MenuItem).filter(|n| n.rect().top() > 60.0).map(|n| n.rect().height()).collect();
+    assert!(rows.len() > 5, "the File menu is open");
+    assert!(rows.iter().all(|&r| r >= least), "every row has room: {rows:?} (text {text})");
+    support::menu_row(&h, "Export").hover();
+    h.run_steps(3);
+    let export = support::menu_row(&h, "Export to Word…").rect().height();
+    assert!(export >= least, "submenu rows too: {export}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    // The style is put back: a tab's context menu keeps egui's rows.
+    h.get_by_role_and_label(Role::Tab, "fixture.pdf").click_secondary();
+    h.run_steps(3);
+    let close = h.get_by_label("Close Tab").rect().height();
+    assert!(close < least, "a context menu row stays as it was: {close}");
+    assert!(close >= h.ctx.global_style().spacing.interact_size.y - 0.5);
+}
