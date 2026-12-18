@@ -702,6 +702,14 @@ fn emit_text_matrix(first: &Origin, emit: &Origin) -> Result<[f64; 6], EditError
     Ok(Matrix(first.tm).then(&Matrix(first.ctm)).then(&emit_inv).0)
 }
 
+/// How far one text-space unit up moves along the baseline, in text-space x units.
+/// Project the transformed y axis onto the x axis, including any shear in the content.
+fn line_shear(tm: [f64; 6], ctm: [f64; 6]) -> f64 {
+    let [a, b, c, d, ..] = Matrix(tm).then(&Matrix(ctm)).0;
+    let shear = (a * c + b * d) / (a * a + b * b);
+    if shear.is_finite() { shear } else { 0.0 }
+}
+
 /// Line spacing in text space: the paragraph's own (scaled with the size), or 1.2 × the size.
 struct LeadScale {
     k: f64,
@@ -796,6 +804,7 @@ struct LineWriter<'a> {
     space: f64,
     char_spacing: f64,
     lead: f64,
+    shear: f64,
 }
 
 /// Where a wrapped line stands in its paragraph.
@@ -887,11 +896,14 @@ impl LineWriter<'_> {
             }
             ops.push(Op::new("EMC", vec![]));
         }
+        // Td moves along both text axes. Cancel the sideways part of the full descent
+        // so the row and its underline share the same aligned origin.
+        cursor.y -= step;
+        let dx = dx - cursor.y * self.shear;
         if index > 0 || dx != 0.0 {
             ops.push(Op::new("Td", vec![n(dx - cursor.x), n(-step)]));
         }
         cursor.x = dx;
-        cursor.y -= step;
         // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3), so where a space is
         // shown with another code (a composite font, a generated Type 3 font, a subset without a
         // space) the extra space follows each space as a TJ adjustment instead.
@@ -1292,6 +1304,7 @@ pub(crate) fn rewrite_block_from(
         space: source.space,
         char_spacing: o_state.char_spacing,
         lead,
+        shear: line_shear(tm, emit.ctm),
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
