@@ -273,6 +273,8 @@ pub struct DocView {
     pub(crate) panel_followed: Option<usize>,
     /// The thumbnail zoom the Pages panel last scrolled for.
     pub(crate) panel_zoom_followed: f32,
+    /// The view rotation the Pages panel last scrolled for.
+    pub(crate) panel_rotation_followed: u16,
     /// The page the grid scrolls into view on its next pass (Organize just opened on it).
     grid_reveal: Option<usize>,
     /// The bookmarks open in the Bookmarks panel, by their path in the outline.
@@ -698,6 +700,7 @@ impl DocView {
             thumbnail_zoom: 1.0,
             panel_followed: None,
             panel_zoom_followed: 1.0,
+            panel_rotation_followed: 0,
             grid_reveal: None,
             bookmarks_open: crate::panels::bookmarks::opened_as_filed(&info.outline),
             redactions_applied: 0,
@@ -2387,6 +2390,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     match image_action {
         Some(crate::edit_text_ui::ImageAction::Replace(page, index)) => app.replace_page_image_dialog(page, index),
         Some(crate::edit_text_ui::ImageAction::Save(page, index)) => app.save_page_image(page, index),
+        Some(crate::edit_text_ui::ImageAction::Properties) => app.choose_right_panel(Some(crate::RightPanel::Properties)),
         Some(crate::edit_text_ui::ImageAction::Copy(page, index)) => {
             app.copy_page_image(page, index);
         }
