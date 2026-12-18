@@ -201,7 +201,19 @@ impl Session {
         settings: &optimize::Settings,
         discard: &[Hidden],
     ) -> Result<(Arc<Vec<u8>>, OptimizeReport, crate::optimizer::CopyCheck), EditError> {
-        let job = self.optimize_job(id, settings, discard)?;
+        self.optimized_candidate_with(id, settings, discard, false)
+    }
+
+    /// [`Self::optimized_candidate`], first unembedding the fonts a reader can substitute when
+    /// `unembed_fonts` is set ([`crate::optimizer::OptimizeJob::unembed_fonts`]).
+    pub fn optimized_candidate_with(
+        &self,
+        id: DocId,
+        settings: &optimize::Settings,
+        discard: &[Hidden],
+        unembed_fonts: bool,
+    ) -> Result<(Arc<Vec<u8>>, OptimizeReport, crate::optimizer::CopyCheck), EditError> {
+        let job = self.optimize_job(id, settings, discard)?.unembed_fonts(unembed_fonts);
         let check = job.copy_check();
         let (bytes, report) = job.run(|_| true)?;
         Ok((bytes, report, check))
