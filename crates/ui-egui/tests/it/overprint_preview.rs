@@ -175,3 +175,34 @@ fn view_page_display_switches_the_preview() {
     assert!(h.state_mut().execute(&ctx, "view.overprint_preview"), "the palette's and ui.command's route runs it");
     assert_eq!(on(&h), Some(false));
 }
+
+/// [`OVERLAP`] with `a` shown at its bottom left in a Type 3 font that has no `/Widths`: a
+/// benign condition the renderer reports.
+fn overlap_with_type3() -> &'static [u8] {
+    let content = "1 0 0 0 k 40 60 140 140 re f /GS1 gs 0 1 0 0 k 120 100 140 140 re f 0 0 0 1 k BT /F1 20 Tf 5 5 Td (a) Tj ET";
+    let glyph = "500 0 0 0 400 400 d1 0 0 400 400 re f";
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Synthetic) >>] >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /ExtGState << /GS1 << /OP true /op true /OPM 1 >> >> \
+         /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+         /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> >> endobj\n\
+         6 0 obj << /Length {} >> stream\n{glyph}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len(),
+        glyph.len()
+    );
+    Box::leak(pdf.into_bytes().into_boxed_slice())
+}
+
+/// A page drawn ink by ink names its render warnings as it does drawn the usual way.
+#[test]
+fn a_page_drawn_with_the_preview_still_shows_its_render_warnings() {
+    let _gpu = crate::gpu();
+    let mut h = harness(Some(overlap_with_type3()), None);
+    assert_eq!(on(&h), Some(true), "a PDF/X file opens with the preview");
+    assert!(mixed_pixels(&mut h) > 1000, "the page is drawn ink by ink");
+    h.get_by_label_contains("a Type 3 font has no widths");
+}
