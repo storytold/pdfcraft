@@ -139,12 +139,9 @@ fn the_window_and_windows_taskbar_icons_load_from_the_bundled_png() {
     }
 }
 
-/// The notices the window shows after one frame of `app`.
-fn shown(app: pdfcraft_ui_egui::PdfCraftApp) -> Vec<String> {
-    let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
-        install_runtime(&cc.egui_ctx);
-        app
-    });
+/// The notices the window shows at startup, oldest first.
+fn shown_notices(app: pdfcraft_ui_egui::PdfCraftApp) -> Vec<String> {
+    let mut h = crate::startup::shown(app);
     h.run_steps(2);
     let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main());
     // A posted notice's text is the card's title; a message and bullet lines follow it.
@@ -164,14 +161,48 @@ fn a_software_renderer_is_shown_to_the_user() {
     // Issue #519: WARP or llvmpipe is announced in the app, not just in pdfcraft.log.
     let mut app = crate::startup::test_app();
     super::notify_software_renderer(&mut app, DeviceType::Cpu);
-    let notices = shown(app);
+    let notices = shown_notices(app);
     assert!(notices.iter().any(|n| n.contains("without a graphics processor")), "{notices:?}");
     for gpu in [DeviceType::IntegratedGpu, DeviceType::DiscreteGpu, DeviceType::VirtualGpu, DeviceType::Other] {
         let mut app = crate::startup::test_app();
         super::notify_software_renderer(&mut app, gpu);
-        let notices = shown(app);
+        let notices = shown_notices(app);
         assert!(notices.is_empty(), "{gpu:?}: {notices:?}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn update_recovery_paths_stay_out_of_the_support_log() {
+    use craft::platform::{logs, temp::TempDir};
+
+    // Installing the application logger affects the whole process. Isolate it from other tests.
+    const CHILD: &str = "PDFCRAFT_TEST_UPDATE_LOG";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::update_recovery_paths_stay_out_of_the_support_log"])
+            .env(CHILD, "1")
+            .env("RUST_LOG", "error,pdfcraft=warn")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated update log test exited with {status}");
+        return;
+    }
+
+    let root = TempDir::new("pdfcraft-update").unwrap();
+    let paths = craft_update::Paths::under(root.path());
+    let logger = logs::install(logs::LogNames::new("pdfcraft")).unwrap();
+    let log = logger.attach_dir(&paths.logs()).unwrap();
+    let recovery = r"C:\PdfCraft\private-recovery-folder";
+    let record = format!("Could not install {} The previous files are in {recovery}", "x".repeat(10_000));
+    std::fs::write(paths.logs().join("self-update-error.txt"), record).unwrap();
+    let mut app = crate::startup::test_app();
+    super::notify_failed_update(&mut app, &paths);
+    assert!(shown_notices(app).iter().any(|notice| notice.contains(recovery)));
+    logger.stderr_only();
+    let logged = std::fs::read_to_string(log).unwrap();
+    assert!(logged.contains("didn't install"));
+    assert!(!logged.contains("private-recovery-folder"));
 }
 
 #[cfg(windows)]
@@ -185,34 +216,36 @@ fn a_failed_update_says_why_at_the_next_start() {
     std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
     let mut app = crate::startup::test_app();
     super::notify_failed_update(&mut app, &paths);
-    let notice = shown(app).join("\n");
+    let notices = shown_notices(app);
+    let [notice] = notices.as_slice() else { panic!("expected one update notice: {notices:?}") };
     assert!(notice.contains("didn't install") && notice.contains("Access is denied"), "{notice:?}");
     // Said once: the start after that, like one after an update that worked, says nothing.
     let mut app = crate::startup::test_app();
     super::notify_failed_update(&mut app, &paths);
-    let notices = shown(app);
+    let notices = shown_notices(app);
     assert!(notices.is_empty(), "{notices:?}");
     // The file is outside PdfCraft's hands: a long one is cut, not shown whole. Its start and its
-    // end stay, and the end of a failed put-back says where the previous files are. (Past 4096
-    // bytes `take_failure` itself keeps only the start.)
+    // end stay, and the end of a failed put-back says where the previous files are.
     let long = format!(
         "couldn't replace pdfcraft.exe ({}); couldn't put back pdfcraft.exe (Access is denied). The previous files are in C:\\PdfCraft\\update-recovery-1",
-        "é".repeat(1_000)
+        "é".repeat(100_000)
     );
     std::fs::write(paths.logs().join("self-update-error.txt"), long).unwrap();
     let mut app = crate::startup::test_app();
     super::notify_failed_update(&mut app, &paths);
-    let notice = shown(app).join("\n");
+    let notices = shown_notices(app);
+    let [notice] = notices.as_slice() else { panic!("expected one update notice: {notices:?}") };
     assert!(notice.chars().count() < 700, "{} chars", notice.chars().count());
     assert!(notice.contains("couldn't replace pdfcraft.exe (éé") && notice.contains("é … é"), "{notice}");
     assert!(notice.ends_with("The previous files are in C:\\PdfCraft\\update-recovery-1"), "{notice}");
-    // An earlier start-up notice is shown too, not replaced by the reason.
+    // Both notices survive, in the order they were posted.
     std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
     let mut app = crate::startup::test_app();
     super::notify_software_renderer(&mut app, eframe::wgpu::DeviceType::Cpu);
     super::notify_failed_update(&mut app, &paths);
-    let notice = shown(app).join("\n");
-    assert!(notice.contains("without a graphics processor") && notice.contains("Access is denied"), "{notice:?}");
+    let notices = shown_notices(app);
+    let [earlier, update] = notices.as_slice() else { panic!("expected both startup notices: {notices:?}") };
+    assert!(earlier.contains("without a graphics processor") && update.contains("Access is denied"), "{notices:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

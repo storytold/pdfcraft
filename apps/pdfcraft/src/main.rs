@@ -922,8 +922,8 @@ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::De
 #[cfg(windows)]
 fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
     if let Some(shown) = update_failure::take(paths) {
-        log::warn!("the last update didn't install: {shown}");
-        // Queue the update failure without replacing any earlier startup notices.
+        // The helper's message can include a private recovery path. Keep it in the local notice.
+        log::warn!("the last update didn't install");
         app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
     }
 }
