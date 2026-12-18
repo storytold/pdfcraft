@@ -1205,6 +1205,10 @@ fn dashed_stroke_meets(
         p.0 >= rect[0] && p.0 <= rect[2] && p.1 >= rect[1] && p.1 <= rect[3] && active.iter().all(|i| shapes[*i].contains(p, work))
     };
     let mut on_dash = |a: P, b: P, work: &mut usize| -> Option<bool> {
+        *work = work.saturating_add(1);
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
         if active.is_empty() {
             return Some(segment_meets_box([a.0, a.1, b.0, b.1], rect));
         }
@@ -1219,6 +1223,10 @@ fn dashed_stroke_meets(
         }
         Some(false)
     };
+    // An odd dash array repeats to its effective even-length cycle, as the PDF dash operator
+    // does before the phase is applied.
+    let doubled: Option<Vec<f64>> = (dash.len() % 2 == 1).then(|| dash.iter().chain(dash).copied().collect());
+    let dash: &[f64] = doubled.as_deref().unwrap_or(dash);
     let total: f64 = dash.iter().sum();
     if total <= 0.0 {
         return Some(true);
@@ -1244,7 +1252,14 @@ fn dashed_stroke_meets(
         let dir = ((lb.0 - la.0) / length, (lb.1 - la.1) / length);
         let mut used = 0.0;
         while used < length - 1e-12 {
+            *work = work.saturating_add(1);
+            if *work > MAX_CLIP_WORK {
+                return None;
+            }
             let step = remaining.min(length - used).max(0.0);
+            if step <= 1e-12 && *remaining > 1e-12 {
+                return None;
+            }
             if *on && step > 1e-12 {
                 let t0 = used;
                 let t1 = used + step;
@@ -1571,7 +1586,41 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                         Some(true) if stroking && !dash.is_empty() && (shape_head.is_some() || bounds != rect) => {
                             let stroke_visible =
                                 dashed_stroke_meets(&segments.segs, &dash, dash_phase, &path_matrix, rect, &shapes, shape_head, &mut work);
-                            (stroke_visible == Some(true)).then_some(rect)
+                            let combined = matches!(keyword, b"B" | b"B*" | b"b" | b"b*");
+                            if combined && stroke_visible != Some(true) {
+                                let polys = subpaths(&segments.segs, &mut points).ok_or_else(|| {
+                                    EditError::Invalid(
+                                        "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
+                                    )
+                                })?;
+                                let fill_visible =
+                                    visible_fill_bounds(&polys, matches!(keyword, b"B*" | b"b*"), &shapes, shape_head, rect, &mut work).ok_or_else(
+                                        || {
+                                            EditError::Invalid(
+                                                "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                                            )
+                                        },
+                                    )?;
+                                if fill_visible.is_some() {
+                                    Some(rect)
+                                } else if stroke_visible.is_none() {
+                                    return Err(EditError::Invalid(
+                                        "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                                    ));
+                                } else {
+                                    None
+                                }
+                            } else {
+                                match stroke_visible {
+                                    Some(true) => Some(rect),
+                                    Some(false) => None,
+                                    None => {
+                                        return Err(EditError::Invalid(
+                                            "a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into(),
+                                        ));
+                                    }
+                                }
+                            }
                         }
                         Some(true) => Some(rect),
                         Some(false) => None,

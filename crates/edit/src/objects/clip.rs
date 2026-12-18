@@ -237,6 +237,9 @@ fn replay(
         let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
         let own_graphic = graphics.iter().any(|r| r.start == q);
         let contained = graphics.iter().filter(|r| r.start > q && r.start <= end && r.end <= end.saturating_add(1)).count();
+        if !own_graphic && contained == 0 {
+            continue;
+        }
         if contained >= 2 && !own_graphic {
             state_only_scopes.insert(q);
         }
@@ -285,6 +288,7 @@ fn replay(
         for range in graphics {
             if closes_own_scope(ops, range) {
                 in_scope_starts.insert(range.start);
+                crop_starts.insert(range.start, crop);
                 in_scope_ranges.push(range.clone());
             } else if in_crop_scope(range.start) {
                 reused_ranges.push(range.clone());

@@ -596,9 +596,11 @@ impl Automation {
         } else if let (Some(before), Some(after)) = (before_inventory.as_ref(), after_inventory.as_ref())
             && !before.graphics_omitted
         {
-            let lost = pdfcraft_engine::pasted_graphics_lost(&before.objects, &after.objects, &pasted_graphics, offset, page_crop);
-            if lost > 0 {
-                result["placementLost"] = json!(lost);
+            let lost = pdfcraft_engine::pasted_graphics_loss(&before.objects, &after.objects, &pasted_graphics, offset, page_crop);
+            if lost.placement > 0 {
+                result["placementLost"] = json!(lost.placement);
+            }
+            if lost.selection > 0 {
                 result["selectionLost"] = json!(true);
             }
         }

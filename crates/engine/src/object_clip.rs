@@ -180,7 +180,8 @@ pub(crate) fn delete(
         let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {
             EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
         })?;
-        keys.insert(t.index, key);
+        let unique = blocks.iter().filter(|b| key.matches(b)).count() == 1;
+        keys.insert(t.index, (key, unique));
     }
     // All graphics together in one rewrite, resolved against the original content before any
     // removal: deleting them one at a time lets regrouping move the next index.
@@ -192,14 +193,23 @@ pub(crate) fn delete(
     for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
-                let key = keys.remove(&t.index).ok_or_else(|| {
+                let (key, unique) = keys.remove(&t.index).ok_or_else(|| {
                     EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
                 })?;
                 let blocks = pdfcraft_edit::text_blocks(doc, page)?;
-                let Some(block) = key.find(&blocks, t.index) else {
+                let hint_matches = blocks.get(t.index).is_some_and(|b| key.matches(b));
+                let matches: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| key.matches(b)).map(|(i, _)| i).collect();
+                let block = if hint_matches {
+                    Some(t.index)
+                } else if matches.len() == 1 && unique {
+                    Some(matches[0])
+                } else {
+                    None
+                };
+                let Some(block) = block else {
                     // A paragraph drawn exactly over another may already be gone with it; a
-                    // regrouped block is a different object and refuses the whole deletion.
-                    if removed_keys.iter().any(|removed| *removed == key) {
+                    // regrouped block or an ambiguous duplicate refuses the whole deletion.
+                    if matches.is_empty() && removed_keys.iter().any(|removed| *removed == key) {
                         continue;
                     }
                     return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(

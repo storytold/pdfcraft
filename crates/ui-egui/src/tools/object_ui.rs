@@ -736,6 +736,10 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                 }
                 let commit = paragraph.or(draft);
                 leave_single(session);
+                // The deferred selection of a newly finished text belongs to the text editor,
+                // not to the graphic that now takes selection; `applied_draft` keeps the saved
+                // value for restoration if the commit fails.
+                session.content.select_added = None;
                 if commit.is_some() {
                     // The edit changes the generation and can insert graphics before the clicked
                     // one: remap by the clicked graphic's geometry, not its old index.

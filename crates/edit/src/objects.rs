@@ -65,14 +65,22 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
 /// A pasted graphic is found by the new or changed graphics it produces after `before`, so valid
 /// grouping of several pasted graphics does not count as a loss and bounding-box overlap alone
 /// does not hide one clipped away or classified as page background.
+pub struct PastedGraphicsLoss {
+    /// Pasted graphics whose moved rectangle lies wholly outside the destination crop.
+    pub placement: usize,
+    /// Pasted graphics that are not selectable on the destination page: outside the crop, or
+    /// classified as page background instead of listed.
+    pub selection: usize,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn pasted_graphics_lost(
+pub fn pasted_graphics_loss(
     before: &[EditableObject],
     after: &[EditableObject],
     graphics: &[[f64; 4]],
     offset: [f64; 2],
     crop: Option<[f64; 4]>,
-) -> usize {
+) -> PastedGraphicsLoss {
     let approx = |a: [f64; 4], b: [f64; 4]| (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6);
     let width = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
     let overlap = |a: [f64; 4], b: [f64; 4]| {
@@ -89,20 +97,35 @@ pub fn pasted_graphics_lost(
             fresh.push(rect);
         }
     }
-    graphics
-        .iter()
-        .filter(|r| {
-            let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-            let visible = match crop {
-                Some(crop) => [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])],
-                None => moved,
-            };
-            if visible[2] <= visible[0] || visible[3] <= visible[1] {
-                return true;
-            }
-            !fresh.iter().any(|rect| overlap(*rect, visible))
-        })
-        .count()
+    let mut loss = PastedGraphicsLoss { placement: 0, selection: 0 };
+    for r in graphics {
+        let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+        let visible = match crop {
+            Some(crop) => [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])],
+            None => moved,
+        };
+        if visible[2] <= visible[0] || visible[3] <= visible[1] {
+            loss.placement += 1;
+            loss.selection += 1;
+            continue;
+        }
+        if !fresh.iter().any(|rect| approx(*rect, visible) || overlap(*rect, visible)) {
+            loss.selection += 1;
+        }
+    }
+    loss
+}
+
+/// How many pasted graphics are not selectable on the destination page.
+#[allow(clippy::too_many_arguments)]
+pub fn pasted_graphics_lost(
+    before: &[EditableObject],
+    after: &[EditableObject],
+    graphics: &[[f64; 4]],
+    offset: [f64; 2],
+    crop: Option<[f64; 4]>,
+) -> usize {
+    pasted_graphics_loss(before, after, graphics, offset, crop).selection
 }
 
 /// [`editable_objects`] with viewer layer visibility overrides for vector graphics.
