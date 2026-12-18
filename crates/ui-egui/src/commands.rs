@@ -443,6 +443,7 @@ impl PdfCraftApp {
             | commands::Needs::PageExtraction
             | commands::Needs::Modification
             | commands::Needs::Annotate
+            | commands::Needs::ModifyAndAnnotate
             | commands::Needs::Import
                 if self.active.is_some() =>
             {
@@ -803,6 +804,7 @@ impl PdfCraftApp {
                 self.notify_tr("Drag a rectangle on a page to crop it; double-click a page for Set Page Boxes");
             }
             "page.boxes" => self.open_page_boxes(ctx, false),
+            "page.scale" => self.open_page_scale(ctx),
             "page.extract" => self.open_extract(ctx),
             "page.rotate_dialog" => self.open_rotate(ctx),
             "page.split" => self.open_split(ctx, false),

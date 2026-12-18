@@ -72,6 +72,8 @@ mod optimize;
 mod organize_drag;
 #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
 mod page_client;
+mod page_scale;
+mod page_scale_shared;
 mod page_view;
 mod pageboxes;
 mod pages_panel_drop;
