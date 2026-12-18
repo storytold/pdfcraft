@@ -48,12 +48,18 @@ fn jpeg(px: &[u8], n: usize) -> Vec<u8> {
 /// Three pages: 1 a scan (the image `image_dict`/`data` as object 4) with an invisible text
 /// layer and a comment, 2 a page of real text, 3 the same scan image drawn again.
 fn scan_pdf(image_dict: &str, data: &[u8]) -> Vec<u8> {
+    scan_pdf_with_subtype("/Image", image_dict, data)
+}
+
+/// [`scan_pdf`] with the image's `/Subtype` written as `subtype`; object 12 is the name `/Image`, for a subtype given
+/// by reference (`12 0 R`).
+fn scan_pdf_with_subtype(subtype: &str, image_dict: &str, data: &[u8]) -> Vec<u8> {
     let resources = "/Resources << /XObject << /Im0 4 0 R >> /Font << /F1 5 0 R >> >>";
     Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R 8 0 R 9 0 R] /Count 3 >>")
         .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] {resources} /Contents 6 0 R /Annots [7 0 R] >>"))
-        .stream(&format!("/Type /XObject /Subtype /Image {image_dict}"), data)
+        .stream(&format!("/Type /XObject /Subtype {subtype} {image_dict}"), data)
         .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
         .stream("", format!("q {W} 0 0 {H} 0 0 cm /Im0 Do Q BT 3 Tr /F1 12 Tf 20 380 Td (Invisible OCR words) Tj ET"))
         .obj("<< /Type /Annot /Subtype /Square /Rect [10 10 50 50] /C [1 0 0] /Contents (A comment) >>")
@@ -61,6 +67,7 @@ fn scan_pdf(image_dict: &str, data: &[u8]) -> Vec<u8> {
         .obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] {resources} /Contents 11 0 R >>"))
         .stream("", "BT /F1 12 Tf 20 380 Td (Real text) Tj ET")
         .stream("", format!("q {W} 0 0 {H} 0 0 cm /Im0 Do Q"))
+        .obj("/Image")
         .build()
 }
 
@@ -140,6 +147,20 @@ fn a_scan_gets_white_paper_even_edges_dark_strokes_and_no_specks_in_place() {
     assert_eq!(samples(&s, id), before);
     assert_eq!(s.get(id).unwrap().bytes, original);
     assert_eq!(s.get(id).unwrap().can_undo(), None);
+}
+
+/// #10405: a scan image whose `/Subtype` is a reference to `/Image` is listed as the page's image, so Enhance cleans it
+/// instead of skipping it as "not an image".
+#[test]
+fn a_scan_whose_subtype_is_given_by_reference_is_cleaned() {
+    let dict = format!("/Width {W} /Height {H} /ColorSpace /DeviceGray /BitsPerComponent 8");
+    let (mut s, id) = open(scan_pdf_with_subtype("12 0 R", &dict, &scan_pixels(1)));
+    let before = samples(&s, id);
+    let report = s.enhance_scanned_pages(id, &[], ScanCleanSettings::at(100)).unwrap();
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+    assert_eq!(report.images, 1);
+    let after = samples(&s, id);
+    assert!(grey_at(&after, 150, 40) > grey_at(&before, 150, 40), "the paper is whiter");
 }
 
 #[test]
