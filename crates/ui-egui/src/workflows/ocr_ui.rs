@@ -72,6 +72,11 @@ pub struct OcrDraft {
     /// (Manage OCR Models). `None` reads with the built-in models. A default that is gone or
     /// can't run stops recognition with its reason; no other model reads in its place.
     pub model: Option<String>,
+    /// The online service Recognize Text reads with, chosen in its dialog for this run of the app
+    /// (`ocr_online_ui`). Never saved, and left out of [`Self::settings`]: only the run the dialog
+    /// starts reads with it, so nothing else (Edit on a scan, a re-read in Verify, a
+    /// multiple-file run) sends a page off the computer.
+    pub online: Option<pdfcraft_engine::ocr::online::Service>,
 }
 
 impl Default for OcrDraft {
@@ -98,6 +103,7 @@ impl Default for OcrDraft {
             launcher_packs: true,
             pack_folder: None,
             model: None,
+            online: None,
         }
     }
 }
@@ -430,6 +436,8 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f.set("launcher_packs", d.launcher_packs);
     f.set("pack_folder", d.pack_folder.clone().unwrap_or_default());
     f.set("model", d.model.clone().unwrap_or_default());
+    // Set on every target: the Engine and Combine engines rows are enabled only while it is "off".
+    f.set("online", d.online.map_or("off", |s| s.id()).to_string());
     f
 }
 
@@ -490,6 +498,10 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(model) = fields.text("model") {
         d.model = valid_model_name(model).then(|| model.to_string());
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(value) = fields.text(super::ocr_online_ui::FIELD) {
+        d.online = super::ocr_online_ui::chosen(Some(value));
+    }
 }
 
 /// Whether `name` may be a saved default model: an add-on name as a manifest may give it.
@@ -511,7 +523,16 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         fields.set("strategy", strategy_id(MergeStrategy::PrimaryOnly).to_owned());
     }
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
-    let reason = engine_unavailable_text(engine);
+    #[cfg(not(target_arch = "wasm32"))]
+    let online = super::ocr_online_ui::chosen(fields.text(super::ocr_online_ui::FIELD));
+    #[cfg(target_arch = "wasm32")]
+    let online: Option<pdfcraft_engine::ocr::online::Service> = None;
+    // An online service reads alone: only its own key decides whether OK can start it.
+    let reason = match online {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(service) => super::ocr_online_ui::unavailable_text(service),
+        _ => engine_unavailable_text(engine),
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let model_shown = match fields.text("model").filter(|m| !m.is_empty()) {
         Some(m) => m.to_string(),
@@ -583,13 +604,14 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
             }
             out.response
         }),
-        engine_row.enabled_when("language", "en"),
+        engine_row.enabled_when("language", "en").and_enabled_when_in("online", ["off"]),
         Param::new(
             "strategy",
             tl!("Combine engines"),
             ParamKind::choice(strategies.iter().map(|(s, name)| (strategy_id(*s).to_string(), (*name).into())).collect(), None),
         )
-        .enabled_when("language", "en"),
+        .enabled_when("language", "en")
+        .and_enabled_when_in("online", ["off"]),
         output_row,
         Param::new(
             "dpi",
@@ -672,6 +694,8 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
             .response
         }),
     ]);
+    #[cfg(not(target_arch = "wasm32"))]
+    params.extend(super::ocr_online_ui::params());
 
     // The web build has no model files: it downloads the models the first time they're needed.
     #[cfg(target_arch = "wasm32")]
@@ -689,7 +713,11 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         .ok_label(Label::from(tl!("Recognize text")))
         .ok_enabled(reason.is_none())
         .values(Bind::bound(fields));
-    if let Some(note) = download_notice.or_else(|| reason.clone()) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let sending = online.filter(|_| reason.is_none()).map(super::ocr_online_ui::sending_notice);
+    #[cfg(target_arch = "wasm32")]
+    let sending: Option<String> = None;
+    if let Some(note) = download_notice.or_else(|| reason.clone()).or(sending) {
         dialog = dialog.footer_note(Label::from(note));
     }
     if let Some(why) = reason {
@@ -838,7 +866,9 @@ impl PdfCraftApp {
             OcrPages::Current => vec![self.views[vi].current()],
             OcrPages::Range => (d.from.saturating_sub(1)..d.to).collect(),
         };
-        let settings = d.settings();
+        let mut settings = d.settings();
+        // The one run that reads with the online service the dialog names (OcrDraft::online).
+        settings.online = d.online;
         self.start_ocr_pages(ctx, id, &pages, settings, false);
         Ok(())
     }
@@ -1927,6 +1957,24 @@ mod tests {
         e.output_folder = Some("kept".into());
         e.apply_pref(&serde_json::json!({ "output_folder": "" }));
         assert_eq!(e.output_folder.as_deref(), Some("kept"), "an empty value is not a folder");
+    }
+
+    /// An online service chosen in Recognize Text is never saved, and the shared settings Edit,
+    /// Verify and multiple-file runs read with never carry it: only the dialog's own run sends pages.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_online_service_is_neither_saved_nor_read_with_outside_the_dialogs_run() {
+        use pdfcraft_engine::ocr::online::Service;
+        let mut fields = fields_from(&OcrDraft::default(), 3);
+        assert_eq!(fields.text(super::super::ocr_online_ui::FIELD), Some("off"), "the dialog opens with no service");
+        fields.set(super::super::ocr_online_ui::FIELD, "cohere".to_string());
+        let mut d = OcrDraft::default();
+        draft_from(&mut d, &fields, 3);
+        assert_eq!(d.online, Some(Service::Cohere));
+        assert_eq!(d.settings().online, None, "the shared settings read on this computer");
+        let mut restored = OcrDraft::default();
+        restored.apply_pref(&d.to_pref());
+        assert_eq!(restored.online, None, "the choice is not saved");
     }
 
     /// The OCR pack choices are kept with the draft, and the pack folder a portable copy or a user

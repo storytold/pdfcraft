@@ -96,6 +96,10 @@ fn ocr_engine() -> Value {
 }
 
 /// The `model` argument of the recognize tools.
+fn ocr_online_service() -> Value {
+    json!({ "type": "string", "enum": ["cohere", "google-vision"], "description": "Read with an online service instead of an engine on this computer: every page read is SENT to it as an image (cohere: Cohere's Command A Vision at api.cohere.com, no confidences; google-vision: Google Cloud Vision at vision.googleapis.com). Off unless named here; nothing else ever picks one. It reads alone (no engine, model or second engine with it) and needs its API key in its environment variable (ocr_engines names it as key_variable) or typed into Recognize Text in the open app. A refused or malformed answer is an error for that page; nothing of it is applied." })
+}
+
 fn ocr_model() -> Value {
     json!({ "type": "string", "description": "An OCR add-on to read with, by name (ocr_engines). Only ocrs add-ons run in this build. With engine auto it reads first and the installed tesseract program second; the language codes must be ones the add-on states." })
 }
@@ -1617,6 +1621,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "language": ocr_language(),
                     "engine": ocr_engine(),
                     "model": ocr_model(),
+                    "online_service": ocr_online_service(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
                     "output_mode": { "type": "string", "enum": ["searchable", "editable"], "description": "searchable (default): invisible text over the pages of the open document. editable: a NEW <document>_ocr-style file of visible text written to out; the source is not touched." },
                     "out": { "type": "string", "description": "Where the editable output is written (required with output_mode editable; a new file: never the source path, never an existing file)." },
@@ -1645,6 +1650,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "language": ocr_language(),
                     "engine": ocr_engine(),
                     "model": ocr_model(),
+                    "online_service": ocr_online_service(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "auto_rotate": { "type": "boolean" },
                     "deskew": { "type": "boolean" },
@@ -1675,6 +1681,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "language": ocr_language(),
                     "engine": ocr_engine(),
                     "model": ocr_model(),
+                    "online_service": ocr_online_service(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Leave whole files that already contain text alone (default false)." },
@@ -1692,7 +1699,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
-        t("ocr_engines", "OCR engines", "List every engine a recognize tool's engine or model may name: ocrs (built in), tesseract (an installed program) and each OCR add-on found in the ocr-addons folder of each model search directory (ocr_models). Returns each engine's name, engine, source (built-in, program or add-on), label, the language codes it reads (an add-on's as its manifest states them; empty when unstated), its folder, and runnable; one that cannot run says why under unavailable (an engine this build lacks, missing model files, no Tesseract program). An add-on runs only when its manifest lists a SHA-256 for both model files; before it is loaded, every file the manifest lists is checked. An add-on named ocrs or tesseract is reached through model, as engine names the built-in one. Add-on folders skipped or shadowed are listed under notes; folders outside the automation read root are counted under outside, not read. Lists only: nothing is installed, downloaded or loaded.")
+        t("ocr_engines", "OCR engines", "List every engine a recognize tool's engine or model may name: ocrs (built in), tesseract (an installed program) and each OCR add-on found in the ocr-addons folder of each model search directory (ocr_models). Returns each engine's name, engine, source (built-in, program or add-on), label, the language codes it reads (an add-on's as its manifest states them; empty when unstated), its folder, and runnable; one that cannot run says why under unavailable (an engine this build lacks, missing model files, no Tesseract program). An add-on runs only when its manifest lists a SHA-256 for both model files; before it is loaded, every file the manifest lists is checked. An add-on named ocrs or tesseract is reached through model, as engine names the built-in one. The online services come last with source online, sends_pages_to (the host) and key_variable; they are runnable when a key is set, and a recognize tool uses one only through online_service. Add-on folders skipped or shadowed are listed under notes; folders outside the automation read root are counted under outside, not read. Lists only: nothing is installed, downloaded or loaded.")
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),

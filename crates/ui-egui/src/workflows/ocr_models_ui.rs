@@ -353,6 +353,8 @@ impl Models {
                 (EntrySource::Program, _) => tl!("Tesseract program").to_string(),
                 (EntrySource::AddOn, Some(label)) => format!("{label} ({})", e.name),
                 (EntrySource::AddOn, None) => e.name.clone(),
+                // Not listed here (the engine list holds only what is installed); named in full if it were.
+                (EntrySource::Online, label) => label.unwrap_or(&e.name).to_string(),
             };
             ui.strong(title);
             let mut facts = Vec::new();
@@ -382,12 +384,13 @@ impl Models {
                 let is_default = match e.source {
                     EntrySource::BuiltIn => d.model.is_none(),
                     EntrySource::AddOn => d.model.as_deref() == Some(e.name.as_str()),
-                    EntrySource::Program => false,
+                    EntrySource::Program | EntrySource::Online => false,
                 };
                 let may_default = match e.source {
                     EntrySource::BuiltIn => true,
                     EntrySource::AddOn => row.usable_as_engine(),
-                    EntrySource::Program => false,
+                    // A service is never a default: it reads only when chosen for a run.
+                    EntrySource::Program | EntrySource::Online => false,
                 };
                 if is_default {
                     ui.label(tl!("Default model"));

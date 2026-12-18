@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
 use pdfcraft_engine::{AddedText, Edit, Session, export};
 use pdfcraft_ui_egui::PdfCraftApp;
@@ -391,6 +391,41 @@ fn recognize_text_dialog_adds_searchable_text() {
     let app = h.state();
     let id = app.active_ids().unwrap().1;
     assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+}
+
+/// An online service in Recognize Text: chosen by name, it greys out the local engine rows, and OK
+/// stays off until it has a key; with one, the dialog names the host the pages go to. OK is never
+/// pressed here: nothing is sent.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn recognize_text_reads_online_only_with_a_key_and_says_where_pages_go() {
+    use pdfcraft_engine::ocr::online::{self, Service};
+    if online::key_source(Service::Cohere).is_some() {
+        eprintln!("skipped: a Cohere key is already set in this environment");
+        return;
+    }
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_on(Arc::new(ScriptedFiles::new()));
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.recognize"));
+    h.run_steps(2);
+    set_field(&mut h, "online", serde_json::json!("cohere"));
+    let ok = |h: &Harness<'_, PdfCraftApp>| h.get_by_role_and_label(egui::accesskit::Role::Button, "Recognize text").accesskit_node().is_disabled();
+    assert!(ok(&h), "no key: OK is off");
+    assert!(h.query_by_label_contains("PDFCRAFT_COHERE_API_KEY").is_some(), "the dialog says how to give a key");
+    online::set_session_key(Service::Cohere, Some("test-only-key")).unwrap();
+    h.run_steps(2);
+    let enabled = !ok(&h);
+    let named = h.query_by_label_contains("api.cohere.com").is_some();
+    online::set_session_key(Service::Cohere, None).unwrap();
+    assert!(enabled, "with a key OK can start the run");
+    assert!(named, "the dialog names the host the pages go to");
+    assert!(h.query_by_label_contains("test-only-key").is_none(), "the key is never shown");
 }
 
 #[test]

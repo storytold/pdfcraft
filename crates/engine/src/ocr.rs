@@ -32,6 +32,7 @@ pub mod dictionary;
 pub mod engines;
 pub(crate) mod layer;
 pub mod models;
+pub mod online;
 
 #[cfg(target_arch = "wasm32")]
 pub use pdfcraft_ocr::LANGUAGES;
@@ -224,6 +225,10 @@ pub struct OcrSettings {
     /// when the built-in engine isn't loaded yet, where its models are looked for. Known limit:
     /// the built-in engine stays loaded once found, wherever it was found.
     pub pack_roots: Option<Vec<std::path::PathBuf>>,
+    /// Read with this online service ([`online`]): every page read is sent to it as an image. Only
+    /// a person's explicit choice sets it; no default and no other engine ever does, and a service
+    /// that cannot read (no key) is an error, never replaced by a local engine.
+    pub online: Option<online::Service>,
 }
 
 /// A recognised word whose box is at least this much covered by the page's own text is that
@@ -282,6 +287,7 @@ impl Default for OcrSettings {
             tesseract_path: None,
             model: None,
             pack_roots: None,
+            online: None,
         }
     }
 }
@@ -667,6 +673,10 @@ pub fn recognizers_within(
     roots: Option<&[std::path::PathBuf]>,
     allowed: &dyn Fn(&std::path::Path) -> bool,
 ) -> Result<Recognizers, String> {
+    if let Some(service) = settings.online {
+        // A service reads alone: no local engine joins it or stands in for it.
+        return Ok(Recognizers { primary: online::recognizer(settings, service)?, secondary: None });
+    }
     let Some(name) = settings.model.as_deref() else {
         engines::check_language_set(settings, None)?;
         return built_in_recognizers(settings);

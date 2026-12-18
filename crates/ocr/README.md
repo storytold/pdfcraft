@@ -44,6 +44,20 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   versions print it); a failed probe is remembered for 30 s, so an install that appears later
   is found without a restart. Known limit: at the timeout or the output cap only the direct
   child is killed; a wrapper script's own children may outlive it.
+- **Online services are one more engine kind, chosen by name only** (`online`, #9300 step 5).
+  `OnlineRecognizer` sends the page image to Cohere's Command A Vision model (Chat API v2: the
+  page is transcribed as lines with boxes on a 0–1000 scale, each line's words share its box in
+  proportion to their length, and carry no confidence) or to Google Cloud Vision's
+  `DOCUMENT_TEXT_DETECTION` (words with boxes and confidences; lines end where Vision marks a line
+  break or a paragraph ends). The key is a `craft::ai_core::SecretString`: it rides only in the
+  request header, never prints, and is scrubbed from any error text a service returns. HTTPS
+  only, 120 s, a 16 MiB answer cap and the 50 000-word reading cap. The image is reduced first
+  where the service would reduce it anyway (Cohere: 1536 × 2048) or could not take it (Vision: a
+  7 MiB PNG, for its 10 MB request limit), and the boxes are mapped back. A malformed answer, one
+  cut short, or a box that is not finite, has no area or lies far outside the image is refused
+  for the whole page. The parsers are pure and build everywhere; the transport is native only.
+  The engine keeps a service out of every default, of Automatic and of every fallback; only a
+  job's `OcrSettings::online` reads with one.
 - **Confidence drives review.** One classifier (`band_for`) puts a word in the High
   (≥ 90), Medium (70–89) or Low (< 70) band — the review overlay's colours, the legend and the
   counts; the batch flag rule (`low_confidence`, default threshold 60) is deliberately a

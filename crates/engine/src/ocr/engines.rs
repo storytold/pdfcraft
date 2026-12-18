@@ -20,6 +20,8 @@ pub enum EntrySource {
     Program,
     /// An OCR add-on folder ([`addons`]).
     AddOn,
+    /// An online service ([`super::online`]): pages are sent off this computer.
+    Online,
 }
 
 impl EntrySource {
@@ -29,6 +31,7 @@ impl EntrySource {
             EntrySource::BuiltIn => "built-in",
             EntrySource::Program => "program",
             EntrySource::AddOn => "add-on",
+            EntrySource::Online => "online",
         }
     }
 }

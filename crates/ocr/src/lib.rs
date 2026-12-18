@@ -31,6 +31,7 @@ pub mod language_packs;
 pub mod languages;
 pub mod merge;
 mod ocrs;
+pub mod online;
 mod pitch;
 pub mod preprocess;
 #[cfg(not(target_arch = "wasm32"))]
@@ -78,6 +79,9 @@ pub enum OcrError {
     OutputTooLarge(u64),
     #[error("tesseract failed: {0}")]
     Process(String),
+    /// An online service could not read the page, or its answer was refused ([`online`]).
+    #[error("online text recognition failed: {0}")]
+    Online(String),
 }
 
 /// An RGBA8 raster, row-major, top-left origin: what the engines read. The fields are private
