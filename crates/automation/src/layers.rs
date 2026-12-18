@@ -5,6 +5,8 @@
 
 use serde_json::{Value, json};
 
+use pdfcraft_engine::PageLayersError;
+
 use crate::{Args, Automation, Result, ToolError};
 
 impl Automation {
@@ -43,5 +45,24 @@ impl Automation {
         }
         let layers = &self.doc(a)?.info.layers;
         Ok(json!({ "layers": layers.iter().map(|l| json!({ "name": l.name, "visible": l.visible })).collect::<Vec<_>>() }))
+    }
+
+    /// `doc_info`'s `layers_on_page` for `page` (1-based): the layers that page draws on, each as
+    /// `layers` has it with its 1-based position there.
+    pub(crate) fn layers_on_page(&self, a: &Args, page: i64) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let used = usize::try_from(page.saturating_sub(1)).map_err(|_| PageLayersError::PageOutOfRange { page: 0, pages: doc.info.pages.len() });
+        let used = used.and_then(|at| doc.layers_on_page(at)).map_err(|e| match e {
+            PageLayersError::PageOutOfRange { pages, .. } => {
+                ToolError::InvalidArgs(format!("page {page} is out of range: the document has {pages} pages"))
+            }
+            e @ PageLayersError::Unreadable(_) => ToolError::Failed(e.to_string()),
+        })?;
+        let layers: Vec<Value> = used
+            .layers
+            .iter()
+            .filter_map(|&i| doc.info.layers.get(i).map(|l| json!({ "layer": i + 1, "name": l.name, "visible": l.visible, "initial": l.initial })))
+            .collect();
+        Ok(json!({ "page": page, "layers": layers, "complete": used.complete }))
     }
 }
