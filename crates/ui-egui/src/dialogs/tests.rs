@@ -10,7 +10,7 @@ fn preferences_scroll_preserves_disabled_animation() {
         let scroll = Rc::new(Cell::new(false));
         let requested = scroll.clone();
         let mut h = Harness::builder().with_size(egui::vec2(600.0, 400.0)).with_step_dt(1.0 / 60.0).build_ui(move |ui| {
-            super::preferences_scroll(ui, 200.0, |ui| {
+            super::preferences::settings_scroll(ui, super::preferences::PrefTab::General, 200.0, |ui| {
                 ui.add_space(1000.0);
                 let target = ui.label("Scroll target");
                 if requested.replace(false) {

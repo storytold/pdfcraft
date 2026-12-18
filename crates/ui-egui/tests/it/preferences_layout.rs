@@ -62,6 +62,7 @@ fn preferences_fit_the_width_of_a_narrow_window() {
         let ok = h.get_by_label("OK").rect();
         assert!(inside(ok), "{width}x{height}: OK at {ok:?} is off the window");
         // The widest row (the theme cards) can be brought into view.
+        crate::support::preferences_tab(&mut h, "Appearance");
         h.get_by_label("Dark theme").scroll_to_me();
         h.run_steps(4);
         let dark = h.get_by_label("Dark theme").rect();
@@ -75,16 +76,17 @@ fn preferences_fit_the_width_of_a_narrow_window() {
 #[test]
 fn ok_closes_the_dialog_in_a_short_window_and_the_settings_still_scroll() {
     let mut h = harness(480.0);
-    // A setting far down the list starts out below the visible settings; scrolling brings it in
+    crate::support::preferences_tab(&mut h, "Documents and view");
+    // A setting far down the tab starts out below the visible settings; scrolling brings it in
     // between the title and the OK row, and OK did not move.
     let ok_before = h.get_by_label("OK").rect();
     let title = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some("Preferences")).rect();
-    let far = h.get_by_label_contains("Enable Acrobat JavaScript").rect();
-    assert!(far.min.y >= ok_before.min.y, "JavaScript setting starts out of sight: {far:?} vs OK {ok_before:?}");
-    h.get_by_label_contains("Enable Acrobat JavaScript").scroll_to_me();
+    let far = h.get_by_label_contains("Invert middle-button drag").rect();
+    assert!(far.min.y >= ok_before.min.y, "the last setting starts out of sight: {far:?} vs OK {ok_before:?}");
+    h.get_by_label_contains("Invert middle-button drag").scroll_to_me();
     h.run_steps(4);
-    let far = h.get_by_label_contains("Enable Acrobat JavaScript").rect();
-    assert!(far.min.y >= title.max.y && far.max.y <= ok_before.min.y, "JavaScript setting scrolled in between the title and OK: {far:?}");
+    let far = h.get_by_label_contains("Invert middle-button drag").rect();
+    assert!(far.min.y >= title.max.y && far.max.y <= ok_before.min.y, "the last setting scrolled in between the title and OK: {far:?}");
     assert_eq!(h.get_by_label("OK").rect(), ok_before, "OK stays put while the settings scroll");
     assert!(h.state().dialog.is_some());
     h.get_by_label("OK").click();
@@ -120,118 +122,86 @@ fn the_dialog_opens_at_its_full_size_and_does_not_grow_afterwards() {
     h.run_steps(4);
     h.state_mut().dialog = Some(pidf_ui_egui::Dialog::Preferences);
     h.run_steps(3);
-    let early = h.get_by_label("Right").rect();
+    let early = h.get_by_label("Tools panel side").rect();
     h.run_steps(8);
-    let late = h.get_by_label("Right").rect();
+    let late = h.get_by_label("Tools panel side").rect();
     assert!((early.min.y - late.min.y).abs() <= 2.0 && (early.min.x - late.min.x).abs() <= 2.0, "{early:?} then {late:?}");
 }
 
 #[test]
-fn a_very_tall_window_does_not_leave_a_blank_gap_above_ok() {
-    // The settings are taller than 2 600 pt now; in a window taller than they are, the scroll area is not stretched
-    // past them.
+fn a_very_tall_window_does_not_stretch_the_dialog() {
+    // In a window taller than the settings, the dialog keeps its own height rather than stretch
+    // to the window with a blank gap above OK; every tab has the same height.
     const TALL: f32 = 4000.0;
     let mut h = harness(TALL);
     h.run_steps(6);
     let ok = h.get_by_label("OK").rect();
-    let last = h.get_by_label_contains("Enable Acrobat JavaScript").rect();
-    assert!(on_screen(ok, TALL) && on_screen(last, TALL), "{last:?} {ok:?}");
-    assert!(ok.min.y - last.max.y < 120.0, "a gap of {} pt between the last setting and OK", ok.min.y - last.max.y);
+    let title = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some("Preferences")).rect();
+    assert!(on_screen(ok, TALL) && ok.min.y - title.max.y < 800.0, "{title:?} {ok:?}");
+    for tab in ["Documents and view", "JavaScript", "Customisation"] {
+        crate::support::preferences_tab(&mut h, tab);
+        assert_eq!(h.get_by_label("OK").rect(), ok, "{tab}: the dialog keeps its size");
+    }
 }
 
 #[test]
-fn segmented_pill_controls_switch_modes_and_layouts() {
+fn drop_down_lists_switch_modes_and_layouts() {
+    use egui::accesskit::Role;
     let mut h = harness(900.0);
-    // Switch workspace mode via segmented pill
-    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Convert").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Convert").click();
-    h.run_steps(2);
+    let pick = |h: &mut Harness<'static, PiDFApp>, list: &str, value: &str| {
+        h.get_by_role_and_label(Role::ComboBox, list).click();
+        h.run_steps(3);
+        h.get_by_label(value).click();
+        h.run_steps(3);
+    };
+    crate::support::preferences_tab(&mut h, "Documents and view");
+    pick(&mut h, "Default workspace mode", "Convert");
     assert_eq!(h.state().default_mode, pidf_ui_egui::Mode::Convert);
-
     let continuous_before = h.state().view_defaults.continuous;
-
-    // Switch page layout via segmented pill
-    h.get_by_label("Two-page view").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_label("Two-page view").click();
-    h.run_steps(2);
+    pick(&mut h, "Default page display", "Two-page view");
     assert_eq!(h.state().view_defaults.layout, pidf_ui_egui::canvas::PageLayout::TwoUp);
     assert_eq!(h.state().view_defaults.continuous, continuous_before, "Two-page view retains continuous scrolling");
-
-    // Switch continuous scrolling pill (can be combined with Two-page view)
-    h.get_by_label("Continuous scrolling").click();
+    // Continuous scrolling is on or off: a check box, which can be combined with Two-page view.
+    h.get_by_role_and_label(Role::CheckBox, "Continuous scrolling").click();
     h.run_steps(2);
     assert_eq!(h.state().view_defaults.continuous, !continuous_before);
     assert_eq!(h.state().view_defaults.layout, pidf_ui_egui::canvas::PageLayout::TwoUp, "two-page continuous scrolling is supported");
-
-    // Switch to single page mode (continuous setting remains independent)
-    h.get_by_label("Single page").click();
-    h.run_steps(2);
+    pick(&mut h, "Default page display", "Single page");
     assert_eq!(h.state().view_defaults.layout, pidf_ui_egui::canvas::PageLayout::Single);
     assert_eq!(h.state().view_defaults.continuous, !continuous_before);
-
-    // Switch tools panel side via segmented pill
-    h.get_by_label("Left").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_label("Left").click();
-    h.run_steps(2);
-    assert_eq!(h.state().side_panels.tools_side, pidf_ui_egui::side_panels::ToolsSide::Left);
-
-    // Switch measurement units via segmented pill
-    h.get_by_label("pt").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_label("pt").click();
-    h.run_steps(2);
+    pick(&mut h, "Units", "pt");
     assert_eq!(h.state().units, pidf_ui_egui::units::Unit::Points);
+    crate::support::preferences_tab(&mut h, "General & Interface");
+    pick(&mut h, "Tools panel side", "Left");
+    assert_eq!(h.state().side_panels.tools_side, pidf_ui_egui::side_panels::ToolsSide::Left);
 }
 
 #[test]
-fn search_settings_scans_and_highlights_in_situ_without_hiding_cards() {
+fn search_settings_counts_matches_in_every_tab_and_keeps_the_tabs() {
     let mut h = harness(900.0);
-    // Initially all card titles exist
-    assert!(h.query_by_label("General & Interface").is_some());
-    assert!(h.query_by_label("Comment").is_some());
-    assert!(h.query_by_label("JavaScript").is_some());
-
-    // Type "Hide hover" in search box
+    let tabs = |h: &Harness<'static, PiDFApp>| h.query_all_by_role(egui::accesskit::Role::Tab).count();
+    assert_eq!(tabs(&h), 7);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").click();
     h.run_steps(1);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").type_text("Hide hover");
     h.run_steps(4);
-
-    // In browser-style search, cards are NOT hidden
-    assert!(h.query_by_label("General & Interface").is_some());
-    assert!(h.query_by_label("Comment").is_some());
-    assert!(h.query_by_label("JavaScript").is_some());
-
-    // The setting "Hide hover previews for highlights without comment text" is present and matched
+    // The tabs stay; the one the setting is in shows, the setting highlighted.
+    assert_eq!(tabs(&h), 7);
     assert!(h.query_by_label("Hide hover previews for highlights without comment text").is_some());
-    // Match badge displays 1 match
     assert!(h.query_by_label("1 match").is_some());
-
-    // Clearing search clears match badge
     h.get_by_label("Clear search").click();
     h.run_steps(4);
     assert!(h.query_by_label("1 match").is_none());
-
-    // Search for "javascript"
+    // A word in several settings: the count is every tab's.
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").click();
     h.run_steps(1);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").type_text("javascript");
     h.run_steps(4);
-
-    // Cards remain visible and multiple matches are reported
-    assert!(h.query_by_label("JavaScript").is_some());
-    assert!(h.query_by_label("General & Interface").is_some());
+    assert!(h.query_by_label("Enable Acrobat JavaScript").is_some());
     assert!(h.query_by_label_contains("matches").is_some());
-
-    // Clearing search shows everything again
     h.get_by_label("Clear search").click();
     h.run_steps(4);
-    assert!(h.query_by_label("General & Interface").is_some());
-    assert!(h.query_by_label("Comment").is_some());
-    assert!(h.query_by_label("JavaScript").is_some());
+    assert_eq!(tabs(&h), 7);
 }
 
 #[test]
@@ -252,35 +222,21 @@ fn search_scrolls_option_only_and_theme_card_matches_into_visible_viewport() {
     let mut h = harness(480.0);
     let title = h.get_by(|n| n.role() == egui::accesskit::Role::Label && n.value().as_deref() == Some("Preferences")).rect();
     let ok = h.get_by_label("OK").rect();
-
-    // "Two-page view" is an option in Card 3 (Documents and view).
-    // In a 480 pt window, it starts out below the visible scroll viewport.
-    let opt_before = h.get_by_label("Two-page view").rect();
-    assert!(opt_before.min.y >= ok.min.y, "Two-page option starts out below the visible viewport: {opt_before:?} vs OK {ok:?}");
-
-    // Searching "Two-page" (which only occurs inside that segmented pill option)
-    // auto-scrolls the matching option into the visible viewport between title and OK.
+    // "Two-page view" is a value of Documents and view ▸ Default page display: searching for it
+    // shows that tab and scrolls the list that offers it into view between the title and OK.
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").click();
     h.run_steps(1);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").type_text("Two-page");
     h.run_steps(4);
-
-    let opt_after = h.get_by_label("Two-page view").rect();
-    assert!(
-        opt_after.min.y >= title.max.y && opt_after.max.y <= ok.min.y,
-        "Two-page option scrolled into visible scroll viewport: {opt_after:?} between title {title:?} and OK {ok:?}"
-    );
-
-    // Clear search and test a theme-card-only match
+    let list = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Default page display").rect();
+    assert!(list.min.y >= title.max.y && list.max.y <= ok.min.y, "{list:?} between title {title:?} and OK {ok:?}");
     h.get_by_label("Clear search").click();
     h.run_steps(4);
-
-    // Search for "Dark theme" (which occurs only in the dark theme card in Card 2).
+    // "Dark theme" occurs only on the dark theme card, in Appearance.
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").click();
     h.run_steps(1);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings…").type_text("Dark theme");
     h.run_steps(4);
-
     let dark_card = h.get_by_label("Dark theme").rect();
     assert!(
         dark_card.min.y >= title.max.y && dark_card.max.y <= ok.min.y,
@@ -292,16 +248,25 @@ fn search_scrolls_option_only_and_theme_card_matches_into_visible_viewport() {
 /// dialog, saved and restored; a saved size the dialog doesn't offer is 100% again.
 #[test]
 fn text_size_preview_size_and_font_are_offered_saved_and_checked() {
-    let h = harness(2000.0);
-    h.get_by_label("Interface text size");
-    h.get_by_label("Reference preview size");
-    h.get_by_label("Interface font");
-    for face in ["Inter", "Ubuntu Light", "JetBrains Mono", "Hack"] {
-        assert!(h.query_all_by_label(face).next().is_some(), "{face} is offered");
-    }
-    for percent in ["90%", "130%", "50%", "150%"] {
-        assert!(h.query_all_by_label(percent).next().is_some(), "{percent} is offered");
-    }
+    use egui::accesskit::Role;
+    let mut h = harness(2000.0);
+    let offers = |h: &mut Harness<'static, PiDFApp>, list: &str, values: &[&str]| {
+        h.get_by_role_and_label(Role::ComboBox, list).scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ComboBox, list).click();
+        h.run_steps(3);
+        for value in values {
+            assert!(h.query_all_by_label(value).next().is_some(), "{list} offers {value}");
+        }
+        // A second click puts the list away.
+        h.get_by_role_and_label(Role::ComboBox, list).click();
+        h.run_steps(3);
+    };
+    crate::support::preferences_tab(&mut h, "Appearance");
+    offers(&mut h, "Interface text size", &["90%", "100%", "110%", "120%", "130%"]);
+    offers(&mut h, "Interface font", &["Inter", "Ubuntu Light", "JetBrains Mono", "Hack"]);
+    crate::support::preferences_tab(&mut h, "Documents and view");
+    offers(&mut h, "Reference preview size", &["50%", "75%", "100%", "125%", "150%"]);
     let mut app = PiDFApp::new();
     (app.text_size, app.link_preview_size, app.ui_font) = (120, 150, pidf_ui_egui::theme::UiFont::Ubuntu);
     let saved = app.persist();

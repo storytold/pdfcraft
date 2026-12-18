@@ -283,6 +283,7 @@ fn preferences_save_list_and_apply_presets_and_show_the_theme_file() {
         app
     });
     h.run_steps(6);
+    crate::support::preferences_tab(&mut h, "Customisation");
     h.get_by_label("Theme file");
     h.get_by_label("Choose theme file…");
     h.get_by_label("Export current theme…");

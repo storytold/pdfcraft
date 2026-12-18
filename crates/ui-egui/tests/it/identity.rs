@@ -28,6 +28,7 @@ fn the_identity_name_signs_new_comments_and_is_remembered() {
         app
     });
     h.run_steps(4);
+    crate::support::preferences_tab(&mut h, "Comment");
     h.get_by_label_contains("Name on new comments");
     // Replace the name in the field (the preferences scroll to it in a 900-point window).
     h.get_by_role_and_label(Role::TextInput, "Name on new comments").scroll_to_me();

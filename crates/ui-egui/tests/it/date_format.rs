@@ -40,6 +40,7 @@ fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() 
         app
     });
     h.run_steps(4);
+    crate::support::preferences_tab(&mut h, "Fill & Sign");
     assert_eq!(h.state().session.date_format(), "m/d/yyyy");
     // A valid pattern applies as it's typed, with a preview of today.
     retype(&mut h, "d \\de mmmm yyyy");
@@ -113,6 +114,8 @@ fn month_names_follow_the_date_language_or_else_the_interface_language() {
         app
     });
     h.run_steps(3);
+    // Fill & Sign, in Czech.
+    crate::support::preferences_tab_at(&mut h, 4);
     let text = |h: &Harness<'static, PiDFApp>| h.state().date_text(None).unwrap();
     assert_eq!(text(&h), h.state().session.today_text(None, Some("cs")).unwrap(), "follows the interface (Czech)");
     // The picker offers following the interface first, then the interface languages.
@@ -155,6 +158,7 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
         app
     });
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Fill & Sign");
     h.get_by_label_contains("can't be written into the PDF yet");
 
     h.state_mut().set_option("dialog", "none").unwrap();

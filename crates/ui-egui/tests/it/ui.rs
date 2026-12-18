@@ -48,16 +48,13 @@ fn tools_panel_side_preference_moves_and_persists() {
     let mut h = harness(|_| {});
     h.state_mut().dialog = Some(Dialog::Preferences);
     h.run_steps(3);
-    h.get_by_label("Tools panel side");
-    h.get_by_label("Right").click();
-    h.run_steps(3);
+    support::choose(&mut h, "Tools panel side", "Right");
     assert!(h.state().side_panels.tools_on_right());
     let saved = h.state().persist();
     let mut restored = PiDFApp::new();
     restored.restore(&saved);
     assert!(restored.side_panels.tools_on_right());
-    h.get_by_label("Left").click();
-    h.run_steps(3);
+    support::choose(&mut h, "Tools panel side", "Left");
     assert!(!h.state().side_panels.tools_on_right());
 }
 
@@ -190,11 +187,9 @@ fn navigation_rail_toggles_between_right_and_left_and_persists() {
     assert_eq!(h2.state().side_panels.rail_side, pidf_ui_egui::side_panels::ToolsSide::Left);
     h2.state_mut().dialog = Some(Dialog::Preferences);
     h2.run_steps(3);
-    h2.get_by_label("Navigation rail side: Right").click();
-    h2.run_steps(3);
+    support::choose(&mut h2, "Navigation rail side", "Right");
     assert_eq!(h2.state().side_panels.rail_side, pidf_ui_egui::side_panels::ToolsSide::Right);
-    h2.get_by_label("Navigation rail side: Left").click();
-    h2.run_steps(3);
+    support::choose(&mut h2, "Navigation rail side", "Left");
     assert_eq!(h2.state().side_panels.rail_side, pidf_ui_egui::side_panels::ToolsSide::Left);
 }
 
@@ -1354,11 +1349,9 @@ fn preferences_selects_default_workspace_for_next_open() {
     use egui::accesskit::Role;
     use pidf_ui_egui::Mode;
     let mut h = harness(|app| app.set_option("dialog", "preferences").unwrap());
-    h.get_by_label("Default workspace mode");
-    h.get_by_role_and_label(Role::RadioButton, "Read").scroll_to_me();
-    h.run_steps(4);
-    h.get_by_role_and_label(Role::RadioButton, "Read").click();
-    h.run_steps(2);
+    support::preferences_tab(&mut h, "Documents and view");
+    h.get_by_role_and_label(Role::ComboBox, "Default workspace mode");
+    support::choose(&mut h, "Default workspace mode", "Read");
     assert_eq!(h.state().default_mode, Mode::Read);
     assert_eq!(h.state().mode, Mode::AllTools);
     h.get_by_label("OK").click();
@@ -1417,7 +1410,6 @@ fn use_system_title_bar_swaps_the_header_bar_for_the_window_frame() {
 /// Off. The choice is saved, and settings holding anything else leave it alone.
 #[test]
 fn preferences_choose_animation_effects_and_the_choice_is_saved() {
-    use egui::accesskit::Role;
     use pidf_ui_egui::motion::AnimationEffects;
     let mut h = harness(|app| app.set_option("dialog", "preferences").unwrap());
     assert_eq!(h.state().animation_effects, AnimationEffects::System);
@@ -1428,10 +1420,7 @@ fn preferences_choose_animation_effects_and_the_choice_is_saved() {
         ("Use system setting", AnimationEffects::System),
         ("Off", AnimationEffects::Off),
     ] {
-        h.get_by_role_and_label(Role::RadioButton, label).scroll_to_me();
-        h.run_steps(4);
-        h.get_by_role_and_label(Role::RadioButton, label).click();
-        h.run_steps(2);
+        support::choose(&mut h, "Animation effects", label);
         assert_eq!(h.state().animation_effects, choice, "{label}");
     }
     let saved = h.state().persist();

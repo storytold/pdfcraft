@@ -1259,6 +1259,7 @@ fn preferences_turn_on_always_use_my_default_zoom_and_page_layout() {
     let mut h = harness(&[("always-default-view", "off")]);
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Documents and view");
     h.get_by_label("Always use my default zoom and page layout").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Always use my default zoom and page layout").click();
@@ -1280,6 +1281,7 @@ fn preferences_turn_on_always_use_my_default_zoom_and_page_layout_updates_open_d
     assert_ne!(h.state().views[1].fit, pidf_ui_egui::canvas::Fit::Width);
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Documents and view");
     h.get_by_label("Always use my default zoom and page layout").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Always use my default zoom and page layout").click();
@@ -1299,6 +1301,7 @@ fn preferences_toggle_continuous_scrolling_updates_active_document() {
     assert!(!h.state().views[0].continuous());
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Documents and view");
     h.get_by_label("Continuous scrolling").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Continuous scrolling").click();
@@ -1325,6 +1328,7 @@ fn preferences_during_full_screen_updates_saved_normal_display_and_restores_on_e
 
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Documents and view");
     h.get_by_label("Always use my default zoom and page layout").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Always use my default zoom and page layout").click();
@@ -1364,6 +1368,7 @@ fn preferences_toggle_continuous_during_full_screen_updates_saved_normal_display
 
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Documents and view");
     h.get_by_label("Continuous scrolling").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Continuous scrolling").click();
@@ -1398,6 +1403,7 @@ fn preferences_with_always_default_view_on_toggling_continuous_preserves_custom_
 
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
+    crate::support::preferences_tab(&mut h, "Documents and view");
     h.get_by_label("Continuous scrolling").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Continuous scrolling").click();
@@ -1415,8 +1421,9 @@ fn preferences_set_the_default_zoom() {
     let mut h = harness(&[]);
     assert!(h.state_mut().execute("app.preferences"));
     h.run_steps(3);
-    h.get_by_label("Zoom to page level").scroll_to_me();
-    h.run_steps(4);
+    crate::support::preferences_tab(&mut h, "Documents and view");
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Default zoom").click();
+    h.run_steps(3);
     h.get_by_label("Zoom to page level").click();
     h.run_steps(2);
     assert!(h.state_mut().execute("create.blank"));

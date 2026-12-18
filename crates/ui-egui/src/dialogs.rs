@@ -1473,39 +1473,20 @@ fn dialog_signature(ui: &mut egui::Ui, app: &mut PiDFApp, req: &mut Pending) -> 
 
 /// `Dialog::Preferences` content. Returns `false` when it has its own buttons and no footer is wanted.
 /// The width Preferences asks for (narrower in a narrower window: [`widgets::dialog_width`]).
-const PREFERENCES_WIDTH: f32 = 610.0;
+const PREFERENCES_WIDTH: f32 = 820.0;
 
 fn dialog_preferences(ui: &mut egui::Ui, app: &mut PiDFApp, req: &mut Pending) -> bool {
     ui.set_width(widgets::dialog_width(ui.ctx(), PREFERENCES_WIDTH));
     let t = Tokens::get(ui.ctx());
     preferences::preferences_header(ui, &t);
     ui.add_space(10.0);
-    // The settings outgrow a short window: scroll them rather than run off the screen.
-    // The OK row stays below the scroll, in reach however far the settings are scrolled.
-    let max = (ui.ctx().content_rect().height() - 120.0 - preferences::PREFERENCES_BUTTON_ROW - 40.0).max(preferences::PREFERENCES_MIN_SCROLL);
-    // A scroll area starts from the room the dialog offers it, and a modal offers more
-    // each frame for the first few, so with OK outside the scroll the dialog would grow
-    // over those frames. Asking for the full height as the least it may scroll in
-    // (which only applies when the settings overflow it) opens the dialog at full size.
-    // A scrollbar of its own: the floating one lies over the right edge of the theme
-    // cards and other full-width rows (#3557). In a window narrower than the dialog asks for,
-    // rows that can't wrap (the theme cards, a pair of choices side by side) scroll sideways
-    // inside it rather than push the dialog off the window.
-    preferences_scroll(ui, max, |ui| preferences::preferences_body(ui, app, &t));
+    // The settings outgrow a short window: they scroll rather than run off the screen, and the
+    // OK row stays below them, in reach however far they are scrolled.
+    let room = (ui.ctx().content_rect().height() - 120.0 - preferences::PREFERENCES_BUTTON_ROW - 40.0).max(preferences::PREFERENCES_MIN_SCROLL);
+    let max = room.min(preferences::PREFERENCES_BODY_HEIGHT);
+    preferences::preferences_body(ui, app, &t, max);
     req.close = preferences::preferences_buttons(ui);
     false
-}
-
-fn preferences_scroll(ui: &mut egui::Ui, max: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
-    ui.scope(|ui| {
-        ui.spacing_mut().scroll.floating = false;
-        ui.spacing_mut().scroll.bar_inner_margin = 14.0;
-        ui.spacing_mut().scroll.bar_outer_margin = 2.0;
-        if ui.style().scroll_animation != egui::style::ScrollAnimation::none() {
-            ui.style_mut().scroll_animation = egui::style::ScrollAnimation::duration(0.25);
-        }
-        egui::ScrollArea::both().id_salt("preferences-dialog-scroll").max_height(max).min_scrolled_height(max).animated(true).show(ui, add_contents);
-    });
 }
 
 /// `Dialog::NumberPages` content. Returns `false` when it has its own buttons and no footer is wanted.

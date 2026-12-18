@@ -214,7 +214,7 @@ fn document_scripts_and_preferences() {
     assert_eq!(h.state().session.get(id).unwrap().document_scripts()[0].0, "init");
     h.state_mut().dialog = Some(Dialog::Preferences);
     h.run_steps(2);
-    // Below the fold in a 900-point window: the preferences scroll to it.
+    crate::support::preferences_tab(&mut h, "JavaScript");
     h.get_by_label("Enable Acrobat JavaScript").scroll_to_me();
     h.run_steps(4);
     h.get_by_label("Enable Acrobat JavaScript").click();

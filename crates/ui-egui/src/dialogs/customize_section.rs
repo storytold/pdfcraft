@@ -1,4 +1,4 @@
-//! Preferences ▸ Appearance ▸ Theme file and Layout presets: choose, import and export theme
+//! Preferences ▸ Customisation ▸ Theme file and Layout presets: choose, import and export theme
 //! files and layout presets (`app/customize.rs`, docs/themes.md). Desktop only: the web build has
 //! no files to read or write.
 
@@ -24,7 +24,7 @@ pub(super) fn theme_file_section(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Token
             None => crate::i18n::fmt(tl!("{path} isn't applied"), &[("path", &file.path.display().to_string())]),
         },
     };
-    ctx.label_secondary(ui, &status, t);
+    ctx.secondary_dynamic(ui, &status, t);
     if let Some(file) = &app.theme_file {
         if let Some(error) = &file.error {
             ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color).font(theme::regular(12.0)));
@@ -33,7 +33,7 @@ pub(super) fn theme_file_section(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Token
             && !theme.corrections.is_empty()
         {
             let fixes: Vec<String> = theme.corrections.iter().map(|c| c.message()).collect();
-            ctx.label_secondary(ui, &crate::i18n::fmt(tl!("Changed so that text stays readable: {fixes}"), &[("fixes", &fixes.join("; "))]), t);
+            ctx.secondary_dynamic(ui, &crate::i18n::fmt(tl!("Changed so that text stays readable: {fixes}"), &[("fixes", &fixes.join("; "))]), t);
         }
     }
     ui.horizontal_wrapped(|ui| {
@@ -71,7 +71,7 @@ pub(super) fn presets_section(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, 
     for (file, preset) in &presets {
         ui.horizontal(|ui| match preset {
             Ok(preset) => {
-                ctx.label_primary(ui, &preset.name, t);
+                ctx.label_dynamic(ui, &preset.name, theme::regular(13.0), t.text);
                 // The list is cached; the file is read again when it is used, so an edit to it in
                 // place (which a folder's time stamp doesn't show) is never missed.
                 if widgets::pill_button(ui, tl!("Apply"), false).on_hover_text(preset_summary(preset)).clicked()
@@ -88,7 +88,7 @@ pub(super) fn presets_section(ui: &mut egui::Ui, app: &mut PiDFApp, t: &Tokens, 
             }
             Err(e) => {
                 let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                ctx.label_primary(ui, &name, t);
+                ctx.label_dynamic(ui, &name, theme::regular(13.0), t.text);
                 ui.label(egui::RichText::new(e).color(ui.visuals().error_fg_color).font(theme::regular(12.0)));
             }
         });

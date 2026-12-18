@@ -111,6 +111,32 @@ pub fn top_bar_cursors(h: &mut Harness<'static, PiDFApp>, what: egui::Rect) -> V
         .collect()
 }
 
+/// Show the Preferences tab `label` (General & Interface, Appearance, Documents and view, …).
+pub fn preferences_tab(h: &mut Harness<'static, PiDFApp>, label: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, label).click();
+    h.run_steps(3);
+}
+
+/// Show the Preferences tab at `index` (0 is General & Interface), in any interface language.
+pub fn preferences_tab_at(h: &mut Harness<'static, PiDFApp>, index: usize) {
+    use egui_kittest::kittest::Queryable;
+    h.query_all_by_role(egui::accesskit::Role::Tab).nth(index).expect("a Preferences tab").click();
+    h.run_steps(3);
+}
+
+/// Pick `value` in the drop-down list named `list` (a Preferences setting, say), with clicks.
+pub fn choose(h: &mut Harness<'static, PiDFApp>, list: &str, value: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, list).scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, list).click();
+    h.run_steps(3);
+    h.get_by(|n| n.label().as_deref() == Some(value) && n.role() != egui::accesskit::Role::ComboBox && n.role() != egui::accesskit::Role::Tab)
+        .click();
+    h.run_steps(3);
+}
+
 /// Run the menu item `id` as a click on it in either menu bar does, then let the app catch up.
 /// The workspaces open this way: Edit ▸ Edit a PDF (`edit.workspace`), Edit ▸ Convert ▸ Export a
 /// PDF (`edit.convert.workspace`) and Sign ▸ Fill & Sign ▸ Fill & Sign (`sign.workspace`).

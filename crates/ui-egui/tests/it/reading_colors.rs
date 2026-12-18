@@ -77,6 +77,7 @@ fn reading_colours_preference_round_trips() {
     });
     h.run_steps(4);
     assert_eq!(h.state().reading_colors, ReadingColors::default());
+    crate::support::preferences_tab(&mut h, "Customisation");
     h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("White on black")).scroll_to_me();
     h.run_steps(4);
     h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("White on black")).click();
@@ -113,12 +114,15 @@ fn reading_presets_follow_appearance_and_do_not_change_the_interface_theme() {
         app
     });
     h.run_steps(6);
+    // Reading colours are with the theme files and layout presets, in Customisation, not with the
+    // interface's own theme in Appearance.
+    crate::support::preferences_tab(&mut h, "Customisation");
     assert!(h.query_by_label("Original").is_some());
+    assert!(h.query_by_label("Light theme").is_none());
     let theme = h.state().theme_preference;
-    let appearance = h.get_by_label("Light theme").rect();
+    let files = h.get_by_label("Theme file").rect();
     let preset = h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("White on black")).rect();
-    let documents = h.get_by_label("Documents and view").rect();
-    assert!(appearance.bottom() < preset.top() && preset.bottom() < documents.top());
+    assert!(files.bottom() < preset.top());
     for (label, expected) in [
         ("White on black", ReadingColors::WHITE_ON_BLACK),
         ("Yellow on black", ReadingColors::YELLOW_ON_BLACK),
@@ -234,6 +238,7 @@ fn dark_mode_toggles_from_the_bar_and_menu_and_keeps_its_gamma() {
     // Preferences offer it beside the other presets, with the gamma slider while it is on.
     h.state_mut().set_option("dialog", "preferences").unwrap();
     h.run_steps(4);
+    crate::support::preferences_tab(&mut h, "Customisation");
     h.get_by(|n| n.role() == Role::Button && n.label().as_deref() == Some("Dark mode")).scroll_to_me();
     h.run_steps(4);
     assert!(h.query_by(|n| n.role() == Role::Slider && n.label().as_deref() == Some("Gamma")).is_some(), "the gamma slider shows");
