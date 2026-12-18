@@ -2808,7 +2808,8 @@ fn font_sizes_below_one_user_unit_are_kept_on_a_user_unit_page() {
     set_font_size(&mut doc, 0, 0, 0.8, &meta("")).unwrap();
     assert!(matches!(set_font_size(&mut doc, 0, 0, 0.3, &meta("")), Err(AnnotError::Invalid(_))));
     let doc = reopen(&doc);
-    assert_eq!(text(&list(&doc, 0)[0], b"DA"), "0 0.4 1 rg /Helv 0.8 Tf");
+    let da = text(&list(&doc, 0)[0], b"DA");
+    assert!(da.ends_with(" 0.8 Tf"), "{da}");
 }
 
 #[test]

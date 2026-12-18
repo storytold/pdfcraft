@@ -2592,17 +2592,18 @@ fn text_borders_take_an_oval_or_a_circle_through_the_tools() {
 }
 
 /// A comment's `font_size` is in displayed points, like its rectangle: on a `/UserUnit` page the
-/// text is written in user units, so it stays the requested physical size (#7277).
+/// text is written in user units, so it stays the requested physical size (#7277). A size that
+/// isn't positive takes the default in points too, and a page less than a point wide (which is
+/// shown a point wide) still takes 1 pt.
 #[test]
 fn comment_font_sizes_are_points_on_a_user_unit_page() {
     use pdfcraft_cos::Object;
-    /// One blank page shown as 400×400 pt, `400 / unit` user units a side.
-    fn page(unit: f64) -> Vec<u8> {
-        let side = 400.0 / unit;
+    /// One blank page `width` × `height` user units.
+    fn page(width: f64, height: f64, unit: f64) -> Vec<u8> {
         let objs = [
             "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
-            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {side} {side}] /UserUnit {unit} >>"),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /UserUnit {unit} >>"),
         ];
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
@@ -2643,7 +2644,8 @@ fn comment_font_sizes_are_points_on_a_user_unit_page() {
     let close = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
     for unit in [1.0, 2.0, 2.5] {
         let dir = workdir("comment-font-user-unit");
-        std::fs::write(dir.join("u.pdf"), page(unit)).unwrap();
+        // Shown as 400×400 pt.
+        std::fs::write(dir.join("u.pdf"), page(400.0 / unit, 400.0 / unit, unit)).unwrap();
         let mut a = auto(&dir);
         let doc = ok(&mut a, "doc_open", json!({ "path": "u.pdf" }))["doc"].as_u64().unwrap();
         let text_box = ok(
@@ -2656,7 +2658,7 @@ fn comment_font_sizes_are_points_on_a_user_unit_page() {
             "comment_add",
             json!({ "doc": doc, "page": 1, "type": "callout", "rect": [40, 200, 300, 250], "to": [20, 350], "font_size": 14, "contents": "Look" }),
         );
-        // 2 pt is 0.8 user units on a /UserUnit 2.5 page, below the creator's 1-unit floor.
+        // 2 pt is 0.8 user units on a /UserUnit 2.5 page, above the creator's 1 pt floor (0.4 units).
         ok(
             &mut a,
             "comment_add",
@@ -2667,15 +2669,37 @@ fn comment_font_sizes_are_points_on_a_user_unit_page() {
             "comment_add",
             json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 370, 300, 400], "font_size": 3, "contents": "Grow" }),
         );
+        // A size of 0 takes the 12 pt default, not 12 user units.
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 120, 300, 160], "font_size": 0, "contents": "Zero" }),
+        );
         ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
         let got = sizes(&dir, "added.pdf");
-        assert!(close(&got, &[12.0 / unit, 14.0 / unit, 2.0 / unit, 3.0 / unit]), "UserUnit {unit}: added at {got:?}");
+        assert!(close(&got, &[12.0 / unit, 14.0 / unit, 2.0 / unit, 3.0 / unit, 12.0 / unit]), "UserUnit {unit}: added at {got:?}");
         ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": text_box["comment"]["index"], "font_size": 16 }));
-        // Editing to 2 pt (0.8 user units on the 2.5 page) passes the writer's 1-unit check.
+        // Editing to 2 pt (0.8 user units on the 2.5 page) passes the writer's 1 pt check.
         ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": grow["comment"]["index"], "font_size": 2 }));
         ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
         let got = sizes(&dir, "edited.pdf");
-        assert!(close(&got, &[16.0 / unit, 14.0 / unit, 2.0 / unit, 2.0 / unit]), "UserUnit {unit}: edited to {got:?}");
+        assert!(close(&got, &[16.0 / unit, 14.0 / unit, 2.0 / unit, 2.0 / unit, 12.0 / unit]), "UserUnit {unit}: edited to {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    for unit in [1.0, 2.5] {
+        let dir = workdir("comment-font-narrow-page");
+        std::fs::write(dir.join("n.pdf"), page(0.5 / unit, 400.0 / unit, unit)).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "n.pdf" }))["doc"].as_u64().unwrap();
+        let text_box =
+            ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [0, 10, 60, 40], "font_size": 1, "contents": "N" }));
+        let index = &text_box["comment"]["index"];
+        for size in [1.5, 1.0] {
+            ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "font_size": size }));
+        }
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "narrow.pdf" }));
+        let got = sizes(&dir, "narrow.pdf");
+        assert!(close(&got, &[1.0 / unit]), "UserUnit {unit}, narrow page: {got:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

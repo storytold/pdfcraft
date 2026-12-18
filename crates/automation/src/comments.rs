@@ -82,20 +82,11 @@ pub(crate) fn rect_to_user(p: &PageInfo, r: [f64; 4]) -> [f64; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
 }
 
-/// A length in displayed points (a font size) → user units on `p`'s page: `/UserUnit` sets how
-/// many points a user unit is (ISO 32000-2 §7.7.3.3), as it does for [`rect_to_user`].
-fn len_to_user(p: &PageInfo, points: f64) -> f64 {
-    let user = f64::from(if p.rotation.is_multiple_of(180) { p.crop[2] - p.crop[0] } else { p.crop[3] - p.crop[1] });
-    let shown = f64::from(p.width);
-    // A page with no usable size is drawn at one point a unit.
-    if user > 0.0 && user.is_finite() && shown > 0.0 && shown.is_finite() { points * user / shown } else { points }
-}
-
 /// A new comment's font size, requested in displayed points, held to the 1–400 pt the tool takes
-/// and converted to user units. A size that isn't a positive number keeps its value, for the
-/// creator's default.
-fn size_to_user(p: &PageInfo, points: f64) -> f64 {
-    len_to_user(p, if points.is_finite() && points > 0.0 { points.clamp(1.0, 400.0) } else { points })
+/// and converted to user units with the page's `/UserUnit` (ISO 32000-2 §7.7.3.3), the scale the
+/// engine checks sizes against. A size that isn't a positive number takes `default` points.
+fn size_to_user(unit: f64, points: Option<f64>, default: f64) -> f64 {
+    points.filter(|p| p.is_finite() && *p > 0.0).map_or(default, |p| p.clamp(1.0, 400.0)) / unit
 }
 
 /// The engine's `at` for a note or attachment icon whose top-left corner *as displayed* is the
@@ -309,6 +300,7 @@ impl Automation {
     pub(crate) fn comment_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let info = self.doc(a)?.info.pages[page].clone();
+        let unit = self.doc(a)?.page_user_unit(page);
         let kind = a.str("type")?;
         let endings = line_endings(a)?;
         if endings.is_some() && !matches!(kind, "line" | "arrow" | "polyline" | "callout") {
@@ -388,7 +380,7 @@ impl Automation {
                 "rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
                 "oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },
                 "textbox" => {
-                    let font_size = size_to_user(&info, a.opt_num("font_size")?.unwrap_or(12.0));
+                    let font_size = size_to_user(unit, a.opt_num("font_size")?, 12.0);
                     Shape::TextBox { rect: rect_to_user(&info, a.need::<4>("rect", "a text box")?), font_size }
                 }
                 "line" | "arrow" => {
@@ -453,7 +445,7 @@ impl Automation {
                         rect,
                         knee,
                         point,
-                        font_size: size_to_user(&info, a.opt_num("font_size")?.unwrap_or(10.0)),
+                        font_size: size_to_user(unit, a.opt_num("font_size")?, 10.0),
                         ending: match endings.as_deref() {
                             None => LineEnding::OpenArrow,
                             Some([ending]) => *ending,
@@ -800,7 +792,7 @@ impl Automation {
             if !(1.0..=400.0).contains(&size) {
                 return Err(ToolError::InvalidArgs("font_size must be 1–400 pt".into()));
             }
-            edits.push(Edit::FontSizeAnnotation { page, index, size: len_to_user(&info, size) });
+            edits.push(Edit::FontSizeAnnotation { page, index, size: size / self.doc(a)?.page_user_unit(page) });
         }
         if let Some(r) = a.nums::<4>("rect")? {
             // The rectangle as comment_list reports it: where the comment is drawn.
