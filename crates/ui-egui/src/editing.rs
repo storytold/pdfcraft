@@ -244,12 +244,12 @@ fn after_restack(
     unchanged: bool,
     moved: &[(pdfcraft_engine::ObjectTarget, pdfcraft_engine::ObjectTarget)],
 ) {
-    if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
-        session.objects.keep_after_restack(moved, doc.edit_generation());
-    }
     // A no-op restack (the object was already at that end) leaves every index as it was: keep the
     // selection's index instead of matching it to a look-alike object.
     if !unchanged {
+        if matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. }) {
+            session.objects.keep_after_restack(moved, doc.edit_generation());
+        }
         let (before, picture) = before;
         for old in before {
             re_resolve_restacked_selection(session, doc, old, moved);

@@ -698,47 +698,71 @@ impl Sheet {
             starts.push(at);
             at = at.saturating_add(stream.data.len()).saturating_add(1);
         }
+        let wrapper_meta: Vec<Option<(Object, Option<usize>)>> = entries
+            .iter()
+            .map(|entry| {
+                let dict = doc.resolve(entry).as_dict()?;
+                if dict.get(b"PCWrap").is_none() {
+                    return None;
+                }
+                let owner = dict.get(b"PCOwner")?.clone();
+                if !matches!(&owner, Object::Ref(_)) {
+                    return None;
+                }
+                let occurrence = dict.get(b"PCOccurrence").and_then(|v| v.as_int()).and_then(|i| usize::try_from(i).ok());
+                Some((owner, occurrence))
+            })
+            .collect();
         let mut tagged = Vec::with_capacity(entries.len());
         let mut base = Vec::with_capacity(entries.len());
         let mut wrapper_of = Vec::with_capacity(entries.len());
         for (pos, (entry, stream)) in entries.iter().zip(&streams).enumerate() {
-            let dict = doc.resolve(entry).as_dict().cloned();
-            let wrap = dict.as_ref().is_some_and(|d| d.get(b"PCWrap").is_some());
-            let owner = if wrap {
-                let owner_ref = dict.as_ref().and_then(|d| d.get(b"PCOwner")).and_then(|o| match o {
-                    Object::Ref(id) => Some(*id),
+            let wrap = wrapper_meta[pos].is_some();
+            let owner = wrapper_meta[pos].as_ref().and_then(|(owner, occurrence)| {
+                let Object::Ref(id) = owner else { return None };
+                let only = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, entry)| matches!(entry, Object::Ref(entry_id) if *entry_id == id).then_some(i))
+                    .collect::<Vec<_>>();
+                if let [single] = only.as_slice() {
+                    return Some(*single);
+                }
+                // For repeated references, trust the saved occurrence only when this wrapper is
+                // paired with the opposite wrapper around that owner entry. Otherwise recover the
+                // unique owner the pair surrounds, or leave ownership unknown rather than discard
+                // another occurrence's wrappers.
+                let is_closing =
+                    |i: usize| streams.get(i).is_some_and(|s| s.data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied()));
+                let owner_matches = |i: usize| {
+                    wrapper_meta
+                        .get(i)
+                        .and_then(|m| m.as_ref())
+                        .is_some_and(|(o, _)| matches!((o, owner), (Object::Ref(a), Object::Ref(b)) if a == b))
+                };
+                let paired = |e: usize| -> bool {
+                    let (open, close) = if e.checked_sub(1) == Some(pos) {
+                        (pos, e + 1)
+                    } else if pos == e + 1 {
+                        let Some(open) = e.checked_sub(1) else { return false };
+                        (open, pos)
+                    } else {
+                        return false;
+                    };
+                    owner_matches(open) && owner_matches(close) && !is_closing(open) && is_closing(close)
+                };
+                if let Some(i) = occurrence
+                    && only.contains(i)
+                    && paired(i)
+                {
+                    return Some(i);
+                }
+                let around: Vec<usize> = only.iter().copied().filter(|&i| paired(i)).collect();
+                match around.as_slice() {
+                    [single] => Some(*single),
                     _ => None,
-                });
-                let occurrence = dict.as_ref().and_then(|d| d.get(b"PCOccurrence")).and_then(|v| v.as_int()).and_then(|i| usize::try_from(i).ok());
-                owner_ref.and_then(|id| {
-                    let matches_id = |i: usize| entries.get(i).is_some_and(|entry| matches!(entry, Object::Ref(entry_id) if *entry_id == id));
-                    if let Some(i) = occurrence
-                        && matches_id(i)
-                    {
-                        return Some(i);
-                    }
-                    // The saved index went stale because an earlier /Contents entry was removed.
-                    // Use the owner reference when it is unique, else the owner next to this
-                    // wrapper: repeated references stay distinct.
-                    let only = entries
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, entry)| matches!(entry, Object::Ref(entry_id) if *entry_id == id).then_some(i))
-                        .collect::<Vec<_>>();
-                    if let [single] = only.as_slice() {
-                        return Some(*single);
-                    }
-                    if matches_id(pos + 1) {
-                        return Some(pos + 1);
-                    }
-                    if pos > 0 && matches_id(pos - 1) {
-                        return Some(pos - 1);
-                    }
-                    None
-                })
-            } else {
-                None
-            };
+                }
+            });
             wrapper_of.push(owner);
             let whole =
                 wrap || crate::place::stream_tag(doc, entry).is_some() || doc.resolve(entry).as_dict().is_some_and(|d| d.get(b"PCAdded").is_some());
@@ -2170,7 +2194,7 @@ fn restack_inner(
                     // clipped scope would also cross another independent level.
                     let unchecked: Vec<&Level> = unselected_levels
                         .iter()
-                        .filter(|(i, level)| *i != anchor_index && !same_text(anchor_index, *i) && level.end > min_start && level.first < op)
+                        .filter(|(i, level)| *i != anchor_index && !same_text(anchor_index, *i) && level.end > min_start)
                         .map(|(_, level)| *level)
                         .collect();
                     if crosses_unselected(op, &unchecked) {
@@ -2295,8 +2319,7 @@ fn restack_inner(
     };
     // What isn't read whole hides what the content after it is drawn in.
     drawn_before_damage(&sheet.streams, at_entry)?;
-    let mut positions = sheet.frame_positions(&selected);
-    positions.insert(insert_op);
+    let positions = sheet.frame_positions(&selected);
     let frames = frames_at(&sheet.ops, &positions, &sheet.masked_gs)?;
     // The destination frame is read from the operators that remain at the cut: the selected
     // operators are removed before the moved block is inserted, so their transforms must not
