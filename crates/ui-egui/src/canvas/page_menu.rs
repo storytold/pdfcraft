@@ -340,7 +340,16 @@ fn rows(ui: &mut egui::Ui, view: &mut DocView, cx: &PageMenuCx<'_>, menu_for: Op
         // Paste lands where the menu opened, on the picture's page: another page's point means nothing there.
         let at = view.session.comments.context_at.filter(|(page, _)| *page == sel.page).map(|(_, at)| at);
         let rotation = (view.view.rotation % 360 + cx.info.pages.get(sel.page).map_or(0, |p| p.rotation % 360)) % 360;
-        let menu = crate::edit_text_ui::PictureMenu { images: &images, page: sel.page, hit: sel.index, can_paste: cx.can_paste_image, at, rotation };
+        let opacity = cx.doc.page_image_opacities(sel.page).get(sel.index).copied().unwrap_or(1.0);
+        let menu = crate::edit_text_ui::PictureMenu {
+            images: &images,
+            page: sel.page,
+            hit: sel.index,
+            can_paste: cx.can_paste_image,
+            at,
+            rotation,
+            opacity,
+        };
         pick.image = crate::edit_text_ui::picture_menu(ui, &mut view.session, &menu);
         return;
     }
