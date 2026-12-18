@@ -1,5 +1,6 @@
 //! The crate's integration tests, linked into one test binary.
 
+mod attachment_declared_size;
 mod cid_cff_unusable_font_dict;
 mod cid_fallback_query;
 mod euro_width;
@@ -12,6 +13,7 @@ mod luminosity_group_space;
 mod named_form_properties;
 mod nonseparable_gray;
 mod open_type_cff_simple_font;
+mod password_errors;
 mod rotated_image_snap;
 mod search;
 mod separation_all;

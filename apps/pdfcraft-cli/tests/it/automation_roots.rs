@@ -32,7 +32,16 @@ fn folders(tag: &str) -> PathBuf {
 
 /// Run `mcp <flags>`, send `calls` as `tools/call` requests and return the replies.
 fn session(flags: &[String], calls: &[(&str, Value)]) -> (Vec<Value>, String) {
-    let mut child = Command::new(BIN).arg("mcp").args(flags).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // A session without a window, whatever this computer's AI-MCP flag says.
+    let mut child = Command::new(BIN)
+        .arg("mcp")
+        .args(flags)
+        .env("CRAFT_FLAGS", "-AI-MCP")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let mut input = String::from("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{}}\n");
     for (i, (name, args)) in calls.iter().enumerate() {
         let r = json!({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": name, "arguments": args}});

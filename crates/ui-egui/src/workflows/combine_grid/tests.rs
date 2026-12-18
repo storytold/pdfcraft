@@ -52,9 +52,11 @@ fn a_reorder_lands_in_the_lists_own_indexes_not_the_grids() {
     // B0 onto B's header: that entry's first item.
     assert_eq!(landing(&rows, &moved(Page(2, 0), 1), &ids, &items), Landing::Pages { gap: 3 });
 
-    // A file lands before the entry of the row now at `to`: B's header, then a page of B, then the end.
+    // B's header and first page still denote the same file boundary.
     assert_eq!(landing(&rows, &moved(File(1), 0), &ids, &items), Landing::Files { gap: 1 });
-    assert_eq!(landing(&rows, &moved(File(1), 2), &ids, &items), Landing::Files { gap: 1 });
+    assert_eq!(landing(&rows, &moved(File(1), 1), &ids, &items), Landing::Files { gap: 1 });
+    // B1 denotes its exact page gap. After the last row is still the last file boundary.
+    assert_eq!(landing(&rows, &moved(File(1), 2), &ids, &items), Landing::Pages { gap: 4 });
     assert_eq!(landing(&rows, &moved(File(1), 3), &ids, &items), Landing::Files { gap: 2 });
 }
 
