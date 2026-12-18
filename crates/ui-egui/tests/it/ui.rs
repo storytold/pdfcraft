@@ -246,6 +246,44 @@ fn the_mode_bar_has_no_read_tab() {
     assert_eq!(h.state().mode, Mode::Read);
 }
 
+/// The navigation rail keeps the panels a reader goes back to: Comments, Bookmarks, Page
+/// thumbnails and Tags. Form fields, Layers, Attachments and Signatures open from View ▸ Side
+/// panels without a rail button appearing for them, and no rail button carries a "has comments"
+/// or "has bookmarks" dot, though this fixture has both.
+#[test]
+fn the_rail_keeps_four_panels_and_no_markers() {
+    use egui::accesskit::Role;
+    use pidf_ui_egui::RightPanel;
+    let mut h = harness(|app| app.open_bytes("fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
+    let rail = |h: &Harness<'static, PiDFApp>| -> Vec<String> {
+        let mut labels: Vec<String> = h
+            .query_all_by(|n| matches!(n.role(), Role::Button | Role::Tab))
+            .filter(|n| n.rect().left() >= 1400.0 - 50.0 && n.rect().top() > 120.0)
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| !l.starts_with("Dock navigation rail"))
+            .collect();
+        labels.sort();
+        labels
+    };
+    let expected = ["Bookmarks", "Comments", "Page thumbnails", "Tags"];
+    assert_eq!(rail(&h), expected);
+    assert!(h.state().session.get(h.state().views[0].id).is_some_and(|d| !d.info.outline.is_empty() && !d.info.annotations.is_empty()));
+    let marked = h.query_all_by(|n| n.description().is_some_and(|d| d.starts_with("Has ") || d == "Signed")).count();
+    assert_eq!(marked, 0, "no rail marker");
+    for (name, panel) in [
+        ("fields", RightPanel::Fields),
+        ("layers", RightPanel::Layers),
+        ("attachments", RightPanel::Attachments),
+        ("signatures", RightPanel::Signatures),
+    ] {
+        let ctx = h.ctx.clone();
+        h.state_mut().run_menu_command(&ctx, &craft_menu::CommandRef::with_params("view.panel", serde_json::json!({ "panel": name })));
+        h.run_steps(3);
+        assert_eq!(h.state().right, Some(panel), "View ▸ Side panels opens {name}");
+        assert_eq!(rail(&h), expected, "{name} adds no rail button");
+    }
+}
+
 /// A document that asks to open in Full Screen mode (`/PageMode /FullScreen`) is asked about
 /// first, as in Acrobat: "Not now" leaves the window as it is, "Full Screen" enters it.
 #[test]
@@ -1785,8 +1823,9 @@ fn short_window_rail_buttons_scroll_clear_of_the_dock_button() {
     use pidf_ui_egui::side_panels::ToolsSide;
 
     for side in [ToolsSide::Right, ToolsSide::Left] {
-        // Short enough that the panel buttons can't all show above the dock button.
-        let (width, height) = (1000.0, 450.0);
+        // Short enough that the panel buttons (Comments, Bookmarks, Page thumbnails, Tags) can't
+        // all show above the dock button.
+        let (width, height) = (1000.0, 300.0);
         let mut h = Harness::builder().with_size(egui::vec2(width, height)).build_eframe(move |_cc| {
             let mut app = PiDFApp::new();
             app.set_option("language", "en").unwrap();
