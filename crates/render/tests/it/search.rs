@@ -1,4 +1,4 @@
-use pdfcraft_render::{PageText, TextGlyph, text::fold_case};
+use pdfcraft_render::{MatchMode, PageText, TextGlyph, text::fold_case};
 use std::ops::Range;
 
 fn page(parts: &[&str]) -> PageText {
@@ -846,4 +846,140 @@ fn reference_and_find_join_past_empty_and_invisible_glyphs_after_a_soft_hyphen()
     assert!(reference(&text, "Mitarbeiterinnen", false, false, usize::MAX).is_empty());
     assert_eq!(text.find("Mitarx beiterinnen"), vec![0..5]);
     assert_eq!(reference(&text, "Mitarx beiterinnen", false, false, usize::MAX), vec![0..5]);
+}
+
+/// One line of words, a glyph each with a word gap before it.
+fn words(words: &[&str]) -> PageText {
+    let mut text = page(words);
+    text.space_before = (0..words.len()).map(|i| i > 0).collect();
+    text
+}
+
+/// Any word is every match of each word, in page order and none twice; a phrase of the same words
+/// finds only the words together.
+#[test]
+fn any_word_is_the_matches_of_each_word_in_page_order() {
+    let text = words(&["red", "apple", "green", "pear", "apple"]);
+    let apple = text.find("apple");
+    let pear = text.find("pear");
+    let mut union: Vec<Range<usize>> = apple.iter().chain(&pear).cloned().collect();
+    union.sort_by_key(|r| r.start);
+    assert_eq!(union.len(), 3);
+    for query in ["apple pear", "pear apple", "  pear \t apple  ", "apple pear apple"] {
+        assert_eq!(text.find_mode(query, false, false, MatchMode::AnyWord, usize::MAX), union, "{query:?}");
+    }
+    assert!(text.find("apple pear").is_empty(), "the phrase needs the words together");
+    assert_eq!(text.find_mode("red apple", false, false, MatchMode::AnyWord, usize::MAX), vec![0..1, 1..2, 4..5]);
+    assert_eq!(text.find_mode("apple kiwi", false, false, MatchMode::AnyWord, usize::MAX), apple, "a missing word adds nothing");
+}
+
+/// The limit counts the union's matches in page order, not each word's.
+#[test]
+fn any_word_limit_keeps_the_first_matches_in_page_order() {
+    let text = words(&["pear", "apple", "pear", "apple"]);
+    assert_eq!(text.find_mode("apple pear", false, false, MatchMode::AnyWord, 3), vec![0..1, 1..2, 2..3]);
+    assert_eq!(text.find_mode("apple pear", false, false, MatchMode::AnyWord, 1), vec![0..1]);
+    assert!(text.find_mode("apple pear", false, false, MatchMode::AnyWord, 0).is_empty());
+}
+
+/// All words match a page only where each word is on it, and then every match of every word is
+/// returned; a document is searched a page at a time, so only the page with both words matches.
+#[test]
+fn all_words_needs_every_word_on_the_page() {
+    let one = words(&["red", "apple", "green", "pear", "apple"]);
+    let two = words(&["red", "apple", "green"]);
+    let both = |page: &PageText, query: &str| page.find_mode(query, false, false, MatchMode::AllWords, usize::MAX);
+    assert_eq!(both(&one, "apple pear"), vec![1..2, 3..4, 4..5]);
+    assert_eq!(both(&one, "apple pear"), one.find_mode("apple pear", false, false, MatchMode::AnyWord, usize::MAX));
+    assert!(both(&two, "apple pear").is_empty(), "page 2 has no pear");
+    assert!(both(&one, "apple kiwi").is_empty());
+    assert!(both(&two, "apple kiwi").is_empty());
+    assert_eq!(both(&two, "apple green"), vec![1..2, 2..3]);
+    assert_eq!(both(&one, "apple pear").len(), 3, "all matches of all words, not one of each");
+    assert_eq!(one.find_mode("apple pear", false, false, MatchMode::AllWords, 2), vec![1..2, 3..4]);
+}
+
+#[test]
+fn all_words_skips_invisible_only_words_before_the_word_limit() {
+    let text = words(&["apple", "green", "pear"]);
+    let all = |query: &str| text.find_mode(query, false, false, MatchMode::AllWords, usize::MAX);
+    let hits = all("apple pear");
+    assert_eq!(hits, vec![0..1, 2..3]);
+    assert_eq!(all("apple \u{200B} pear"), hits);
+    let invisible = "\u{AD}\u{200B} ".repeat(pdfcraft_render::text::MAX_QUERY_WORDS);
+    assert_eq!(all(&format!("apple {invisible}pear")), hits);
+    assert_eq!(all(&invisible), all(""));
+}
+
+/// Case and whole words apply to each word as they do to a phrase.
+#[test]
+fn word_modes_honour_case_and_whole_words() {
+    let text = words(&["Red", "Apple", "green", "pears", "pear"]);
+    let any = |query: &str, case: bool, whole: bool| text.find_mode(query, case, whole, MatchMode::AnyWord, usize::MAX);
+    let all = |query: &str, case: bool, whole: bool| text.find_mode(query, case, whole, MatchMode::AllWords, usize::MAX);
+    assert_eq!(any("apple PEAR", false, false), vec![1..2, 3..4, 4..5]);
+    assert_eq!(any("apple PEAR", true, false), Vec::<Range<usize>>::new());
+    assert_eq!(any("Apple pear", true, false), vec![1..2, 3..4, 4..5]);
+    assert_eq!(any("Apple pear", true, true), vec![1..2, 4..5], "pears is not the word pear");
+    assert_eq!(all("Apple pear", true, true), vec![1..2, 4..5]);
+    assert!(all("apple pear", true, false).is_empty(), "a word with the wrong case is missing");
+    assert!(all("Apple pea", true, true).is_empty(), "pea is no whole word");
+    assert_eq!(all("Apple pea", true, false), vec![1..2, 3..4, 4..5]);
+}
+
+/// Phrase mode is the search as it was, and a single word uses the same matching rules.
+#[test]
+fn phrase_mode_is_unchanged_and_one_word_reads_as_a_phrase() {
+    let text = words(&["red", "apple", "green", "pear"]);
+    assert_eq!(MatchMode::default(), MatchMode::Phrase);
+    for (query, case, whole) in
+        [("red apple", false, false), ("RED APPLE", true, false), ("apple red", false, true), ("pear", false, true), ("", false, false)]
+    {
+        assert_eq!(text.find_mode(query, case, whole, MatchMode::Phrase, usize::MAX), text.find_opts(query, case, whole), "{query:?}");
+    }
+    assert_eq!(text.find_mode("red apple", false, false, MatchMode::Phrase, usize::MAX), vec![0..2]);
+    for mode in [MatchMode::AnyWord, MatchMode::AllWords] {
+        for query in ["pear", " pear ", "", "   ", "kiwi"] {
+            assert_eq!(text.find_mode(query, false, false, mode, usize::MAX), text.find_opts(query.trim(), false, false), "{mode:?} {query:?}");
+        }
+    }
+}
+
+/// Two letters of one glyph make the same range twice; the limit counts distinct ranges, so the
+/// repeat of the first does not push out the next (and a lookahead of limit + 1 sees it).
+#[test]
+fn word_modes_limit_counts_distinct_ranges() {
+    let text = words(&["ffi", "f"]);
+    assert_eq!(text.find_mode("f", false, false, MatchMode::Phrase, usize::MAX), vec![0..1, 0..1, 1..2]);
+    for mode in [MatchMode::AnyWord, MatchMode::AllWords] {
+        for query in ["f", "f z", "f ffi"] {
+            if mode == MatchMode::AllWords && query == "f z" {
+                continue;
+            }
+            assert_eq!(text.find_mode(query, false, false, mode, usize::MAX), vec![0..1, 1..2], "{mode:?} {query:?}");
+            assert_eq!(text.find_mode(query, false, false, mode, 2), vec![0..1, 1..2], "{mode:?} {query:?}");
+            assert_eq!(text.find_mode(query, false, false, mode, 1), vec![0..1], "{mode:?} {query:?}");
+        }
+    }
+}
+
+#[test]
+fn word_modes_keep_equal_start_matches_in_order_across_limits() {
+    let mut text = page(&["a-", "a-a", "-"]);
+    text.line_of = vec![0, 1, 1];
+    for mode in [MatchMode::AnyWord, MatchMode::AllWords] {
+        let find = |limit| text.find_mode("a-", false, false, mode, limit);
+        let all = find(usize::MAX);
+        assert_eq!(all, vec![0..1, 1..2, 1..3]);
+        assert_eq!(find(2), all[..2]);
+    }
+}
+
+#[test]
+fn word_modes_look_past_overlaps_in_a_bounded_reading() {
+    let mut text = page(&["-", "a-", "a-", "a"]);
+    text.line_of = vec![0, 0, 1, 2];
+    for mode in [MatchMode::AnyWord, MatchMode::AllWords] {
+        assert_eq!(text.find_mode("-a", false, false, mode, 2), vec![0..2, 2..4]);
+    }
 }
