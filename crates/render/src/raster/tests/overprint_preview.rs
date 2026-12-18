@@ -96,6 +96,29 @@ fn a_tile_past_the_page_edge_is_background_there() {
 }
 
 #[test]
+fn a_page_that_rounds_past_the_pixel_budget_is_refused_as_the_usual_route_refuses_it() {
+    // 8000.5 × 8000 pt at scale 1 rounds up to 8001 × 8000 px: 64,008,000 pixels, over the 64 million cap.
+    let content = "1 0 0 0 k 0 0 100 100 re f";
+    let big = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 8000.5 8000] /Contents 4 0 R >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        content.len()
+    );
+    let bytes = Arc::new(big.into_bytes());
+    let mut messages = Vec::new();
+    for config in [RenderConfig::default(), preview()] {
+        let page = PageRenderer::new(bytes.clone(), config).render(request(0, None, 1.0));
+        let error = page.error.unwrap_or_default();
+        assert!(error.contains("pixel limit"), "{error:?}");
+        messages.push(error);
+    }
+    assert_eq!(messages[0], messages[1], "both routes say the same");
+}
+
+#[test]
 fn print_previews_are_drawn_the_usual_way() {
     let page = render(preview(), request(PRINT_TAG, None, 1.0));
     assert!(knocked_out(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));

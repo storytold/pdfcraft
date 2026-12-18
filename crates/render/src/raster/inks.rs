@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use craft_pdf::interpret::InterpreterSettings;
 use craft_pdf::interpret::color::CmykConversion;
-use craft_pdf::raster::RenderCache;
+use craft_pdf::raster::{self as shared_raster, RenderCache};
 use craft_pdf::syntax::Pdf;
 
 use super::{MAX_SIDE, PRINT_TAG, RenderConfig, RenderRequest, RenderWarning, RequestKind, device_pixels, effective_scale, lock};
@@ -255,7 +255,13 @@ fn target(pdf: &Pdf, req: &RenderRequest) -> Result<Target, (String, bool)> {
         None => {
             let scale = effective_scale(w, h, req.scale);
             let side = |pt: f32| device_pixels(pt, scale).min(MAX_SIDE as u32);
-            Target { width: side(w), height: side(h), offset: [0.0, 0.0], page: [w * scale, h * scale], scale }
+            let (width, height) = (side(w), side(h));
+            // The rounded size meets the same budget as the usual route's, before anything is separated or allocated.
+            let sized = shared_raster::Options { scale: [scale, scale], size: Some([width, height]), ..Default::default() };
+            if shared_raster::dimensions(p, &sized).is_err() {
+                return Err((format!("page {page} raster size {width}x{height} exceeds renderer pixel limit"), false));
+            }
+            Target { width, height, offset: [0.0, 0.0], page: [w * scale, h * scale], scale }
         }
     })
 }
