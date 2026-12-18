@@ -52,10 +52,12 @@ impl PdfCraftApp {
     /// Finish a marquee gesture for the current tool.
     pub(crate) fn finish_marquee(&mut self, index: usize, done: Marquee) {
         let (page, rect, view_rect) = done;
+        // A visible drag can cover very few page points at high zoom.
+        let click = rect.width() < 6.0 || rect.height() < 6.0;
         match self.quick_tool {
             QuickTool::MarqueeZoom => {
                 let view = &mut self.views[index];
-                if rect.width() < 6.0 || rect.height() < 6.0 {
+                if click {
                     // A click zooms in one step around the point.
                     let z = (view.zoom * 1.5).min(64.0);
                     view.zoom_at(z, rect.center());
@@ -67,7 +69,7 @@ impl PdfCraftApp {
                 // A click (or a drag too small to be an area) copies the whole page, as Acrobat's
                 // Snapshot tool does (#2078). The page's own size comes from the same transform
                 // the gesture was measured in.
-                let view_rect = if view_rect[2] - view_rect[0] < 2.0 || view_rect[3] - view_rect[1] < 2.0 {
+                let view_rect = if click {
                     let Some(xf) = self.views.get(index).and_then(|v| v.screen_xforms.iter().find(|(i, _)| *i == page)).map(|(_, xf)| xf) else {
                         return;
                     };

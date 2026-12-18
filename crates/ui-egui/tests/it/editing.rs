@@ -3054,6 +3054,42 @@ fn a_snapshot_click_copies_the_whole_page() {
     assert!(*w < page.0 && *hgt < page.1, "{w} × {hgt} is smaller than the page's {page:?}");
 }
 
+/// At high zoom a visible rectangle can cover less than two page points (#2078).
+#[test]
+fn a_snapshot_drag_at_high_zoom_copies_only_the_visible_rectangle() {
+    let _gpu = gpu();
+    let mut h = harness(1, |app| {
+        app.system_clipboard = false;
+        app.set_option("quick", "snapshot").unwrap();
+        app.views[0].fit = pdfcraft_ui_egui::canvas::Fit::None;
+        app.views[0].zoom = 64.0;
+    });
+    let page = h.state().views[0].page_screen_rect(0).expect("page on screen");
+    let start = page.intersect(h.ctx.content_rect()).center();
+    let end = start + egui::vec2(100.0, 80.0);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    let step = |h: &mut Harness<'static, PdfCraftApp>, event| {
+        h.input_mut().events.push(event);
+        let ctx = h.ctx.clone();
+        let mut raw = std::mem::take(h.input_mut());
+        h.state_mut().prepare_raw_input(&ctx, &mut raw);
+        *h.input_mut() = raw;
+        h.step();
+    };
+    step(&mut h, egui::Event::PointerMoved(start));
+    step(&mut h, button(start, true));
+    step(&mut h, button(start, false));
+    let (width, height, _) = h.state_mut().last_snapshot.take().expect("a click copies the page");
+    let aspect = width as f32 / height as f32;
+    assert!((aspect - page.width() / page.height()).abs() < 0.01, "the click copy has the page's aspect ratio");
+
+    step(&mut h, button(start, true));
+    step(&mut h, egui::Event::PointerMoved(end));
+    step(&mut h, button(end, false));
+    let (w, hgt, _) = h.state().last_snapshot.as_ref().expect("the drag copies an area");
+    assert!(*w < width && *hgt < height && w > hgt, "expected a landscape crop, got {w} × {hgt} for a {width} × {height} page");
+}
+
 /// #2078: a whole page that would be larger than the renderer's 4096-pixel tile at this zoom is
 /// copied whole at a scale that fits, not cut off at 4096 pixels.
 #[test]
