@@ -8050,3 +8050,25 @@ branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `4642b8c94` merged (2026-12-18)
+
+`origin/main` moved 42 commits past `2f6c42be2` to `4642b8c94` (form-field commit on
+scroll/blur series through #9369: scroll-refusal viewport regression, form draft identity
+across split panes, XFA relayout/exits, queued form targets across saves; 21 files
++2483/−145: engine document/edit/js/open/session/xfa, ui-egui editing/canvas/panes/tools/
+tests/forms, xfa data merge/write). `merge-tree` rc 0 for both branches; merged `--no-ff` as
+`6ea719f27` (`collab/integration`) and `cd38677f0` (`feat/collab-adapter-projection`). Both
+heads are 0 behind `origin/main` and their trees match; `.github` (fork base), pins
+`copoka/craft-libs@83724dbd` and `craft-crdt c87184c6`, `Cargo.toml`/`Cargo.lock` are
+untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `6ea719f27`: `cargo xtask ci` 10/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check,
+deny and parity green; nextest 10927 run, 10927 passed (11 slow), 33 skipped, 0 failed; the
+one red is the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy under
+stable 1.99.x. Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
