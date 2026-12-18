@@ -2848,42 +2848,20 @@ fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
     h.event(egui::Event::Text("12/".into()));
     h.run_steps(3);
     assert_eq!(focused(&h), Some(("due".into(), 0)));
-    let spot = h.state().views[0].viewport_rect().center();
-    for _ in 0..80 {
-        if h.state().views[0].page_screen_rect(0).is_none() || card_count(&h) > 0 {
-            break;
-        }
-        h.hover_at(spot);
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -200.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: egui::Modifiers::NONE,
-            source: egui::MouseWheelSource::Unknown,
-        });
-        h.run_steps(3);
+    // Move the viewport directly so this test depends on the field leaving the
+    // visible pages, independently of mouse-wheel accumulation or hover.
+    h.state_mut().views[0].go_to_page(2);
+    let mut notices = 0;
+    for _ in 0..12 {
+        h.run_steps(1);
+        notices = notices.max(card_count(&h));
     }
-    h.run_steps(6);
-    assert_eq!(card_count(&h), 1, "the refusal was said once, not again every frame: {:?}", notice(&h));
+    assert_eq!(notices, 1, "one refusal was shown while the draft returned");
     assert!(h.state().views[0].page_screen_rect(0).is_some(), "the refusal brought the field's page back, next to its notice");
     assert_eq!(focused(&h), Some(("due".into(), 0)), "the refused draft stays open");
     assert!(value(&h, "due").is_empty(), "the refused text was not stored");
-    // Scrolling away again is the user's choice: no second refusal (the first card may have timed out by now), and no
-    // jump back, which a second refusal would bring.
-    for _ in 0..80 {
-        if h.state().views[0].page_screen_rect(0).is_none() {
-            break;
-        }
-        h.hover_at(spot);
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -200.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: egui::Modifiers::NONE,
-            source: egui::MouseWheelSource::Unknown,
-        });
-        h.run_steps(3);
-    }
+    // Moving away again leaves the refused draft held, without jumping back.
+    h.state_mut().views[0].go_to_page(2);
     h.run_steps(8);
     assert!(h.state().views[0].page_screen_rect(0).is_none(), "the view stays where the user scrolled to");
     assert!(card_count(&h) <= 1, "no second notice: {:?}", notice(&h));
