@@ -8907,6 +8907,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut Vec::new(),
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut stopped, &mut exited).unwrap();
     assert!(exited.is_empty(), "no exit ran: {exited:?}");
@@ -8920,6 +8921,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
         time_scale: 1,
         answers: Default::default(),
         relaid: false,
+        instances_removed: &mut Vec::new(),
     };
     crate::xfa::on_changes(&mut cos, &tpl, &names, &Default::default(), &mut running, &mut exited).unwrap();
     assert_eq!(exited.len(), 1, "the exit ran: {exited:?}");
@@ -16113,6 +16115,41 @@ fn image_transform_engine_refuses_singular_matrices_without_mutation() {
         assert!(s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Transform(matrix) }).is_err());
         assert_eq!(s.get(id).unwrap().bytes, before);
     }
+}
+
+/// Resets are bounded by scans of the form: a long run of consecutive `resetData` calls is
+/// one scan and is applied whole, while more than [`MAX_RESETS_PER_EVENT`] resets with other
+/// changes between them leave the later ones undone, and the event says so.
+#[test]
+fn xfa_reset_requests_are_bounded_by_scans_of_the_form() {
+    let open = |script: &str| {
+        let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(r#"xfa.host.messageBox("Hello " + qty.rawValue);"#, script);
+        let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&tpl));
+        // Raised time limits: a busy machine does not skip the resets this checks are applied.
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("resets.pdf", None, bytes, None).expect("opens");
+        s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("4".into()) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("9".into()) }).unwrap();
+        let _ = s.take_js_output(id);
+        (s, id)
+    };
+    let value = |s: &Session, id: DocId, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.clone();
+    let over = |out: &js::Outcome| out.error.as_ref().is_some_and(|e| e.contains(&format!("more than {} resets", crate::xfa::MAX_RESETS_PER_EVENT)));
+    let calls = crate::xfa::MAX_RESETS_PER_EVENT + 1;
+
+    // Consecutive calls, more of them than the count: one scan, and the last name is reset.
+    let (mut s, id) = open(&format!(r#"for (var i = 0; i != {calls}; i++) {{ xfa.host.resetData("qty"); }} xfa.host.resetData("price");"#));
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(!over(&out), "{out:?}");
+    assert_ne!(value(&s, id, "price"), vec!["9".to_string()], "the run was applied whole");
+
+    // A change between each reset makes each its own scan: past the count, `price` keeps its value.
+    let (mut s, id) = open(&format!(
+        r#"for (var i = 0; i != {calls}; i++) {{ xfa.host.resetData("qty"); table.row.item.rawValue = "n" + i; }} xfa.host.resetData("price");"#
+    ));
+    let out = s.run_javascript(id, "", Some("hello")).unwrap();
+    assert!(over(&out), "{out:?}");
+    assert_eq!(value(&s, id, "price"), vec!["9".to_string()]);
 }
 
 /// Table 22, bit 4 (modify) withheld while forms may be filled in: the console's script may

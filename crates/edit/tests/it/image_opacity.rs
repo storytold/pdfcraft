@@ -266,6 +266,12 @@ fn artwork_that_sets_its_own_opacity_is_refused() {
     let mut doc = pages_with_form(&[BOTH], None, opaque, "/Opaque gs 0 g 0 0 100 100 re f");
     assert!(change_image(&mut doc, 0, 1, &ImageChange::Opacity(0.25)).is_err());
     assert!(grey(&doc, 150, 50) < 20, "the artwork is drawn as it was");
+
+    // The same when the form's `/Subtype` is a reference to the name (#10134).
+    let mut doc = pages_with_form(&[BOTH], None, opaque, "/Opaque gs 0 g 0 0 100 100 re f");
+    let form = doc.add(Object::name("Form"));
+    doc.update_dict(pdfcraft_cos::ObjRef { num: 5, generation: 0 }, |d| d.set(b"Subtype".to_vec(), Object::Ref(form))).unwrap();
+    assert!(change_image(&mut doc, 0, 1, &ImageChange::Opacity(0.25)).is_err(), "/Subtype by reference");
 }
 
 /// A new scope at the deepest nesting the page's images are listed to would leave the page

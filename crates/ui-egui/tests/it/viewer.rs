@@ -1754,6 +1754,12 @@ fn the_space_audit_never_shows_another_documents_figures() {
     }
     assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the other document's audit");
     assert_ne!(rows(&h), first, "the audit is the active document's");
+    // The rows can arrive after a frame is drawn and before the check above reads them, so that frame may still say
+    // "Measuring…": wait for the frame that shows them (#10110).
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the dialog shows the other document's audit"
+    );
     assert!(h.query_by_label("Measuring…").is_none());
 }
 
