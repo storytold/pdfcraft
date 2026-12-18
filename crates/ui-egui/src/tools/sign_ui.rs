@@ -16,6 +16,7 @@ use crate::canvas::{DocView, Snapshot, SnapshotKind};
 pub(crate) mod cert_viewer;
 pub(crate) mod dialog;
 mod panel;
+pub(crate) mod remove;
 pub(crate) mod tool;
 
 #[cfg(test)]
@@ -24,6 +25,7 @@ use dialog::graphic_of;
 pub(crate) use dialog::{appearance_labels, status_captions};
 pub use panel::{CertViewer, PanelAction, certificate_pem};
 pub(crate) use panel::{banner, panel, status_tone};
+pub use remove::RemoveSigDraft;
 
 /// A digital ID the app knows about (Acrobat: Digital ID files). The file stays where it is;
 /// its password is asked for at each signing.

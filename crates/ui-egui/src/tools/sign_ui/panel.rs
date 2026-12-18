@@ -95,6 +95,8 @@ pub enum PanelAction {
     ExportCertificate(Box<Certificate>),
     /// Certificate Viewer for the signer's chain (signer first).
     ViewCertificate(Vec<Certificate>),
+    /// Remove Signature, with this field chosen.
+    Remove(String),
 }
 
 /// A row of the Signatures tree: a signature's head, or one line of what its open head shows.
@@ -170,6 +172,9 @@ pub(super) fn children(s: &SignatureInfo) -> Vec<Child> {
         chain.extend(s.chain.iter().filter(|x| x.raw != c.raw).cloned());
         lines.push(Child::Button(tl!("Show certificate…").into(), PanelAction::ViewCertificate(chain)));
         lines.push(Child::Button(tl!("Export certificate…").into(), PanelAction::ExportCertificate(Box::new(c.clone()))));
+    }
+    if !s.doc_timestamp {
+        lines.push(Child::Button(tl!("Remove signature…").into(), PanelAction::Remove(s.field.clone())));
     }
     lines
 }

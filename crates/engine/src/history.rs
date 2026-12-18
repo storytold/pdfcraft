@@ -158,6 +158,8 @@ pub(crate) struct Editor {
     pub(crate) unsaved_file: bool,
     pub(crate) undo: Vec<Snapshot>,
     pub(crate) redo: Vec<Snapshot>,
+    /// See [`Document::edit_position`].
+    pub(crate) position: u64,
     /// Identities of redaction edits present in the working state and the last saved base.
     pub(crate) redaction_lineage: Arc<Vec<u64>>,
     pub(crate) saved_redaction_lineage: Arc<Vec<u64>>,

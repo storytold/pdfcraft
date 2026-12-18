@@ -330,6 +330,7 @@ impl Session {
                         unsaved_file: false,
                         undo: Vec::new(),
                         redo: Vec::new(),
+                        position: 0,
                         redaction_lineage: Arc::new(Vec::new()),
                         saved_redaction_lineage: Arc::new(Vec::new()),
                         keys,

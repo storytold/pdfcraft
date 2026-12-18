@@ -121,15 +121,19 @@ fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option
 }
 
 /// The revision in which this signature or timestamp first appeared (when an earlier revision
-/// already holds it), or the current document.
+/// already holds it), or the current document. The same signature covers the same bytes: a field
+/// whose signature was removed and that was signed again holds a different one in its earlier
+/// revisions, which is not this signature's.
 fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Document, Dict) {
     let ends = context.doc.revision_ends();
+    let byte_range = nums(context.doc, v, b"ByteRange");
     if ends.len() > 1 {
         for &end in &ends[..ends.len() - 1] {
             if end < context.bytes.len()
                 && !whole_file(context.bytes, end)
                 && let Some(old) = context.cache.revision(context.doc, context.bytes, end)
                 && let Some(old_v) = find_sig_in_revision(&old, context.field, context.stamp_ref)
+                && nums(&old, &old_v, b"ByteRange") == byte_range
             {
                 return (old, old_v);
             }
