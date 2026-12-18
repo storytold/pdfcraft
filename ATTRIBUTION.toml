@@ -2995,7 +2995,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "Finder window of the macOS DMG; rendered to background.tiff by packaging/macos/dmg/generate.py"
-sha256 = "b7f8b2291fc1c05b2b9879327912425184c5ad78213dba95ed87bda49573ccdd"
+sha256 = "382848a49c597d07e4dbfaaf5fb68a023b81a74990b5000fd938be99a179a091"
 
 
 [[asset]]
@@ -3007,7 +3007,7 @@ licence = "MIT OR Apache-2.0"
 licence_file = "assets/app-icon/LICENSE.txt"
 kind = "image"
 usage = "1x + 2x HiDPI 16-colour palette TIFF copied into the macOS DMG by packaging/macos/package.sh; includes the app icon and the free LittleCMS built-in sRGB profile"
-sha256 = "bedf1b23707b9e34157440e83f65464ff314fa9f6b1d39c7a8930d1645c2f8be"
+sha256 = "aa753089c08eea656863853df51b5e8b71f65414de78119ff0a64a87546f5bb9"
 
 [[fetched]]
 file = "PP-OCRv5_mobile_det.onnx"
