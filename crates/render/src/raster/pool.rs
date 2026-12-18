@@ -732,10 +732,10 @@ pub(super) fn worker(
                             let route = super::inks::Route { memo: &shared.inks, cancelled: &cancelled };
                             super::inks::render_page(&bytes, pdf, cache, &settings, &config, req, route)
                         }
-                        None => (Err(("the document could not be parsed".into(), false)), None),
+                        None => (Err(("the document could not be parsed".into(), false)), Vec::new()),
                     }
                 }))
-                .unwrap_or_else(|panic| (Err((format!("renderer crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)), None));
+                .unwrap_or_else(|panic| (Err((format!("renderer crashed on page {}: {}", req.page + 1, panic_message(&panic)), true)), Vec::new()));
                 let (r, ink) = r;
                 let mut request_warnings = take_warnings(&warnings);
                 request_warnings.extend(ink);
