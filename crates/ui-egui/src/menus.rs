@@ -732,7 +732,7 @@ mod tests {
                 vec!["edit.undo", "edit.redo"],
                 vec![CUT, "edit.copy", PASTE, DELETE, SELECT_ALL, ">Pages"],
                 vec!["comment.copy", "comment.paste"],
-                vec!["edit.column_select", "edit.snapshot"],
+                vec!["edit.column_select", "edit.snapshot", "edit.snapshot_vector"],
                 vec!["edit.attach", "form.clear"],
                 vec!["edit.find", "edit.replace", "edit.advanced_search"],
                 vec!["app.preferences"],
