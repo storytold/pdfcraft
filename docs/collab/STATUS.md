@@ -7948,3 +7948,27 @@ pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `5894943a1` merged (2026-12-18)
+
+`origin/main` moved six commits past `025abb893` to `5894943a1` (b55f35d2a Callout text box
+stays put when its font size shrinks, 624366786 count XFA prototype expansion instead of
+timing it, c4a40030d UI space-audit test waits for the frame, merges #10280, #10287, #10253;
+5 files +93/−21: annot modify/tests, ui-egui viewer test, xfa proto/tests). `merge-tree` rc 0
+for both branches; merged `--no-ff` as `565b2578f` (`feat/collab-adapter-projection`) and
+`fa8d9cbe1` (`collab/integration`). Both heads are 0 behind `origin/main` and their trees match;
+`.github` (fork base), `Cargo.toml`/`Cargo.lock` and the `craft-live` pin
+`copoka/craft-libs@83724dbd` are untouched (upstream `3d597d24` kept).
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at merge head `fa8d9cbe1`: `cargo xtask ci` 9/11 — fmt,
+pdf-deps, cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check,
+deny and parity green; nextest 10851 run, 10850 passed (18 slow), 1 failed, 33 skipped — the
+one failure is the known load-bounded sign timing
+`shared_annotation_arrays_are_judged_in_bounded_time` (27.7 s under parallel load), passing
+isolated on the same tree in 12.64 s; the other red is the known host-env upstream
+`crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x. Both branches pushed
+to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
