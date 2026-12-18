@@ -13210,6 +13210,17 @@ fn print_as_image_keeps_the_requested_dpi_when_every_page_fits() {
     }
 }
 
+/// A low-resolution print - 150 dpi is the most a print-permission-limited file may use - in
+/// grey and black only: the paper and colour steps change pixels, never page sizes. The
+/// 6000x100 banner is capped at 8192 px wide (98.3 dpi); the square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_in_monochrome_at_low_resolution() {
+    let sizes = [(6000.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 150.0, grayscale: true, black_only: true, colour: None };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey
 /// print solid black, near-white paper noise prints white, and nothing in between is left for a
 /// printer to screen.
