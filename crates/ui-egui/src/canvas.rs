@@ -1476,9 +1476,13 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             session.pending_edit = Some(edit);
         }
         finish.apply(fill, area_mark, session, &tool_cx);
-        // A custom stamp dragged from the stamps palette and dropped on a page, whatever the tool.
+        // A custom stamp dragged from the stamps palette and dropped on a page, whatever the tool. An edit already
+        // queued in this pass (a field's Tab or key) is kept: both go in as one step.
         if let Some(edit) = crate::stamps_ui::take_page_drop(ui, body.rect, &map, cx.tools.author) {
-            session.pending_edit = Some(edit);
+            session.pending_edit = Some(match session.pending_edit.take() {
+                Some(queued) => pdfcraft_engine::Edit::Batch { label: tl!("Add stamp").into(), edits: vec![queued, edit] },
+                None => edit,
+            });
         }
         if let Some(why) = finish.refused.take() {
             session.objects.notice = Some(why);
