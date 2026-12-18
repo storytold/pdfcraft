@@ -1283,6 +1283,38 @@ impl Sheet {
         moved
     }
 
+    /// Whether an open path built by one of `ranges` is still open when a later range begins.
+    fn path_across_ranges(&self, ranges: &[Range<usize>]) -> bool {
+        let mut owner: Vec<Option<usize>> = vec![None; self.ops.len()];
+        for (ri, range) in ranges.iter().enumerate() {
+            if let Some(slot) = owner.get_mut(range.start.min(range.end)..range.end.min(self.ops.len())) {
+                slot.fill(Some(ri));
+            }
+        }
+        let mut open = false;
+        let mut open_from: Option<usize> = None;
+        for (i, op) in self.ops.iter().enumerate() {
+            if open
+                && let (Some(ri), Some(from)) = (owner[i], open_from)
+                && ri != from
+            {
+                return true;
+            }
+            match op.op.as_slice() {
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => {
+                    open = true;
+                    open_from = owner[i];
+                }
+                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                    open = false;
+                    open_from = None;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Whether a path built by the operators of this sheet that are not in `ranges` is still open
     /// just before operator `at`.
     fn kept_path_open_before(&self, ranges: &[Range<usize>], at: usize) -> bool {
@@ -2243,6 +2275,11 @@ fn restack_inner(
         Restack::Back => {
             // Above backgrounds and watermarks already at the start, below everything else.
             let op = sheet.place_before(back_floor, &keep)?;
+            if op < back_floor {
+                return Err(EditError::Invalid(
+                    "the object can't move behind the background without changing its clip; it can't be restacked alone".into(),
+                ));
+            }
             (op, op)
         }
         Restack::Forward => {
@@ -2425,6 +2462,26 @@ fn restack_inner(
         }
         _ => false,
     });
+    if sheet.path_across_ranges(&moved_ranges) {
+        let breaks_path = selected.iter().any(|level| match &level.unit {
+            Unit::Ops(ranges) => ranges
+                .iter()
+                .any(|r| frames.get(&r.start).is_some_and(|frame| !(group_bare && frame.same_as(insert_frame)) && !frame.clips.is_empty())),
+            Unit::Entry(e) => {
+                let first = sheet.entry_ops[*e];
+                let end = sheet.entry_ops.get(e + 1).copied().unwrap_or(sheet.ops.len());
+                frames
+                    .get(&first)
+                    .is_some_and(|frame| !(frame.same_as(insert_frame) && sheet.self_contained(&(first..end))) && !frame.clips.is_empty())
+            }
+            _ => false,
+        });
+        if breaks_path {
+            return Err(EditError::Invalid(
+                "moving this object would separate a path from the operator that paints it; it can't be restacked alone".into(),
+            ));
+        }
+    }
     if !leaves_path_alone && sheet.kept_path_open_before(&moved_ranges, insert_op) {
         return Err(EditError::Invalid(
             "moving this object would separate a path from the operator that paints it; it can't be restacked alone".into(),

@@ -623,6 +623,8 @@ impl PdfCraftApp {
                     view.document_changed(ctx, &doc.info);
                     view.session.picked_image = None;
                     view.session.objects.clear();
+                    view.session.content.selected = None;
+                    view.session.content.select_added = None;
                     if let Some((page, target, ambiguous_before)) = target_image {
                         let page_images = doc.page_images(page);
                         re_resolve_image_selection(view, page, &target, ambiguous_before, &page_images);
