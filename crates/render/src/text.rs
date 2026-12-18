@@ -92,13 +92,18 @@ impl TextGlyph {
 pub fn fold_case(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        match c {
-            'I' | 'i' | '\u{130}' | '\u{131}' => out.push('i'),
-            'Σ' | 'σ' | 'ς' => out.push('σ'),
-            _ => out.extend(c.to_lowercase()),
-        }
+        fold_char_into(&mut out, c);
     }
     out
+}
+
+/// [`fold_case`] of the one character `c`, appended to `out`.
+fn fold_char_into(out: &mut String, c: char) {
+    match c {
+        'I' | 'i' | '\u{130}' | '\u{131}' => out.push('i'),
+        'Σ' | 'σ' | 'ς' => out.push('σ'),
+        _ => out.extend(c.to_lowercase()),
+    }
 }
 
 /// Byte ranges in `text` where `needle` occurs, with the find bar's rules ([`PageText::find_opts`]):

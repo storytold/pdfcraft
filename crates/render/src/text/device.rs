@@ -521,7 +521,23 @@ impl TextDevice {
 /// ffl glyphs to "LATIN SMALL LETTER F … I"). Nothing else is normalised. The glyph keeps its one
 /// box: the PDF gives no position for the letters inside it.
 pub(super) fn ligature_letters(text: String) -> String {
-    let letters = |c: char| match c {
+    if !text.chars().any(|c| ligature(c).is_some()) {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match ligature(c) {
+            Some(s) => out.push_str(s),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The letters that `c` stands for when it is a Latin compatibility ligature
+/// ([`ligature_letters`]), `None` for any other character.
+pub(super) fn ligature(c: char) -> Option<&'static str> {
+    match c {
         '\u{FB00}' => Some("ff"),
         '\u{FB01}' => Some("fi"),
         '\u{FB02}' => Some("fl"),
@@ -529,18 +545,7 @@ pub(super) fn ligature_letters(text: String) -> String {
         '\u{FB04}' => Some("ffl"),
         '\u{FB05}' | '\u{FB06}' => Some("st"),
         _ => None,
-    };
-    if !text.chars().any(|c| letters(c).is_some()) {
-        return text;
     }
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match letters(c) {
-            Some(s) => out.push_str(s),
-            None => out.push(c),
-        }
-    }
-    out
 }
 
 /// Whether `PDFCRAFT_TEXT_DEBUG` is set. `draw_glyph` runs once per glyph and `getenv` scans the
