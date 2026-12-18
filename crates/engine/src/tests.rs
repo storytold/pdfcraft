@@ -13162,6 +13162,54 @@ fn print_as_image_sizes_do_not_depend_on_page_order() {
     }
 }
 
+/// 14400 pt is the largest page `pdfcraft_create` writes (it clamps larger ones, and refuses
+/// a dpi below 1): at 72 dpi the banner is capped at 8192 px wide (8192/14400 scale, 40.96
+/// dpi), and the 200x200 square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_for_a_page_at_the_largest_side() {
+    let sizes = [(14_400.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 72.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// A page index past the end is refused by the scale pass before any page is rendered. The
+/// first page is one the renderer rejects (a 0.4 pt box), so the old render-as-you-go code
+/// failed on it first with the renderer's message; this asserts the missing index instead.
+#[test]
+fn print_as_image_refuses_a_missing_page() {
+    // One page, so index 1 is past the end: pre-fix the renderer rejects page 1 first,
+    // post-fix the scale pass refuses index 1 before rendering anything.
+    let err = rasterized(&[(0.4, 0.4)], &[0, 1], pdfcraft_print::Raster::default(), pdfcraft_print::Content::Document).unwrap_err();
+    assert_eq!(err, "page 2 does not exist");
+}
+
+/// When every page fits, the shared scale is the requested one: no page is rendered below
+/// the chosen dpi. Each picture XObject's pixel size is checked against its page at 600 dpi
+/// (one image is added per page, in page order).
+#[test]
+fn print_as_image_keeps_the_requested_dpi_when_every_page_fits() {
+    let sizes = [(200.0, 100.0), (100.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let pixels: Vec<(i64, i64)> = doc
+        .scan_objects()
+        .filter_map(|(_, o)| match &*o {
+            pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => Some((st.dict.int(b"Width")?, st.dict.int(b"Height")?)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pixels.len(), sizes.len(), "{pixels:?}");
+    for (&(pw, ph), &(w, h)) in pixels.iter().zip(&sizes) {
+        let want = (w * 600.0 / 72.0, h * 600.0 / 72.0);
+        assert!(
+            (pw as f64 - want.0).abs() <= want.0 * 0.01 && (ph as f64 - want.1).abs() <= want.1 * 0.01,
+            "{w}x{h} pt: {pw}x{ph} px, want {want:?}"
+        );
+    }
+}
+
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey
 /// print solid black, near-white paper noise prints white, and nothing in between is left for a
 /// printer to screen.

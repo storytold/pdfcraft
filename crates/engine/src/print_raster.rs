@@ -16,8 +16,9 @@ use crate::{Document, guard, print_layer_states};
 
 /// `doc`'s pages `pages` (0-based, each once, in the order given) as an image-only PDF, one
 /// page per entry, the size of the source page as displayed, drawing what `content` prints.
-/// A page too large for the renderer at `raster.dpi` lowers the resolution every page is
-/// rendered at, so all pages keep their source size in the shared-resolution image document.
+/// A page too large for the renderer at the requested resolution lowers the resolution every
+/// page is rendered at, so all pages keep their source size in the shared-resolution image
+/// document.
 pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
     let dpi = raster.dpi.clamp(72.0, 600.0);
     let src = doc.export_source();
