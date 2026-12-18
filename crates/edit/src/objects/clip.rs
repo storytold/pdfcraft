@@ -241,6 +241,7 @@ fn replay(
     }
     let mut crop_starts = BTreeMap::new();
     let mut crop_ends = BTreeSet::new();
+    let mut reused_crop_starts = BTreeSet::new();
     let mut in_scope_starts = BTreeSet::new();
     let mut in_scope_ranges = Vec::new();
     let mut wrapped_ranges = Vec::new();
@@ -254,8 +255,21 @@ fn replay(
                 crop_starts.insert(range.start, crop);
                 in_scope_ranges.push(range.clone());
             } else {
+                let enclosing = q_parent
+                    .keys()
+                    .copied()
+                    .filter(|&q| q < range.start && q_end.get(&q).is_some_and(|end| *end >= range.end.saturating_sub(1)))
+                    .max();
+                let reuse = enclosing.is_some_and(|q| {
+                    let end = q_end.get(&q).copied().unwrap_or(last.saturating_add(1));
+                    !keep.range(q + 1..end).any(|i| !range.contains(&i))
+                });
                 crop_starts.insert(range.start, crop);
-                crop_ends.insert(range.end);
+                if reuse {
+                    reused_crop_starts.insert(range.start);
+                } else {
+                    crop_ends.insert(range.end);
+                }
                 wrapped_ranges.push(range.clone());
             }
         }
@@ -274,14 +288,18 @@ fn replay(
         if let Some(&crop) = crop_starts.get(&i)
             && !in_scope_starts.contains(&i)
         {
-            if depth.saturating_add(crop_open) >= MAX_NESTING {
-                return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
+            if reused_crop_starts.contains(&i) {
+                push_crop(&mut out, ctm, ctm_ok, crop)?;
+            } else {
+                if depth.saturating_add(crop_open) >= MAX_NESTING {
+                    return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
+                }
+                out.push(Op::new("q", Vec::new()));
+                push_crop(&mut out, ctm, ctm_ok, crop)?;
+                crop_open += 1;
+                state_log.clear();
+                logging = true;
             }
-            out.push(Op::new("q", Vec::new()));
-            push_crop(&mut out, ctm, ctm_ok, crop)?;
-            crop_open += 1;
-            state_log.clear();
-            logging = true;
         }
         match op.op.as_slice() {
             b"q" => {

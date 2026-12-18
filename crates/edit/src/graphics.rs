@@ -317,6 +317,10 @@ const MAX_PATH_POINTS: usize = 400_000;
 /// space. A fill and a clip close every subpath; after a close, the next segment starts a new one
 /// where the last began. `None` once the outline holds more than [`MAX_PATH_POINTS`] pieces.
 fn subpaths(segs: &[Seg], points: &mut usize) -> Option<Vec<Vec<P>>> {
+    subpaths_with_tolerance(segs, points, CURVE_TOLERANCE)
+}
+
+fn subpaths_with_tolerance(segs: &[Seg], points: &mut usize, tolerance: f64) -> Option<Vec<Vec<P>>> {
     let mut out = Vec::new();
     let mut poly: Vec<P> = Vec::new();
     let mut start: Option<P> = None;
@@ -357,7 +361,7 @@ fn subpaths(segs: &[Seg], points: &mut usize) -> Option<Vec<Vec<P>>> {
                     start = start.or(Some(p1));
                 }
                 let from = poly.last().copied().unwrap_or(p1);
-                flatten_curve(from, p1, p2, p3, &mut poly, 0, points)?;
+                flatten_curve(from, p1, p2, p3, &mut poly, 0, points, tolerance)?;
             }
             Seg::Close => flush(&mut out, &mut poly),
         }
@@ -369,7 +373,7 @@ fn subpaths(segs: &[Seg], points: &mut usize) -> Option<Vec<Vec<P>>> {
 /// Add the points of a cubic Bézier from `p0` through `p1` and `p2` to `p3`, subdividing until every
 /// chord lies within [`CURVE_TOLERANCE`] of the curve in page space. `None` past
 /// [`MAX_PATH_POINTS`] points.
-fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, points: &mut usize) -> Option<()> {
+fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, points: &mut usize, tolerance: f64) -> Option<()> {
     // The distance of each control point from the chord segment bounds the curve's own
     // distance, including overshoot past either end of the chord.
     let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
@@ -379,7 +383,7 @@ fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, point
         let t = if length_sq == 0.0 { 0.0 } else { ((px * dx + py * dy) / length_sq).clamp(0.0, 1.0) };
         (px - t * dx).hypot(py - t * dy)
     };
-    let flat = off(p1).max(off(p2)) <= CURVE_TOLERANCE;
+    let flat = off(p1).max(off(p2)) <= tolerance;
     if flat {
         if !(*points <= MAX_PATH_POINTS) {
             return None;
@@ -396,8 +400,8 @@ fn flatten_curve(p0: P, p1: P, p2: P, p3: P, out: &mut Vec<P>, depth: u32, point
     let (ab, bc, cd) = (mid(p0, p1), mid(p1, p2), mid(p2, p3));
     let (abc, bcd) = (mid(ab, bc), mid(bc, cd));
     let centre = mid(abc, bcd);
-    flatten_curve(p0, ab, abc, centre, out, depth + 1, points)?;
-    flatten_curve(centre, bcd, cd, p3, out, depth + 1, points)
+    flatten_curve(p0, ab, abc, centre, out, depth + 1, points, tolerance)?;
+    flatten_curve(centre, bcd, cd, p3, out, depth + 1, points, tolerance)
 }
 
 /// The box of a polygon that is an axis-aligned rectangle (four vertices, every edge horizontal
@@ -1272,8 +1276,12 @@ fn stroke_meets(
     };
     let Some((raw_dash, phase)) = dash else {
         let mut unknown = false;
+        let mut curve_points = 0usize;
         let (mut current, mut start) = (None, None);
         for seg in segs {
+            if *work > MAX_CLIP_WORK {
+                return None;
+            }
             match *seg {
                 Seg::Move(p) => {
                     current = Some(p);
@@ -1283,6 +1291,7 @@ fn stroke_meets(
                     if let Some(from) = current {
                         match meets_ink(from, p, work) {
                             Some(true) => return Some(true),
+                            None if *work > MAX_CLIP_WORK => return None,
                             None => unknown = true,
                             Some(false) => {}
                         }
@@ -1291,18 +1300,20 @@ fn stroke_meets(
                 }
                 Seg::Curve(p1, p2, p3) => {
                     if let Some(from) = current {
-                        let mut points = 0usize;
                         let mut poly = vec![from];
-                        if flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points).is_some() {
-                            for edge in poly.windows(2) {
-                                match meets_ink(edge[0], edge[1], work) {
-                                    Some(true) => return Some(true),
-                                    None => unknown = true,
-                                    Some(false) => {}
-                                }
+                        let before = curve_points;
+                        let flat = flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut curve_points, CURVE_TOLERANCE);
+                        *work = work.saturating_add(curve_points.saturating_sub(before));
+                        if *work > MAX_CLIP_WORK || flat.is_none() {
+                            return None;
+                        }
+                        for edge in poly.windows(2) {
+                            match meets_ink(edge[0], edge[1], work) {
+                                Some(true) => return Some(true),
+                                None if *work > MAX_CLIP_WORK => return None,
+                                None => unknown = true,
+                                Some(false) => {}
                             }
-                        } else {
-                            unknown = true;
                         }
                     }
                     current = Some(p3);
@@ -1311,6 +1322,7 @@ fn stroke_meets(
                     if let (Some(from), Some(to)) = (current, start) {
                         match meets_ink(from, to, work) {
                             Some(true) => return Some(true),
+                            None if *work > MAX_CLIP_WORK => return None,
                             None => unknown = true,
                             Some(false) => {}
                         }
@@ -1321,6 +1333,7 @@ fn stroke_meets(
         }
         match closing(current, start, work) {
             Some(true) => return Some(true),
+            None if *work > MAX_CLIP_WORK => return None,
             None => unknown = true,
             Some(false) => {}
         }
@@ -1367,6 +1380,7 @@ fn stroke_meets(
         }
         let dir = ((lb.0 - la.0) / length, (lb.1 - la.1) / length);
         let mut used = 0.0;
+        let mut uncertain = false;
         while used < length - 1e-12 {
             *work = work.saturating_add(1);
             if *work > MAX_CLIP_WORK {
@@ -1382,8 +1396,11 @@ fn stroke_meets(
                 let a = (la.0 + dir.0 * t0, la.1 + dir.1 * t0);
                 let b = (la.0 + dir.0 * t1, la.1 + dir.1 * t1);
                 let (pa, pb) = (matrix.apply(a.0, a.1), matrix.apply(b.0, b.1));
-                if meets_ink(pa, pb, work)? {
-                    return Some(true);
+                match meets_ink(pa, pb, work) {
+                    Some(true) => return Some(true),
+                    None if *work > MAX_CLIP_WORK => return None,
+                    None => uncertain = true,
+                    Some(false) => {}
                 }
             }
             used += step;
@@ -1405,9 +1422,13 @@ fn stroke_meets(
                 }
             }
         }
-        Some(false)
+        if uncertain { None } else { Some(false) }
     };
+    let mut curve_points = 0usize;
     for seg in segs {
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
         match *seg {
             Seg::Move(p) => {
                 current = Some(p);
@@ -1420,6 +1441,7 @@ fn stroke_meets(
                 if let Some(from) = current {
                     match edge(from, p, &mut idx, &mut remaining, &mut on, work) {
                         Some(true) => return Some(true),
+                        None if *work > MAX_CLIP_WORK => return None,
                         None => unknown = true,
                         Some(false) => {}
                     }
@@ -1428,18 +1450,20 @@ fn stroke_meets(
             }
             Seg::Curve(p1, p2, p3) => {
                 if let Some(from) = current {
-                    let mut points = 0usize;
                     let mut poly = vec![from];
-                    if flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut points).is_some() {
-                        for pair in poly.windows(2) {
-                            match edge(pair[0], pair[1], &mut idx, &mut remaining, &mut on, work) {
-                                Some(true) => return Some(true),
-                                None => unknown = true,
-                                Some(false) => {}
-                            }
+                    let before = curve_points;
+                    let flat = flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut curve_points, CURVE_TOLERANCE);
+                    *work = work.saturating_add(curve_points.saturating_sub(before));
+                    if *work > MAX_CLIP_WORK || flat.is_none() {
+                        return None;
+                    }
+                    for pair in poly.windows(2) {
+                        match edge(pair[0], pair[1], &mut idx, &mut remaining, &mut on, work) {
+                            Some(true) => return Some(true),
+                            None if *work > MAX_CLIP_WORK => return None,
+                            None => unknown = true,
+                            Some(false) => {}
                         }
-                    } else {
-                        unknown = true;
                     }
                 }
                 current = Some(p3);
@@ -1448,6 +1472,7 @@ fn stroke_meets(
                 if let (Some(from), Some(to)) = (current, start) {
                     match edge(from, to, &mut idx, &mut remaining, &mut on, work) {
                         Some(true) => return Some(true),
+                        None if *work > MAX_CLIP_WORK => return None,
                         None => unknown = true,
                         Some(false) => {}
                     }
@@ -1462,6 +1487,7 @@ fn stroke_meets(
     {
         match edge(from, to, &mut idx, &mut remaining, &mut on, work) {
             Some(true) => return Some(true),
+            None if *work > MAX_CLIP_WORK => return None,
             None => unknown = true,
             Some(false) => {}
         }
@@ -1483,6 +1509,159 @@ fn dashed_stroke_meets(
     work: &mut usize,
 ) -> Option<bool> {
     stroke_meets(segs, Some((dash, phase)), closed, reach, matrix, rect, shapes, head, work)
+}
+
+/// The painted extent of an unclipped dashed stroke, or `None` when the work budget cannot settle
+/// it. `Some(None)` means no dash paints an interval.
+#[allow(clippy::too_many_arguments)]
+fn dashed_stroke_bounds(
+    segs: &[Seg],
+    raw_dash: &[f64],
+    phase: f64,
+    closed: bool,
+    reach: [f64; 2],
+    matrix: &Matrix,
+    work: &mut usize,
+) -> Option<Option<[f64; 4]>> {
+    let inverse = matrix.invert()?;
+    let doubled: Option<Vec<f64>> = (raw_dash.len() % 2 == 1).then(|| raw_dash.iter().chain(raw_dash).copied().collect());
+    let dash: &[f64] = doubled.as_deref().unwrap_or(raw_dash);
+    let total: f64 = dash.iter().sum();
+    if !(total > 0.0) {
+        return None;
+    }
+    let n = dash.len();
+    let mut idx = 0usize;
+    let mut rem_start = phase.rem_euclid(total);
+    while rem_start > 0.0 {
+        *work = work.saturating_add(1);
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
+        if dash[idx] <= 0.0 {
+            idx = (idx + 1) % n;
+        } else if rem_start >= dash[idx] {
+            rem_start -= dash[idx];
+            idx = (idx + 1) % n;
+        } else {
+            break;
+        }
+    }
+    let initial_idx = idx;
+    let initial_remaining = if dash[idx] <= 0.0 { 0.0 } else { dash[idx] - rem_start };
+    let initial_on = idx % 2 == 0;
+    let mut remaining = initial_remaining;
+    let mut on = initial_on;
+    let mut bounds: Option<[f64; 4]> = None;
+    let include = |a: P, b: P, bounds: &mut Option<[f64; 4]>| -> bool {
+        let (pa, pb) = (matrix.apply(a.0, a.1), matrix.apply(b.0, b.1));
+        let r = [pa.0.min(pb.0) - reach[0], pa.1.min(pb.1) - reach[1], pa.0.max(pb.0) + reach[0], pa.1.max(pb.1) + reach[1]];
+        if !r.iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        *bounds = Some(match *bounds {
+            Some(old) => [old[0].min(r[0]), old[1].min(r[1]), old[2].max(r[2]), old[3].max(r[3])],
+            None => r,
+        });
+        true
+    };
+    let mut edge =
+        |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize, bounds: &mut Option<[f64; 4]>| -> Option<()> {
+            let (la, lb) = (inverse.apply(from.0, from.1), inverse.apply(to.0, to.1));
+            let length = (lb.0 - la.0).hypot(lb.1 - la.1);
+            if !length.is_finite() || length <= 0.0 {
+                return Some(());
+            }
+            let dir = ((lb.0 - la.0) / length, (lb.1 - la.1) / length);
+            let mut used = 0.0;
+            while used < length - 1e-12 {
+                *work = work.saturating_add(1);
+                if *work > MAX_CLIP_WORK {
+                    return None;
+                }
+                let step = remaining.min(length - used).max(0.0);
+                if step <= 1e-12 && *remaining > 1e-12 {
+                    return None;
+                }
+                if *on && step > 1e-12 {
+                    let a = (la.0 + dir.0 * used, la.1 + dir.1 * used);
+                    let b = (la.0 + dir.0 * (used + step), la.1 + dir.1 * (used + step));
+                    if !include(a, b, bounds) {
+                        return None;
+                    }
+                }
+                used += step;
+                *remaining -= step;
+                if *remaining <= 1e-12 {
+                    let mut moved = 0;
+                    loop {
+                        *work = work.saturating_add(1);
+                        if *work > MAX_CLIP_WORK {
+                            return None;
+                        }
+                        *idx = (*idx + 1) % n;
+                        *on = *idx % 2 == 0;
+                        *remaining = dash[*idx].max(0.0);
+                        moved += 1;
+                        if *remaining > 1e-12 || moved > n {
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(())
+        };
+    let mut current: Option<P> = None;
+    let mut start: Option<P> = None;
+    let mut curve_points = 0usize;
+    for seg in segs {
+        if *work > MAX_CLIP_WORK {
+            return None;
+        }
+        match *seg {
+            Seg::Move(p) => {
+                current = Some(p);
+                start = Some(p);
+                idx = initial_idx;
+                remaining = initial_remaining;
+                on = initial_on;
+            }
+            Seg::Line(p) => {
+                if let Some(from) = current {
+                    edge(from, p, &mut idx, &mut remaining, &mut on, work, &mut bounds)?;
+                }
+                current = Some(p);
+            }
+            Seg::Curve(p1, p2, p3) => {
+                if let Some(from) = current {
+                    let mut poly = vec![from];
+                    let before = curve_points;
+                    let flat = flatten_curve(from, p1, p2, p3, &mut poly, 0, &mut curve_points, CURVE_TOLERANCE);
+                    *work = work.saturating_add(curve_points.saturating_sub(before));
+                    if *work > MAX_CLIP_WORK || flat.is_none() {
+                        return None;
+                    }
+                    for pair in poly.windows(2) {
+                        edge(pair[0], pair[1], &mut idx, &mut remaining, &mut on, work, &mut bounds)?;
+                    }
+                }
+                current = Some(p3);
+            }
+            Seg::Close => {
+                if let (Some(from), Some(to)) = (current, start) {
+                    edge(from, to, &mut idx, &mut remaining, &mut on, work, &mut bounds)?;
+                }
+                current = start;
+            }
+        }
+    }
+    if closed
+        && let (Some(from), Some(to)) = (current, start)
+        && from != to
+    {
+        edge(from, to, &mut idx, &mut remaining, &mut on, work, &mut bounds)?;
+    }
+    Some(bounds)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1747,6 +1926,9 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
             apply_matrix(&mut matrix, &mut matrix_ok, op);
         } else if keyword == b"n" || paint_operator(keyword) {
             let painted = paint_operator(keyword) && !in_text && !path_bad;
+            if painted && segments.bad {
+                return Err(EditError::Invalid("a path on this page can't be read, so its graphics can't be listed".into()));
+            }
             let stroking = matches!(keyword, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
             let reach = if stroking { stroke_reach(stroke_width, &matrix) } else { [0.0; 2] };
             let path_box = path.rect();
@@ -1838,6 +2020,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                 };
                 if let Some(rect) = visible {
                     let fills = matches!(keyword, b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*");
+                    let combined = matches!(keyword, b"B" | b"B*" | b"b" | b"b*");
                     let fill_only = painted && !stroking;
                     // A non-rectangular clip's bounding box spans more than the region it leaves
                     // visible, so only a rectangular clip can make a fill the page's background.
@@ -1845,16 +2028,41 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     let mut polygons = None;
                     let mut listed_fill = true;
                     let mut visible_rect = rect;
-                    if fill_only || background_candidate {
-                        let polys = subpaths(&segments.segs, &mut points).ok_or_else(|| {
+                    if painted && stroking && !combined && !dash.is_empty() {
+                        let Some(extent) =
+                            dashed_stroke_bounds(&segments.segs, &dash, dash_phase, matches!(keyword, b"s"), reach, &path_matrix, &mut work)
+                        else {
+                            return Err(EditError::Invalid("a dashed stroke on this page can't be measured, so its graphics can't be listed".into()));
+                        };
+                        match extent.and_then(|extent| intersection(extent, rect)) {
+                            Some(extent) => visible_rect = extent,
+                            None => listed_fill = false,
+                        }
+                    }
+                    if listed_fill && (fill_only || background_candidate) {
+                        let mut tolerance = CURVE_TOLERANCE;
+                        let mut polys = subpaths_with_tolerance(&segments.segs, &mut points, tolerance).ok_or_else(|| {
                             EditError::Invalid("a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into())
                         })?;
                         if fill_only {
-                            match visible_fill_bounds(&polys, keyword == b"f*", &shapes, shape_head, rect, &mut work).ok_or_else(|| {
-                                EditError::Invalid(
-                                    "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
-                                )
-                            })? {
+                            let has_curves = segments.segs.iter().any(|seg| matches!(seg, Seg::Curve(..)));
+                            let bounds = loop {
+                                let Some(bounds) = visible_fill_bounds(&polys, keyword == b"f*", &shapes, shape_head, rect, &mut work) else {
+                                    return Err(EditError::Invalid(
+                                        "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
+                                    ));
+                                };
+                                if bounds.is_some() || !has_curves || tolerance <= 1e-7 {
+                                    break bounds;
+                                }
+                                tolerance /= 16.0;
+                                polys = subpaths_with_tolerance(&segments.segs, &mut points, tolerance).ok_or_else(|| {
+                                    EditError::Invalid(
+                                        "a path on this page is too detailed to tell what it paints, so its graphics can't be listed".into(),
+                                    )
+                                })?;
+                            };
+                            match bounds {
                                 Some(bounds) => visible_rect = bounds,
                                 None => listed_fill = false,
                             }

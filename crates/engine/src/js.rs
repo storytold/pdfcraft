@@ -1060,7 +1060,7 @@ impl Session {
         }
         let doc = self.doc_mut(id)?;
         doc.js_output.append(out);
-        Ok(doc.content_generation != before)
+        Ok(doc.generation != before)
     }
 
     /// Run signature field `field`'s XFA signing scripts for `event` in document `id`: `preSign`
