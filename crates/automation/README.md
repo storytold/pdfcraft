@@ -180,14 +180,16 @@ right are matched with theirs and with the page's, and its top, middle and botto
 axis on its own. The nearest line within `tolerance` screen pixels (default 6) at `zoom` (default
 1) wins. At equal distance two edges win over an edge and a centre, then the nearer box, objects
 before the page. Pass the boxes being moved in `ignore`; an entry that names nothing on the page is
-refused. A hidden widget is no target, but `ignore` may name it. For a resize, `resize` names the edges the handle drags (one of `left`/`right`, one of
+refused, except as below when the page's objects can't be read. A hidden widget is no target, but `ignore` may name it. For a resize, `resize` names the edges the handle drags (one of `left`/`right`, one of
 `top`/`bottom`); only they snap and move.
 
 It returns the landed `rect`, the `offset`, `snapped: {x, y}` and `guides`. Each guide has its
 `orientation`, `from` and `to` points, the moved box's `edge`, the `target` (an object, comment,
 field widget or the page) and the `target_edge`. At most 256 boxes are considered, nearest first
 (`considered`, `truncated`). When the page's objects can't be read, comments, fields and the page
-still snap and `warnings` says why the objects were left out. The geometry is
+still snap and `warnings` says why the objects were left out. An `ignore` entry that names an object
+can't be checked then: it is accepted, and `warnings` lists it as unchecked. A caller that needs
+every entry checked reads `warnings` before it uses the result. The geometry is
 `pdfcraft_geom::snap`: the tool maps `rect` into user space and snaps it through the page's crop
 box, `/Rotate` and shown size with `snap_user`. The tool is read-only. The desktop canvas doesn't
 snap or draw these guides yet.
