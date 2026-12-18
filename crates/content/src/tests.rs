@@ -572,7 +572,22 @@ fn parse_limited_stops_at_the_operator_ceiling() {
     let pieces = Pieces::join(&[b"q\n".repeat(10), b"Q\n".repeat(10)]);
     assert_eq!(pieces.parse_limited(20).map(|p| p.ops.len()), Some(20));
     assert!(pieces.parse_limited(19).is_none());
-    // Same result as parse() when it fits.
-    assert_eq!(pieces.parse_limited(100).unwrap().ops, pieces.parse().ops);
+    // Same result as parse() when it fits, every field of it.
+    assert_eq!(pieces.parse_limited(100), Some(pieces.parse()));
+    assert_eq!(pieces.parse_limited(usize::MAX), Some(pieces.parse()));
     assert!(pieces.parse_limited(0).is_none());
+
+    // Skipped bytes, a comment running into the next piece and an inline image with no `EI`
+    // are counted the same way as parse() counts them.
+    let pieces = Pieces::join(&[b"q ) % outgoing".as_slice(), b"still a comment\nQ BI /W 4 /H 1 /BPC 8 /CS /G ID abc"]);
+    let full = pieces.parse();
+    assert!(full.skipped > 0 && full.ambiguous_images == 1, "{full:?}");
+    assert_eq!(pieces.comment_edges(&full), vec![(false, true), (true, false)]);
+    assert_eq!(pieces.parse_limited(full.ops.len()), Some(full.clone()));
+    assert_eq!(pieces.parse_limited(usize::MAX), Some(full));
+
+    // An empty stream fits any ceiling, zero included.
+    let empty = Pieces::join::<&[u8]>(&[]);
+    assert_eq!(empty.parse_limited(0), Some(Parsed::default()));
+    assert_eq!(empty.parse_limited(usize::MAX), Some(empty.parse()));
 }
