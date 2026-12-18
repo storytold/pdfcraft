@@ -2785,3 +2785,46 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
 }
+
+#[test]
+fn named_form_edits_refresh_the_open_editor_without_overwriting_typing() {
+    use crate::control::{call, ok};
+    use serde_json::json;
+
+    let mut h = harness();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state_mut().attach_control(craft::automation::ControlChannel::new(rx), None);
+    click_field(&mut h, "name", 0);
+    ok(&mut h, &tx, "form.set", json!({"name":"name","value":"Ada"}));
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "Ada");
+    click_field(&mut h, "city", 0);
+    assert_eq!(value(&h, "name"), ["Ada"]);
+    h.event(egui::Event::Text("Paris".into()));
+    h.run_steps(2);
+    assert!(call(&mut h, &tx, "form.set", json!({"name":"city","value":"Rome"})).is_err());
+    ok(&mut h, &tx, "form.set", json!({"name":"agree","value":true}));
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "Paris");
+    assert!(value(&h, "city").is_empty(), "the unrelated edit did not commit the draft");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(value(&h, "city"), ["Paris"]);
+    assert_eq!(value(&h, "agree"), ["Yes"]);
+}
+
+#[test]
+fn named_form_edits_do_not_echo_password_field_values() {
+    use crate::control::ok;
+    use serde_json::json;
+
+    let mut h = harness();
+    let (tx, rx) = std::sync::mpsc::channel();
+    h.state_mut().attach_control(craft::automation::ControlChannel::new(rx), None);
+    set_city(&mut h, pdfcraft_engine::FieldProps { flags: vec![(pdfcraft_engine::field_flags::PASSWORD, true)], ..Default::default() });
+    let typed = "sample text";
+    let reply = ok(&mut h, &tx, "form.set", json!({"name":"city","value":typed}));
+    assert_eq!(value(&h, "city"), [typed]);
+    let fields = ok(&mut h, &tx, "form.fields", json!({}));
+    assert!(!reply.to_string().contains(typed) && !fields.to_string().contains(typed));
+    let city = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "city").unwrap();
+    assert!(city["value"].is_null());
+}
