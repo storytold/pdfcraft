@@ -164,10 +164,11 @@ impl Automation {
         out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
         if which == PageBox::Media {
             // A new media box leaves the other boxes as stored; say which ones it no longer contains.
-            out["boxes_outside"] = match doc.boxes_outside_media(&pages) {
-                Ok(list) => json!(list.iter().map(box_outside).collect::<Vec<_>>()),
-                Err(e) => return Err(failed(format!("the media box was set, but its pages could not be read back: {e}"))),
-            };
+            // The box is set and undoable by now, so a failed read-back is a field, not a failed call.
+            match doc.boxes_outside_media(&pages) {
+                Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
+                Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
+            }
         }
         Ok(out)
     }

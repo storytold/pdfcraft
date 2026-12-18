@@ -505,8 +505,8 @@ trailer << /Root 1 0 R >>
     .into_bytes()
 }
 
-/// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; whether a notice is shown, and whether it names both boxes and the page.
-fn shrink_media_box(crop: &str, trim: &str) -> (bool, bool) {
+/// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
+fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
     let bytes = boxed_fixture(crop, trim);
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -528,18 +528,20 @@ fn shrink_media_box(crop: &str, trim: &str) -> (bool, bool) {
     h.run_steps(4);
     let s = h.state();
     assert_eq!(s.session.get(s.views[0].id).unwrap().page_boxes()[0][0], [72.0, 72.0, 228.0, 328.0], "the media box was set");
-    let shown = h.query_by_label_contains("The media box does not contain").is_some();
-    (shown, h.query_by_label_contains("CropBox, TrimBox on 1 page.").is_some())
+    crate::support::shown_notice(&h)
 }
 
 #[test]
 fn a_media_box_that_leaves_boxes_outside_says_which() {
-    let (_, named) = shrink_media_box("[0 0 300 400]", "[10 10 290 390]");
-    assert!(named, "the notice names the crop and trim boxes the new media box does not contain");
+    let notice = shrink_media_box("[0 0 300 400]", "[10 10 290 390]").unwrap_or_default();
+    assert!(
+        notice.contains("CropBox") && notice.contains("TrimBox") && notice.contains("1 page"),
+        "the notice names the crop and trim boxes the new media box does not contain, and the one page: {notice}"
+    );
 }
 
 #[test]
 fn a_media_box_that_contains_the_other_boxes_shows_no_warning() {
-    let (shown, _) = shrink_media_box("[100 100 200 300]", "[110 110 190 290]");
-    assert!(!shown, "no box is outside, so there is nothing to say");
+    let notice = shrink_media_box("[100 100 200 300]", "[110 110 190 290]").unwrap_or_default();
+    assert!(!notice.contains("CropBox") && !notice.contains("TrimBox"), "no box is outside, so there is nothing to say");
 }

@@ -3124,8 +3124,9 @@ fn a_box_a_thousandth_past_the_media_box_is_still_listed() {
     assert_eq!(found, [PageBox::Bleed, PageBox::Trim], "the art box is within the tolerance");
 }
 
-/// ISO 32000-2 §7.9.5: a rectangle is an array of four numbers. One with an entry that isn't a
-/// number, or with more than four entries, is not a box, so it is never reported.
+/// ISO 32000-2 §7.9.5: a rectangle is an array of four numbers. One whose first four entries aren't
+/// all numbers is not a box, so it is never reported; entries after the fourth are ignored, as the
+/// reader ignores them, so such a box is reported like any other.
 #[test]
 fn a_box_with_an_entry_that_is_not_a_number_is_never_reported() {
     let doc = open(build(
@@ -3138,7 +3139,11 @@ fn a_box_with_an_entry_that_is_not_a_number_is_never_reported() {
         "/Root 1 0 R",
     ));
     let found: Vec<(PageBox, [f64; 4])> = boxes_outside_media(&doc, &[0]).unwrap().iter().map(|b| (b.which, b.rect)).collect();
-    assert_eq!(found, [(PageBox::Trim, [0.0, 0.0, 300.0, 200.0])], "an indirect number still counts");
+    assert_eq!(
+        found,
+        [(PageBox::Bleed, [0.0, 0.0, 200.0, 200.0]), (PageBox::Trim, [0.0, 0.0, 300.0, 200.0])],
+        "an extra entry is ignored and an indirect number still counts"
+    );
 }
 
 #[test]

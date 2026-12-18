@@ -411,9 +411,19 @@ impl PdfCraftApp {
 
     /// Tells the user which boxes on `pages` the media box just set does not contain, if any.
     fn notify_boxes_outside(&mut self, id: DocId, pages: &[usize]) {
-        let found = self.session.get(id).and_then(|d| d.boxes_outside_media(pages).ok()).unwrap_or_default();
-        if let Some(text) = boxes_outside_text(&found) {
-            self.notify(text);
+        let checked = match self.session.get(id) {
+            Some(d) => d.boxes_outside_media(pages),
+            None => Err("the document can't be read".to_string()),
+        };
+        match checked {
+            Ok(found) => {
+                if let Some(text) = boxes_outside_text(&found) {
+                    self.notify(text);
+                }
+            }
+            Err(e) => {
+                self.notify(crate::i18n::fmt(tl!("The media box was set, but the boxes outside it could not be checked: {error}"), &[("error", &e)]))
+            }
         }
     }
 }
@@ -429,7 +439,9 @@ fn boxes_outside_text(found: &[pdfcraft_engine::BoxOutside]) -> Option<String> {
     let lang = crate::i18n::current();
     let pages = crate::i18n::trn(lang, pages.len() as u64, "{n} page", "{n} pages");
     Some(crate::i18n::fmt(
-        tl!("The media box does not contain the {boxes} on {pages}. They are kept as they were, and viewers cut them to the media box."),
+        tl!(
+            "The media box does not contain the {boxes} on {pages}. They are kept as they were. Viewers cut each one to the media box, or show the crop box when none of it is inside."
+        ),
         &[("boxes", &names.join(", ")), ("pages", &pages)],
     ))
 }
