@@ -13,10 +13,10 @@
 //!   use are removed, so they can't collide with the new ones;
 //! - each source's top-level elements go, in order, under one `Document` element. A source's own
 //!   top-level `Document` element becomes a `Part`, since documents don't nest;
-//! - the role and class maps are merged. Where two sources map the same name differently, the
-//!   first source's entry stands. For a role, that changes what the later source's elements are,
-//!   so the PDF/UA claim goes. For a class it changes the attributes the later source's `/C`
-//!   names; the claim stays, as the elements' types and reading order don't change;
+//! - the role and class maps are merged. Where two sources map the same role differently, the
+//!   first source's entry stands, which changes what the later source's elements are, so the
+//!   PDF/UA claim goes. A class the later source gives other attributes takes a new name
+//!   (`Class-2`, …) and its elements' `/C` name that, so each keeps its own attributes;
 //! - the sources' namespaces (the root's `/Namespaces` and the elements' `/NS`) are listed in the
 //!   combined root's `/Namespaces`. With any, or under a PDF/UA-2 claim, the new `Document` is in
 //!   the PDF 2.0 standard structure namespace. A source's `Document` in another namespace can't
@@ -210,6 +210,8 @@ impl Tags {
                 self.kids.push(Object::Ref(copy));
             }
         }
+        // This source's class names an earlier source gives other attributes → their new names.
+        let mut renamed_classes: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
         for (key, map) in [(b"RoleMap".as_slice(), &mut self.role_map), (b"ClassMap".as_slice(), &mut self.class_map)] {
             let Some(theirs) = root.get(key).map(|m| src.resolve(m)).and_then(|m| m.as_dict().cloned()) else { continue };
             let role_map = key == b"RoleMap";
@@ -218,18 +220,31 @@ impl Tags {
                 if role_map && !matches!(value, Object::Name(_)) {
                     continue;
                 }
+                let mut target = name.clone();
                 if let Some(earlier) = map.get(name) {
-                    // The first source's entry stands. A role it maps elsewhere would change what
-                    // this source's elements are, so the result no longer meets PDF/UA.
-                    if role_map && earlier != value {
-                        self.ua = None;
+                    if role_map {
+                        // The first source's entry stands. A role it maps elsewhere would change
+                        // what this source's elements are, so the result no longer meets PDF/UA.
+                        if earlier != value {
+                            self.ua = None;
+                        }
+                        continue;
                     }
-                    continue;
+                    if same_value(out, earlier, src, value, &mut 0) {
+                        continue;
+                    }
+                    // A class the earlier source gives other attributes: this source's takes a
+                    // free name, and its elements' `/C` follow, so each keeps its own attributes.
+                    target = free_name(name, |n| map.contains(n) || theirs.contains(n));
+                    renamed_classes.insert(name.clone(), target.clone());
                 }
                 // With the elements' cache and budget: entries sharing a value share one copy.
                 let copied = walk.value(out, value, 0)?;
-                map.set(name.clone(), copied);
+                map.set(target, copied);
             }
+        }
+        if !renamed_classes.is_empty() {
+            rename_classes(out, &walk.order, &renamed_classes)?;
         }
         walk.resolve_refs(out)?;
         if walk.cut || walk.nodes > MAX_NODES {
@@ -792,6 +807,69 @@ fn rename_headers(attr: &mut Dict, renamed: &HashMap<Vec<u8>, Vec<u8>>) -> bool 
         attr.set(b"Headers".to_vec(), Object::Array(headers));
     }
     changed
+}
+
+/// How many values one class-map comparison reads before it calls them different.
+const MAX_COMPARED: usize = 4096;
+
+/// Whether `a` in `out` and `b` in `src` hold the same value (references followed). Past
+/// [`MAX_VALUE_DEPTH`] or [`MAX_COMPARED`] values (`compared`), or with a stream, they count as
+/// different: a class then takes a new name, which loses nothing.
+fn same_value(out: &Document, a: &Object, src: &Document, b: &Object, compared: &mut usize) -> bool {
+    fn walk(out: &Document, a: &Object, src: &Document, b: &Object, depth: usize, compared: &mut usize) -> bool {
+        *compared = compared.saturating_add(1);
+        if depth > MAX_VALUE_DEPTH || *compared > MAX_COMPARED {
+            return false;
+        }
+        let (a, b) = (out.resolve(a), src.resolve(b));
+        match (&*a, &*b) {
+            (Object::Dict(x), Object::Dict(y)) => {
+                x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| walk(out, v, src, w, depth + 1, compared)))
+            }
+            (Object::Array(x), Object::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| walk(out, v, src, w, depth + 1, compared)),
+            (Object::Stream(_), _) | (_, Object::Stream(_)) | (Object::Ref(_), _) | (_, Object::Ref(_)) => false,
+            (x, y) => x == y,
+        }
+    }
+    walk(out, a, src, b, 0, compared)
+}
+
+/// `name` with the first suffix `-2`, `-3`… that `taken` says is free.
+fn free_name(name: &[u8], taken: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+    let mut n: u64 = 2;
+    loop {
+        let mut candidate = name.to_vec();
+        candidate.extend_from_slice(format!("-{n}").as_bytes());
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n = n.saturating_add(1);
+    }
+}
+
+/// Point the class names (`/C`: a name, or an array of names and revision numbers) of the copied
+/// elements `order` at their new names in `renamed`.
+fn rename_classes(out: &mut Document, order: &[ObjRef], renamed: &HashMap<Vec<u8>, Vec<u8>>) -> Result<(), OrganizeError> {
+    let rename = |o: &Object| match o {
+        Object::Name(n) => renamed.get(n.as_slice()).map(|new| Object::Name(new.clone())),
+        _ => None,
+    };
+    for copy in order {
+        let Some(classes) = out.get(*copy).as_dict().and_then(|d| d.get(b"C").cloned()) else { continue };
+        let classes = out.resolve(&classes);
+        let value = match &*classes {
+            Object::Array(list) if list.iter().any(|c| rename(c).is_some()) => {
+                Object::Array(list.iter().map(|c| rename(c).unwrap_or_else(|| c.clone())).collect())
+            }
+            other => match rename(other) {
+                Some(new) => new,
+                None => continue,
+            },
+        };
+        // Set on the element itself, as a direct value: an indirect array it named stays as it was.
+        out.update_dict(*copy, |d| d.set(b"C".to_vec(), value))?;
+    }
+    Ok(())
 }
 
 /// Set `key` (`/StructParents` or `/StructParent`) on the copied page, stream or annotation `r`.

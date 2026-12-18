@@ -490,6 +490,38 @@ fn combine_drops_the_pdfua_claim_when_a_role_means_something_else() {
     assert!(ua_claim(&combine(&[("a", &a), ("b", &same)]).unwrap()).is_some());
 }
 
+#[test]
+fn combine_renames_a_class_another_source_gives_other_attributes() {
+    // Both files name a class /Header, with a /Scope of /Column in A and /Row in B. Before, B's
+    // entry was skipped, so B's heading took A's attributes.
+    let with_class = |p: &str, scope: &str, c: &str| {
+        let mut objs = tagged_objects(p, "en-US", "H1", Some("pdfuaid:part=\"1\""));
+        objs[8] = format!(
+            "<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 /RoleMap << /Heading /H1 >> /ClassMap << /Header << /O /Table /Scope /{scope} >> >> /IDTree 15 0 R >>"
+        );
+        objs[10] = format!("<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 /ID (h-{p}) /Alt (Heading {p}) /C {c} >>");
+        build_tagged(&objs)
+    };
+    let (a, b, c) = (with_class("A", "Column", "/Header"), with_class("B", "Row", "[/Header 0]"), with_class("C", "Column", "/Header"));
+    let out = full_roundtrip(&combine(&[("a", &a), ("b", &b), ("c", &c)]).unwrap());
+    let class_map = out.resolve(tree_root(&out).unwrap().get(b"ClassMap").unwrap()).as_dict().cloned().unwrap();
+    let scope = |class: &[u8]| {
+        let attrs = out.resolve(class_map.get(class).unwrap_or_else(|| panic!("no class {}", String::from_utf8_lossy(class))));
+        attrs.as_dict().and_then(|d| d.name(b"Scope").map(<[u8]>::to_vec)).unwrap()
+    };
+    assert_eq!(class_map.len(), 2, "C gives /Header the same attributes as A: no new name");
+    assert_eq!(scope(b"Header"), b"Column");
+    assert_eq!(scope(b"Header-2"), b"Row");
+    let class_of = |alt: &str| {
+        let e = all_elements(&out).into_iter().find(|e| text(e, b"Alt") == alt).expect("the heading");
+        out.resolve(e.get(b"C").unwrap()).as_ref().clone()
+    };
+    assert_eq!(class_of("Heading A"), Object::name("Header"));
+    assert_eq!(class_of("Heading B"), Object::Array(vec![Object::name("Header-2"), Object::Int(0)]));
+    assert_eq!(class_of("Heading C"), Object::name("Header"));
+    assert!(ua_claim(&out).is_some(), "every element keeps its own attributes");
+}
+
 /// [`tagged_objects`] in the PDF 2.0 namespace (object 18), with a MathML namespace (19) listed
 /// too, claiming PDF/UA-2; its `Document` element in the namespace `document_ns`.
 fn namespaced_objects(p: &str, document_ns: u32) -> Vec<String> {
