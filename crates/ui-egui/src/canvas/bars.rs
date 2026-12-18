@@ -376,14 +376,11 @@ fn warned_notice(
     let n = warned.len();
     let preview_only = warned.iter().all(|(_, kinds)| kinds.iter().all(|k| matches!(k, pdfcraft_render::RenderWarning::OverprintPreviewOff(_))));
     let text = if n == 1 {
-        crate::i18n::fmt(tl!("Page {page}: {what}."), &[("page", &page), ("what", &what)])
+        crate::i18n::fmt(tl!("Page {page}: {what}."), &[("page", page), ("what", &what)])
     } else if preview_only {
-        crate::i18n::fmt(tl!("{n} pages, page {page} first: {what}."), &[("n", &n.to_string()), ("page", &page), ("what", &what)])
+        crate::i18n::fmt(tl!("{n} pages, page {page} first: {what}."), &[("n", &n.to_string()), ("page", page), ("what", &what)])
     } else {
-        crate::i18n::fmt(
-            tl!("{n} pages have render warnings, page {page} first: {what}."),
-            &[("n", &n.to_string()), ("page", &page), ("what", &what)],
-        )
+        crate::i18n::fmt(tl!("{n} pages have render warnings, page {page} first: {what}."), &[("n", &n.to_string()), ("page", page), ("what", &what)])
     };
     let (tone, icon) = if preview_only { (Tone::Info, "info") } else { (Tone::Warn, "triangle-alert") };
     (tone, icon, text)
@@ -399,11 +396,11 @@ mod tests {
     #[test]
     fn preview_fallbacks_alone_inform_and_name_the_spot_ink_limit() {
         let off = RenderWarning::OverprintPreviewOff(InkFallback::TooManyInks);
-        let alone = vec![(0, vec![off.clone()]), (2, vec![off.clone()])];
-        let (_, icon, text) = warned_notice(&alone, "1", std::slice::from_ref(&off));
+        let alone = vec![(0, vec![off]), (2, vec![off])];
+        let (_, icon, text) = warned_notice(&alone, "1", &[off]);
         assert_eq!(icon, "info");
         assert!(!text.contains("render warnings") && text.contains("32 spot inks"), "{text}");
-        let mixed = vec![(0, vec![off.clone()]), (1, vec![RenderWarning::ColourFallback])];
+        let mixed = vec![(0, vec![off]), (1, vec![RenderWarning::ColourFallback])];
         let (_, icon, text) = warned_notice(&mixed, "1", &[off]);
         assert_eq!(icon, "triangle-alert");
         assert!(text.contains("render warnings"), "{text}");
