@@ -9,10 +9,12 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::panels::Inspector;
+use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::text::NumberField;
 use pdfcraft_engine::{Document, Edit, ImageEdit, PageImage};
 
+use crate::canvas::pictures::PageRevisions;
 use crate::edit_text_ui::ImageSelection;
 use crate::units::Unit;
 
@@ -41,6 +43,48 @@ pub(crate) struct Context<'a> {
     pub units: Unit,
     /// The page's rotation plus the view's, for the flip axes.
     pub rotation: u16,
+    /// Where the panel keeps what it reads of the view's pages and the picture a typed value is held for.
+    pub key: egui::Id,
+    /// Which generation of each page is current: what the panel read of a page stays until it changes.
+    pub revisions: &'a PageRevisions,
+}
+
+/// What the panel reads of a page: its images and the opacity each is drawn at (empty when the reader cannot follow
+/// the page). Parsing the content is not free, so it is kept until the page's generation changes.
+struct PageRead {
+    images: Vec<PageImage>,
+    opacities: Vec<f64>,
+}
+
+fn page_read(ui: &egui::Ui, cx: &Context<'_>, page: usize) -> std::sync::Arc<PageRead> {
+    let id = cx.key.with(("page-read", page));
+    let generation = cx.revisions.of(page);
+    if let Some((seen, read)) = ui.data(|d| d.get_temp::<((u64, u64), std::sync::Arc<PageRead>)>(id))
+        && seen == generation
+    {
+        return read;
+    }
+    let read = std::sync::Arc::new(PageRead { images: cx.doc.page_images(page), opacities: cx.doc.page_image_opacities(page) });
+    ui.data_mut(|d| d.insert_temp(id, (generation, read.clone())));
+    read
+}
+
+/// The picture a number field of the panel had the keyboard in when last drawn, and where it was then. When the selection
+/// clears before the field's blur is seen (a click on empty page), the panel draws it once more so the blur commits.
+#[derive(Clone, Copy)]
+struct Held {
+    page: usize,
+    index: usize,
+    rect: [f64; 4],
+    matrix: [f64; 6],
+}
+
+/// The held picture, when the page still has it where it was.
+fn held_image(ui: &egui::Ui, cx: &Context<'_>) -> Option<ImageSelection> {
+    let held = ui.data(|d| d.get_temp::<Held>(cx.key.with("held")))?;
+    let read = page_read(ui, cx, held.page);
+    let same = read.images.get(held.index).is_some_and(|img| img.rect == held.rect && img.matrix == held.matrix);
+    same.then(|| ImageSelection::at(held.page, held.index))
 }
 
 /// Smallest and largest side a typed size may take, in points.
@@ -51,7 +95,9 @@ const FAR: f64 = 100_000.0;
 /// Draw the panel for what is selected.
 pub(crate) fn show(ui: &mut egui::Ui, cx: &Context<'_>) -> Output {
     let mut out = Output::default();
-    let image = cx.selection.filter(|_| cx.objects < 2).and_then(|s| Some((s, cx.doc.page_images(s.page).into_iter().nth(s.index)?)));
+    let live = cx.selection.filter(|_| cx.objects < 2);
+    let held = if live.is_none() { held_image(ui, cx) } else { None };
+    let image = live.or(held.as_ref()).and_then(|s| Some((s, page_read(ui, cx, s.page).images.get(s.index)?.clone())));
     let Some((sel, img)) = image else {
         let empty = if cx.objects >= 2 {
             crate::i18n::trn(crate::i18n::current(), cx.objects as u64, "{n} object selected", "{n} objects selected")
@@ -63,30 +109,62 @@ pub(crate) fn show(ui: &mut egui::Ui, cx: &Context<'_>) -> Output {
     };
     let kind = if img.is_form { tl!("Artwork") } else { tl!("Image") };
     let name = crate::i18n::fmt(tl!("{kind} {n}"), &[("kind", kind), ("n", &(sel.index + 1).to_string())]);
+    let mut typing = false;
     Inspector::new(tl!("Properties")).target((sel.page, sel.index)).header(name).kind(kind).show(ui, |ui, _| {
-        image_section(ui, cx, sel, &img, &mut out);
+        typing = image_section(ui, cx, sel, &img, &mut out);
     });
+    let held_id = cx.key.with("held");
+    if typing {
+        let held = Held { page: sel.page, index: sel.index, rect: img.rect, matrix: img.matrix };
+        ui.data_mut(|d| d.insert_temp(held_id, held));
+    } else {
+        ui.data_mut(|d| d.remove::<Held>(held_id));
+    }
     out
 }
 
-/// The rows of a selected image.
-fn image_section(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img: &PageImage, out: &mut Output) {
+/// The rows of a selected image; whether a number field of them has the keyboard.
+fn image_section(ui: &mut egui::Ui, cx: &Context<'_>, sel: &ImageSelection, img: &PageImage, out: &mut Output) -> bool {
     let editable = cx.doc.allows_modification();
-    let Some(frame) = displayed_frame(cx.doc, sel.page, img.rect) else { return };
+    let Some(frame) = displayed_frame(cx.doc, sel.page, shown_frame(img)) else { return false };
     if let Some(edit) = frame_rows(ui, cx, sel, img, frame, editable) {
         out.edit = Some(edit);
     }
-    // An opacity the reader could not follow gets no row rather than a guessed 100%.
-    if let Some(opacity) = cx.doc.page_image_opacities(sel.page).get(sel.index).copied()
-        && let Some(edit) = opacity_row(ui, sel, opacity, editable)
-    {
-        out.edit = Some(edit);
+    match page_read(ui, cx, sel.page).opacities.get(sel.index).copied() {
+        Some(opacity) => {
+            if let Some(edit) = opacity_row(ui, sel, opacity, editable) {
+                out.edit = Some(edit);
+            }
+        }
+        // An opacity the reader could not follow gets no control rather than a guessed 100%, and the panel says so.
+        None => {
+            Text::new(tl!("The opacity of this image can't be read.").to_owned()).shade(Shade::Muted).show(ui);
+        }
     }
     if let Some(edit) = turn_row(ui, sel, cx.rotation, editable) {
         out.edit = Some(edit);
     }
     out.action = file_row(ui, sel, img, cx.doc, editable);
     facts_rows(ui, img, bitmap_axes(cx.doc, sel.page, img.matrix));
+    typing_in(ui)
+}
+
+/// Whether a text field drawn in `ui` has the keyboard.
+fn typing_in(ui: &egui::Ui) -> bool {
+    ui.ctx().egui_wants_keyboard_input()
+        && ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| ui.min_rect().contains(r.rect.center()))
+}
+
+/// Whether the picture sits upright: no turn or mirror, so a box describes it.
+fn is_upright(matrix: [f64; 6]) -> bool {
+    let [a, b, c, d, ..] = matrix;
+    b.abs() < 1e-4 && c.abs() < 1e-4 && a > 0.0 && d > 0.0
+}
+
+/// The box the canvas selects the picture by, in user space: an upright picture's placement clipped by its crops, else
+/// its placement.
+fn shown_frame(img: &PageImage) -> [f64; 4] {
+    if is_upright(img.matrix) { crate::canvas::image_selectable_bounds(img) } else { img.rect }
 }
 
 /// The image's box as the page shows it, in points from the top left: x, y, width, height.
@@ -107,23 +185,28 @@ fn user_rect(doc: &Document, page: usize, frame: [f64; 4]) -> Option<[f64; 4]> {
     rect.iter().all(|v| v.is_finite()).then_some(rect)
 }
 
-/// The edit that puts the picture in the displayed `frame`: a move when it is upright, else the transform between boxes.
+/// The edit that puts the picture's frame in the displayed `frame`: when it is upright, a move that scales the placement
+/// as the canvas does for a resize of the frame, else the transform between boxes.
 fn frame_edit(doc: &Document, sel: &ImageSelection, img: &PageImage, frame: [f64; 4]) -> Option<Edit> {
     let to = user_rect(doc, sel.page, frame)?;
-    let from = img.rect;
+    let from = shown_frame(img);
     if from.iter().zip(to).all(|(a, b)| (a - b).abs() < 1e-6) {
         return None;
     }
-    let [a, b, c, d, ..] = img.matrix;
-    let upright = b.abs() < 1e-4 && c.abs() < 1e-4 && a > 0.0 && d > 0.0;
-    let change = if upright {
-        ImageEdit::Move(to)
-    } else {
-        let (w, h) = (from[2] - from[0], from[3] - from[1]);
-        if w.abs() < 1e-9 || h.abs() < 1e-9 {
+    let (w, h) = (from[2] - from[0], from[3] - from[1]);
+    if w.abs() < 1e-9 || h.abs() < 1e-9 {
+        return None;
+    }
+    let (sx, sy) = ((to[2] - to[0]) / w, (to[3] - to[1]) / h);
+    let change = if is_upright(img.matrix) {
+        let at = |x: f64, y: f64| (to[0] + (x - from[0]) * sx, to[1] + (y - from[1]) * sy);
+        let (p0, p1) = (at(img.rect[0], img.rect[1]), at(img.rect[2], img.rect[3]));
+        let moved = [p0.0, p0.1, p1.0, p1.1];
+        if !moved.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let (sx, sy) = ((to[2] - to[0]) / w, (to[3] - to[1]) / h);
+        ImageEdit::Move(moved)
+    } else {
         ImageEdit::Transform([sx, 0.0, 0.0, sy, to[0] - sx * from[0], to[1] - sy * from[1]])
     };
     Some(Edit::EditPageImage { page: sel.page, index: sel.index, change })
@@ -205,7 +288,8 @@ fn opacity_row(ui: &mut egui::Ui, sel: &ImageSelection, opacity: f64, editable: 
         SliderField::new(tl!("Opacity"), Bind::given(shown), 0.0..=100.0).unit("%").unit_kind(UnitKind::Percent).step(1.0).enabled(editable).show(ui);
     let value = out.edit.events.committed().copied()?;
     let alpha = (value / 100.0).clamp(0.0, 1.0);
-    ((alpha - opacity).abs() > 1e-9).then(|| Edit::EditPageImage { page: sel.page, index: sel.index, change: ImageEdit::Opacity(alpha) })
+    // The engine refuses a value this near the current one, so none is sent.
+    ((alpha - opacity).abs() > 1e-6).then(|| Edit::EditPageImage { page: sel.page, index: sel.index, change: ImageEdit::Opacity(alpha) })
 }
 
 // Lucide names a flip icon after the axis it draws; the flip is named for the direction the picture moves.
@@ -216,14 +300,17 @@ const FLIP_VERTICAL_ICON: &str = "flip-horizontal-2";
 fn turn_row(ui: &mut egui::Ui, sel: &ImageSelection, rotation: u16, editable: bool) -> Option<Edit> {
     let mut change = None;
     let _ = Row::new().show(ui, |ui, _| {
+        let flip = |horizontal| ImageEdit::Flip { horizontal: crate::edit_text_ui::flip_user_axis(horizontal, rotation) };
         let buttons = [
-            ("rotate_ccw", tl!("Rotate counterclockwise"), ImageEdit::Rotate(3)),
-            ("rotate_cw", tl!("Rotate clockwise"), ImageEdit::Rotate(1)),
-            (FLIP_HORIZONTAL_ICON, tl!("Flip horizontal"), ImageEdit::Flip { horizontal: crate::edit_text_ui::flip_user_axis(true, rotation) }),
-            (FLIP_VERTICAL_ICON, tl!("Flip vertical"), ImageEdit::Flip { horizontal: crate::edit_text_ui::flip_user_axis(false, rotation) }),
+            ("rotate_ccw", tl!("Rotate counterclockwise"), tl!("Image rotated counterclockwise"), ImageEdit::Rotate(3)),
+            ("rotate_cw", tl!("Rotate clockwise"), tl!("Image rotated clockwise"), ImageEdit::Rotate(1)),
+            (FLIP_HORIZONTAL_ICON, tl!("Flip horizontal"), tl!("Image flipped horizontally"), flip(true)),
+            (FLIP_VERTICAL_ICON, tl!("Flip vertical"), tl!("Image flipped vertically"), flip(false)),
         ];
-        for (icon, label, edit) in buttons {
+        for (icon, label, said, edit) in buttons {
             if IconButton::new(IconId::new(icon)).label(label.to_owned()).enabled(editable).show(ui).clicked() {
+                // The picture turns on the page, away from the button, so the turn is announced.
+                announce(ui.ctx(), said.to_owned(), Politeness::Polite);
                 change = Some(edit);
             }
         }
@@ -279,7 +366,7 @@ fn facts_rows(ui: &mut egui::Ui, img: &PageImage, axes: Option<[f64; 2]>) {
         _ => "—".to_owned(),
     };
     for (label, value) in [(tl!("Pixels"), pixels), (tl!("Resolution"), resolution)] {
-        let _ = Field::new(label.to_owned()).show(ui, |ui, _| Text::new(value.clone()).shade(Shade::Muted).show(ui));
+        let _ = Field::new(label.to_owned()).value(value.clone()).show(ui, |ui, _| Text::new(value.clone()).shade(Shade::Muted).show(ui));
     }
 }
 

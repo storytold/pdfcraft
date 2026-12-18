@@ -139,7 +139,11 @@ fn a_picture_selected_with_select_all_stays_selected_through_edits() {
 /// A 200 x 100 page covered by a 1 x 1 black picture, with 4097 `q` left open after it: one more
 /// than the opacity reader follows.
 fn picture_past_the_depth_limit() -> Vec<u8> {
-    let content = format!("q 200 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(4097));
+    pdf_with_picture(&format!("q 200 0 0 100 0 0 cm /Im0 Do Q {}", "q ".repeat(4097)))
+}
+
+/// A 200 x 100 page whose content stream is `content`, with a 1 x 1 gray picture named `Im0`.
+fn pdf_with_picture(content: &str) -> Vec<u8> {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -168,4 +172,50 @@ fn an_opacity_that_cannot_be_read_gets_no_row() {
     let h = with_selected("deep.pdf", picture_past_the_depth_limit());
     let _ = h.get_by_role_and_label(Role::SpinButton, "Width");
     assert_eq!(h.query_all_by_label("Opacity").count(), 0, "no guessed 100% slider");
+    let _ = h.get_by_label("The opacity of this image can't be read.");
+}
+
+/// A 200 x 100 page with a 40 x 40 picture at its centre; the Edit tool on it, the picture selected, the panel open.
+fn with_small_selected_picture() -> Harness<'static, PdfCraftApp> {
+    let mut h = with_selected("small.pdf", pdf_with_picture("q 40 0 0 40 80 30 cm /Im0 Do Q"));
+    h.state_mut().units = pdfcraft_ui_egui::units::Unit::Points;
+    h.run_steps(2);
+    h
+}
+
+#[test]
+fn a_typed_value_commits_when_a_click_on_the_empty_page_clears_the_selection() {
+    let mut h = with_small_selected_picture();
+    h.get_by_role_and_label(Role::SpinButton, "X").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("120".into()));
+    h.run_steps(1);
+    let corner = h.state().views[0].page_screen_rect(0).expect("on screen").min + egui::vec2(8.0, 8.0);
+    h.hover_at(corner);
+    h.run_steps(1);
+    h.drag_at(corner);
+    h.run_steps(1);
+    h.drop_at(corner);
+    h.run_steps(5);
+    assert!(h.state().views[0].session.image_selection.is_none(), "the click cleared the selection");
+    let after = rect(&h);
+    assert!((after[0] - 120.0).abs() < 0.01, "the typed value was committed by the blur: {after:?}");
+}
+
+#[test]
+fn the_panel_measures_the_frame_the_canvas_selects_of_a_cropped_picture() {
+    let mut h = with_small_selected_picture();
+    let id = h.state().views[0].id;
+    let full = rect(&h);
+    let (w, hh) = (full[2] - full[0], full[3] - full[1]);
+    let keep = [full[0] + w * 0.25, full[1] + hh * 0.25, full[0] + w * 0.75, full[1] + hh * 0.75];
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::EditPageImage { page: 0, index: 0, change: pdfcraft_engine::ImageEdit::Crop(keep) });
+    h.run_steps(4);
+    type_in(&mut h, "X", "10");
+    let img = h.state().session.get(id).unwrap().page_images(0).remove(0);
+    let frame = pdfcraft_ui_egui::canvas::image_selectable_bounds(&img);
+    assert!((frame[0] - 10.0).abs() < 0.01, "the selected frame's left edge is the typed X: {frame:?}");
+    assert!(((frame[2] - frame[0]) - w * 0.5).abs() < 0.01, "the frame keeps its size: {frame:?}");
 }
