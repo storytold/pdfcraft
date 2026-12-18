@@ -473,18 +473,24 @@ fn document_scrollbar_stays_visible_during_an_ink_stroke() {
     h.hover_at(from);
     h.run_steps(2);
     let idle = thumb_color(&h);
+    let theme = h.ctx.theme();
+    let parent_style = h.ctx.style_of(theme);
     h.drag_at(from);
     h.step();
     assert_eq!(thumb_color(&h), idle, "pressing to draw does not flash the thumb");
+    assert_eq!(h.ctx.style_of(theme), parent_style, "the press does not change the parent style");
     h.hover_at(from + (to - from) * 0.5);
     h.run_steps(2);
     assert_eq!(thumb_color(&h), idle, "the thumb keeps its paint during the page drag");
     h.hover_at(to);
     h.run_steps(2);
     assert_eq!(thumb_color(&h), idle, "the thumb keeps its paint as the stroke moves");
-    h.drop_at(to);
+    // drop_at queues both a release and PointerGone; step would render both and expose only the second frame.
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
     h.step();
     assert_eq!(thumb_color(&h), idle, "releasing the Ink stroke does not flash the thumb");
+    assert_eq!(h.ctx.style_of(theme), parent_style, "the release does not change the parent style");
+    h.remove_cursor();
     h.step();
     assert_eq!(thumb_color(&h), idle, "the thumb stays stable on the following frame");
     assert!(
