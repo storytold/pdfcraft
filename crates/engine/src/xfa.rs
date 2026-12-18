@@ -371,7 +371,7 @@ impl ResetBudget {
     fn report(&self, errors: &mut Vec<String>) {
         if self.over_count > 0 {
             errors.push(format!(
-                "The form's scripts were stopped: more than {MAX_RESETS_PER_EVENT} resets were asked for; {} more resets were skipped",
+                "Resets were skipped: more than {MAX_RESETS_PER_EVENT} resets were asked for; {} more resets were skipped, and the scripts' other changes were kept",
                 self.over_count
             ));
         }
