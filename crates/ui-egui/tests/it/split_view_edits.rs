@@ -101,7 +101,7 @@ fn save_in_the_second_pane_keeps_its_typing() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-split-save-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("out.pdf");
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let mut h = harness_over(crate::support::host_with(Arc::new(InlineJobs), files.clone()));
     h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
     h.run_steps(4);

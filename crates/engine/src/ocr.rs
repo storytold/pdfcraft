@@ -2729,17 +2729,14 @@ mod tests {
         }
         let statuses = engines_status_for(&OcrSettings::default());
         assert!(statuses.iter().any(|s| s.id == "ocrs"));
-        #[cfg(windows)]
-        {
-            assert!(statuses.iter().any(|s| s.id == "windows-ocr"));
-            if let Some(os) = pdfcraft_ocr::os_recognizer()
-                && os.available()
-                && let Some((code, _)) = os.languages().into_iter().find(|(c, _)| c != "en")
-            {
-                let settings = OcrSettings { engine: EngineChoice::Auto, language: code, ..Default::default() };
-                let recs = recognizers(&settings).unwrap();
-                assert_ne!(recs.primary.id(), "ocrs", "non-English Auto should prefer tesseract or OS-native OCR");
-            }
+        let err = recognizers(&OcrSettings { engine: EngineChoice::Auto, language: "zz".into(), ..Default::default() })
+            .err()
+            .expect("Auto must refuse an unsupported non-English language");
+        assert!(err.contains("zz"), "{err}");
+        if let Some((code, _)) = langs.iter().find(|(c, _)| c != "en") {
+            let settings = OcrSettings { engine: EngineChoice::Auto, language: code.clone(), ..Default::default() };
+            let recs = recognizers(&settings).unwrap();
+            assert_ne!(recs.primary.id(), "ocrs", "non-English Auto should prefer tesseract or OS-native OCR");
         }
     }
 
@@ -2765,7 +2762,8 @@ mod tests {
             }
         }
         let iso = tesseract_iso_languages(&FakeTess);
-        assert_eq!(iso, vec![("en".to_string(), "English".to_string()), ("fr".to_string(), "French".to_string())]);
+        let iso_codes: Vec<&str> = iso.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(iso_codes, ["en", "fr"]);
         let err = recognizers(&OcrSettings { engine: EngineChoice::Ocrs, language: "fr".into(), ..Default::default() })
             .err()
             .expect("Ocrs must refuse non-English language");
