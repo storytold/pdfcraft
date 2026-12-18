@@ -17680,3 +17680,263 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
+
+fn four_component_cmyk_jpeg(w: u16, h: u16, adobe: Option<u8>, block: impl Fn(u16, u16) -> [u8; 4]) -> Vec<u8> {
+    fn put(bits: &mut Vec<bool>, value: u32, n: u32) {
+        bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
+    }
+    let mut v = vec![0xFF, 0xD8];
+    if let Some(t) = adobe {
+        v.extend_from_slice(&[0xFF, 0xEE, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, t]);
+    }
+    v.extend_from_slice(&[0xFF, 0xDB, 0, 67, 0]);
+    v.extend_from_slice(&[1; 64]);
+    v.extend_from_slice(&[0xFF, 0xC0, 0, 20, 8]);
+    v.extend_from_slice(&h.to_be_bytes());
+    v.extend_from_slice(&w.to_be_bytes());
+    v.push(4);
+    for id in 1..=4 {
+        v.extend_from_slice(&[id, 0x11, 0]);
+    }
+    v.extend_from_slice(&[0xFF, 0xC4, 0, 31, 0x00, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend(0..12u8);
+    v.extend_from_slice(&[0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend_from_slice(&[0xFF, 0xDA, 0, 14, 4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0]);
+    let mut bits = Vec::new();
+    let mut pred = [0i32; 4];
+    for by in 0..h / 8 {
+        for bx in 0..w / 8 {
+            for (c, s) in block(bx, by).into_iter().enumerate() {
+                let dc = (i32::from(s) - 128) * 8;
+                let diff = dc - pred[c];
+                pred[c] = dc;
+                let category = 32 - diff.unsigned_abs().leading_zeros();
+                put(&mut bits, category, 4);
+                put(&mut bits, if diff < 0 { (diff + (1 << category) - 1) as u32 } else { diff as u32 }, category);
+                put(&mut bits, 0, 1);
+            }
+        }
+    }
+    bits.resize(bits.len().div_ceil(8) * 8, true);
+    for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |a, &x| a << 1 | u8::from(x))) {
+        v.push(byte);
+        if byte == 0xFF {
+            v.push(0);
+        }
+    }
+    v.extend_from_slice(&[0xFF, 0xD9]);
+    v
+}
+
+fn cmyk_jpeg_pdf(jpeg: &[u8]) -> Vec<u8> {
+    let mut img_obj = format!(
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+        jpeg.len()
+    )
+    .into_bytes();
+    img_obj.extend_from_slice(jpeg);
+    img_obj.extend_from_slice(b"\nendstream");
+
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>".to_vec(),
+        b"<< /Length 29 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream".to_vec(),
+        img_obj,
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn doc_convert_colors_converts_device_cmyk_jpeg_to_rgb() {
+    let dir = workdir("convert-cmyk");
+    let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), |_, _| [100, 50, 0, 20]);
+    let pdf_bytes = cmyk_jpeg_pdf(&jpeg);
+    std::fs::write(dir.join("cmyk.pdf"), &pdf_bytes).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "cmyk.pdf" }))["doc"].as_u64().unwrap();
+    let res = ok(&mut a, "doc_convert_colors", json!({ "doc": doc, "path": "rgb.pdf" }));
+
+    assert_eq!(res["outcome"], "converted");
+    assert_eq!(res["converted"], 1);
+    assert_eq!(res["skipped"], 0);
+    assert!(res["document_skip_reason"].is_null());
+    assert!(res["document_skip_detail"].is_null());
+
+    let rgb_bytes = std::fs::read(dir.join("rgb.pdf")).unwrap();
+    let parsed = pdfcraft_cos::Document::open(std::sync::Arc::new(rgb_bytes)).unwrap();
+    let mut found_rgb = false;
+    for (_, obj) in parsed.scan_objects() {
+        if let pdfcraft_cos::Object::Stream(s) = &*obj
+            && s.dict.name(b"Subtype") == Some(b"Image")
+        {
+            assert_eq!(s.dict.name(b"ColorSpace"), Some(b"DeviceRGB".as_slice()));
+            assert_eq!(s.dict.name(b"Filter"), Some(b"DCTDecode".as_slice()));
+            found_rgb = true;
+        }
+    }
+    assert!(found_rgb, "converted PDF must contain a DeviceRGB image");
+}
+
+fn build_pdf(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::with_capacity(objs.len());
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// What a saved PDF holds: counts of DeviceCMYK, DeviceRGB and ICCBased images, the raw
+/// bytes of the last CMYK and ICCBased image, and of the output profile stream (`/N 4`).
+#[derive(Default)]
+struct SavedStreams {
+    cmyk: usize,
+    rgb: usize,
+    icc_based: usize,
+    cmyk_raw: Option<Vec<u8>>,
+    icc_based_raw: Option<Vec<u8>>,
+    profile_raw: Option<Vec<u8>>,
+}
+
+fn saved_pdf_streams(path: &std::path::Path) -> SavedStreams {
+    let bytes = std::fs::read(path).unwrap();
+    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+    let mut out = SavedStreams::default();
+    for (_, obj) in doc.scan_objects() {
+        if let pdfcraft_cos::Object::Stream(s) = &*obj {
+            if s.dict.name(b"Subtype") == Some(b"Image") {
+                if s.dict.name(b"ColorSpace") == Some(b"DeviceCMYK") {
+                    out.cmyk += 1;
+                    out.cmyk_raw = Some(s.raw.to_vec());
+                } else if s.dict.name(b"ColorSpace") == Some(b"DeviceRGB") {
+                    out.rgb += 1;
+                } else if s
+                    .dict
+                    .get(b"ColorSpace")
+                    .and_then(pdfcraft_cos::Object::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(pdfcraft_cos::Object::as_name)
+                    == Some(b"ICCBased")
+                {
+                    out.icc_based += 1;
+                    out.icc_based_raw = Some(s.raw.to_vec());
+                }
+            } else if s.dict.get(b"N").and_then(pdfcraft_cos::Object::as_int) == Some(4) {
+                out.profile_raw = Some(s.raw.to_vec());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn doc_convert_colors_reports_document_skip_on_profiled_pdf() {
+    let dir = workdir("convert-cmyk-profiled");
+    let jpeg = four_component_cmyk_jpeg(8, 8, Some(0), |_, _| [100, 50, 0, 20]);
+
+    let mut cmyk_img = format!(
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+        jpeg.len()
+    )
+    .into_bytes();
+    cmyk_img.extend_from_slice(&jpeg);
+    cmyk_img.extend_from_slice(b"\nendstream");
+
+    let mut icc_img = format!(
+        "<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace [/ICCBased 7 0 R] /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+        jpeg.len()
+    )
+    .into_bytes();
+    icc_img.extend_from_slice(&jpeg);
+    icc_img.extend_from_slice(b"\nendstream");
+
+    // A real, redistributable CMYK output profile (craft-cms generates it), so the
+    // document guard fires on /DestOutputProfile and not on an identifier keyword.
+    let icc = craft_cms::builtin::COATED_CMYK_ICC;
+    let mut icc_stream = format!("<< /N 4 /Length {} >>\nstream\n", icc.len()).into_bytes();
+    icc_stream.extend_from_slice(icc);
+    icc_stream.extend_from_slice(b"\nendstream");
+
+    let profiled_pdf = build_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /Type /OutputIntent /S /ISO_PDFE1 /OutputConditionIdentifier (Test CMYK press) /DestOutputProfile 7 0 R >>] >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R /Im2 6 0 R >> >> >>".to_vec(),
+        b"<< /Length 29 >>\nstream\nq 100 0 0 100 0 0 cm /Im1 Do Q\nendstream".to_vec(),
+        cmyk_img,
+        icc_img,
+        icc_stream,
+    ]);
+    std::fs::write(dir.join("profiled.pdf"), &profiled_pdf).unwrap();
+
+    let empty_pdf = build_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>".to_vec(),
+    ]);
+    std::fs::write(dir.join("empty.pdf"), &empty_pdf).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "profiled.pdf" }))["doc"].as_u64().unwrap();
+
+    // Default options: document-level guard fires and reports why, rather than silent 0/0.
+    let skipped_res = ok(&mut a, "doc_convert_colors", json!({ "doc": doc, "path": "default_out.pdf" }));
+    assert_eq!(skipped_res["outcome"], "skipped_document");
+    assert_eq!(skipped_res["converted"], 0);
+    assert_eq!(skipped_res["skipped"], 0);
+    assert_eq!(skipped_res["document_skip_reason"], "output_intent");
+    assert!(skipped_res["document_skip_detail"].as_str().unwrap().contains("OutputIntents"));
+
+    let default = saved_pdf_streams(&dir.join("default_out.pdf"));
+    assert_eq!(default.cmyk, 1, "CMYK JPEG must remain untouched when document guard fires");
+    assert_eq!(default.icc_based, 1, "ICCBased image must remain untouched");
+    assert_eq!(default.cmyk_raw.as_deref(), Some(jpeg.as_slice()), "DeviceCMYK image bytes unchanged");
+    assert_eq!(default.icc_based_raw.as_deref(), Some(jpeg.as_slice()), "ICCBased image bytes unchanged");
+    assert_eq!(default.profile_raw.as_deref(), Some(icc), "output profile bytes unchanged");
+
+    // With ignore_document_profile=true: DeviceCMYK JPEG converts, while ICCBased stays untouched.
+    let override_res = ok(&mut a, "doc_convert_colors", json!({ "doc": doc, "path": "override_out.pdf", "ignore_document_profile": true }));
+    assert_eq!(override_res["outcome"], "converted");
+    assert_eq!(override_res["converted"], 1);
+    assert_eq!(override_res["skipped"], 0);
+    assert!(override_res["document_skip_reason"].is_null());
+    assert!(override_res["document_skip_detail"].is_null());
+
+    let changed = saved_pdf_streams(&dir.join("override_out.pdf"));
+    assert_eq!(changed.rgb, 1, "DeviceCMYK JPEG must convert when ignore_document_profile is true");
+    assert_eq!(changed.icc_based, 1, "ICCBased image must remain untouched even with ignore_document_profile=true");
+    assert_eq!(changed.icc_based_raw.as_deref(), Some(jpeg.as_slice()), "ICCBased image bytes unchanged under the override");
+    assert_eq!(changed.profile_raw.as_deref(), Some(icc), "output profile bytes unchanged under the override");
+
+    // Plain unprofiled PDF with no CMYK images reports outcome="unchanged" (distinct from skipped_document).
+    let empty_doc = ok(&mut a, "doc_open", json!({ "path": "empty.pdf" }))["doc"].as_u64().unwrap();
+    let empty_res = ok(&mut a, "doc_convert_colors", json!({ "doc": empty_doc, "path": "empty_out.pdf" }));
+    assert_eq!(empty_res["outcome"], "unchanged");
+    assert_eq!(empty_res["converted"], 0);
+    assert_eq!(empty_res["skipped"], 0);
+    assert!(empty_res["document_skip_reason"].is_null());
+}

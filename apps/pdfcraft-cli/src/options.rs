@@ -27,6 +27,21 @@ pub(crate) fn value_of_flag<'a>(command: &str, args: &'a [String], specs: &[Opti
     Ok(result)
 }
 
+/// Whether `name` appears as an option token in `args` (skipping values of `takes_value` options).
+pub(crate) fn has_flag(args: &[String], specs: &[OptionSpec], name: &str) -> bool {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == name {
+            return true;
+        }
+        match specs.iter().find(|spec| spec.name == a.as_str()) {
+            Some(spec) if spec.takes_value => i += 2,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct OptionSpec {
     pub(crate) name: &'static str,
@@ -108,6 +123,13 @@ pub(crate) const COMBINE_OPTIONS: &[OptionSpec] = &[OptionSpec { name: "--out", 
 pub(crate) const EXTRACT_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--out", takes_value: true },
     OptionSpec { name: "--pages", takes_value: true },
+    OptionSpec { name: "--password", takes_value: true },
+];
+
+pub(crate) const CONVERT_COLORS_OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--out", takes_value: true },
+    OptionSpec { name: "--to", takes_value: true },
+    OptionSpec { name: "--ignore-document-profile", takes_value: false },
     OptionSpec { name: "--password", takes_value: true },
 ];
 

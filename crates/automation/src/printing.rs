@@ -531,6 +531,32 @@ impl Automation {
         };
         print::layout(marked.as_deref().unwrap_or(sizes), settings).map_err(|e| bad(e.to_string()))
     }
+
+    /// `doc_convert_colors`: convert colours of uncalibrated DeviceCMYK JPEG images to DeviceRGB.
+    pub(crate) fn doc_convert_colors(&mut self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let id = doc.id;
+        let before_bytes = doc.bytes.len();
+        let path = self.resolve(a.str("path")?, true)?;
+        let to = a.opt_str("to")?.unwrap_or("rgb");
+        if to != "rgb" {
+            return Err(bad(format!("unknown target color space {to:?} (supported: \"rgb\")")));
+        }
+        let ignore_document_profile = a.opt_bool("ignore_document_profile")?.unwrap_or(false);
+        let options = print::ConvertColorsOptions { to_rgb: true, ignore_document_profile };
+        let (bytes, report) = self.session.convert_colors(id, &options).map_err(failed)?;
+        write_atomic(&path, &bytes)?;
+        Ok(json!({
+            "path": path.to_string_lossy(),
+            "outcome": report.outcome(),
+            "converted": report.converted,
+            "skipped": report.skipped,
+            "document_skip_reason": report.document_skip_reason.map(print::DocumentSkipReason::as_str),
+            "document_skip_detail": report.document_skip_reason.map(print::DocumentSkipReason::description),
+            "before_bytes": before_bytes,
+            "after_bytes": bytes.len(),
+        }))
+    }
 }
 
 /// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.
