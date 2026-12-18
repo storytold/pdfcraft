@@ -348,8 +348,8 @@ pub struct PageSession {
     pub(crate) presenter: presenter::Presenter,
     /// An edit requested by the view (organize toolbar, keys), applied by the app this frame.
     pub pending_edit: Option<Edit>,
-    /// A custom stamp dropped on a page from the stamps palette. The app queues it as the pending edit once the edit
-    /// queued in the same frame has gone in, so it neither replaces that edit nor is replaced by it.
+    /// A custom stamp dropped on a page from the stamps palette. The app applies it in the same frame, right after the edit
+    /// queued in that frame, so it neither replaces that edit nor is replaced by it.
     pub(crate) dropped_stamp: Option<Edit>,
     /// The pending edit is a Fill & Sign signature or initials placed on this page: once it applies, the app notes
     /// the document as signed and selects the new mark there.
