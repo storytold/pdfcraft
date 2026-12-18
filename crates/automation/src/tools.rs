@@ -28,6 +28,11 @@ fn doc() -> Value {
     json!({ "type": "integer", "minimum": 1, "description": "Document id from doc_open or doc_list." })
 }
 
+/// A PDF object reference as `[number, generation]`.
+fn obj_ref() -> Value {
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2, "description": "[object number, generation]" })
+}
+
 fn pages(what: &str) -> Value {
     json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "description": format!("1-based page numbers {what}.") })
 }
@@ -1294,6 +1299,48 @@ pub fn tools() -> Vec<ToolDef> {
                 "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
             }),
             &["doc"],
+        )),
+        t(
+            "page_scale",
+            "Scale pages to a size",
+            "Scale page contents to a new page size in points: fit (default) shrinks or enlarges the visible page to fit inside the size, centred; fill covers the size, and what overflows is clipped from view but stays in the PDF: it is not deleted or redacted. orientation match (default) turns the size to the page's own orientation as displayed; exact uses it as given. Comments, links, destinations and measuring scales move with the content; geospatial measures are left as they were, and what the scaling left so is listed in the result's repairs. Limits, also listed in the result's notes: content that pops more graphics states than it pushes can escape the scaling, and thumbnails are not rescaled. Undoable.",
+        )
+        .cmd("page.scale")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to scale (default: all)"),
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
+                "mode": { "type": "string", "enum": ["fit", "fill"] },
+                "orientation": { "type": "string", "enum": ["match", "exact"] },
+                "shared_measures": {
+                    "description": "What scaled pages use for a measuring scale that pages left as they are also use: \"split\" (default) gives them a rescaled copy of their own; a list of { measure, use } object references, each a match page_scale_shared_measures lists, points them at that existing scale instead. A use is checked as the list checks its matches, so one that reads as the rescaled copy is taken even when the list stopped before it (matches_complete false); one that does not is refused, with nothing changed.",
+                    "oneOf": [
+                        { "type": "string", "enum": ["split"] },
+                        { "type": "array", "items": { "type": "object", "properties": { "measure": obj_ref(), "use": obj_ref() }, "required": ["measure", "use"], "additionalProperties": false } }
+                    ]
+                },
+            }),
+            &["doc", "width", "height"],
+        )),
+        t(
+            "page_scale_shared_measures",
+            "List measuring scales a scaling would share",
+            "Before page_scale: the measuring scales (rectilinear /Measure dictionaries) that scaling these pages to this size would rescale on some pages while pages left as they are keep using them. Each lists its object reference, ratio, the pages scaled, the pages kept (1-based; the first 20, with kept_count giving them all), the scale factor (null when the pages are scaled by different amounts) and matches: other scales in the document, used by pages left as they are, that read as the rescaled copy to within rounding (same units, origin and number formats, every other factor equal, and the first factor close enough that a length up to 1000 user-space units, and an area up to its square, moves by at most half the step its coordinate, distance and area formats show, so a reading on a rounding boundary can show one step apart; at most 32 per scale, each with its first 20 pages and page_count; matches_complete is false when the search stopped early, at 32 or at its comparison budget, and a scale not listed may then still match). Pages, a size or measuring scales page_scale would refuse are refused here too; the document's security is not checked here (page_scale needs permission to change both the document and its comments). Pass a match to page_scale's shared_measures to reuse it; references hold until the document is next edited or saved. Read-only.",
+        )
+        .ro()
+        .cmd("page.scale")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to scale (default: all)"),
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
+                "mode": { "type": "string", "enum": ["fit", "fill"] },
+                "orientation": { "type": "string", "enum": ["match", "exact"] },
+            }),
+            &["doc", "width", "height"],
         )),
         t(
             "doc_header_footer",

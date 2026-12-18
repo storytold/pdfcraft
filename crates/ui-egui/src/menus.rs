@@ -192,6 +192,7 @@ const PAGES: &[&str] = &[
     SEP,
     "page.crop",
     "page.boxes",
+    "page.scale",
     "page.number",
     "page.properties",
     SEP,
