@@ -197,7 +197,8 @@ fn overlap_with_type3() -> &'static [u8] {
     Box::leak(pdf.into_bytes().into_boxed_slice())
 }
 
-/// A page drawn ink by ink names its render warnings as it does drawn the usual way.
+/// A page drawn ink by ink shows the same render warnings as a page drawn the usual way (the
+/// whole-page raster speaks for the page, in both modes; a tile never does).
 #[test]
 fn a_page_drawn_with_the_preview_still_shows_its_render_warnings() {
     let _gpu = crate::gpu();

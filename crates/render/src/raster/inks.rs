@@ -560,7 +560,7 @@ mod tests {
         assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::Busy)), "nothing filed: the pool is busy");
         lock(&memo.0).failed.insert(key, InkFallback::TooManyInks);
         assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::TooManyInks)));
-        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3] }));
+        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
         assert!(late(&lock(&memo.0), key).is_ok(), "a kept composite still wins");
         lock(&memo.0).slow.insert(0);
         assert!(matches!(late(&lock(&memo.0), key), Err(InkFallback::TooSlow)), "a slow page says so, as look does");
