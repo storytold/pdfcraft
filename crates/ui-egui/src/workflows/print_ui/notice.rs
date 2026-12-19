@@ -9,27 +9,39 @@ use crate::i18n::{current, fmt, trn};
 /// lowest resolution used, the limit that set it and, where there is one, what to do instead.
 pub(crate) fn report_notice(report: &PrintReport) -> Option<String> {
     let mut parts = Vec::new();
-    if let Some(part) = lowered_part(report) {
-        parts.push(part);
-    }
+    parts.extend(lowered_parts(report));
     parts.extend(kept_parts(report));
     (!parts.is_empty()).then(|| format!(" {}", fmt(tl!("({details})"), &[("details", &parts.join(" "))])))
 }
 
-/// How many pictures of the lowest one's step printed at less than asked, the lowest resolution,
-/// and the limit that set it. One job lowers pictures in one step only: pages printed as images
-/// have no transparency left to flatten.
-fn lowered_part(report: &PrintReport) -> Option<String> {
-    let lowest = report.lowered().min_by(|a, b| a.used.total_cmp(&b.used))?;
+/// One clause per step that lowered pictures, in the order the report first lists them (a browser
+/// job's report holds both its pages drawn as images and its sheets): how many printed at less than asked, the lowest resolution, and the
+/// limit that set it.
+fn lowered_parts(report: &PrintReport) -> Vec<String> {
+    let mut steps: Vec<Step> = Vec::new();
+    for p in report.lowered() {
+        if !steps.contains(&p.step) {
+            steps.push(p.step);
+        }
+    }
+    steps.into_iter().filter_map(|step| lowered_part(report, step)).collect()
+}
+
+fn lowered_part(report: &PrintReport, step: Step) -> Option<String> {
+    let lowest = report.lowered().filter(|p| p.step == step).min_by(|a, b| a.used.total_cmp(&b.used))?;
     let why = match lowest.lowered? {
         Lowered::Permission => tl!("The document allows only low-resolution printing."),
+        Lowered::Renderer if step == Step::Browser => tl!("That is the most that can be drawn for a sheet this size."),
         Lowered::Renderer => tl!("That is the most that can be drawn for a page this size."),
+        Lowered::SheetPixels | Lowered::SheetSide if step == Step::Browser => {
+            tl!("That is the most a browser print draws a sheet this size at.")
+        }
         Lowered::SheetPixels | Lowered::SheetSide => tl!("That is the most a sheet this size can be flattened at."),
         Lowered::SheetCount => tl!("Browser prints of many sheets use less; print fewer sheets at a time for more."),
         _ => tl!("A limit on this print lowered it."),
     };
-    let n = report.lowered().filter(|p| p.step == lowest.step).count() as u64;
-    let counted = if lowest.step == Step::AsImage {
+    let n = report.lowered().filter(|p| p.step == step).count() as u64;
+    let counted = if step == Step::AsImage {
         trn(
             current(),
             n,
@@ -53,6 +65,11 @@ fn lowered_part(report: &PrintReport) -> Option<String> {
 fn kept_parts(report: &PrintReport) -> Vec<String> {
     let mut parts = Vec::new();
     let mut reasons = Vec::new();
+    // A job-wide entry (one reason, as a failed copy has) replaces the per-sheet counts, which would disagree with it.
+    if let Some(all) = report.kept_vectors.iter().find(|k| k.sheet.is_none()) {
+        let why = kept_why(all.reason);
+        return vec![format!("{} {why}", tl!("Every sheet kept its transparency."))];
+    }
     for k in &report.kept_vectors {
         if !reasons.contains(&k.reason) {
             reasons.push(k.reason);
@@ -60,20 +77,20 @@ fn kept_parts(report: &PrintReport) -> Vec<String> {
     }
     for reason in reasons {
         let kept: Vec<_> = report.kept_vectors.iter().filter(|k| k.reason == reason).collect();
-        let why = match reason {
-            Unflattened::Budget => tl!("The job's flattened pictures reached their memory limit; print fewer pages at a time."),
-            Unflattened::NotDrawn => tl!("They could not be drawn as pictures."),
-            Unflattened::CopyFailed => tl!("The print copy could not be read or written."),
-            _ => tl!("They could not be flattened."),
-        };
-        let counted = if kept.iter().any(|k| k.sheet.is_none()) {
-            tl!("Every sheet kept its transparency.").to_owned()
-        } else {
-            trn(current(), kept.len() as u64, "{n} sheet kept its transparency.", "{n} sheets kept their transparency.")
-        };
+        let why = kept_why(reason);
+        let counted = trn(current(), kept.len() as u64, "{n} sheet kept its transparency.", "{n} sheets kept their transparency.");
         parts.push(format!("{counted} {why}"));
     }
     parts
+}
+
+fn kept_why(reason: Unflattened) -> &'static str {
+    match reason {
+        Unflattened::Budget => tl!("The job's flattened pictures reached their memory limit; print fewer pages at a time."),
+        Unflattened::NotDrawn => tl!("They could not be drawn as pictures."),
+        Unflattened::CopyFailed => tl!("The print copy could not be read or written."),
+        _ => tl!("They could not be flattened."),
+    }
 }
 
 #[cfg(test)]
@@ -139,5 +156,53 @@ mod tests {
             report_notice(&report).as_deref(),
             Some(" (1 page printed at less than the resolution asked, the lowest at 150 dpi. The document allows only low-resolution printing.)")
         );
+    }
+
+    #[test]
+    fn a_browser_sheet_lowered_by_its_pixel_cap_names_the_browser_limit() {
+        let sheet =
+            Picture { step: Step::Browser, index: 0, asked: Some(300.0), used: 100.0, lowered: Some(Lowered::SheetPixels), width: 10, height: 10 };
+        let report = PrintReport { pictures: vec![sheet], ..PrintReport::default() };
+        assert_eq!(
+            report_notice(&report).as_deref(),
+            Some(
+                " (1 sheet printed at less than the resolution asked, the lowest at 100 dpi. That is the most a browser print draws a sheet this size at.)"
+            )
+        );
+    }
+
+    #[test]
+    fn a_browser_job_with_pages_and_sheets_lowered_gets_a_clause_for_each() {
+        let page =
+            Picture { step: Step::AsImage, index: 0, asked: Some(300.0), used: 150.0, lowered: Some(Lowered::Permission), width: 10, height: 10 };
+        let sheet =
+            Picture { step: Step::Browser, index: 0, asked: Some(150.0), used: 100.0, lowered: Some(Lowered::SheetCount), width: 10, height: 10 };
+        let report = PrintReport { pictures: vec![page, sheet], ..PrintReport::default() };
+        let text = report_notice(&report).unwrap_or_default();
+        assert_eq!(
+            text,
+            " (1 page printed at less than the resolution asked, the lowest at 150 dpi. The document allows only low-resolution printing. 1 sheet printed at less than the resolution asked, the lowest at 100 dpi. Browser prints of many sheets use less; print fewer sheets at a time for more.)"
+        );
+    }
+
+    #[test]
+    fn a_browser_sheet_lowered_by_the_renderer_is_called_a_sheet() {
+        let sheet =
+            Picture { step: Step::Browser, index: 0, asked: Some(300.0), used: 100.0, lowered: Some(Lowered::Renderer), width: 10, height: 10 };
+        let report = PrintReport { pictures: vec![sheet], ..PrintReport::default() };
+        let text = report_notice(&report).unwrap_or_default();
+        assert!(text.ends_with("That is the most that can be drawn for a sheet this size.)"), "{text}");
+    }
+
+    #[test]
+    fn a_failed_copy_with_other_sheets_kept_says_only_that_every_sheet_kept_its_transparency() {
+        let report = PrintReport {
+            kept_vectors: vec![
+                KeptVectors { sheet: Some(1), reason: Unflattened::Budget },
+                KeptVectors { sheet: None, reason: Unflattened::CopyFailed },
+            ],
+            ..PrintReport::default()
+        };
+        assert_eq!(report_notice(&report).as_deref(), Some(" (Every sheet kept its transparency. The print copy could not be read or written.)"));
     }
 }
