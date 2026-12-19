@@ -39,6 +39,25 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn form_fields_report_custom_keystroke_with_a_native_format() {
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 1);
+    json(&mut a, "form_add_field", json!({"doc":doc.0,"page":1,"type":"text","rect":[20,20,180,42],"name":"Weight"}));
+    for (event, script) in [("format", r#"AFNumber_Format(2, 0, 0, 0, "", true);"#), ("keystroke", "event.value = event.value.replace(' kg', '');")] {
+        json(&mut a, "form_set_script", json!({"doc":doc.0,"field":"Weight","event":event,"script":script}));
+    }
+    let listed = json(&mut a, "form_fields", json!({"doc":doc.0}));
+    let fields = listed["fields"].as_array().unwrap();
+    let weight = fields.iter().find(|f| f["name"] == "Weight").unwrap();
+    assert!(weight["unsupported_scripts"].as_array().unwrap().iter().any(|e| e == "keystroke"));
+    json(&mut a, "form_fill", json!({"doc":doc.0,"values":{"Weight":"7 kg"}}));
+    let listed = json(&mut a, "form_fields", json!({"doc":doc.0}));
+    let weight = listed["fields"].as_array().unwrap().iter().find(|f| f["name"] == "Weight").unwrap();
+    assert_eq!(weight["value"], "7");
+    assert_eq!(weight["display"], "7.00");
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

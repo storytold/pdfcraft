@@ -27,6 +27,7 @@ pub use format::{
 };
 use script::{Arg, call};
 pub use script::{NOTATION_NOT_STORABLE, calculate_js, format_js, notation_storable, parse_calculate, parse_format, parse_validate, validate_js};
+pub(crate) use script::{contains_native_keystroke, native_keystroke};
 
 /// The Format tab.
 #[derive(Clone, Debug, PartialEq, Default)]

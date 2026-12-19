@@ -81,6 +81,11 @@ pub struct ScriptResult {
 
 /// Runs field scripts (JavaScript).
 pub trait Scripts {
+    /// Whether custom JavaScript callbacks are available, or native rules are the fallback.
+    fn enabled(&self) -> bool {
+        !self.stopped()
+    }
+
     /// Whether the host stopped this edit's callbacks.
     fn stopped(&self) -> bool {
         false
@@ -110,6 +115,10 @@ pub trait Scripts {
 pub struct NoScripts;
 
 impl Scripts for NoScripts {
+    fn enabled(&self) -> bool {
+        false
+    }
+
     /// Provide the no-JavaScript fallback: accept the current field value without additional script mutations.
     fn run(&mut self, _: FieldEvent, _: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
         ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None }

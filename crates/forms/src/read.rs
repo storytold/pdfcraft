@@ -191,31 +191,8 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
             None => {}
         }
     }
-    let k = js(b"K");
-    // An XFA date field typed in another pattern than it shows.
-    if out.xfa_date
-        && let af::Format::Date(shown) = &out.format
-    {
-        out.edit_date = k.as_deref().and_then(af::parse_date_keystroke).filter(|edit| edit != shown);
-    }
-    if out.xfa_date
-        && let af::Format::Time(shown) = &out.format
-    {
-        out.edit_time = k.as_deref().and_then(af::parse_time_keystroke).filter(|edit| edit != shown);
-    }
-    if let Some(k) = k
-        && out.format == af::Format::None
-    {
-        // A mask has only a keystroke script.
-        match af::parse_format(&k) {
-            Some(fm @ af::Format::Mask(_)) => out.format = fm,
-            Some(_) => {}
-            None if !k.trim().is_empty() => {
-                out.unsupported.push("keystroke");
-                out.scripts.keystroke = Some(k);
-            }
-            None => {}
-        }
+    if let Some(k) = js(b"K") {
+        read_keystroke(&mut out, k);
     }
     if let Some(v) = js(b"V") {
         match af::parse_validate(&v) {
@@ -238,6 +215,37 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
         }
     }
     out
+}
+
+/// Recognize a plain preset keystroke without discarding custom scripts on fields that also
+/// have a recognized Format. The latter must run in the field's JavaScript callbacks.
+fn read_keystroke(out: &mut af::Actions, k: String) {
+    if out.format == af::Format::None {
+        // A mask has only a keystroke script.
+        match af::parse_format(&k) {
+            Some(fm @ af::Format::Mask(_)) => out.format = fm,
+            Some(_) => {}
+            None if !k.trim().is_empty() => {
+                out.unsupported.push("keystroke");
+                out.scripts.keystroke = Some(k);
+            }
+            None => {}
+        }
+        return;
+    }
+    if af::native_keystroke(&k) {
+        // A generated XFA date or time may be typed in a different pattern from its display.
+        if out.xfa_date {
+            match &out.format {
+                af::Format::Date(shown) => out.edit_date = af::parse_date_keystroke(&k).filter(|edit| edit != shown),
+                af::Format::Time(shown) => out.edit_time = af::parse_time_keystroke(&k).filter(|edit| edit != shown),
+                _ => {}
+            }
+        }
+    } else if !k.trim().is_empty() {
+        out.unsupported.push("keystroke");
+        out.scripts.keystroke = Some(k);
+    }
 }
 
 /// Text streams of field values (`/V`, `/DV`) one reading of the form may decode in all, however
