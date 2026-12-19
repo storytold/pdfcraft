@@ -9122,6 +9122,49 @@ fn an_unbound_xfa_field_keeps_its_typed_value_across_a_relayout() {
     assert_ne!(rect(&s, "memo"), memo_at, "the edit laid the form out again");
     assert_eq!(value(&s, "memo"), ["typed memo"], "the unbound edit survives a relayout");
     assert_eq!(value(&s, "note"), [long_note], "so does the growing one's");
+    // One the user cleared stays clear: no data holds the template's value either.
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "note"), value: FieldValue::Text(String::new()) }).unwrap();
+    let memo_at = rect(&s, "memo");
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "story"), value: FieldValue::Text("few".into()) }).unwrap();
+    assert_ne!(rect(&s, "memo"), memo_at, "the edit laid the form out again");
+    assert!(value(&s, "note").iter().all(|v| v.is_empty()), "the cleared field stays clear: {:?}", value(&s, "note"));
+}
+
+/// What was typed into an unbound field stays with its row when a script removes an earlier row.
+#[test]
+fn an_unbound_xfa_fields_typed_value_follows_its_row_after_a_removal() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"<field name="amount" h="0.3in"><ui><numericEdit/></ui></field>"#,
+            r#"<field name="amount" h="0.3in"><ui><numericEdit/></ui></field><field name="memo" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="none"/></field>"#,
+        )
+        .replace(r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#, r#"table._row.removeInstance(0);"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("memo-rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    for _ in 0..2 {
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+    }
+    // The memo fields from the top row down: (name, value).
+    let memos = |s: &Session| {
+        let mut m: Vec<_> = s
+            .get(id)
+            .unwrap()
+            .form
+            .iter()
+            .filter(|f| f.name.starts_with("memo"))
+            .map(|f| (f.widgets[0].rect, f.name.clone(), f.value.clone()))
+            .collect();
+        m.sort_by(|a, b| b.0[3].total_cmp(&a.0[3]));
+        m.into_iter().map(|(_, n, v)| (n, v)).collect::<Vec<_>>()
+    };
+    let rows = memos(&s);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for ((name, _), typed) in rows.iter().zip(["first", "second", "third"]) {
+        s.apply(id, Edit::SetFieldValue { name: name.clone(), value: FieldValue::Text(typed.into()) }).unwrap();
+    }
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    let left: Vec<_> = memos(&s).into_iter().map(|(_, v)| v).collect();
+    assert_eq!(left, [vec!["second".to_string()], vec!["third".to_string()]], "the first row went with its memo");
 }
 
 /// A dynamic XFA form is laid out from its template on opening (an appended revision, not an

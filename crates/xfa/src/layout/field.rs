@@ -6,11 +6,16 @@ use super::{
 };
 
 impl Layouter<'_> {
-    /// The value the field `f` at `som` holds that is not its template's: the data's, for a
-    /// field bound to it; what was typed into it, for one that takes no part in data binding
-    /// when the form is laid out again.
+    /// The value the field `f` at `som` shows in place of its template's: the data's, for a
+    /// field bound to it, unless it is blank; what was typed into it, for one that takes no part
+    /// in data binding when the form is laid out again, even nothing: a field the user cleared
+    /// stays clear. `None` leaves the template's value.
     pub(super) fn held_value(&self, f: &Field, som: &str) -> Option<String> {
-        if f.binds_data() { self.data.and_then(|d| d.value_at(&data_path(self.tpl, som))) } else { self.typed.and_then(|t| t.get(som).cloned()) }
+        if f.binds_data() {
+            self.data.and_then(|d| d.value_at(&data_path(self.tpl, som))).filter(|t| !t.trim().is_empty())
+        } else {
+            self.typed.and_then(|t| t.get(som).cloned())
+        }
     }
 
     /// Draw field `f` at `rect`: its border (a button's is its widget's box), its caption, then its
@@ -83,8 +88,10 @@ impl Layouter<'_> {
             }
             Ui::ImageEdit => {
                 // The picture the data holds (base64, as Designer saves it) or the template's.
+                // An unbound field's too: a picture chosen in it is written to the data.
                 let field_name = f.common.name.clone().unwrap_or_else(|| "an image field".into());
-                let text: Vec<u8> = bound
+                let text: Vec<u8> = self
+                    .data
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(|t| t.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
                     .unwrap_or_default();
@@ -151,21 +158,18 @@ impl Layouter<'_> {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            let data_value = f
-                .draws_data_as_text()
-                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
-                .flatten()
-                .filter(|t| !t.trim().is_empty())
-                .map(|v| match f.ui {
-                    // The display picture (`<format>`) says how the page shows a date; the
-                    // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
-                        &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
-                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
-                    )),
-                    Ui::ChoiceList => Value::Text(labels(&v)),
-                    _ => Value::Text(v.to_string()),
-                });
+            // As it is measured: the data's value, or what was typed into an unbound field.
+            let data_value = f.draws_data_as_text().then(|| self.held_value(f, &som_path())).flatten().map(|v| match f.ui {
+                _ if v.trim().is_empty() => Value::Text(String::new()),
+                // The display picture (`<format>`) says how the page shows a date; the
+                // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                    &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
+                    &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
+                )),
+                Ui::ChoiceList => Value::Text(labels(&v)),
+                _ => Value::Text(v.to_string()),
+            });
             // Without data, a list's template value is a saved value too, shown by its label.
             let default_label = match (&data_value, &f.ui, &f.value) {
                 (None, Ui::ChoiceList, Value::Text(v)) => Some(Value::Text(labels(v))),
@@ -177,7 +181,7 @@ impl Layouter<'_> {
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value = self.held_value(f, &som_path()).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+            let value = self.held_value(f, &som_path()).or_else(|| f.value.plain());
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -208,10 +212,11 @@ impl Layouter<'_> {
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value (or what was typed into an unbound field) wins over the template's
         // default.
-        let data_value: Option<String> = self.held_value(f, &som).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let held: Option<String> = self.held_value(f, &som).map(|t| t.trim().to_string());
+        let data_value = held.clone().filter(|t| !t.is_empty());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
-        let plain_value = data_value.clone().or_else(|| template_default.clone());
+        let plain_value = if held.is_some() { data_value.clone() } else { template_default.clone() };
         let (kind, rect, border, value, tooltip) = match f.ui {
             Ui::CheckButton => {
                 let s = f.check_size.unwrap_or(10.0).min(ui.w.max(1.0)).min(ui.h.max(1.0));

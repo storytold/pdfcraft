@@ -221,7 +221,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
 /// What each of `fields` holds by SOM path, in the form the datasets hold it ([`wanted`]),
 /// including the fields that take no part in data binding: a layout made again shows the value
 /// typed into such a field, which no data holds (`<bind match="none"/>`).
-pub(crate) fn typed_values(doc: &Document, fields: &[FieldDatum], tpl: &Template) -> std::collections::HashMap<String, String> {
+pub fn typed_values(doc: &Document, fields: &[FieldDatum], tpl: &Template) -> std::collections::HashMap<String, String> {
     wanted_of(doc, fields, Some(tpl), true).into_iter().map(|w| (w.som, w.text)).collect()
 }
 
