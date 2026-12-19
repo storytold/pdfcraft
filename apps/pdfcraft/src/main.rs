@@ -55,6 +55,8 @@ mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
+#[cfg(windows)]
+mod update_failure;
 #[cfg(target_os = "windows")]
 mod window_frame;
 #[cfg(target_os = "windows")]
@@ -880,11 +882,10 @@ fn app_creator<'a>(
             startup::open_files(&mut app, &files, two_paged);
         }
         // An update that failed after the last session closed (#5546). Only the Windows update
-        // helper records one, and only Windows builds take craft-update. After the files open, so
-        // a file error shows with it instead of replacing it.
+        // helper records one, and only Windows builds take craft-update. Queue it after any file errors.
         #[cfg(windows)]
         if let Ok(paths) = craft_update::Paths::for_app(&pdfcraft_ui_egui::UPDATE_APP) {
-            notify_failed_update(&mut app, &paths);
+            notify_failed_update(&mut app, &cc.egui_ctx, &paths);
         }
         for (k, v) in options {
             let result = if defer_layout && k == "layout" { app.set_launch_layout(&v) } else { app.set_option(&cc.egui_ctx, &k, &v) };
@@ -911,35 +912,19 @@ fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::De
     }
 }
 
-/// Tell the user why the last update didn't install. On Windows a helper installs it once the app
-/// has closed; when that fails, the helper starts the old copy again and leaves the reason for its
-/// next start. Read by nothing, it left the reporter of #5546 with the same update offered again
-/// and no reason.
+/// Show the reason the Windows update helper left for the next launch (#5546).
 #[cfg(windows)]
-fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
-    // The helper writes one line, but the file sits in the user's folder: a longer one is cut,
-    // so a notice can't fill the window and the log line stays a line. Both ends are kept, since
-    // an update that couldn't put the previous files back ends by saying where they are.
-    const KEEP: usize = 300;
-    if let Some(error) = craft_update::self_update::take_failure(paths) {
-        let error = error.trim();
-        let count = error.chars().count();
-        let shown = if count > KEEP.saturating_mul(2) {
-            let head: String = error.chars().take(KEEP).collect();
-            let tail: String = error.chars().skip(count.saturating_sub(KEEP)).collect();
-            format!("{head} … {tail}")
-        } else {
-            error.to_owned()
-        };
-        log::warn!("the last update didn't install: {shown}");
-        // The toast holds one notice and `notify` replaces it: keep an earlier start-up notice,
-        // such as the software renderer's, above the reason instead of losing it.
-        let earlier = app.toast.take().map(|(message, _)| message);
-        app.notify_fmt("The last update didn't install: {error}", &[("error", &shown)]);
-        if let (Some(earlier), Some((message, _))) = (earlier, app.toast.as_mut()) {
-            *message = format!("{earlier}\n{message}");
-        }
+fn notify_failed_update(app: &mut PdfCraftApp, ctx: &egui::Context, paths: &craft_update::Paths) {
+    use pdfcraft_ui_egui::i18n;
+
+    let mut notices = Vec::new();
+    for (claim, shown) in update_failure::pending(paths) {
+        log::warn!("the last update didn't install: {}", update_failure::support_summary(&shown));
+        let title = i18n::fmt(i18n::t("The last update didn't install: {error}"), &[("error", &shown)]);
+        app.notify_local(ctx, title.clone());
+        notices.push((claim, title));
     }
+    update_failure::after_display(ctx, notices);
 }
 
 /// How wgpu finds a GPU. Each choice yields to its wgpu environment variable.
