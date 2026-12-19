@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 craft-cms = { workspace = true }
 craft-print = { workspace = true }
+craft-print-record = { workspace = true }
+craft-host-record = { workspace = true }
 log = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }

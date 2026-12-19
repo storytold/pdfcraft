@@ -857,8 +857,21 @@ pub fn tools() -> Vec<ToolDef> {
                 "color_profile": { "type": "string", "description": "For color_management app: a name or file name from print_color_profiles, or the path of an RGB or grey ICC printer profile." },
                 "rendering_intent": { "type": "string", "enum": ["perceptual", "relative", "saturation", "absolute"], "description": "For color_management app: how colours the printer can't reach are mapped (default relative colorimetric)." },
                 "black_point_compensation": { "type": "boolean", "description": "For color_management app: map sRGB black onto the printer's darkest black, so shadows stay apart instead of clipping (default true; no effect with absolute)." },
+                "record": { "type": "boolean", "description": "Send the job to the recording printer instead of a printer: nothing is sent to a printer, on any system. The job (printer optional, for its paper and two-sided default) is kept for print_recordings and returned as recording: its settings (copies, collate, sides, scaling, grayscale, driver options by name), each page's size and rotation, and how pages fall on sheets (a two-sided job with an odd page count leaves the last back blank). It is what PdfCraft submitted, not what a printer printed. Not with path." },
             }),
             &["doc"],
+        )),
+        t(
+            "print_recordings",
+            "List recorded print jobs",
+            "The jobs doc_print sent to the recording printer this session, oldest first, without their PDFs: what (what a recording is: what PdfCraft submitted, not what a printer printed) and jobs. save_dir writes each job's print-ready PDF (job-1.pdf …; these hold the document's content) and recording.json (the settings and sheets, no content, no printer or job name) there; a name already taken, by a file or a link, is never replaced or written through: the file takes the next free name (job-1 (2).pdf …), and recording.json names each PDF as written. clear empties the recorder afterwards. The recorder keeps at most 256 jobs or 512 MiB of PDFs; past that doc_print with record fails and records nothing; a job too big for the room left is refused only after its document's Will Print actions have run.",
+        )
+        .with(schema(
+            json!({
+                "save_dir": { "type": "string", "description": "A folder to write the recorded PDFs and recording.json into." },
+                "clear": { "type": "boolean", "description": "Empty the recorder after listing (and saving)." },
+            }),
+            &[],
         )),
         t("content_list", "List added content", "Text and images added with page_add_text/page_add_image (or Edit a PDF ▸ Add content), per page with a 1-based index, rect (points from the top-left of the page), and text style; text painted in gray or CMYK also has gray (its level) or cmyk ([c, m, y, k]).")
             .ro()

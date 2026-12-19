@@ -8,7 +8,7 @@ use pdfcraft_engine::print::{self, spool};
 
 use super::draft::{Handling, PrintDraft, Which};
 use super::sheet::SheetInput;
-use super::{PREVIEW_MAX_SIDE, PrintStart, body, default_printer, listed_printers, offered, offered_printers, sheet, still_looking};
+use super::{PREVIEW_MAX_SIDE, PrintStart, body, default_printer, listed_printers, offered_printers, picked_again, sheet, still_looking};
 use crate::PdfCraftApp;
 use crate::canvas::pictures::{DocPages, PrintPage};
 
@@ -69,7 +69,7 @@ impl PdfCraftApp {
         }
         let default = default_printer(&keep, &printers);
         // The printer picked last time, Save as PDF included, while it is still listed (#3537).
-        let picked = keep.printer_picked && offered(keep.printer.as_deref(), &printers);
+        let picked = picked_again(&keep, &printers);
         let printer = if picked { keep.printer.clone() } else { default };
         // A printer other than last time's brings back what it was last printed with (#2001);
         // the same one keeps this session's choices.
@@ -140,7 +140,7 @@ impl PdfCraftApp {
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
         let fields = body::fields_from_draft(&self.print_draft);
-        let no_printers = state.printers.is_empty() && !state.discovering();
+        let no_printers = !state.printers.iter().any(|p| super::prints(&p.name)) && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
         let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
         dialog.set_driver(DriverControls::Properties);
@@ -215,7 +215,7 @@ impl PdfCraftApp {
         let step = dialog.take_preview_step();
         let paper_px = dialog.take_paper_px();
         let ok = dialog.take_ok();
-        let no_printers = dialog.state().printers.is_empty() && !dialog.state().discovering();
+        let no_printers = !dialog.state().printers.iter().any(|p| super::prints(&p.name)) && !dialog.state().discovering();
         if refresh {
             self.refresh_printers();
         }

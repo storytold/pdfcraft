@@ -7540,6 +7540,54 @@ fn printing_through_tools() {
     assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "pages": "99", "path": "x.pdf" })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// The recording printer end to end: each flip edge is recorded as asked, a two-sided job of an
+/// odd page count leaves its last back blank, nothing goes to a printer, and the saved summary
+/// names neither the document nor a printer.
+#[test]
+fn the_recording_printer_keeps_what_was_submitted_through_tools() {
+    let dir = workdir("print-record");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let short = ok(&mut a, "doc_print", json!({ "doc": doc, "record": true, "duplex": "short-edge", "copies": 2 }));
+    let recording = &short["recording"];
+    assert_eq!(recording["settings"]["sides"], "short_edge");
+    assert!(recording["what"].as_str().unwrap().contains("not show what the driver or the printer did"));
+    let sheets = recording["sheets"]["planned"].as_array().unwrap();
+    let pages = recording["pages"]["read"].as_array().unwrap().len();
+    assert!(pages % 2 == 1, "the fixture has an odd page count");
+    assert_eq!(sheets.len(), pages.div_ceil(2) * 2, "two copies of the two-sided set");
+    assert_eq!(sheets[pages.div_ceil(2) - 1]["back"], "blank", "the last back of the first copy stays blank");
+    let long = ok(&mut a, "doc_print", json!({ "doc": doc, "record": true, "duplex": "long-edge" }));
+    assert_eq!(long["recording"]["settings"]["sides"], "long_edge");
+    assert_eq!(long["recording"]["settings"]["printer_chosen"], false);
+    // A printer named for its paper and two-sided default is recorded as chosen, never by name.
+    let queue = "No_Such_Queue_PdfCraft";
+    let named = ok(&mut a, "doc_print", json!({ "doc": doc, "record": true, "printer": queue }));
+    assert_eq!(named["recording"]["settings"]["printer_chosen"], true);
+    assert!(!named.to_string().contains(queue), "the printer's name isn't in the result");
+    assert!(long.get("job").is_none(), "no spooler job");
+    assert!(matches!(a.call("doc_print", &json!({ "doc": doc, "record": true, "path": "x.pdf" })), Err(ToolError::InvalidArgs(_))));
+    assert!(!dir.join("x.pdf").exists());
+    // A bad clear fails before anything is written.
+    assert!(matches!(a.call("print_recordings", &json!({ "save_dir": "recorded", "clear": "yes" })), Err(ToolError::InvalidArgs(_))));
+    assert!(!dir.join("recorded").exists(), "nothing written for a refused call");
+    // A file already there keeps its bytes; the job's PDF takes the next name.
+    std::fs::create_dir_all(dir.join("recorded")).unwrap();
+    std::fs::write(dir.join("recorded").join("job-1.pdf"), b"mine").unwrap();
+    let listed = ok(&mut a, "print_recordings", json!({ "save_dir": "recorded", "clear": true }));
+    assert_eq!(std::fs::read(dir.join("recorded").join("job-1.pdf")).unwrap(), b"mine", "an existing file is never replaced");
+    assert!(std::fs::read(dir.join("recorded").join("job-1 (2).pdf")).unwrap().starts_with(b"%PDF"));
+    assert_eq!(listed["jobs"].as_array().map(Vec::len), Some(3));
+    let summary = std::fs::read_to_string(dir.join("recorded").join("recording.json")).unwrap();
+    assert!(
+        !summary.contains("a.pdf") && !summary.contains("%PDF") && !summary.contains(queue),
+        "the summary holds no document, content or printer name"
+    );
+    assert!(summary.contains("\"job-1 (2).pdf\""), "the summary names each PDF as written");
+    assert!(std::fs::read(dir.join("recorded").join("job-2.pdf")).unwrap().starts_with(b"%PDF"));
+    assert_eq!(ok(&mut a, "print_recordings", json!({}))["jobs"].as_array().map(Vec::len), Some(0), "cleared");
+}
+
 #[test]
 fn printer_papers_through_tools() {
     let dir = workdir("printer-papers");

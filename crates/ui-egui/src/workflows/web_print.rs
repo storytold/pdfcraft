@@ -320,7 +320,7 @@ pub(crate) fn print_in_iframe(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const LETTER: (f64, f64) = (612.0, 792.0);
@@ -362,7 +362,7 @@ mod tests {
     }
 
     /// A PDF of blank pages, one per size in points.
-    fn blank_pdf(sizes: &[(f64, f64)]) -> Vec<u8> {
+    pub(crate) fn blank_pdf(sizes: &[(f64, f64)]) -> Vec<u8> {
         let mut out = String::from("%PDF-1.7\n");
         let mut offsets = Vec::new();
         let n = sizes.len();
