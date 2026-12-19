@@ -7,7 +7,8 @@
 //! incremental update, which the change classifier treats as a permitted "document security
 //! store" change.
 
-use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream};
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream};
+use std::collections::HashSet;
 
 use crate::SignError;
 
@@ -26,7 +27,8 @@ fn vri_key(contents: &[u8]) -> String {
 
 /// Merge `evidence` into the catalog's `/DSS` (deduplicating byte-identical blobs against any
 /// existing store), add `/VRI` entries for every signature in the file, and return the file
-/// written incrementally.
+/// written incrementally. What the store already lists stays listed, by the same objects, so a
+/// signature that covers the store is not broken by the update.
 pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> {
     let mut doc = doc.clone();
     let root = doc.root().ok_or_else(|| SignError::Pdf("the document has no catalog".into()))?;
@@ -44,11 +46,18 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
         pull(&doc, d, b"OCSPs", &mut ocsps, &mut budget, &mut decoded)?;
         pull(&doc, d, b"CRLs", &mut crls, &mut budget, &mut decoded)?;
     }
+    // What the store lists now, each entry as it is: a signature that covers the store keeps
+    // every one of them, so the update lists them again rather than copies of their bytes.
+    let listed = |key: &[u8]| -> Vec<Object> {
+        existing.as_ref().and_then(|d| d.get(key)).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default()
+    };
+    let (mut cert_refs, mut ocsp_refs, mut crl_refs) = (listed(b"Certs"), listed(b"OCSPs"), listed(b"CRLs"));
     let add = |list: &mut Vec<Vec<u8>>, blob: &[u8]| {
         if !list.iter().any(|b| b.as_slice() == blob) {
             list.push(blob.to_vec());
         }
     };
+    let held = (certs.len(), ocsps.len(), crls.len());
     for c in &evidence.certs {
         add(&mut certs, c);
     }
@@ -61,40 +70,51 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
     if certs.is_empty() && ocsps.is_empty() && crls.is_empty() {
         return Err(SignError::Pdf("no evidence to embed".into()));
     }
-    // New objects for everything we are adding; VRI points at the union.
-    let cert_refs: Vec<Object> = certs.iter().map(|c| Object::Ref(embed_stream(&mut doc, c))).collect();
-    let ocsp_refs: Vec<Object> = ocsps.iter().map(|o| Object::Ref(embed_stream(&mut doc, o))).collect();
-    let crl_refs: Vec<Object> = crls.iter().map(|c| Object::Ref(embed_stream(&mut doc, c))).collect();
+    // New objects for what we are adding, after what the store already lists; VRI points at the
+    // union.
+    cert_refs.extend(certs[held.0..].iter().map(|c| Object::Ref(embed_stream(&mut doc, c))));
+    ocsp_refs.extend(ocsps[held.1..].iter().map(|o| Object::Ref(embed_stream(&mut doc, o))));
+    crl_refs.extend(crls[held.2..].iter().map(|c| Object::Ref(embed_stream(&mut doc, c))));
 
-    let mut dss = Dict::new();
-    dss.set(b"Type".to_vec(), Object::name("DSS"));
-    dss.set(b"Filter".to_vec(), Object::name("Adobe.PPKLite"));
+    // The store's other entries are kept as they are; the lists and `/VRI` are written below.
+    let mut dss = existing.clone().unwrap_or_default();
+    for (key, value) in [(&b"Type"[..], "DSS"), (b"Filter", "Adobe.PPKLite")] {
+        if !dss.contains(key) {
+            dss.set(key.to_vec(), Object::name(value));
+        }
+    }
     // Each list is one indirect array the store and every signature's VRI entry point to, so the
     // output does not grow with signatures times evidence.
-    let cert_list = Object::Ref(doc.add(Object::Array(cert_refs)));
-    let ocsp_list = (!ocsp_refs.is_empty()).then(|| Object::Ref(doc.add(Object::Array(ocsp_refs))));
-    let crl_list = (!crl_refs.is_empty()).then(|| Object::Ref(doc.add(Object::Array(crl_refs))));
-    dss.set(b"Certs".to_vec(), cert_list.clone());
+    let shared = |doc: &mut Document, refs: Vec<Object>| (Object::Ref(doc.add(Object::Array(refs.clone()))), refs);
+    let cert_list = shared(&mut doc, cert_refs);
+    let ocsp_list = (!ocsp_refs.is_empty()).then(|| shared(&mut doc, ocsp_refs));
+    let crl_list = (!crl_refs.is_empty()).then(|| shared(&mut doc, crl_refs));
+    dss.set(b"Certs".to_vec(), cert_list.0.clone());
     if let Some(l) = &ocsp_list {
-        dss.set(b"OCSPs".to_vec(), l.clone());
+        dss.set(b"OCSPs".to_vec(), l.0.clone());
     }
     if let Some(l) = &crl_list {
-        dss.set(b"CRLs".to_vec(), l.clone());
+        dss.set(b"CRLs".to_vec(), l.0.clone());
     }
     // Keep any existing /VRI entries, then cover every signature in the file.
     let mut vri =
         existing.as_ref().and_then(|d| d.get(b"VRI").cloned()).map(|v| doc.resolve(&v)).and_then(|v| v.as_dict().cloned()).unwrap_or_default();
     for contents in crate::pdf::signature_contents(&doc) {
-        let mut e = Dict::new();
-        e.set(b"Type".to_vec(), Object::name("VRI"));
-        e.set(b"Cert".to_vec(), cert_list.clone());
-        if let Some(l) = &ocsp_list {
-            e.set(b"OCSP".to_vec(), l.clone());
+        let key = vri_key(&contents).into_bytes();
+        // An entry the store already holds for this signature keeps everything it says (its
+        // `/TU`, its `/TS`, evidence of its own), so a signature that covers the store still
+        // sees it there; its lists only gain the store's (review of #7041).
+        let mut e = vri.get(&key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+        if !e.contains(b"Type") {
+            e.set(b"Type".to_vec(), Object::name("VRI"));
         }
-        if let Some(l) = &crl_list {
-            e.set(b"CRL".to_vec(), l.clone());
+        for (k, list) in [(&b"Cert"[..], Some(&cert_list)), (b"OCSP", ocsp_list.as_ref()), (b"CRL", crl_list.as_ref())] {
+            if let Some((list, refs)) = list {
+                let merged = merge_list(&doc, e.get(k), list, refs);
+                e.set(k.to_vec(), merged);
+            }
         }
-        vri.set(vri_key(&contents).into_bytes(), Object::Dict(e));
+        vri.set(key, Object::Dict(e));
     }
     if !vri.is_empty() {
         dss.set(b"VRI".to_vec(), Object::Dict(vri));
@@ -104,6 +124,24 @@ pub fn embed(doc: &Document, evidence: &Evidence) -> Result<Vec<u8>, SignError> 
     // What the user removed again before this (a cleared redaction mark) stays out of the file,
     // as in a save; the store and everything in it are reachable from the catalog.
     Ok(pdfcraft_cos::write_incremental(&doc, &SaveOptions { drop_unlinked: true, ..SaveOptions::default() })?)
+}
+
+/// A `/VRI` entry's list `held` (if any) joined with the store's shared list `list`, whose
+/// elements are `refs`: the shared list itself when it already holds every element of `held` and
+/// is no shorter, else `held` as it was followed by what the shared list adds. A signed list only
+/// grows, so one that repeats an element keeps its length (review of #7041). A `held` that is no
+/// list is kept as it is. Elements are matched by reference, in linear time.
+fn merge_list(doc: &Document, held: Option<&Object>, list: &Object, refs: &[Object]) -> Object {
+    let Some(held) = held else { return list.clone() };
+    let Some(items) = doc.resolve(held).as_array().cloned() else { return held.clone() };
+    let listed: HashSet<ObjRef> = refs.iter().filter_map(Object::as_ref).collect();
+    if items.len() <= refs.len() && items.iter().all(|h| h.as_ref().is_some_and(|r| listed.contains(&r))) {
+        return list.clone();
+    }
+    let kept: HashSet<ObjRef> = items.iter().filter_map(Object::as_ref).collect();
+    let mut merged = items;
+    merged.extend(refs.iter().filter(|r| r.as_ref().is_none_or(|r| !kept.contains(&r))).cloned());
+    Object::Array(merged)
 }
 
 /// Store one DER blob as a `/Type /Embed` stream.
@@ -191,5 +229,22 @@ mod tests {
         // Past the allowance the store is refused, not trimmed.
         let mut budget = 120;
         assert!(pull(&doc, &dss, b"Certs", &mut Vec::new(), &mut budget, &mut std::collections::HashMap::new()).is_err());
+    }
+
+    /// From review on #7041: a signature's `/VRI` list that names one certificate twice, joined
+    /// with a store that lists it once, keeps every element it held, so the signed list only grows.
+    #[test]
+    fn a_vri_list_with_a_repeat_keeps_its_length() {
+        let mut doc = Document::new_empty();
+        let a = Object::Ref(doc.add(Object::Stream(Stream::from_raw(Dict::new(), vec![1]))));
+        let list = Object::Ref(doc.add(Object::Array(vec![a.clone()])));
+        let held = Object::Array(vec![a.clone(), a.clone()]);
+        let merged = merge_list(&doc, Some(&held), &list, std::slice::from_ref(&a));
+        let merged = doc.resolve(&merged);
+        let merged = merged.as_array().unwrap();
+        assert!(merged.len() >= 2, "the signed list shrank: {merged:?}");
+        assert!(merged.iter().all(|m| *m == a));
+        // A list the store already holds whole becomes the shared one.
+        assert_eq!(merge_list(&doc, Some(&Object::Array(vec![a.clone()])), &list, std::slice::from_ref(&a)), list);
     }
 }
