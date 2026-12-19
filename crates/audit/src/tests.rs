@@ -2110,3 +2110,29 @@ fn box_between_runs_in_same_line_only_covers_earlier_runs() {
     assert_eq!(findings[0].kind, FindingKind::CoveredText);
     assert_eq!(findings[0].covered_text, "AAA");
 }
+
+#[test]
+fn earlier_blank_run_with_ink_is_ignored_with_copying_allowed_or_withheld() {
+    // Run 0 has blank text (" ") with non-empty ink (from /ActualText), run 1 is "BBB" painted after the cover.
+    let content = b"BT /F1 24 Tf 100 700 Td /Span << /ActualText ( ) >> BDC (AAA) Tj EMC\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let doc = open(one_page(content, ""));
+    let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let runs: Vec<_> = lines[0].runs_with_paint_pos().collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[0].0.trim().is_empty() && !runs[0].1.is_empty(), "expected blank run with ink: {runs:?}");
+
+    let between = (runs[0].3.0, runs[0].3.1 + 1);
+    assert!(between < runs[1].3, "cover position must fall between the two runs: {runs:?}");
+    let cover = [98.0, 690.0, 52.0 + 98.0, 724.0];
+
+    assert!(!crate::covers_before(&cover, between, &lines[0]), "blank earlier run must not count as covered");
+    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, covered_text: 0 };
+    budget.start_page(&lines);
+    let withheld =
+        budget.hidden_text(&lines, false, &[cover], Some(between), |line| crate::covers_before(&cover, between, line)).expect("within budget");
+    let allowed =
+        budget.hidden_text(&lines, true, &[cover], Some(between), |line| crate::covers_before(&cover, between, line)).expect("within budget");
+    assert_eq!(withheld, None);
+    assert_eq!(allowed, None);
+}
