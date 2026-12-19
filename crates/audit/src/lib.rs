@@ -386,8 +386,8 @@ fn covers_before(cover: &[f64; 4], pos: (usize, usize), line: &TextLine) -> bool
         return covers(cover, line);
     }
     let mut prior_ink = Vec::new();
-    for (_, ink, _, run_pos) in line.runs_with_paint_pos() {
-        if run_pos < pos {
+    for (text, ink, _, run_pos) in line.runs_with_paint_pos() {
+        if run_pos < pos && !text.trim().is_empty() {
             prior_ink.extend_from_slice(ink);
         }
     }
