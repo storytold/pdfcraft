@@ -2442,6 +2442,33 @@ fn middle_button_drag_zooms_when_configured() {
     assert_eq!(h.state().views[0].view.fit, pdfcraft_ui_egui::canvas::Fit::Width, "Escape must restore starting Fit");
     assert!((h.state().views[0].zoom() - fit_zoom).abs() < 1e-4, "Escape must restore starting zoom");
 
+    // Escape pressed just before a new drag must not cancel the new drag.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+    let before_new_drag = h.state().views[0].zoom();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(center.x, center.y - 100.0)));
+    h.run_steps(2);
+    assert!(h.state().views[0].zoom() > before_new_drag, "earlier Escape must not cancel a subsequent zoom drag");
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: egui::pos2(center.x, center.y - 100.0),
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(1);
+
     // Existing modes remain selectable.
     ok(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "pan" }));
     assert_eq!(h.state().middle_button_action, pdfcraft_ui_egui::middle_button::MiddleButtonAction::Pan);
