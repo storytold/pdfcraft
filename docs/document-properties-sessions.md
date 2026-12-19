@@ -17,7 +17,8 @@ It checks freshness and consumes a draft once. PdfCraft retains its form validat
 permission checks, PDF serialization and undo history. The UI bridge is
 `crates/ui-egui/src/properties_session.rs`; it stores small property values, not PDF bytes.
 
-Typing does not edit the document. OK rechecks freshness on the serialized UI command
+The footer shows **Close** until a property value changes. A pending edit exposes **OK**
+and **Cancel**. Restoring the original values brings back **Close**. OK rechecks freshness on the serialized UI command
 path and dispatches one existing `Edit::Batch`. An engine refusal leaves the draft open
 for correction without applying part of the batch. Cancel/Escape, a no-op and stale
 dismissal dispatch no edit. Description whitespace and Custom name validation retain
