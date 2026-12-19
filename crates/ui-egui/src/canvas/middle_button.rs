@@ -101,6 +101,7 @@ struct ActiveDrag {
     start_zoom: f64,
     start_fit: Fit,
     start_offset: (f64, f64),
+    started_frame: u64,
     dragged: bool,
 }
 
@@ -118,6 +119,7 @@ impl MiddleZoomDrag {
     /// Intercept middle-button pointer events inside `rect` when `MiddleButtonAction::Zoom` is
     /// active so the underlying `PageView` does not pan or auto-scroll during the drag.
     pub(crate) fn handle_input(&mut self, ctx: &Context, rect: Rect, unobstructed: bool, invert: bool, view: &mut PageViewState) {
+        let frame_nr = ctx.cumulative_frame_nr();
         let mut released = false;
         let mut cancelled = false;
         let mut latest_pos: Option<Pos2> = None;
@@ -135,7 +137,14 @@ impl MiddleZoomDrag {
                 Event::PointerButton { pos, button: PointerButton::Middle, pressed: true, .. } => {
                     if self.active.is_none() && rect.contains(*pos) {
                         let start_zoom = if view.zoom.is_finite() { view.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()) } else { 1.0 };
-                        self.active = Some(ActiveDrag { anchor: *pos, start_zoom, start_fit: view.fit, start_offset: view.offset, dragged: false });
+                        self.active = Some(ActiveDrag {
+                            anchor: *pos,
+                            start_zoom,
+                            start_fit: view.fit,
+                            start_offset: view.offset,
+                            started_frame: frame_nr,
+                            dragged: false,
+                        });
                         started_this_pass = true;
                         released = false;
                         cancelled = false;
@@ -173,7 +182,11 @@ impl MiddleZoomDrag {
             }
         });
 
-        if !cancelled && !released && self.active.is_some() && crate::canvas::escape_in_frame(ctx) {
+        if !cancelled
+            && !released
+            && let Some(drag) = self.active
+            && crate::canvas::escape_frame(ctx).is_some_and(|at| at > drag.started_frame && frame_nr.saturating_sub(at) <= 2)
+        {
             cancelled = true;
         }
 
