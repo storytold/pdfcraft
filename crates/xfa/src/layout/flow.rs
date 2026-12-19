@@ -1,7 +1,7 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
 };
 
@@ -35,7 +35,8 @@ impl Layouter<'_> {
         // doesn't fit here can turn out so. The item count goes back with the items taken off the
         // page; the measurement budget doesn't, as that work was done. (A text field draws no
         // picture, so the picture budget is untouched.)
-        let undo = (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items));
+        let undo =
+            (splits && y + h > rect.bottom() + 0.01).then(|| (self.fields, self.names.clone(), self.taken.clone(), self.items, self.widget_bytes));
         self.leaves.clear();
         self.field_border = None;
         self.draw_node(node, Rect::new(x, y, w, h), ctx, depth, sib)?;
@@ -58,7 +59,7 @@ impl Layouter<'_> {
             return Ok(());
         }
         let Some(som) = (if splits { self.splittable_widget_since(first, rect.bottom() - self.frames_bottom()) } else { None }) else {
-            if let Some((fields, names, taken, items)) = undo {
+            if let Some((fields, names, taken, items, widget_bytes)) = undo {
                 // Not split after all (a value, or no room for a line of it here): undone, and
                 // placed as before, moving to the next content area whole.
                 if let Some(p) = self.pages.last_mut() {
@@ -68,6 +69,8 @@ impl Layouter<'_> {
                 self.names = names;
                 self.taken = taken;
                 self.items = items;
+                // The field is drawn again where it goes: its text is held once.
+                self.widget_bytes = widget_bytes;
                 self.leaves.clear();
                 return self.place_block(node, x, (w, h), ctx, depth, sib, false);
             }
@@ -211,6 +214,7 @@ impl Layouter<'_> {
                     widget_rest = Some((Rect::new(r.x, y, r.w, r.bottom() - y), border));
                 }
             }
+            let before = rest.len();
             for (item, kept) in rest {
                 if loose(&item) {
                     let (upper, whole, rest_box) = split_widget(item, cut);
@@ -238,6 +242,12 @@ impl Layouter<'_> {
                     }
                     (None, None) => {}
                 }
+            }
+            // A cut divides an item in two and a split widget adds its box: the pieces are items too,
+            // and count against the form's total.
+            self.items = self.items.saturating_add((here.len() + below.len()).saturating_sub(before));
+            if self.items > MAX_ITEMS {
+                return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
             }
             // The piece of the field being split on this page, where its border goes.
             if let Some(f) = field {
