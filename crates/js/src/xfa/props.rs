@@ -64,7 +64,7 @@ pub(crate) const MAX_COPIED: usize = 8 << 20;
 /// A node's members read from its properties: `mandatory`, the validation messages and the
 /// colour shorthands, members of a field or draw that forms use in place of the property paths.
 pub(crate) const NODE_MEMBERS: &[&str] =
-    &["mandatory", "validationMessage", "formatMessage", "mandatoryMessage", "fillColor", "fontColor", "borderColor"];
+    &["mandatory", "validationMessage", "formatMessage", "mandatoryMessage", "fillColor", "fontColor", "borderColor", "locale"];
 
 // Choices for captions and items, each decided in one place:
 // - which `<items>` a field's `items` reaches when it has a shown and a saved list:
