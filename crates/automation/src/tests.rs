@@ -39,6 +39,31 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn link_javascript_is_authored_listed_edited_and_run() {
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 1);
+    let first = "console.println('first café');";
+    let second = "console.println('second Ž');";
+    json(&mut a, "link_add", json!({"doc":doc.0,"page":1,"rect":[20,20,180,42],"javascript":first}));
+    let links = json(&mut a, "link_list", json!({"doc":doc.0}));
+    let link = &links["links"][0];
+    let index = link["index"].as_u64().unwrap();
+    assert_eq!(link["javascript"], first);
+    let run = |a: &mut Automation, doc: DocId| json(a, "link_run_javascript", json!({"doc":doc.0,"page":1,"index":index}));
+    assert_eq!(run(&mut a, doc)["console"], json!(["first café"]));
+    json(&mut a, "link_edit", json!({"doc":doc.0,"page":1,"index":index,"javascript":second}));
+    assert_eq!(run(&mut a, doc)["console"], json!(["second Ž"]));
+    assert!(a.call("link_edit", &json!({"doc":doc.0,"page":1,"index":index,"javascript":first,"url":"https://example.invalid"})).is_err());
+    assert!(a.call("link_edit", &json!({"doc":doc.0,"page":1,"index":index,"javascript":first,"zoom":"fit_page"})).is_err());
+    json(&mut a, "link_edit", json!({"doc":doc.0,"page":1,"index":index,"visible":true}));
+    let listed = json(&mut a, "link_list", json!({"doc":doc.0}));
+    assert_eq!(listed["links"][0]["javascript"], second);
+    let bytes = a.session.save_bytes(doc).unwrap();
+    let opened = a.session.open("again.pdf", None, bytes, None).unwrap();
+    assert_eq!(run(&mut a, opened)["console"], json!(["second Ž"]));
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

@@ -1527,6 +1527,54 @@ fn stamps_draw_their_label_and_by_line() {
 }
 
 #[test]
+fn a_link_script_replaces_only_the_primary_action_and_keeps_its_continuation() {
+    use crate::links::{self, LinkAction, LinkStyle, LinkZoom};
+    let mut doc = fixture();
+    let url = LinkAction::Uri("https://example.invalid".into());
+    let index = links::add(&mut doc, 0, [10.0, 10.0, 70.0, 30.0], &url, &LinkStyle::default()).unwrap();
+    let other = links::add(&mut doc, 0, [100.0, 10.0, 160.0, 30.0], &url, &LinkStyle::default()).unwrap();
+    let entries = links::list(&doc);
+    let object = entries.iter().find(|l| l.page == 0 && l.index == index).unwrap().obj.unwrap();
+    let other_object = entries.iter().find(|l| l.page == 0 && l.index == other).unwrap().obj.unwrap();
+    let mut tail = Dict::new();
+    tail.set(b"S".to_vec(), Object::name("Named"));
+    tail.set(b"N".to_vec(), Object::name("Print"));
+    let tail = doc.add(Object::Dict(tail));
+    let mut primary = Dict::new();
+    primary.set(b"S".to_vec(), Object::name("URI"));
+    primary.set(b"URI".to_vec(), PdfString::text("https://example.invalid"));
+    primary.set(b"Next".to_vec(), Object::Ref(tail));
+    let primary = doc.add(Object::Dict(primary));
+    for r in [object, other_object] {
+        doc.update_dict(r, |d| d.set(b"A".to_vec(), Object::Ref(primary))).unwrap();
+    }
+    let script = LinkAction::JavaScript(Some("console.println('Ž');".into()));
+    links::set(&mut doc, 0, index, None, Some(&script), None).unwrap();
+    let action = |doc: &Document| doc.resolve(doc.get(object).as_dict().unwrap().get(b"A").unwrap());
+    let edited = action(&doc);
+    let edited = edited.as_dict().unwrap();
+    assert_eq!(edited.reference(b"Next"), Some(tail));
+    assert_eq!(edited.name(b"S"), Some(b"JavaScript".as_slice()));
+    assert_eq!(edited.get(b"JS").unwrap().as_string().unwrap().to_text(), "console.println('Ž');");
+    assert_eq!(doc.get(other_object).as_dict().unwrap().reference(b"A"), Some(primary));
+    assert_eq!(doc.get(primary).as_dict().unwrap().name(b"S"), Some(b"URI".as_slice()));
+    assert!(links::list(&doc).iter().find(|l| l.page == 0 && l.index == index).unwrap().has_next);
+    // A reauthoring request whose UTF-16 encoding exceeds the link script reader's limit
+    // must leave the preceding source and shared continuation untouched.
+    let oversized = LinkAction::JavaScript(Some("Ā".repeat(1 << 17)));
+    assert!(links::set(&mut doc, 0, index, None, Some(&oversized), None).is_err());
+    assert_eq!(action(&doc).as_dict().unwrap(), edited);
+    // A destination written after a script still carries the original continuation.
+    let page = LinkAction::Page { page: 1, zoom: LinkZoom::FitPage };
+    links::set(&mut doc, 0, index, None, Some(&page), None).unwrap();
+    let destination = action(&doc);
+    assert_eq!(destination.as_dict().unwrap().reference(b"Next"), Some(tail));
+    assert_eq!(destination.as_dict().unwrap().name(b"S"), Some(b"GoTo".as_slice()));
+    links::set(&mut doc, 0, index, None, Some(&url), None).unwrap();
+    assert_eq!(action(&doc).as_dict().unwrap().reference(b"Next"), Some(tail));
+}
+
+#[test]
 fn links_are_added_edited_listed_and_removed() {
     use crate::links::{self, Highlight, LinkAction, LinkStyle, LinkZoom};
     let mut doc = fixture();
