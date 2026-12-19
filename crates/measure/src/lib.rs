@@ -354,8 +354,9 @@ pub(crate) fn check_points(points: &[Point]) -> Result<()> {
 pub fn distance(a: Point, b: Point) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
-/// Signed perpendicular offset from the segment `a -> b` to `p` in PDF user space.
-/// Positive lies on the left of travel from `a` to `b`, matching PDF's `/LL` entry (ISO 32000-2 Table 178).
+/// Signed perpendicular offset from the segment `a -> b` to `p` in PDF user space, clamped to
+/// `±MAX_LEADER_LENGTH`. Positive lies on the left of travel from `a` to `b`, matching PDF's `/LL`
+/// entry (ISO 32000-2 Table 178).
 pub fn leader_offset(a: Point, b: Point, p: Point) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len = dx.hypot(dy);
@@ -363,7 +364,12 @@ pub fn leader_offset(a: Point, b: Point, p: Point) -> f64 {
         return 0.0;
     }
     let off = (p[0] - a[0]) * (-dy / len) + (p[1] - a[1]) * (dx / len);
-    if off.is_finite() { off } else { 0.0 }
+    if off.is_finite() { off.clamp(-MAX_LEADER_LENGTH, MAX_LEADER_LENGTH) } else { 0.0 }
+}
+fn pad_caption_rect(v: [f64; 4], label: &str) -> [f64; 4] {
+    let width = (label.len() as f64 * 6.0).max(40.0);
+    let cx = (v[0] + v[2]) * 0.5;
+    [v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]
 }
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
@@ -604,9 +610,7 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     {
         let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
         if let Some(v) = values.filter(|v| v.len() == 4) {
-            let width = (info.label.len() as f64 * 6.0).max(40.0);
-            let cx = (v[0] + v[2]) * 0.5;
-            d.set(b"Rect".to_vec(), nums([v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]));
+            d.set(b"Rect".to_vec(), nums(pad_caption_rect([v[0], v[1], v[2], v[3]], &info.label)));
         }
     }
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
@@ -630,6 +634,15 @@ pub fn set_leader_length(doc: &mut Document, page_index: usize, index: usize, le
     if leader_length == 0.0 {
         d.remove(b"LL");
         d.remove(b"LLE");
+        if let Ok(pts) = vertices(doc, &d, Kind::Distance)
+            && let [a, b] = pts.as_slice()
+        {
+            let w = d.get(b"BS").and_then(|o| doc.resolve(o).as_dict().and_then(|bs| bs.get(b"W")).and_then(Object::as_f64)).unwrap_or(1.0).max(0.0);
+            let pad = (w * 3.0).max(6.0);
+            let base = [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad, a[0].max(b[0]) + pad, a[1].max(b[1]) + pad];
+            let label = text(doc, &d, b"PCMeasureValue");
+            d.set(b"Rect".to_vec(), nums(pad_caption_rect(base, &label)));
+        }
     } else {
         d.set(b"LL".to_vec(), Object::Real(leader_length));
         if !d.contains(b"LLE") {
