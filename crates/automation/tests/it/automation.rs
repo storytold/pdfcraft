@@ -14607,6 +14607,36 @@ fn doc_print_as_pictures_keeps_a_large_pages_size() {
     assert!((x - first_placement(&dir.join("vector.pdf")).0).abs() < 0.5, "as pictures, the page lands where it does printed as it is");
 }
 
+/// A page whose displayed width single precision cannot hold (a huge `/UserUnit`) is laid out, reported
+/// and printed from its exact size: the move report, the vector print and the pictures agree.
+#[test]
+fn doc_print_uses_the_exact_size_of_a_huge_user_unit_page() {
+    let dir = workdir("print-exact");
+    for (name, media, unit) in [("a", "[0 0 10001 100]", "75000"), ("b", "[0 0 14400 100]", "74999.99")] {
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+            2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+            3 0 obj << /Type /Page /Parent 2 0 R /MediaBox {media} /UserUnit {unit} >> endobj\n\
+            trailer << /Root 1 0 R >>\n%%EOF"
+        );
+        std::fs::write(dir.join(format!("{name}.pdf")), pdf).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": format!("{name}.pdf") }))["doc"].as_u64().unwrap();
+        let mut print = |path: &str, pictures: bool| {
+            let args = json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter", "path": path,
+                "move": [{ "page": 1, "right": 100 }], "as_image": pictures, "dpi": 72 });
+            ok(&mut a, "doc_print", args)["moved"][0].clone()
+        };
+        let (vector, pictures) = (print("vector.pdf", false), print("pictures.pdf", true));
+        let (xv, _) = first_placement(&dir.join("vector.pdf"));
+        let (xp, _) = first_placement(&dir.join("pictures.pdf"));
+        let left = vector["past_paper"]["left"].as_f64().unwrap();
+        assert!((left + xv).abs() < 0.5, "{name}: reported {left} pt past the left edge, printed from x = {xv}");
+        assert!((xp - xv).abs() < 0.5, "{name}: pictures start at {xp}, the vector print at {xv}");
+        assert_eq!(vector, pictures, "{name}: one report either way");
+    }
+}
+
 /// `doc_print` `move`: a page moved right and down from where the layout places it lands there,
 /// printed as it is or as pictures, and the result says how far it now reaches past the paper.
 #[test]

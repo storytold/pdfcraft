@@ -86,3 +86,14 @@ fn a_page_scaled_past_any_paper_does_not_fit() {
     let c = cropped(&sheets[0].placed[0], sheets[0].size);
     assert!(!c.fits(), "{c:?}");
 }
+
+/// A page displayed far wider than 14 400 pt (a large `/UserUnit`) can still be moved to keep its left edge.
+#[test]
+fn a_page_displayed_wider_than_the_page_limit_can_keep_its_edge() {
+    let huge = (40_000.0, 792.0);
+    let centred = layout(&[huge], &actual(vec![0], Positions::default())).unwrap();
+    let c = cropped(&centred[0].placed[0], centred[0].size);
+    assert!(c.left > 14_400.0, "{c:?}");
+    let kept = layout(&[huge], &actual(vec![0], moved(0, c.left, 0.0))).unwrap();
+    assert!(cropped(&kept[0].placed[0], kept[0].size).left < 0.01);
+}

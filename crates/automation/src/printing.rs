@@ -446,7 +446,7 @@ impl Automation {
                 "printer marks print with the pages as they are, not as pictures: a document that allows only low-resolution printing always prints as pictures",
             ));
         }
-        let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
+        let sizes: Vec<(f64, f64)> = self.session.page_sizes(id).map_err(failed)?;
         // Print a selected area: points from the top-left of the displayed page, as other tools
         // take rectangles; the print crate takes it y up.
         let area = match crate::content::rect_arg(a, "area")? {
@@ -497,7 +497,7 @@ impl Automation {
         }
         if settings.positions.any() {
             // Will Print can add, remove or resize pages: report from the pages as printed.
-            let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
+            let sizes: Vec<(f64, f64)> = self.session.page_sizes(id).map_err(failed)?;
             let printed = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
             out["moved"] = moved_json(&printed, &settings.positions);
         }
