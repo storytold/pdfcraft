@@ -166,6 +166,18 @@ impl Event {
     }
 }
 
+/// A document-level embedded file's read-only metadata, with dates as UTC epoch seconds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DataObjectInfo {
+    pub name: String,
+    pub path: String,
+    pub description: Option<String>,
+    pub mime_type: Option<String>,
+    pub size: Option<u64>,
+    pub creation_date: Option<i64>,
+    pub mod_date: Option<i64>,
+}
+
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
@@ -179,6 +191,10 @@ pub struct DocInfo {
     pub page: usize,
     /// Document information (`this.info.title` etc.): lower-case key, value.
     pub info: Vec<(String, String)>,
+    /// Read-only metadata from the document's EmbeddedFiles tree, shared across callbacks.
+    pub data_objects: std::sync::Arc<[DataObjectInfo]>,
+    /// The metadata snapshot exceeded its allowance; report this when the API is used.
+    pub data_objects_refused: bool,
     /// Effective page boxes in PDF user space, ordered media, crop, bleed, trim, art.
     pub page_boxes: Vec<[[f64; 4]; 5]>,
     /// Clockwise page rotations, normalized to 0, 90, 180 or 270 degrees.
