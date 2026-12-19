@@ -1110,14 +1110,14 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
             let Some(resource) = xo.get(name) else { continue };
             let obj = doc.resolve(resource);
             let Object::Stream(s) = &*obj else { continue };
-            let is_form = s.dict.name(b"Subtype") == Some(b"Form");
+            let is_form = crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Form");
             let (matrix, bounds) = if is_form {
                 let Some(bounds) = s.dict.get(b"BBox").map(|v| doc.resolve(v)).and_then(|v| {
                     v.as_array().and_then(|a| {
                         if a.len() != 4 {
                             return None;
                         }
-                        let mut b = [0.0; 4];
+                        let mut b = [0.0_f64; 4];
                         for (n, v) in b.iter_mut().zip(a) {
                             *n = v.as_f64()?;
                         }
@@ -1136,7 +1136,7 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                     None => Matrix::IDENTITY,
                 };
                 (matrix.then(&ctm), bounds)
-            } else if s.dict.name(b"Subtype") == Some(b"Image") {
+            } else if crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                 (ctm, [0.0, 0.0, 1.0, 1.0])
             } else {
                 continue;
@@ -1162,8 +1162,8 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
                 name: String::from_utf8_lossy(name).into_owned(),
                 object: resource.as_ref(),
                 is_form,
-                width: if is_form { 0 } else { s.dict.int(b"Width").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
-                height: if is_form { 0 } else { s.dict.int(b"Height").unwrap_or(0).clamp(0, u32::MAX as i64) as u32 },
+                width: if is_form { 0 } else { pixels(doc, &s.dict, b"Width") },
+                height: if is_form { 0 } else { pixels(doc, &s.dict, b"Height") },
                 stream: pieces.piece_of(op.span.start),
                 op: i,
                 draw_matrix: ctm.0,
@@ -1172,6 +1172,12 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
         }
     }
     Ok(out)
+}
+
+/// An image's `/Width` or `/Height` (`key`) in pixels, written directly or given by reference
+/// (ISO 32000-2 §7.3.10): 0 when it isn't a non-negative integer, `u32::MAX` past that.
+fn pixels(doc: &Document, d: &Dict, key: &[u8]) -> u32 {
+    u32::try_from(crate::ungroup::int_of(doc, d, key).unwrap_or(0).max(0)).unwrap_or(u32::MAX)
 }
 
 /// The images page `page` (0-based) shows, in drawing order, including those drawn inside form
@@ -1224,7 +1230,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                 let Some(r) = drawn.and_then(Object::as_ref) else { continue };
                 let obj = doc.get(r);
                 let Object::Stream(s) = &*obj else { continue };
-                if s.dict.name(b"Subtype") != Some(b"Image") {
+                if !crate::ungroup::is_name(doc, &s.dict, b"Subtype", b"Image") {
                     continue;
                 }
                 if out.len() >= MAX_PAGE_IMAGES {
@@ -1238,8 +1244,8 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
                     name: String::from_utf8_lossy(name).into_owned(),
                     object: Some(r),
                     is_form: false,
-                    width: s.dict.int(b"Width").unwrap_or(0).max(0) as u32,
-                    height: s.dict.int(b"Height").unwrap_or(0).max(0) as u32,
+                    width: pixels(doc, &s.dict, b"Width"),
+                    height: pixels(doc, &s.dict, b"Height"),
                     stream: stream(op),
                     op: i,
                     draw_matrix: ctm.0,

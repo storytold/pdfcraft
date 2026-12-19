@@ -126,7 +126,7 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Certificate], trust: &
                 if *key > 0 { row.group(true) } else { row }
             });
         for event in &out.events {
-            if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+            if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(key) = keys.last()
             {
                 v.selected = *key;
@@ -139,7 +139,7 @@ fn body(ui: &mut egui::Ui, v: &mut CertViewer, trusted: &[Certificate], trust: &
                 .shown(v.tab)
                 .show_items(ui, &Tabs, &mut |tab, _| Tab::new(tab_label(*tab)));
             for event in out.response.events {
-                if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+                if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                     && let Some(tab) = keys.into_iter().last()
                 {
                     v.tab = tab;

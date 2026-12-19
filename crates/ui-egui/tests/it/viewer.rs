@@ -621,6 +621,8 @@ fn layouts_fit_height_labels_and_system_theme() {
     h.run_steps(2);
     h.get(By::new().label(&format!("2/{}", labels.len())));
     assert!(!h.state_mut().views[0].go_to_typed("xx", &labels));
+    assert!(h.state_mut().views[0].go_to_typed("999", &labels));
+    assert_eq!(h.state().views[0].current(), labels.len() - 1, "a number past the end goes to the last page");
     // Follow the system theme.
     h.set_option("theme", "system").unwrap();
     assert_eq!(h.state().theme_preference, craft::theme::ModeChoice::System);
@@ -789,18 +791,41 @@ fn page_label_input_resolves_labels_numbers_and_restores_invalid_input() {
 /// A page's label and its position need not coincide (ISO 32000-2 §12.4.2). Typed in the page
 /// box, "(n)" goes to the nth page whatever its label, as print ranges take it, while a bare
 /// number is still a label first. On these pages (i, ii, 1, 2, 3) "1" is the third page and
-/// "(1)" the first; a position past the end, or anything else in parentheses, leaves the page.
+/// "(1)" the first; a position past the end goes to the last page, and anything else in
+/// parentheses leaves the page and says so.
 #[test]
 fn page_label_input_takes_a_position_in_parentheses() {
     let mut h = harness();
     restart_page_labels(&mut h);
     h.run_steps(3);
-    for (typed, page, displayed) in [("(1)", 0, "i"), ("1", 2, "1"), ("(4)", 3, "2"), ("( 2 )", 1, "ii"), ("(9)", 1, "ii"), ("(x)", 1, "ii")] {
-        type_page_input(&mut h, typed);
+    for (typed, page, displayed) in [
+        ("(1)", 0, "i"),
+        ("1", 2, "1"),
+        ("(4)", 3, "2"),
+        ("( 2 )", 1, "ii"),
+        ("", 1, "ii"),
+        ("   ", 1, "ii"),
+        ("(9)", 4, "3"),
+        ("999", 4, "3"),
+        ("0", 0, "i"),
+        ("(x)", 0, "i"),
+    ] {
+        if typed.is_empty() {
+            focus_page_input(&mut h);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+        } else {
+            type_page_input(&mut h, typed);
+        }
+        assert_eq!(h.state().views[0].page_input, typed, "draft before Enter");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().views[0].current(), page, "{typed}");
         assert_eq!(h.state().views[0].page_input, displayed, "{typed}");
+        // Only nonblank text that names no page is answered with a notice.
+        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main()).len();
+        assert_eq!(cards, usize::from(typed == "(x)"), "{typed}");
     }
 }
 
@@ -1095,6 +1120,47 @@ trailer << /Root 1 0 R >>
     assert!(h.query_all_by_label("Repair log").next().is_some(), "the repair log shows");
 }
 
+/// A `/Perms` whose byte 8 disagrees with `/EncryptMetadata` is noted in the repair log, but
+/// nothing read changes, so the file is not said to have been repaired.
+#[test]
+fn a_perms_note_alone_does_not_say_the_file_was_repaired() {
+    use pdfcraft_cos::{Algorithm, NewEncryption, SaveOptions, write_full};
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf.to_vec())).unwrap();
+    let params = NewEncryption {
+        algorithm: Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: false,
+        seed: [5; 32],
+    };
+    doc.set_encryption(&params).unwrap();
+    let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    // `/Perms` says F; the dictionary now says true, in as many bytes.
+    let at = saved.windows(21).position(|w| w == b"/EncryptMetadata fals").expect("/EncryptMetadata false");
+    let mut edited = saved.clone();
+    edited.splice(at..at + 22, b"/EncryptMetadata true ".iter().copied());
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "perms.pdf", None, edited.clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().repair_log().len(), 1, "the note is kept");
+    assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -1384,7 +1450,7 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let dir = Dir(std::env::temp_dir().join(format!("pdfcraft-title-dirty-{}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // The Save pick is answered with b.pdf's own name, so the title changes only by the mark.
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![dir.0.join("b.pdf")])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
     assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
@@ -1602,6 +1668,42 @@ fn advanced_search_lists_results_with_context() {
     assert!(!h.state().views[i].find.as_ref().unwrap().in_panel);
 }
 
+/// The Search panel heads each page's results with the page's label, as the page box does.
+#[test]
+fn advanced_search_heads_results_with_page_labels() {
+    let mut h = harness();
+    let i = h.state().active.unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(
+        &ctx_h,
+        pdfcraft_engine::Edit::NumberPages { from: 0, to: 1, style: pdfcraft_engine::LabelStyle::LowerRoman, prefix: String::new(), first: 1 },
+    );
+    h.run_steps(2);
+    let labels: Vec<String> = {
+        let s = h.state();
+        s.session.get(s.views[i].id).unwrap().info.pages.iter().map(|p| p.label.clone()).collect()
+    };
+    assert_eq!(labels, ["i", "ii"]);
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    // Background rendering and text extraction can take seconds on a loaded CI runner (FreeBSD VM).
+    for _ in 0..3000 {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 2) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(2);
+    h.get_by_label("2 instances");
+    h.get_by_label("Page i");
+    h.get_by_label("Page ii");
+    for number in ["Page 1", "Page 2"] {
+        assert!(h.query_by_label(number).is_none(), "{number}: the label, not the page number");
+    }
+}
+
 #[test]
 fn optimizer_audits_space_usage() {
     let mut h = harness();
@@ -1677,6 +1779,12 @@ fn the_space_audit_never_shows_another_documents_figures() {
     }
     assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the other document's audit");
     assert_ne!(rows(&h), first, "the audit is the active document's");
+    // The rows can arrive after a frame is drawn and before the check above reads them, so that frame may still say
+    // "Measuring…": wait for the frame that shows them (#10110).
+    assert!(
+        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
+        "the dialog shows the other document's audit"
+    );
     assert!(h.query_by_label("Measuring…").is_none());
 }
 
@@ -2222,9 +2330,13 @@ fn in_panel_view(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> bool {
 }
 
 /// Whether page `n`'s thumbnail is wholly in the Pages panel's view. The panel builds only the thumbnails near its
-/// view, so one it has not built is out of sight.
+/// view, so one it has not built is out of sight. The platform reports a node the view cuts off down to the view's
+/// edge (none at all for one scrolled wholly out), so a thumbnail shorter than the tallest one built is cut off.
 fn thumbnail_in_view(h: &Harness<'static, PdfCraftApp>, n: usize) -> bool {
-    h.query_all_by_label(&format!("Page {n}")).find(is_thumbnail).is_some_and(|node| in_panel_view(h, node.rect()))
+    let tallest = h.query_all_by_role(egui::accesskit::Role::ListItem).map(|node| node.rect().height()).fold(0.0, f32::max);
+    h.query_all_by_label(&format!("Page {n}"))
+        .find(is_thumbnail)
+        .is_some_and(|node| in_panel_view(h, node.rect()) && node.rect().height() >= tallest - 0.5)
 }
 
 #[test]
@@ -2362,6 +2474,42 @@ fn a_page_change_while_thumbnails_are_dragged_does_not_scroll_the_pages_panel() 
     h.run_steps(4);
     assert_eq!(h.state().views[0].current(), 24);
     assert_eq!(thumbnail_rect(&h, 1), first, "the panel stays put under the drag");
+}
+
+/// A view rotation turns the Pages panel's thumbnails too: a quarter turn makes a portrait card landscape.
+#[test]
+fn rotating_the_view_turns_the_pages_panel_thumbnails() {
+    let mut h = pages_panel_harness(&[(200, 300); 3]);
+    let before = thumbnail_rect(&h, 1);
+    assert!(before.height() > before.width(), "a portrait page makes a portrait card");
+    h.execute("view.rotate.cw");
+    h.run_steps(4);
+    let after = thumbnail_rect(&h, 1);
+    assert!(after.width() > after.height(), "the quarter-turned page makes a landscape card");
+}
+
+/// Turns the view a quarter `times`, letting the panel settle after each.
+fn turn(h: &mut Harness<'static, PdfCraftApp>, times: usize) {
+    for _ in 0..times {
+        h.execute("view.rotate.cw");
+        h.run_steps(4);
+    }
+}
+
+/// Turning the view changes the card shape; the Pages panel scrolls the current page back into view.
+#[test]
+fn rotating_the_view_keeps_a_far_current_page_in_view_in_the_pages_panel() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    h.state_mut().views[0].go_to_page(24);
+    h.run_steps(4);
+    assert!(thumbnail_in_view(&h, 25));
+    turn(&mut h, 1);
+    assert_eq!(h.state().views[0].current(), 24);
+    assert!(thumbnail_in_view(&h, 25), "after 90");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 180");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 270");
 }
 
 /// #444, #186: a mouse-wheel notch scrolls as far as the scroll speed preference says;
