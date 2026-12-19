@@ -150,7 +150,7 @@ impl Layouter<'_> {
                             Node::Subform(r) if r.layout == Layout::Row => (0..self.instances(k, som))
                                 .map(|n| self.row_height(r, &cols, inner_w, ctx, depth + 1, sibs.at(i).saturating_add(n)))
                                 .sum(),
-                            _ => self.size_at(k, inner_w, ctx, depth + 1, sibs.at(i)).1,
+                            _ => self.instances_height(k, inner_w, ctx, depth + 1, som, sibs.at(i)),
                         })
                         .sum()
                 }
