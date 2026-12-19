@@ -131,6 +131,8 @@ pub struct TextLine {
     /// does not require one rendering mode, so a line that starts as ink can continue as a mask;
     /// [`refuse_clipping_text`] reads this rather than the origin's mode alone.
     clips: bool,
+    /// A content-stream path clip (`W` or `W*`) is in force for at least one source run.
+    pub path_clipped: bool,
     /// Whether any of the line's runs is invisible text (`3 Tr`). A visible run can continue as an
     /// invisible one, so the origin's mode alone does not tell.
     hides: bool,
@@ -259,6 +261,7 @@ mod tests {
             spans: Vec::new(),
             invisible: false,
             clips: false,
+            path_clipped: false,
         }
     }
 

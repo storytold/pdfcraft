@@ -455,6 +455,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 rows: Vec::new(),
                 invisible: true,
                 clips: false,
+                path_clipped: false,
             });
         }
         let Some(block) = blocks.last_mut() else { continue };
@@ -482,6 +483,7 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             row_text.push_str(&line.text);
             block.invisible &= line.origin.state.render_mode == 3;
             block.clips |= line.clips;
+            block.path_clipped |= line.path_clipped;
             block.lines.push(index);
             prev_in_row = Some(line);
         }

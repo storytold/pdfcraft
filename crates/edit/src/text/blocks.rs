@@ -38,6 +38,8 @@ pub struct TextBlock {
     /// behind them, so it can't be rewritten, cleared or moved (#3447) and the editor doesn't
     /// offer it (#4786).
     pub clips: bool,
+    /// An explicit path clip limits at least one source run; new text outside it may not paint.
+    pub path_clipped: bool,
 }
 
 impl TextBlock {

@@ -142,6 +142,7 @@ fn stretch(phrase: &TextBlock, lines: &[TextLine], indices: &[usize]) -> Result<
         rows: vec![indices.to_vec()],
         invisible: true,
         clips: false,
+        path_clipped: indices.iter().filter_map(|&i| lines.get(i)).any(|line| line.path_clipped),
     })
 }
 
