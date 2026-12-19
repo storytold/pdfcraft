@@ -48,7 +48,8 @@ pub(crate) fn show(
     let all = bridge::annotations(info, &map, QuickTool::Select, hover.allowed);
     let reached = bridge::annotations(info, &map, tool, hover.allowed);
     let markers = bridge::markers(info, &map, hover.pick.1);
-    let in_flight = session.comments.tool.in_flight();
+    // A released change waiting to be applied is shown as it goes, as it was while dragged (#9534).
+    let in_flight = session.comments.tool.in_flight().or_else(|| session.pending_edit.as_ref().and(session.comments.released.clone()));
     let selected: Vec<AnnotationId> = session
         .comments
         .tool

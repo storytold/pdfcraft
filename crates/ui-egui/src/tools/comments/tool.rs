@@ -476,6 +476,9 @@ pub(crate) fn take_edits(view: &mut CommentView, map: &PageMap<'_>, info: &DocIn
     let mut edits = Vec::new();
     for event in view.tool.take_edits() {
         let (EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) = event else { continue };
+        if matches!(after, AnnotationEdit::Move { .. } | AnnotationEdit::Resize { .. } | AnnotationEdit::Reshape { .. }) {
+            view.released = Some(after.clone());
+        }
         if let AnnotationEdit::Create(a) = &after
             && let Some(tool) = CommentTool::from_kind(a.kind)
         {

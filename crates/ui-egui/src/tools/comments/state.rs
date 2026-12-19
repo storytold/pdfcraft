@@ -168,6 +168,9 @@ pub struct CommentView {
     pub context_at: Option<(usize, [f64; 2])>,
     /// A one-shot tool just finished; the app returns to the Select tool unless pinned.
     pub tool_done: bool,
+    /// The move, resize or reshape just released, while its edit waits to be applied: the
+    /// overlay shows the comment's frame where it went, not for a frame where it was (#9534).
+    pub(crate) released: Option<AnnotationEdit>,
     /// The annotation tool took the open press (it did not answer `Ignored`): the drag, release and cancel are its,
     /// not the text selection's.
     pub(crate) tool_pressed: bool,

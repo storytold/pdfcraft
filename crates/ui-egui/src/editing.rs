@@ -305,6 +305,7 @@ impl PdfCraftApp {
                 view.session.signature_drag.committed(&edit, doc.edit_generation());
                 view.session.move_background.committed(&edit, doc.edit_generation());
                 view.session.comment_cover.committed(&edit, doc.edit_generation());
+                view.session.comments.released = None;
                 view.session.text_background.committed(&edit);
                 // A form edit that leaves the pages and XFA as they were: the pages its fields are
                 // on, and the values that show over them until those pages' rasters have them.

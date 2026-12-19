@@ -5969,7 +5969,8 @@ fn a_dragged_comment_shows_once_until_its_page_is_drawn_again() {
     let (mut h, jobs) = held_render_harness();
     // Each comment, a point on its ink to press, and its box (user space); all clear of the page's text.
     // Ink is resized in the next test: the comments tool takes it by its frame, whose edges are handles.
-    let kinds: [(&str, Shape, (f32, f32), [f32; 4]); 5] = [
+    type Kind = (&'static str, Shape, (f32, f32), [f32; 4]);
+    let kinds: [Kind; 5] = [
         ("rectangle", Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] }, (40.0, 40.0), [20.0, 20.0, 60.0, 60.0]),
         ("oval", Shape::Oval { rect: [20.0, 20.0, 60.0, 60.0] }, (40.0, 40.0), [20.0, 20.0, 60.0, 60.0]),
         (
@@ -6095,4 +6096,99 @@ fn a_resized_or_reshaped_comment_shows_once_until_its_page_is_drawn_again() {
         assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index }));
         support::settle_held(&mut h, &jobs);
     }
+}
+
+/// A 300×200 page drawn with `paths` curves, slow to render as a heavy plan is.
+fn heavy_page(paths: usize) -> Vec<u8> {
+    let mut content = String::from("0.4 w 0 0 0.6 RG [0.3 0.3] 0 d\n");
+    let mut seed = 7_u64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((seed >> 33) % 3000) as f32 / 10.0
+    };
+    for _ in 0..paths {
+        let (x, y) = (next(), next() * 2.0 / 3.0);
+        content.push_str(&format!(
+            "{x:.1} {y:.1} m {:.1} {:.1} {:.1} {:.1} {:.1} {:.1} c S\n",
+            next(),
+            next() * 2.0 / 3.0,
+            next(),
+            next() * 2.0 / 3.0,
+            next(),
+            next() * 2.0 / 3.0
+        ));
+    }
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #9534 on a slow page: a comment grabbed and let go before the page under where it was is
+/// ready never shows twice. Until that page is in, the comment stays where it was and only its
+/// frame moves; then it shows where it went only, until the page is drawn again. Every frame from
+/// the press on is checked, with the page's own renders held back.
+#[test]
+fn a_comment_let_go_before_its_old_place_is_covered_never_shows_twice() {
+    let _gpu = crate::gpu();
+    let (app, jobs) = crate::control::app_with_manual_jobs();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app;
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "heavy.pdf", None, heavy_page(12_000)).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app
+    });
+    h.set_render_cursor(false);
+    h.run_steps(4);
+    support::settle_held(&mut h, &jobs);
+    add_red_comment(&mut h, &jobs, pdfcraft_engine::Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] });
+    let was = egui::Rect::from_two_pos(at(&h, 20.0, 20.0), at(&h, 60.0, 60.0)).shrink(3.0);
+    let (from, to) = (at(&h, 40.0, 40.0), at(&h, 190.0, 100.0));
+    let goes = was.translate(to - from);
+    let mut frames = 0;
+    let mut check = |h: &mut Harness<'static, PdfCraftApp>| {
+        let pixels = h.render().unwrap();
+        let (there, here) = (red_pixels(&pixels, was), red_pixels(&pixels, goes));
+        assert!(there == 0 || here == 0, "frame {frames}: the rectangle shows twice, {there} red pixels where it was and {here} where it goes");
+        frames += 1;
+        there
+    };
+    h.drag_at(from);
+    h.run_steps(1);
+    check(&mut h);
+    for k in 1..=3 {
+        h.hover_at(from + (to - from) * (k as f32 / 3.0));
+        h.run_steps(1);
+        check(&mut h);
+    }
+    h.drop_at(to);
+    h.run_steps(1);
+    check(&mut h);
+    // The page is held back: the page under the old place comes in, and the rectangle goes there.
+    let covered = support::step_until(&mut h, |h| check(h) == 0);
+    assert!(covered, "the old place is covered while the page is still to be drawn again");
+    for _ in 0..4 {
+        h.run_steps(1);
+        assert_eq!(check(&mut h), 0, "nothing where it was until the page is drawn again");
+    }
+    support::settle_held(&mut h, &jobs);
+    let pixels = h.render().unwrap();
+    assert!(red_pixels(&pixels, goes) > 0 && red_pixels(&pixels, was) == 0, "the page drawn again has it where it went");
 }

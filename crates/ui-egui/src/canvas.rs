@@ -1565,7 +1565,12 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             drag: &session.signature_drag,
             pages: body.pages,
             revision: &revision,
-            movable: matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_)) && !cx.comments_hidden,
+            // Any comment tool moves and resizes the selected comment by its frame and handles.
+            shown: !cx.comments_hidden,
+            hovered: match parts_out.hovered {
+                Some((Owner::Comment { index }, page)) if matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_)) => Some((page, index)),
+                _ => None,
+            },
         };
         session.comment_cover.prepare(ui.ctx(), &cover);
         session.signature_drag.wait_for_cover(session.comment_cover.pending());

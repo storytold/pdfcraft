@@ -47,6 +47,9 @@ struct Tile {
 pub(crate) struct CommentCover {
     /// The comment the cover is for.
     key: Option<CoverKey>,
+    /// Its box where it was (user space, as it is drawn): what the cover covers, also once the
+    /// change is applied and the document has it elsewhere.
+    from: Option<[f32; 4]>,
     /// The page without the comment, rendered by tiles; `None` when the comment can't be left out.
     renderer: Option<RenderPool>,
     asked: Option<Tile>,
@@ -73,8 +76,10 @@ pub(crate) struct CoverCx<'a> {
     pub pages: &'a [PlacedPage],
     /// The page's revision as it is now: a raster of it has every applied edit.
     pub revision: &'a dyn Fn(usize) -> PageRevision,
-    /// Comments can be moved by this tool and are shown.
-    pub movable: bool,
+    /// Comments are shown (View ▸ Hide all comments is off).
+    pub shown: bool,
+    /// The comment under the pointer, whose tile is rendered ahead of a press when none is selected.
+    pub hovered: Option<(usize, usize)>,
 }
 
 impl CommentCover {
@@ -97,12 +102,13 @@ impl CommentCover {
             _ => None,
         };
         // A stamp with layers of its own is drawn over the page without it already.
-        let changing = live.or(released).filter(|((page, index), _)| cx.movable && !drawn(*page, *index));
+        let changing = live.or(released).filter(|((page, index), _)| cx.shown && !drawn(*page, *index));
         if self.settling {
+            // Until the page's raster has the change: another change of the same comment meanwhile
+            // goes on over the same cover, since that raster still has the comment where it was.
             let settled = self.key.is_none_or(|(g, page, _)| {
                 g != generation
-                    || changing.is_some()
-                    || !cx.movable
+                    || !cx.shown
                     || cx
                         .pages
                         .iter()
@@ -110,42 +116,50 @@ impl CommentCover {
             });
             if settled {
                 self.reset();
+            } else if let Some((_, change)) = changing.filter(|(at, _)| self.key.is_some_and(|(_, p, i)| (p, i) == *at)) {
+                self.change = Some(change);
             }
         }
         if !self.settling {
-            let selected = cx.comments.primary().filter(|(page, index)| cx.movable && !drawn(*page, *index));
+            let usable = |(page, index): &(usize, usize)| {
+                cx.shown && !drawn(*page, *index) && cx.doc.info.annotations.iter().any(|a| (a.page, a.index) == (*page, *index) && !a.locked)
+            };
+            // The one changed; else the selected one; else the one under the pointer, or the one
+            // that last was, so its tile is ready when it is pressed.
+            let kept = self.key.filter(|(g, ..)| *g == generation).map(|(_, page, index)| (page, index));
             let target = changing
                 .map(|(key, _)| key)
-                .or(selected)
-                .filter(|(page, index)| cx.doc.info.annotations.iter().any(|a| (a.page, a.index) == (*page, *index) && !a.locked));
+                .filter(usable)
+                .or_else(|| cx.comments.primary().filter(usable))
+                .or_else(|| cx.hovered.filter(usable))
+                .or_else(|| kept.filter(usable));
             let key = target.map(|(page, index)| (generation, page, index));
             if self.key != key {
                 self.reset();
                 self.key = key;
-                self.renderer = key.and_then(|(_, page, index)| cx.doc.page_without_comment(page, index));
+                if let Some((_, page, index)) = key
+                    && let (Some(p), Some(a)) =
+                        (cx.doc.info.pages.get(page), cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)))
+                {
+                    self.from = Some(a.shown_rect(p.rotation));
+                    self.renderer = cx.doc.page_without_comment(page, index);
+                }
             }
             self.change = changing.filter(|(at, _)| Some(*at) == target).map(|(_, change)| change);
         }
-        let (Some((_, page, index)), Some(change)) = (self.key, self.change) else {
-            // Nothing is changed: render the selected comment's tile ahead of a drag.
-            self.render(ctx, cx);
-            return;
-        };
-        if !self.settling {
+        // Rendered ahead of a change, and still asked for after release when it wasn't in by then.
+        if !self.settling || self.pixels.is_none() {
             self.render(ctx, cx);
         }
+        let (Some((_, page, index)), Some(change)) = (self.key, self.change) else { return };
         // Moved or resized: only while its own layer is drawn where it goes, or it would not show at all.
         if change == Change::Move && !cx.drag.moves_with_layer(page, index) {
             return;
         }
         // Laid where the page's picture is drawn now (the tile in hand may be of another zoom, until the next is in).
         if self.pixels.is_some()
-            && let (Some(placed), Some(p), Some(a)) = (
-                cx.pages.iter().find(|p| p.page == page),
-                cx.doc.info.pages.get(page),
-                cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)),
-            )
-            && let Some((_, laid)) = tile_for(ctx, p, a.shown_rect(p.rotation), placed)
+            && let (Some(placed), Some(p), Some(from)) = (cx.pages.iter().find(|p| p.page == page), cx.doc.info.pages.get(page), self.from)
+            && let Some((_, laid)) = tile_for(ctx, p, from, placed)
         {
             self.shown = Some((page, laid));
         }
@@ -153,12 +167,9 @@ impl CommentCover {
 
     /// Ask for the tile that fits the page as it is now drawn, and take it in when it is rendered.
     fn render(&mut self, ctx: &egui::Context, cx: &CoverCx<'_>) {
-        let (Some(key @ (_, page, index)), Some(renderer)) = (self.key, self.renderer.as_ref()) else { return };
-        let Some(placed) = cx.pages.iter().find(|p| p.page == page) else { return };
-        let (Some(p), Some(a)) = (cx.doc.info.pages.get(page), cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))) else {
-            return;
-        };
-        let Some((tile, _)) = tile_for(ctx, p, a.shown_rect(p.rotation), placed) else {
+        let (Some(key @ (_, page, _)), Some(renderer)) = (self.key, self.renderer.as_ref()) else { return };
+        let (Some(placed), Some(p), Some(from)) = (cx.pages.iter().find(|p| p.page == page), cx.doc.info.pages.get(page), self.from) else { return };
+        let Some((tile, _)) = tile_for(ctx, p, from, placed) else {
             self.failed = true;
             return;
         };
@@ -192,7 +203,8 @@ impl CommentCover {
             Edit::MoveAnnotation { page, index, .. } | Edit::ResizeAnnotation { page, index, .. } | Edit::ReshapeAnnotation { page, index, .. }
                 if self.key.is_some_and(|(_, p, i)| (p, i) == (*page, *index)));
         match &mut self.key {
-            Some(key) if own && self.change.is_some() && self.pixels.is_some() => {
+            // Its tile may still be on its way: the moved copy waits for it after release too.
+            Some(key) if own && self.change.is_some() && self.renderer.is_some() && !self.failed => {
                 key.0 = generation;
                 self.settling = true;
             }
@@ -200,8 +212,8 @@ impl CommentCover {
         }
     }
 
-    /// The comment being moved or resized whose old place is to be covered and isn't yet: its own layer waits
-    /// for the cover, so it doesn't show twice meanwhile. `None` when it can't be covered (its
+    /// The comment being moved or resized whose old place is to be covered and isn't yet, while
+    /// it is dragged or after release: its own layer waits for the cover, so it never shows twice. `None` when it can't be covered (its
     /// layer is drawn over the page that still shows it, as before).
     pub fn pending(&self) -> Option<(usize, usize)> {
         let (_, page, index) = self.key?;
