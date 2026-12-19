@@ -3356,6 +3356,39 @@ fn a_password_value_inherited_through_kids_alone_is_not_saved_after_its_field_le
     }
 }
 
+/// #7943 review: the Password field that lists a kid in `/Kids` can be outside the form's
+/// `/Fields`, read only because a page widget names it as `/Parent`. Flatten takes both widgets off
+/// the page and never edits that field, and the kid's value still goes in no file.
+#[test]
+fn a_password_value_inherited_from_a_lister_only_a_page_widget_reaches_is_not_saved_after_flatten() {
+    const SECRET: &str = "SECRET-MARKER-4";
+    let fixture = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        // The parented widget first, so the field reader reaches the Password field through it
+        // before it meets the kid on its own.
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /FT /Tx /T (pw) /Ff 8192 /Kids [7 0 R 4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 60 180 90] /P 3 0 R /DA (/Helv 10 Tf 0 g) >>".into(),
+    ]);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("form.pdf", None, Arc::new(fixture.clone()), None).unwrap();
+    let kid = s.get(id).unwrap().form.iter().find(|f| f.name == "kid").cloned().expect("the kid is a field");
+    assert!(kid.flags & (1 << 13) != 0, "the kid inherits the Password flag through /Kids");
+    s.apply(id, Edit::SetFieldValue { name: "kid".into(), value: FieldValue::Text(SECRET.into()) }).unwrap();
+    s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert!(s.get(id).unwrap().form.iter().all(|f| f.name != "kid"), "the field has left the form");
+    let saved = s.save_bytes(id).unwrap();
+    assert!(saved.starts_with(&fixture), "an incremental save");
+    assert!(!appears_in_pdf(&saved, SECRET), "Save");
+    assert!(!appears_in_pdf(&s.save_full_bytes(id).unwrap(), SECRET), "a full rewrite");
+    for snap in s.autosave_snapshots() {
+        assert!(!appears_in_pdf(&snap.bytes, SECRET), "the recovery snapshot");
+    }
+}
+
 /// #3926 / #3943 review: signing writes the signed file from the same copy a save does, so a
 /// typed Password-field value is not signed into the file either.
 #[test]

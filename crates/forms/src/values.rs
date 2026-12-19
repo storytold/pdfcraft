@@ -860,6 +860,25 @@ fn unlinked_password_values(doc: &Document) -> Vec<ObjRef> {
     }
     let top = acroform(doc).and_then(|af| af.get(b"Fields").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned())).unwrap_or_default();
     let mut stack: Vec<(ObjRef, usize)> = top.iter().filter_map(Object::as_ref).map(|r| (r, 0)).collect();
+    // A listing field outside `/Fields` is still read when a page widget names it, or a field above
+    // it, as `/Parent`, and Flatten takes that widget off the page without editing the listing
+    // field (#7943 review). So the fields above each page widget are walked too, the pages and
+    // widgets read as they are now and, where the session edited them, as the opened file had them.
+    let annots_in = |d: &Dict| d.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    let mut widgets: Vec<ObjRef> =
+        page_refs(doc).into_iter().filter_map(|p| doc.get(p).as_dict().cloned()).flat_map(|d| annots_in(&d)).filter_map(|a| a.as_ref()).collect();
+    widgets.extend(originals.values().flat_map(annots_in).filter_map(|a| a.as_ref()));
+    widgets.extend(originals.keys().copied());
+    let mut widgets_seen = std::collections::HashSet::new();
+    for w in widgets {
+        if !widgets_seen.insert(w) {
+            continue;
+        }
+        let parents = [originals.get(&w).cloned(), doc.get(w).as_dict().cloned()];
+        for parent in parents.iter().flatten().filter_map(|d| d.get(b"Parent").and_then(Object::as_ref)) {
+            stack.extend(field_chain(doc, parent).into_iter().map(|r| (r, 0)));
+        }
+    }
     let mut seen = std::collections::HashSet::new();
     while let Some((r, depth)) = stack.pop() {
         if depth > MAX_FIELD_DEPTH || !seen.insert(r) {
