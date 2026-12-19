@@ -699,6 +699,60 @@ fn typed_text_takes_an_oval_or_a_circle_from_the_toolbar() {
     assert_eq!(restored.fill_text_border_shape, BorderShape::Oval, "an unknown shape keeps the setting");
 }
 
+/// The circles painted as a line alone: their centre and how far out their line reaches.
+fn stroked_circles(h: &Harness<'static, PdfCraftApp>) -> Vec<(Pos2, f32)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(Pos2, f32)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Circle(c) if c.fill == egui::Color32::TRANSPARENT && c.stroke.width > 0.0 => {
+                out.push((c.center, c.radius + c.stroke.width / 2.0));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut out));
+    out
+}
+
+/// #7723: the circle shown around text while it is typed is the one placing it draws, also for
+/// lines typed on their own and for text that wraps at the widest box, on a page turned or not.
+#[test]
+fn the_circle_shown_while_typing_is_where_the_placed_circle_goes() {
+    use pdfcraft_engine::BorderShape;
+    let wrapping = "A line of text far too long for the widest box a circle can go around, so it wraps";
+    for degrees in [0, 90] {
+        for text in ["12", "First line\nSecond line", wrapping] {
+            let mut h = harness();
+            {
+                let s = h.state_mut();
+                let id = s.views[0].id;
+                s.session.apply(id, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+                (s.fill_text_border, s.fill_text_border_shape) = (1.0, BorderShape::Circle);
+            }
+            h.run_steps(4);
+            h.execute("sign.fill.text");
+            click(&mut h, 40.0, 250.0);
+            h.state_mut().views[0].session.fill_text.as_mut().expect("an open type box").text = text.into();
+            h.run_steps(2);
+            let shown = stroked_circles(&h);
+            commit_typed_text(&mut h);
+            let (r, zoom) = {
+                let s = h.state();
+                let info = &s.session.get(s.views[0].id).unwrap().info;
+                let a = info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect("the text was placed");
+                (a.rect, s.views[0].page_screen_rect(0).expect("on screen").width() / info.pages[0].width)
+            };
+            let centre = at(&h, (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+            let reach = (r[2] - r[0]) / 2.0 * zoom;
+            assert!(
+                shown.iter().any(|(c, out)| c.distance(centre) < 0.5 && (out - reach).abs() < 0.5),
+                "{degrees}°, {text:?}: placed around {centre:?}, {reach} px out; shown {shown:?}"
+            );
+        }
+    }
+}
+
 /// Border ▸ None takes an oval or a circle away with its line, from the selected text and for new
 /// text: without one, the text's box stayed grown around a shape that isn't drawn.
 #[test]
