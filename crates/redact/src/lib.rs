@@ -736,6 +736,7 @@ fn apply_within(
         mut removed_appearances,
         mut appearance_scan_limit,
         pruned_patterns,
+        widget_owner,
         ..
     } = applying;
 
@@ -841,6 +842,15 @@ fn apply_within(
             deleted_own.insert(*field);
             pdfcraft_forms::delete_field_object(doc, *field)?;
             report.fields += 1;
+        } else if widget_owner.iter().any(|(_, f)| f == field) {
+            // A field the form found only through the `/Parent` of its page widgets (not in
+            // `/Fields`, no `/Kids`) left the form when those widgets left the page, but an action
+            // naming it would still keep it and its value: it goes as a deleted field does, by what
+            // the form read before the widgets went (#7885).
+            deleted_widgets.extend(widget_owner.iter().filter(|(_, f)| f == field).map(|(w, _)| *w));
+            deleted_fields.extend(field_and_ancestors(doc, *field));
+            deleted_own.insert(*field);
+            report.fields += 1;
         }
     }
     // A widget written in place on another page names its deleted field through `/Parent`, which
@@ -923,16 +933,7 @@ fn apply_within(
     // Read once the pruned patterns are unlinked: a cell no page uses any more draws nothing. One
     // another page still draws stays in the file whatever its tags say, and so do its tags and
     // their descriptions.
-    if !doomed_xobjects.is_empty() {
-        let doomed: HashSet<u32> = doomed_xobjects.iter().map(|r| r.num).collect();
-        let drawn = reachable::kept_past_tags(doc, &doomed);
-        let undrawn: HashSet<ObjRef> = doomed_xobjects
-            .iter()
-            .filter(|r| !drawn.contains(&r.num))
-            .flat_map(|r| std::iter::once(*r).chain(doc.accepted_generations(r.num).into_iter().map(|g| ObjRef::new(r.num, g))))
-            .collect();
-        report.tags += tags::drop_object_refs(doc, &undrawn)?;
-    }
+    report.tags += drop_undrawn_tags(doc, &doomed_xobjects)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -991,6 +992,28 @@ fn apply_within(
     // rewritten file is a different file from its source, so it gets a new identifier.
     doc.require_full_save_with_new_id();
     Ok(report)
+}
+
+/// The structure tree's object references to the images and forms in `doomed` that nothing draws
+/// any more, under every generation that reaches one in a full save: a figure's `/OBJR` would keep
+/// the original's samples or text (#7885). How many went. One another page still draws stays in
+/// the file whatever its tags say, and so do its tags. The tag cleanup starts from the structure
+/// tree root: one a structure element only something else reaches (a bookmark's `/SE`) still keeps
+/// refuses the redaction rather than stay.
+fn drop_undrawn_tags(doc: &mut Document, doomed: &[ObjRef]) -> Result<usize, RedactError> {
+    if doomed.is_empty() {
+        return Ok(0);
+    }
+    let nums: HashSet<u32> = doomed.iter().map(|r| r.num).collect();
+    let drawn = reachable::kept_past_tags(doc, &nums);
+    let undrawn: HashSet<ObjRef> = doomed
+        .iter()
+        .filter(|r| !drawn.contains(&r.num))
+        .flat_map(|r| std::iter::once(*r).chain(doc.accepted_generations(r.num).into_iter().map(|g| ObjRef::new(r.num, g))))
+        .collect();
+    let tags = tags::drop_object_refs(doc, &undrawn)?;
+    reachable::refuse_kept(doc, &undrawn)?;
+    Ok(tags)
 }
 
 /// The fields the form keeps: those its `/Fields` reach down through `/Kids`, each one it still

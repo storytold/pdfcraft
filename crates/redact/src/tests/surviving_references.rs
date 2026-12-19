@@ -2052,3 +2052,176 @@ fn a_removed_property_list_listed_under_its_other_accepted_generation_leaves_the
         }
     }
 }
+
+/// A field the form doesn't list in `/Fields`, with no `/Kids`, is found only through the widget
+/// under the mark that names it as `/Parent`, and a reset button the mark misses names the field
+/// (#7885). With the widget off the page nothing else finds the field, but the reset action would
+/// keep it and its value: it goes as any redacted field does, and the button stays.
+#[test]
+fn a_field_found_only_through_its_redacted_widget_leaves_the_saved_file() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [9 0 R] >>",
+        "",
+        "/Annots [8 0 R 9 0 R]",
+        vec![
+            b"<< /FT /Tx /T (ssn) /V (ADOPTEDSECRETV) >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (reset) /Rect [200 200 250 220] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R 8 0 R] /Next << /S /Named /N /NextPage >> >> >>"
+                .to_vec(),
+        ],
+    );
+    assert!(pdfcraft_forms::fields(&doc).iter().any(|f| f.name == "ssn"), "the form reads the field through its widget");
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1, "the field counts as redacted");
+    assert!(pdfcraft_forms::fields(&doc).iter().any(|f| f.name == "reset"), "the button the mark misses stays");
+    assert!(!full_save_holds(&doc, b"ADOPTEDSECRETV"), "the reset action kept the redacted field");
+}
+
+/// A figure no longer in the structure tree's `/K` still tags the form the mark covers through an
+/// object reference (`/OBJR`), and a bookmark reaches the figure through its `/SE` (#7885). The tag
+/// cleanup starts from the structure tree root and never sees that figure: either the original
+/// form leaves the saved file, or Apply refuses, naming the figure, and changes nothing.
+#[test]
+fn a_figure_only_a_bookmark_reaches_does_not_keep_a_redacted_form() {
+    let mut doc = page_with(
+        b"/Fm Do",
+        "/StructTreeRoot 9 0 R /MarkInfo << /Marked true >> /Outlines 10 0 R",
+        "/XObject << /Fm 7 0 R >>",
+        "",
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >>",
+                b"BT /F1 10 Tf 20 60 Td (SEFORMSECRET) Tj ET",
+            ),
+            b"<< /Type /StructElem /S /Figure /P 9 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 7 0 R /Pg 3 0 R >> >>".to_vec(),
+            b"<< /Type /StructTreeRoot /K [] >>".to_vec(),
+            b"<< /Type /Outlines /First 11 0 R /Last 11 0 R /Count 1 >>".to_vec(),
+            b"<< /Title (Figure) /Parent 10 0 R /SE 8 0 R >>".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    let before = saved(&doc);
+    match apply(&mut doc, None) {
+        Ok(_) => assert!(!full_save_holds(&doc, b"SEFORMSECRET"), "the figure's object reference kept the original form"),
+        Err(refused) => {
+            assert!(matches!(refused, RedactError::StillReferred { removed: 7, by: Some(8) }), "{refused:?}");
+            assert!(saved(&doc) == before, "a refused redaction changes nothing");
+        }
+    }
+}
+
+/// A figure tags the image the mark covers (`/OBJR`), and the catalog names the image under a
+/// generation the file doesn't accept, which reads as null and keeps nothing in a full save. That
+/// reference must not count as one that keeps the image: the tag goes, and the image leaves the
+/// saved file.
+#[test]
+fn a_reference_of_an_unaccepted_generation_does_not_keep_a_tagged_image() {
+    let mut doc = page_with(
+        b"q 100 0 0 100 0 0 cm /Im Do Q",
+        "/StructTreeRoot 9 0 R /MarkInfo << /Marked true >> /PieceInfo << /Old 7 1 R >>",
+        "/XObject << /Im 7 0 R >>",
+        "",
+        vec![
+            stream("/Type /XObject /Subtype /Image /Width 13 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"GENOBJRSECRET"),
+            b"<< /Type /StructElem /S /Figure /P 9 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 7 0 R /Pg 3 0 R >> >>".to_vec(),
+            b"<< /Type /StructTreeRoot /K [8 0 R] >>".to_vec(),
+        ],
+    );
+    assert_eq!(doc.accepted_generations(7), [0]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 120.0, 120.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().images_removed, 1);
+    assert!(!full_save_holds(&doc, b"GENOBJRSECRET"), "the figure's object reference kept the original image");
+}
+
+/// Many hide actions a link runs share one list of targets held by reference, long, and naming the
+/// redacted comment once (#7885). Each holder gets its own copy of the list without the comment:
+/// past what one redaction copies, it is refused and nothing changes, rather than the copies
+/// filling memory and the saved file.
+#[test]
+fn a_list_of_targets_many_actions_share_is_not_copied_past_the_allowance() {
+    let targets: String = std::iter::once("7 0 R ").chain((0..1_000).map(|_| "8 0 R ")).collect();
+    let hides: String = (0..600).map(|_| "<< /S /Hide /T 9 0 R >> ").collect();
+    let mut doc = page_with(
+        b"",
+        "",
+        "",
+        "/Annots [7 0 R 8 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /FreeText /Rect [10 50 100 70] /Contents (LISTCOPYSECRET) /DA (/Helv 10 Tf 0 g) >>".to_vec(),
+            format!("<< /Type /Annot /Subtype /Link /Rect [200 200 250 220] /A << /S /Hide /T 9 0 R /Next [{hides}] >> >>").into_bytes(),
+            format!("[{targets}]").into_bytes(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    // Measured without object streams, which would compress the copies away.
+    let plain = |doc: &Document| write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    let before = plain(&doc);
+    match apply(&mut doc, None) {
+        Err(RedactError::Refused(_)) => assert!(plain(&doc) == before, "a refused redaction changes nothing"),
+        Ok(_) => {
+            assert!(!full_save_holds(&doc, b"LISTCOPYSECRET"), "the hide actions kept the redacted comment");
+            assert!(plain(&doc).len() < 3 * before.len(), "the shared list was copied once per action that names it");
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A reset button the mark misses lists the redacted field and a `null`, which names no field
+/// (#7885). With the field gone, the `null` must not keep the action: its list would name no field,
+/// which reads as every field, the surviving one included. The action goes, as one that listed only
+/// the redacted field does.
+#[test]
+fn a_reset_action_left_with_only_entries_naming_no_field_goes() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R 9 0 R] >>",
+        "",
+        "/Annots [7 0 R 8 0 R 9 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (NULLSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Alice) /DV () /Rect [200 100 280 120] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (only) /Rect [200 240 250 260] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R null 42] >> >>"
+                .to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    let button = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "only").map(|f| f.button);
+    assert_eq!(button, Some(None), "a button that reset only the redacted field resets nothing, not every field");
+    assert!(!full_save_holds(&doc, b"NULLSECRETV"), "the reset action kept the redacted field");
+}
+
+/// Two buttons the mark misses run one chain of reset actions that reset only the redacted field,
+/// deeper than the cleanup follows: one from its start, the other from partway along, the part it
+/// runs shallow enough to follow (#7885). Whichever button is read first, the whole chain is too
+/// deep from the first one: the redaction is refused, and nothing changes.
+#[test]
+fn a_chain_too_deep_from_one_entry_is_refused_whichever_entry_is_read_first() {
+    const LEVELS: u32 = 70;
+    const PARTWAY: u32 = 40;
+    let first = 11;
+    let chain = |k: u32| first + k - 1;
+    for start_first in [true, false] {
+        let (a, b) = if start_first { (chain(1), chain(PARTWAY)) } else { (chain(PARTWAY), chain(1)) };
+        let button = |name: &str, rect: &str, action: u32| {
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T ({name}) /Rect [{rect}] /P 3 0 R /A {action} 0 R >>").into_bytes()
+        };
+        let mut extra = vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (SUFFIXSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            button("a", "200 200 250 220", a),
+            b"<< /S /SubmitForm /F (https://example.invalid/submit) >>".to_vec(),
+            button("b", "200 240 250 260", b),
+        ];
+        for k in 1..=LEVELS {
+            let next = if k == LEVELS { 9 } else { chain(k + 1) };
+            extra.push(format!("<< /S /ResetForm /Fields [7 0 R] /Next {next} 0 R >>").into_bytes());
+        }
+        let mut doc = page_with(b"", "/AcroForm << /Fields [7 0 R 8 0 R 10 0 R] >>", "", "/Annots [7 0 R 8 0 R 10 0 R]", extra);
+        mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+        let before = saved(&doc);
+        let refused = apply(&mut doc, None);
+        assert!(matches!(&refused, Err(RedactError::Refused(reason)) if reason.contains("chain")), "start read first: {start_first}: {refused:?}");
+        assert!(saved(&doc) == before, "a refused redaction changes nothing");
+    }
+}

@@ -151,10 +151,12 @@ fn drop_once(doc: &mut Document, removed: &HashSet<ObjRef>, budget: &Budget) -> 
             changed.push((r, new));
         }
         if cleaner.over.get() {
-            return Err(RedactError::Refused(
+            let reason = if cleaner.lists_over.get() {
+                "the form actions that name the removed annotations and fields share lists of what they act on, held by reference, more often or at a greater length than one redaction copies"
+            } else {
                 "the form actions that run after the removed fields' own actions chain into more actions, or more deeply, than one redaction follows"
-                    .into(),
-            ));
+            };
+            return Err(RedactError::Refused(reason.into()));
         }
     }
     for (num, action) in cleaner.rewritten.into_inner() {
@@ -206,7 +208,7 @@ fn kids(doc: &Document, o: &Object) -> Option<usize> {
 
 /// Refuse if anything a full save would write still reaches an object in `removed`, naming the
 /// first object that isn't removed itself and refers to one that is (the trailer when none does).
-fn refuse_kept(doc: &Document, removed: &HashSet<ObjRef>) -> Result<(), RedactError> {
+pub(crate) fn refuse_kept(doc: &Document, removed: &HashSet<ObjRef>) -> Result<(), RedactError> {
     let reachable = pdfcraft_cos::reachable_objects(doc)?;
     let kept: HashSet<u32> = removed.iter().map(|r| r.num).filter(|n| reachable.contains(n)).collect();
     if kept.is_empty() {
@@ -215,17 +217,18 @@ fn refuse_kept(doc: &Document, removed: &HashSet<ObjRef>) -> Result<(), RedactEr
     let mut order: Vec<u32> = reachable.into_iter().filter(|n| !kept.contains(n)).collect();
     order.sort_unstable();
     for by in order {
-        if let Some(still) = names(&doc.get(ObjRef::new(by, doc.generation(by))), &kept, 0) {
+        if let Some(still) = names(&doc.get(ObjRef::new(by, doc.generation(by))), &kept) {
             return Err(RedactError::StillReferred { removed: still, by: Some(by) });
         }
     }
-    let still = names(&Object::Dict(doc.trailer().clone()), &kept, 0).or_else(|| kept.iter().min().copied()).unwrap_or_default();
+    let still = names(&Object::Dict(doc.trailer().clone()), &kept).or_else(|| kept.iter().min().copied()).unwrap_or_default();
     Err(RedactError::StillReferred { removed: still, by: None })
 }
 
 /// Which of `targets` a full save keeps other than through the structure tree's object references
 /// (`/OBJR`): those still drawn, or held by anything else. Follows what a full save follows from the
-/// trailer, except an object reference's `/Obj`. Each object is read in place, once.
+/// trailer, except an object reference's `/Obj`, and only references of a generation the file
+/// accepts for their slot. Each object is read in place, once.
 pub(crate) fn kept_past_tags(doc: &Document, targets: &HashSet<u32>) -> HashSet<u32> {
     let mut found = HashSet::new();
     if targets.is_empty() {
@@ -237,9 +240,12 @@ pub(crate) fn kept_past_tags(doc: &Document, targets: &HashSet<u32>) -> HashSet<
         refs_past_tags(v, &mut todo);
     }
     while let Some(r) = todo.pop() {
-        if !seen.insert(r.num) {
+        // A reference of a generation the file doesn't accept for that slot reads as null, and a
+        // full save writes it as null: it keeps nothing, and must not stop the tags going.
+        if seen.contains(&r.num) || !doc.accepted_generations(r.num).contains(&r.generation) {
             continue;
         }
+        seen.insert(r.num);
         if targets.contains(&r.num) {
             found.insert(r.num);
         }
@@ -284,8 +290,11 @@ struct Cleaner<'a> {
     /// Indirect actions that reset or submit only removed fields, by number, with their `/Next`.
     emptied: HashMap<u32, Option<Object>>,
     /// What each of those runs in its place, worked out once ([`Self::stand_in`]): nothing, or a
-    /// reference, to the one action it runs or to itself rewritten as the actions it runs.
-    stand_ins: RefCell<HashMap<u32, Option<Object>>>,
+    /// reference, to the one action it runs or to itself rewritten as the actions it runs; with how
+    /// much deeper than the action its chain of dropped actions went.
+    stand_ins: RefCell<HashMap<u32, (Option<Object>, usize)>>,
+    /// The deepest `/Next` entry [`Self::successors`] has read in the stand-in being worked out.
+    deepest: Cell<usize>,
     /// The emptied actions rewritten in place, written over them after the pass: every entry that
     /// ran one keeps its reference, so it stays shared.
     rewritten: RefCell<HashMap<u32, Object>>,
@@ -297,6 +306,8 @@ struct Cleaner<'a> {
     /// Whether a limit was passed: [`MAX_CHAINED_ACTIONS`], [`MAX_COPIED`], or a chain of dropped
     /// actions deeper than [`MAX_DEPTH`]. The pass stops gathering and refuses.
     over: Cell<bool>,
+    /// Whether that limit was [`MAX_COPIED`] passed copying a list of targets held by reference.
+    lists_over: Cell<bool>,
 }
 
 impl<'a> Cleaner<'a> {
@@ -306,10 +317,12 @@ impl<'a> Cleaner<'a> {
             removed,
             emptied: HashMap::new(),
             stand_ins: RefCell::default(),
+            deepest: Cell::new(0),
             rewritten: RefCell::default(),
             working: RefCell::default(),
             budget,
             over: Cell::new(false),
+            lists_over: Cell::new(false),
         }
     }
 
@@ -434,10 +447,16 @@ impl<'a> Cleaner<'a> {
     /// A list of references without those in `removed`, or `None` when it names none of them. The
     /// list is one reference or an array of them (possibly held by reference), mixed with field
     /// names, which stay. A lone removed target becomes an empty array, which names nothing:
-    /// removing a Hide action's `/T` would leave it invalid.
+    /// removing a Hide action's `/T` would leave it invalid. A list held by reference is copied
+    /// into each holder, which many holders can share: each copy is charged to [`MAX_COPIED`]
+    /// first, and past it nothing is copied and the pass refuses.
     fn list_without(&self, value: &Object) -> Option<Object> {
         match &*self.doc.resolve(value) {
             Object::Array(items) if items.iter().any(|o| self.gone(o)) => {
+                if value.as_ref().is_some() && !self.charge_copy(items) {
+                    self.lists_over.set(true);
+                    return None;
+                }
                 Some(Object::Array(items.iter().filter(|o| !self.gone(o)).cloned().collect()))
             }
             Object::Array(_) => None,
@@ -447,8 +466,10 @@ impl<'a> Cleaner<'a> {
 
     /// Whether `d` resets or submits only fields the redaction removed. Its `/Fields` would be
     /// empty, which readers (ours too) may take for every field, as an omitted one means (ISO
-    /// 32000-2 §12.7.6.3), so the action goes and the actions after it run in its place. A list of
-    /// fields to leave out (Include/Exclude flag set) loses nothing by emptying.
+    /// 32000-2 §12.7.6.3), so the action goes and the actions after it run in its place. An entry
+    /// that names no field (`null`, a number, a reference to nothing named) is no target: a list
+    /// left with only such entries reads as empty too. A list of fields to leave out
+    /// (Include/Exclude flag set) loses nothing by emptying.
     fn acts_on_none(&self, d: &Dict) -> bool {
         if !matches!(d.name(b"S"), Some(b"ResetForm" | b"SubmitForm")) {
             return false;
@@ -459,7 +480,31 @@ impl<'a> Cleaner<'a> {
         let Some(v) = d.get(b"Fields") else { return false };
         let listed = self.doc.resolve(v);
         let entries = listed.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
-        !entries.is_empty() && entries.iter().all(|e| self.gone(e))
+        entries.iter().any(|e| self.gone(e)) && entries.iter().all(|e| self.gone(e) || !self.names_a_field(e))
+    }
+
+    /// Whether `e`, an entry of a `/Fields` list, names a field as the form reads it: a field name,
+    /// or a reference to one, or to a field or widget with a partial name (`/T`) of its own or above
+    /// it through `/Parent`.
+    fn names_a_field(&self, e: &Object) -> bool {
+        let text = |o: &Object| matches!(o, Object::String(_) | Object::Name(_));
+        let Some(mut at) = e.as_ref() else { return text(e) };
+        if text(&self.doc.resolve(e)) {
+            return true;
+        }
+        let mut seen = HashSet::new();
+        while seen.len() <= MAX_DEPTH && seen.insert(at) {
+            let object = self.doc.get(at);
+            let Some(d) = object.as_dict() else { return false };
+            if d.get(b"T").is_some_and(|t| text(&self.doc.resolve(t))) {
+                return true;
+            }
+            match d.reference(b"Parent") {
+                Some(p) => at = p,
+                None => return false,
+            }
+        }
+        false
     }
 
     /// For an action that [`Self::acts_on_none`], held in place or by reference, the actions that
@@ -486,13 +531,20 @@ impl<'a> Cleaner<'a> {
     /// a small file that runs one action from many places fill any memory.
     fn stand_in(&self, num: u32, depth: usize) -> Option<Object> {
         let known = self.stand_ins.borrow().get(&num).cloned();
-        if let Some(known) = known {
+        if let Some((known, below)) = known {
+            // Worked out from a shallower entry, the chain may be too deep from this one.
+            let reach = depth.saturating_add(below);
+            self.deepest.set(self.deepest.get().max(reach));
+            if reach > MAX_DEPTH {
+                self.over.set(true);
+            }
             return known;
         }
         // A chain that comes back to an action it is still inside ends there.
         if !self.working.borrow_mut().insert(num) {
             return None;
         }
+        let outer = self.deepest.replace(depth);
         let next = self.emptied.get(&num).and_then(Option::as_ref);
         let actions = self.successors(next, depth + 1);
         self.charge(actions.len());
@@ -505,7 +557,9 @@ impl<'a> Cleaner<'a> {
             None => None,
         };
         self.working.borrow_mut().remove(&num);
-        self.stand_ins.borrow_mut().insert(num, stand_in.clone());
+        let below = self.deepest.get().saturating_sub(depth);
+        self.deepest.set(outer.max(self.deepest.get()));
+        self.stand_ins.borrow_mut().insert(num, (stand_in.clone(), below));
         stand_in
     }
 
@@ -515,6 +569,7 @@ impl<'a> Cleaner<'a> {
     /// the chain would drop the actions after it.
     fn successors(&self, next: Option<&Object>, depth: usize) -> Vec<Object> {
         let Some(next) = next else { return Vec::new() };
+        self.deepest.set(self.deepest.get().max(depth));
         if depth > MAX_DEPTH {
             self.over.set(true);
             return Vec::new();
@@ -599,16 +654,22 @@ impl<'a> Cleaner<'a> {
     }
 }
 
-/// The first of `nums` that `o` refers to itself or through what it holds in place.
-fn names(o: &Object, nums: &HashSet<u32>, depth: usize) -> Option<u32> {
-    if depth > MAX_DEPTH {
-        return None;
+/// The first of `nums` that `o` refers to itself or through what it holds in place, however deeply: a
+/// full save follows a reference at any depth, so a holder it keeps a removed object through is
+/// named, not taken for the trailer.
+fn names(o: &Object, nums: &HashSet<u32>) -> Option<u32> {
+    let mut inside = vec![o];
+    while let Some(o) = inside.pop() {
+        let start = inside.len();
+        match o {
+            Object::Ref(r) if nums.contains(&r.num) => return Some(r.num),
+            Object::Array(items) => inside.extend(items.iter()),
+            Object::Dict(d) => inside.extend(d.iter().map(|(_, v)| v)),
+            Object::Stream(s) => inside.extend(s.dict.iter().map(|(_, v)| v)),
+            _ => {}
+        }
+        // Reversed on the stack, so entries are read in order.
+        inside[start..].reverse();
     }
-    match o {
-        Object::Ref(r) => nums.contains(&r.num).then_some(r.num),
-        Object::Array(items) => items.iter().find_map(|item| names(item, nums, depth + 1)),
-        Object::Dict(d) => d.iter().find_map(|(_, v)| names(v, nums, depth + 1)),
-        Object::Stream(s) => s.dict.iter().find_map(|(_, v)| names(v, nums, depth + 1)),
-        _ => None,
-    }
+    None
 }
