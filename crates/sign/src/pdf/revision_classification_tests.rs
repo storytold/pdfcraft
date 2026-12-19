@@ -397,3 +397,31 @@ fn a_widget_rect_saved_back_as_integers_is_a_form_fill() {
     let moved = save(Some(20.5));
     assert_eq!(verdict(&moved, signed.open(), Some(2)), Modification::Disallowed(vec![super::kind::PAGE_CONTENT]));
 }
+
+/// #9796: under a no-changes certification, many invisible widgets added later that all name one
+/// large signature value take about as long to judge as the same widgets naming a one-byte value:
+/// the value is read in place, not copied per widget.
+#[test]
+fn many_widgets_naming_one_large_value_are_judged_as_fast_as_a_small_one() {
+    const WIDGETS: u32 = 60_000;
+    let judge = |contents_bytes: usize| {
+        let signed = File::new().revision(&[
+            (1, Row::Obj(0, 0, "<< /Type /Catalog /Pages 2 0 R >>")),
+            (2, Row::Obj(0, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")),
+            (3, Row::Obj(0, 0, &page(""))),
+        ]);
+        let value = format!("<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /Contents <{}> >>", "00".repeat(contents_bytes));
+        let widget = "<< /Subtype /Widget /FT /Sig /V 4 0 R /Rect [0 0 0 0] >>";
+        let mut later: Vec<(u32, Row<'_>)> = vec![(4, Row::Obj(0, 0, &value))];
+        later.extend((0..WIDGETS).map(|i| (10 + i, Row::Obj(0, 0, widget))));
+        let now = signed.clone().revision(&later);
+        let (doc, old) = (now.open(), signed.open());
+        let started = std::time::Instant::now();
+        let v = verdict(&doc, old, Some(1));
+        let took = started.elapsed();
+        assert_eq!(v, Modification::Allowed(vec![super::kind::SIGNATURE]), "invisible timestamps pass under P=1");
+        took
+    };
+    let (small, large) = (judge(1), judge(2 << 20));
+    assert!(large < small * 3 + std::time::Duration::from_millis(500), "one-byte value {small:?}, 2 MB value {large:?}");
+}

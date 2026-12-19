@@ -280,10 +280,14 @@ fn only_invisible_timestamps_added(doc: &Document, old: &Document) -> bool {
         if old.try_get(num).ok().filter(|o| !matches!(**o, Object::Null)).is_some_and(|o| same_object(&o, &new)) {
             continue;
         }
-        let value = if is_value { Some(d.clone()) } else { d.get(b"V").map(|v| doc.resolve(v)).and_then(|v| v.as_dict().cloned()) };
         // A new or changed signature object passes only as an invisible document timestamp. A
-        // widget with no value (an empty signature field placed on the page) never does.
-        let timestamp = value.as_ref().is_some_and(super::validate::is_doc_timestamp);
+        // widget with no value (an empty signature field placed on the page) never does. The
+        // value is read where it is, not copied: many widgets can name one large value (#9796).
+        let timestamp = if is_value {
+            super::validate::is_doc_timestamp(d)
+        } else {
+            d.get(b"V").is_some_and(|v| doc.resolve(v).as_dict().is_some_and(super::validate::is_doc_timestamp))
+        };
         if !timestamp || (is_field && !invisible(doc, d)) {
             return false;
         }
