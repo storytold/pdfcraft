@@ -124,6 +124,8 @@ pub enum Action {
     Print,
     SaveAs,
     Url(String),
+    /// A declarative XFA submit; the viewer reports its destination without sending data.
+    Submit(String),
     /// Any other click script: run by the XFA scripting engine.
     Script(String),
 }

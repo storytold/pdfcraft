@@ -1758,10 +1758,13 @@ pub(crate) fn scripted_som(doc: &pdfcraft_cos::Document, tpl: &Template, field: 
     live.events.iter().any(|e| e.som == som && e.activity == activity).then_some(som)
 }
 
-/// The parsed template of a laid-out XFA form, kept for the document's life, when it has
-/// scripts to run (`None` otherwise: nothing about the form is scripted).
-pub(crate) fn template(doc: &pdfcraft_cos::Document) -> Option<Arc<Template>> {
-    pdfcraft_xfa::template_of(doc).ok().filter(pdfcraft_xfa::has_scripts).map(Arc::new)
+/// Parse the template of a laid-out XFA form once, keeping it for the script runner and/or
+/// declarative submit lookup. Submit-only forms do not acquire a script runtime.
+pub(crate) fn templates(doc: &pdfcraft_cos::Document) -> (Option<Arc<Template>>, Option<Arc<Template>>) {
+    let Some(tpl) = pdfcraft_xfa::template_of(doc).ok().map(Arc::new) else { return (None, None) };
+    let script = pdfcraft_xfa::has_scripts(&tpl).then(|| Arc::clone(&tpl));
+    let submit = (!tpl.submit_names.is_empty()).then_some(tpl);
+    (script, submit)
 }
 
 /// Push buttons PdfCraft generated for XFA click scripts carry no PDF action (the script is
@@ -1775,6 +1778,32 @@ pub(crate) fn mark_script_buttons(doc: &pdfcraft_cos::Document, fields: &mut [pd
                 .any(|r| doc.get(r).as_dict().is_some_and(|d| d.contains(pdfcraft_xfa::CLICK_KEY)))
         {
             f.button = Some(pdfcraft_forms::af::ButtonAction::Script(String::new()));
+        }
+    }
+}
+
+/// Older saved dynamic forms have no private submit marker. Resolve those buttons from the
+/// same cached template as the scripts, leaving native and scripted actions ahead of this fallback.
+pub(crate) fn mark_legacy_submit_buttons(doc: &pdfcraft_cos::Document, tpl: &Template, fields: &mut [pdfcraft_forms::Field]) {
+    if tpl.submit_names.is_empty() {
+        return;
+    }
+    for field in fields.iter_mut().filter(|f| f.kind == pdfcraft_forms::FieldKind::PushButton && f.button.is_none()) {
+        // A newly assigned PDF action (even one the viewer does not implement) wins.
+        if std::iter::once(field.obj).chain(field.widgets.iter().map(|w| w.obj)).any(|r| {
+            doc.get(r).as_dict().is_some_and(|d| {
+                d.contains(b"A") || d.get(b"AA").map(|a| doc.resolve(a)).is_some_and(|a| a.as_dict().is_some_and(|d| d.contains(b"U")))
+            })
+        }) {
+            continue;
+        }
+        let object = doc.get(field.obj);
+        let Some(som) = object.as_dict().and_then(|d| d.get(pdfcraft_xfa::SOM_KEY)).and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()))
+        else {
+            continue;
+        };
+        if let Some(target) = pdfcraft_xfa::data::submit_target(tpl, &som) {
+            field.button = Some(pdfcraft_forms::af::ButtonAction::Submit(target.to_string()));
         }
     }
 }

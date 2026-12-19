@@ -4783,8 +4783,8 @@ milestone = "M6"
 status = "partial"
 commands = ["form.fields"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/af.rs::common_button_scripts_are_recognised", "crates/ui-egui/tests/it/javascript.rs::button_scripts_run_and_alert"]
-notes = "Reset form, Named (print, page navigation), URI, Go to, and any JavaScript (run in the sandboxed engine); submit explained, not sent"
+evidence = ["crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/af.rs::common_button_scripts_are_recognised", "crates/ui-egui/tests/it/javascript.rs::button_scripts_run_and_alert", "crates/automation/src/tests.rs::xfa_declarative_submit_buttons_report_the_destination_without_sending"]
+notes = "Reset form, Named (print, page navigation), URI, Go to, and any JavaScript (run in the sandboxed engine); submit explained, not sent. A laid-out XFA button with a declarative submit reports its destination in the viewer and form_actions, including older named generated buttons (#8359). Payload and validation remain unimplemented."
 
 [[feature]]
 id = "form.field-navigation"

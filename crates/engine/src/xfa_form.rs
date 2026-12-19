@@ -176,15 +176,18 @@ pub(crate) fn sync_xfa_state(doc: &mut Document) {
             if doc.xfa.is_none() {
                 // Back after an undo: the XFA's own warnings apply again, the strip's don't.
                 doc.xfa_warnings.retain(|w| !w.starts_with(XFA_REMOVED_PREFIX));
-                if doc.xfa_template.is_none() && !doc.xfa_scripts_off {
-                    doc.xfa_template = xfa::template(cos);
+                let (script, submit) = xfa::templates(cos);
+                if !doc.xfa_scripts_off {
+                    doc.xfa_template = script;
                 }
+                doc.xfa_submit_template = submit;
             }
             doc.xfa = Some(report);
         }
         None => {
             doc.xfa = None;
             doc.xfa_template = None;
+            doc.xfa_submit_template = None;
             // Only what the strip said stays (the XFA's own warnings no longer apply).
             doc.xfa_warnings.retain(|w| w.starts_with(XFA_REMOVED_PREFIX));
         }

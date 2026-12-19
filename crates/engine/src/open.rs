@@ -218,9 +218,9 @@ impl Session {
         // Acrobat; what they change is one more revision, still nothing to save.
         let mut script_output = js::JsOutput::default();
         let mut ran_away = false;
-        let xfa_template = match (&xfa, &cos) {
-            (Some(_), Ok(Ok(c))) => xfa::template(c),
-            _ => None,
+        let (xfa_template, xfa_submit_template) = match (&xfa, &cos) {
+            (Some(_), Ok(Ok(c))) => xfa::templates(c),
+            _ => (None, None),
         };
         let (bytes, info, cos) = match (&xfa, cos) {
             (Some(_), Ok(Ok(cos))) if !context.js_off => match xfa_template.clone() {
@@ -305,6 +305,10 @@ impl Session {
         );
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
+        document.xfa_submit_template = xfa_submit_template;
+        if let (Some(tpl), Some(editor)) = (&document.xfa_submit_template, &document.editor) {
+            xfa::mark_legacy_submit_buttons(&editor.cos, tpl, Arc::make_mut(&mut document.form).as_mut_slice());
+        }
         document.js_output.append(script_output);
         if ran_away {
             document.xfa_scripts_off = true;
@@ -417,6 +421,7 @@ impl Session {
             live: Default::default(),
             xfa,
             xfa_template: None,
+            xfa_submit_template: None,
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
             xfa_ran_away: Default::default(),

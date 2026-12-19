@@ -725,6 +725,9 @@ impl Session {
         }
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
+        if let Some(tpl) = &doc.xfa_submit_template {
+            xfa::mark_legacy_submit_buttons(&editor.cos, tpl, &mut form);
+        }
         let form = Arc::new(form);
         match scope {
             Scope::Metadata => return Ok(()),
@@ -944,6 +947,9 @@ impl Session {
         doc.fonts_stale = false;
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
+        if let Some(tpl) = &doc.xfa_submit_template {
+            xfa::mark_legacy_submit_buttons(&editor.cos, tpl, &mut form);
+        }
         doc.form = Arc::new(form);
         if invalidate_markers {
             doc.marker_scan = OnceLock::new();
