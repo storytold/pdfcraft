@@ -82,8 +82,40 @@ pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// Infer the occurrence from the script's field or enclosing container at this sibling level.
+/// A single matching object needs no inference. A list spanning several parents (for example,
+/// a descendant search) has no one sibling level from which to infer an index.
+pub(crate) fn inferred_sibling_index(h: &XHost, siblings: &[usize]) -> Option<usize> {
+    if siblings.len() < 2 {
+        return None;
+    }
+    let parent = h.nodes.get(*siblings.first()?)?.parent?;
+    if !siblings.iter().all(|&i| h.nodes.get(i).is_some_and(|n| n.parent == Some(parent))) {
+        return None;
+    }
+    let mut at = Some(h.current);
+    for _ in 0..MAX_DEPTH {
+        let n = h.nodes.get(at?).filter(|n| !n.gone)?;
+        if n.parent == Some(parent) {
+            return Some(n.index);
+        }
+        at = n.parent;
+    }
+    None
+}
+
+/// Select an absolute, relative or inferred index from a step's matches.
+fn step_index(h: &XHost, found: &[usize], index: Option<&str>) -> Option<usize> {
+    let inferred = || inferred_sibling_index(h, found).unwrap_or(0);
+    match index {
+        Some(i) if i.starts_with(['+', '-']) => inferred().checked_add_signed(i.parse().ok()?),
+        Some(i) => i.parse().ok(),
+        None => Some(inferred()),
+    }
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
-/// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
+/// `parent`, `..name` (descendant search), `name[n]`, `name[+n]`, `name[-n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     let expr = expr.trim();
     if expr.is_empty() {
@@ -150,12 +182,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                     match index.as_deref() {
                         Some("*") => next.extend(found),
-                        Some(i) => {
-                            if let Some(k) = i.parse::<usize>().ok().and_then(|i| found.get(i)) {
-                                next.push(*k);
-                            }
-                        }
-                        None => next.extend(found.first()),
+                        index => next.extend(step_index(h, &found, index).and_then(|i| found.get(i))),
                     }
                 }
             }

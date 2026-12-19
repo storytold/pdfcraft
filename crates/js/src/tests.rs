@@ -967,6 +967,18 @@ mod xfa_model {
         }
     }
 
+    /// Two parallel sets of three same-named fields, with a single field shared by all occurrences.
+    pub(super) fn numbered_fields() -> XfaNode {
+        let mut children = Vec::new();
+        for i in 0..3 {
+            let units = (10 * (i + 1)).to_string();
+            children.push(XfaNode { index: i, ..field("Units", &format!("form1[0].Units[{i}]"), &units, true) });
+            children.push(XfaNode { index: i, ..field("Total", &format!("form1[0].Total[{i}]"), "", true) });
+        }
+        children.push(field("Rate", "form1[0].Rate[0]", "2", true));
+        XfaNode { name: "form1".into(), som: "form1[0]".into(), kind: Some(XfaKind::Subform), children, ..Default::default() }
+    }
+
     /// Run the JavaScript `script` for `activity` on the test form, from the node at `target`.
     fn go(script: &str, target: &str, activity: &str) -> XfaOutcome {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
@@ -1087,6 +1099,27 @@ mod xfa_model {
         );
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("page1/subform/4/5/6/2/form1[0].page1[0].table[0].row[0].amount[0]"));
+    }
+
+    #[test]
+    fn som_indexes_follow_the_current_occurrence() {
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].Total[1]".into(), ..Default::default() };
+        let script = "[xfa.resolveNode('Units').rawValue, this.resolveNode('Units[-1]').rawValue, \
+            this.resolveNode('Units[+1]').rawValue, this.resolveNode('Units[0]').rawValue, \
+            xfa.resolveNodes('Units[*]').length, xfa.resolveNode('Rate').rawValue, \
+            xfa.resolveNode('Units[+2]') === null, xfa.resolveNode('Units[-999999999999999999999]') === null].join('/')";
+        let o = run_xfa(script, &ev, &XfaDoc::default(), &numbered_fields(), Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("20/10/30/10/3/2/true/true"));
+
+        // A script inside a row also infers the index for the containing row in a full path.
+        let o = go(
+            "xfa.resolveNode('$form.form1.page1.table.row.amount').rawValue + '/' + xfa.resolveNode('row[-1].amount').rawValue",
+            "form1[0].page1[0].table[0].row[1].amount[0]",
+            "calculate",
+        );
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("5/10"));
     }
 
     #[test]
@@ -1480,7 +1513,7 @@ mod xfa_model {
 }
 
 mod formcalc {
-    use super::xfa_model::form;
+    use super::xfa_model::{form, numbered_fields};
     use crate::formcalc::run_formcalc;
     use crate::xfa::*;
     use crate::{Limits, Message, MessageButtons, MessageIcon};
@@ -1490,6 +1523,15 @@ mod formcalc {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
         let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, ..Default::default() };
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    #[test]
+    fn som_indexes_follow_the_current_occurrence() {
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].Total[1]".into(), ..Default::default() };
+        let script = r#"Concat(Units, "/", $form.form1.Units, "/", Units[-1], "/", Units[+1], "/", Units[0], "/", Count(Units[*]), "/", Rate, "/", Exists(Units[+2]))"#;
+        let o = run_formcalc(script, &ev, &XfaDoc::default(), &numbered_fields(), Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("20/20/10/30/10/3/2/0"));
     }
 
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
