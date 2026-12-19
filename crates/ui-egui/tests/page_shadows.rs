@@ -112,6 +112,7 @@ fn rendered_page_content_is_identical_with_and_without_decoration() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(!h.state().render_pending(), "the actual PDF raster must be ready");
+    settle_sidebar(&mut h);
     let rects = h.state().views[0].visible_page_rects().to_vec();
     let enabled = h.render().unwrap();
     h.set_option("show_page_edge_shadows", "false").unwrap();
@@ -142,6 +143,35 @@ fn rendered_page_content_is_identical_with_and_without_decoration() {
     if let Ok(directory) = std::env::var("PDFCRAFT_SHADOW_SCREENSHOTS") {
         enabled.save(format!("{directory}/page-shadows-enabled.png")).unwrap();
         disabled.save(format!("{directory}/page-shadows-disabled.png")).unwrap();
+    }
+}
+
+/// Step until the pixels outside the viewport (the Pages sidebar) have not changed for a while. The
+/// sidebar fills its thumbnails in on its own schedule and `render_pending` does not cover them: a
+/// thumbnail that arrived between the two renders made them differ outside the pages.
+fn settle_sidebar(h: &mut Harness<'static, PdfCraftApp>) {
+    let outside = |h: &mut Harness<'static, PdfCraftApp>| {
+        let viewport = h.state().views[0].viewport_rect();
+        let image = h.render().unwrap();
+        let (left, right) = (viewport.left().floor() as u32, viewport.right().ceil() as u32);
+        let mut pixels = Vec::new();
+        for y in 0..image.height() {
+            pixels.extend((0..left).chain(right..image.width()).map(|x| *image.get_pixel(x, y)));
+        }
+        pixels
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut last = outside(h);
+    let mut unchanged_since = std::time::Instant::now();
+    while unchanged_since.elapsed() < std::time::Duration::from_millis(300) {
+        assert!(std::time::Instant::now() < deadline, "the Pages sidebar never stopped changing");
+        h.run_steps(2);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let now = outside(h);
+        if now != last {
+            last = now;
+            unchanged_since = std::time::Instant::now();
+        }
     }
 }
 
@@ -218,24 +248,8 @@ fn page_shadow_preference_round_trips_and_ignores_invalid_settings() {
     assert_eq!(enabled(&app), Some(true));
 }
 
-/// An app on the default host with test services: no wake-ups, no autosave folder, the GitHub update
-/// source, a fresh intake and an inline watch (as `tests/it/control.rs`' `new_app`).
-fn new_app() -> pdfcraft_ui_egui::PdfCraftApp {
-    use craft::host::{AppInfo, Host, Wake};
-    use craft::platform::clipboard::{Clipboard, SystemClipboard};
-    use craft::platform::open::FileIntake;
-    use craft::platform::watch::FileWatch;
-    let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }).build();
-    let services = pdfcraft_ui_egui::AppServices::new(
-        Wake::none(),
-        Clipboard::new(SystemClipboard::new()),
-        None,
-        None,
-        FileIntake::new(Wake::none()).0,
-        FileWatch::new(Wake::none()).inline(),
-    );
-    pdfcraft_ui_egui::PdfCraftApp::with_host(std::sync::Arc::new(host), services)
-}
+mod support;
+use support::new_app;
 
 /// The app's command and option entry points with the harness's own context (L-208).
 trait AppHarness {
