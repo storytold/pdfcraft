@@ -98,6 +98,10 @@ toml = "1"
 pdfcraft-testkit = { workspace = true }
 # The fixture and suite runner the component trials drive the app's components with.
 craft = { workspace = true, features = ["ui-testing", "zip"] }
+# Synthetic printer profiles for the Print dialog's Color Handling test.
+craft-cms = { workspace = true }
+# Test-owned temporary directories, created exclusively and removed on drop.
+tempfile = "3.27"
 pdfcraft-xfa = { workspace = true }
 # A content stream that inflates past the renderer's limits, for the cut-content notice test.
 flate2 = { workspace = true }
@@ -122,6 +126,3 @@ xattr = "1.6"
 # `Updater::ready_for_tests` (through the facade): an updater whose update has installed, for the
 # Restart to Update screen tests.
 craft-update = { workspace = true, features = ["screen-testing"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-tempfile = "3.27"
