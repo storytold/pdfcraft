@@ -383,6 +383,84 @@ fn dash(d: &Dict) -> String {
     format!("[{}] 0 d\n", arr.iter().map(|x| n(*x)).collect::<Vec<_>>().join(" "))
 }
 
+/// The stroke attributes stored on a line or shape annotation, read through references.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StrokeAttributes {
+    pub color: Option<Rgb>,
+    /// Border width in PDF user-space units.
+    pub width: f64,
+    /// The saved border style, including legacy dashed `/Border` arrays. Unknown styles are empty.
+    pub line_style: Option<&'static str>,
+}
+
+/// Only the small, scalar parts of the stored style that the stroke readers use. Do not copy
+/// unrelated annotation data or walk unrelated entries in imported border dictionaries.
+fn stroke_values(doc: &Document, d: &Dict) -> Dict {
+    let number = |o: &Object| doc.resolve(o).as_f64().map_or(Object::Null, Object::Real);
+    let mut out = Dict::new();
+    if let Some(color) = d.get(b"C").map(|o| doc.resolve(o))
+        && let Some(entries) = color.as_array().filter(|a| a.len() <= 4)
+    {
+        let values =
+            entries.iter().map(|o| doc.resolve(o).as_f64().map_or_else(|| o.as_ref().map_or(Object::Null, Object::Ref), Object::Real)).collect();
+        out.set(b"C".to_vec(), Object::Array(values));
+    }
+    for (key, number_key) in [(b"BS".as_slice(), b"W".as_slice()), (b"BE", b"I")] {
+        let Some(style) = d.get(key).map(|o| doc.resolve(o)) else { continue };
+        let Some(style) = style.as_dict() else { continue };
+        let mut direct = Dict::new();
+        if let Some(o) = style.get(number_key) {
+            direct.set(number_key.to_vec(), number(o));
+        }
+        if let Some(o) = style.get(b"S") {
+            // All standard border style names have one byte. Retain an unknown name as unknown
+            // rather than copying arbitrary name bytes or treating it as the absent default.
+            let name = doc.resolve(o);
+            let name = name.as_name().filter(|n| n.len() == 1).unwrap_or(b"?");
+            direct.set(b"S".to_vec(), Object::Name(name.to_vec()));
+        }
+        out.set(key.to_vec(), Object::Dict(direct));
+    }
+    if let Some(border) = d.get(b"Border").map(|o| doc.resolve(o))
+        && let Some(entries) = border.as_array()
+    {
+        let mut direct = vec![Object::Null, Object::Null];
+        if let Some(o) = entries.get(2) {
+            direct.push(number(o));
+        }
+        if let Some(dash) = entries.get(3).map(|o| doc.resolve(o))
+            && let Some(items) = dash.as_array().filter(|a| a.len() <= MAX_DASH)
+        {
+            direct.push(Object::Array(items.iter().map(number).collect()));
+        }
+        out.set(b"Border".to_vec(), Object::Array(direct));
+    }
+    out
+}
+
+/// The stored stroke colour, border width and style, without regenerating the appearance.
+pub fn stroke_attributes(doc: &Document, d: &Dict) -> StrokeAttributes {
+    let d = stroke_values(doc, d);
+    let color = color(&d, b"C").flatten().filter(|rgb| rgb.iter().all(|x| x.is_finite())).map(|rgb| rgb.map(|x| x.clamp(0.0, 1.0)));
+    let line_style = if cloud_intensity(&d).is_some() {
+        Some("Cloudy")
+    } else if let Some(bs) = d.get(b"BS").and_then(Object::as_dict) {
+        match bs.name(b"S") {
+            None | Some(b"S") => Some("Solid"),
+            Some(b"D") => Some("Dashed"),
+            Some(b"B") => Some("Beveled"),
+            Some(b"I") => Some("Inset"),
+            Some(b"U") => Some("Underline"),
+            _ => None,
+        }
+    } else if d.get(b"Border").and_then(Object::as_array).and_then(|b| b.get(3)).and_then(dash_array).is_some() {
+        Some("Dashed")
+    } else {
+        Some("Solid")
+    };
+    StrokeAttributes { color, width: border_width(&d), line_style }
+}
+
 fn rg(c: Rgb) -> String {
     format!("{} {} {} rg\n", n(c[0]), n(c[1]), n(c[2]))
 }

@@ -591,6 +591,10 @@ pub struct Measurement {
     pub points: Vec<Point>,
     pub scale: Scale,
     pub reading: Reading,
+    pub color: Option<pdfcraft_annot::Rgb>,
+    /// The saved border width in PDF user-space units.
+    pub thickness: f64,
+    pub line_style: Option<&'static str>,
 }
 /// A measurement annotation that couldn't be read (unsupported scale format, invalid
 /// geometry). Its PDF data is left untouched.
@@ -662,6 +666,7 @@ fn read_measurement(
         None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
     let reading = reading(kind, &points, &scale)?;
+    let stroke = pdfcraft_annot::appearance::stroke_attributes(doc, d);
     Ok(Measurement {
         page,
         index,
@@ -671,6 +676,9 @@ fn read_measurement(
         points,
         scale,
         reading,
+        color: stroke.color,
+        thickness: stroke.width,
+        line_style: stroke.line_style,
     })
 }
 /// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a
@@ -883,10 +891,14 @@ pub fn csv(measurements: &[Measurement]) -> String {
         let prefix = if s.trim_start().starts_with(['=', '+', '-', '@']) || s.starts_with(['\t', '\r']) { "'" } else { "" };
         format!("\"{prefix}{}\"", s.replace('"', "\"\""))
     };
-    let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale\r\n".to_string();
+    let mut out = "Page,Index,Type,Value,Unit,Label,Author,Scale,Color,Thickness,LineStyle\r\n".to_string();
     for m in measurements {
+        let color = m.color.map_or_else(String::new, |rgb| {
+            let [r, g, b] = rgb.map(|x| (x * 255.0).round() as u8);
+            format!("#{r:02X}{g:02X}{b:02X}")
+        });
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\r\n",
+            "{},{},{},{},{},{},{},{},{},{},{}\r\n",
             m.page.saturating_add(1),
             m.index.saturating_add(1),
             m.reading.kind.name(),
@@ -894,7 +906,10 @@ pub fn csv(measurements: &[Measurement]) -> String {
             field(&m.reading.unit),
             field(&m.label),
             field(&m.author),
-            field(&m.scale.ratio)
+            field(&m.scale.ratio),
+            color,
+            m.thickness,
+            field(m.line_style.unwrap_or_default())
         ));
     }
     out
