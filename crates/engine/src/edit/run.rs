@@ -163,6 +163,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::DuplicateField { .. }
         | Edit::CopyField { .. }
         | Edit::PasteField { .. }
+        | Edit::PasteFields { .. }
         | Edit::SetTabOrder { .. }
         | Edit::MoveInTabOrder { .. }
         | Edit::SetCalculationOrder { .. }
@@ -1048,6 +1049,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::PasteField { name, widgets, page, offset } => {
             pdfcraft_forms::paste_field(doc, name, widgets, *page, *offset)?;
         }
+        Edit::PasteFields { page, clip, offset } => crate::field_clip::paste(doc, *page, clip, *offset)?,
         Edit::DeleteField { name } => {
             pdfcraft_forms::delete_field(doc, name)?;
             invalidate_form_script_snapshot(cx);
