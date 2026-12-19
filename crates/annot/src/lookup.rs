@@ -98,7 +98,7 @@ const APPLE_ANNOT_MARKUP: &[u8] = b"AAPL:AKExtras";
 /// Markup signature in its own place and again over a signature added here. Without it, Apple
 /// draws every annotation from its appearance, as other viewers do. The drop is recorded in the
 /// document's repair log (iOS can no longer re-edit those strokes as live ink).
-fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> Result<(), AnnotError> {
+pub(crate) fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> Result<(), AnnotError> {
     let mut dropped = false;
     if doc.get(page).as_dict().is_some_and(|d| APPLE_PAGE_MARKUP.iter().any(|k| d.contains(k))) {
         doc.update_dict(page, |d| {
@@ -139,10 +139,11 @@ pub(crate) fn change_annots(doc: &mut Document, page: ObjRef, mut list: Vec<Obje
     Ok(set_annots(doc, page, list)?)
 }
 
-/// Replace a page's `/Annots`, writing into the shared array object when it is indirect. An empty
-/// list removes a direct `/Annots`.
+/// Replace a page's `/Annots`, writing into the shared array object when it is indirect (through
+/// any chain of references, so every page listing it sees the change). An empty list removes a
+/// direct `/Annots`.
 pub fn set_annots(doc: &mut Document, page: ObjRef, list: Vec<Object>) -> Result<(), pdfcraft_cos::CosError> {
-    let existing = doc.get(page).as_dict().and_then(|d| d.reference(b"Annots"));
+    let existing = doc.get(page).as_dict().and_then(|d| d.reference(b"Annots")).map(|r| super::info::final_ref(doc, r));
     match existing {
         Some(r) if doc.get(r).as_array().is_some() => doc.set(r, Object::Array(list)),
         _ => doc.update_dict(page, |d| {
