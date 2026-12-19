@@ -889,6 +889,8 @@ fn leader_offset_matches_pdf_sign_convention() {
     close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 5.0]), -15.0);
     close(leader_offset([10.0, 20.0], [10.0, 70.0], [0.0, 40.0]), 10.0);
     close(leader_offset([10.0, 20.0], [10.0, 20.0], [30.0, 40.0]), 0.0);
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 20_000.0]), MAX_LEADER_LENGTH);
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, -20_000.0]), -MAX_LEADER_LENGTH);
 }
 
 #[test]
@@ -959,4 +961,29 @@ fn distance_offset_caption_moves_with_line_and_failed_appearance_rolls_back() {
     assert!(set_leader_length(&mut d, 0, idx, 45.0).is_err());
     let (_, after) = annot(&d, 0, idx).unwrap();
     assert_eq!(after.get(b"LL").and_then(Object::as_f64), Some(-30.0));
+}
+
+#[test]
+fn resetting_offset_to_zero_restores_caption_rect_and_position() {
+    let meta = Meta { date: None, id: "measure".into() };
+    let mut d = fixture("", "", &[]);
+    let mut m = new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]);
+    m.leader_length = 100.0;
+    let idx = add(&mut d, &m, &meta).unwrap();
+    let (_, expanded) = annot(&d, 0, idx).unwrap();
+    let expanded_rect: Vec<f64> = expanded.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(expanded_rect[3] > 200.0, "{expanded_rect:?}");
+
+    set_leader_length(&mut d, 0, idx, 0.0).unwrap();
+    let (_, reset) = annot(&d, 0, idx).unwrap();
+    let reset_rect: Vec<f64> = reset.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    assert!(reset_rect[3] < 130.0, "expected /Rect top to shrink back near endpoints, got {reset_rect:?}");
+    let ap = reset.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
+    let normal = d.resolve(ap.get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+    assert_eq!(content.matches("200.000 m").count(), 1, "{content}");
+    let td = content.split(" Td ").next().unwrap();
+    let y: f64 = td.split_whitespace().next_back().unwrap().parse().unwrap();
+    assert!(y > 100.0 && y < 120.0, "expected caption back near endpoints y=100, got {y} in {content}");
 }

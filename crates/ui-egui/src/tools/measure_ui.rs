@@ -99,8 +99,8 @@ pub struct MeasureView {
     listing: Option<(u64, Result<measure::Listing, String>)>,
     /// Signed perpendicular leader-line offset (`/LL`) while placing a distance dimension line (step 3).
     pub leader_length: f64,
-    /// Editable offset draft for the selected saved distance measurement: `((page, index), saved_offset, draft)`.
-    offset_draft: Option<((usize, usize), f64, f64)>,
+    /// Editable offset draft for the selected saved distance measurement: `((page, index), edit_generation, saved_offset, draft)`.
+    offset_draft: Option<((usize, usize), u64, f64, f64)>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -669,7 +669,11 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
             label: state.label.clone(),
             author: author.into(),
-            leader_length: if tool == Tool::Distance { state.leader_length } else { 0.0 },
+            leader_length: if tool == Tool::Distance {
+                state.leader_length.clamp(-measure::MAX_LEADER_LENGTH, measure::MAX_LEADER_LENGTH)
+            } else {
+                0.0
+            },
         }));
         state.cancel();
     }
@@ -895,7 +899,8 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Notice::new(Tone::Bad, e.clone()).show(ui);
         }
     }
-    let apply_offset = selected_offset.and_then(|(key, saved)| offset_editor(ui, state, key, saved, doc.allows_annotation()));
+    let generation = doc.edit_generation();
+    let apply_offset = selected_offset.and_then(|(key, saved)| offset_editor(ui, state, key, generation, saved, doc.allows_annotation()));
     let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
     if let Some(n) = chosen
         && set_ratio(state, n)
@@ -935,7 +940,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.views[index].session.comments.select_only((page, annotation));
         app.views[index].session.measure.reading = Some(reading);
         app.views[index].session.measure.scale = Some(scale);
-        app.views[index].session.measure.offset_draft = Some(((page, annotation), leader_length, leader_length));
+        app.views[index].session.measure.offset_draft = Some(((page, annotation), generation, leader_length, leader_length));
         app.quick_tool = QuickTool::Select;
     }
     if let Some(tool) = tool {
@@ -951,11 +956,12 @@ fn offset_editor(
     ui: &mut egui::Ui,
     state: &mut MeasureView,
     (sp, si): (usize, usize),
+    generation: u64,
     saved_offset: f64,
     enabled: bool,
 ) -> Option<(usize, usize, f64)> {
     let value = match state.offset_draft {
-        Some((k, saved, draft)) if k == (sp, si) && (saved - saved_offset).abs() < 1e-9 => draft,
+        Some((k, g, saved, draft)) if k == (sp, si) && g == generation && (saved - saved_offset).abs() < 1e-9 => draft,
         _ => saved_offset,
     };
     let mut edited = Some(value);
@@ -965,7 +971,7 @@ fn offset_editor(
             .show(ui);
     });
     let next = edited.unwrap_or(value);
-    state.offset_draft = Some(((sp, si), saved_offset, next));
+    state.offset_draft = Some(((sp, si), generation, saved_offset, next));
     Button::new(tl!("Apply offset")).enabled(enabled).show(ui).clicked().then_some((sp, si, next))
 }
 
