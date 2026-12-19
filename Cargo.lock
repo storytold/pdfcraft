@@ -6818,6 +6818,7 @@ dependencies = [
  "log",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-filters",
  "pdfcraft-model",
  "pdfcraft-render",
  "skrifa 0.44.0",
