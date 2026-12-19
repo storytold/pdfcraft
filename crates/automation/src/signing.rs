@@ -382,14 +382,35 @@ impl Automation {
         Err(bad(kinds))
     }
 
+    /// The `sign_trust` tool: add certificates to the trust store under one scope (roots by default, signers only or
+    /// timestamp authorities only), clear the user's lists, or load or remove a trust list, and revalidate every open
+    /// document.
     pub(crate) fn sign_trust(&mut self, a: &Args) -> Result<Value> {
+        // What the certificates are trusted for: as roots, which vouch for every certificate
+        // they may issue and are timestamp authorities; as signers only, as the Signatures panel's
+        // "Add to trusted certificates" trusts them (#6758); or as timestamp authorities only
+        // (#6786).
+        let scope = a.opt_str("scope")?.unwrap_or("root");
+        if !matches!(scope, "root" | "signer" | "tsa") {
+            return Err(bad(format!("scope must be \"root\", \"signer\" or \"tsa\", not {scope:?}")));
+        }
         // Every argument is read and checked first, so a bad one changes nothing, and the changes
         // are applied together: the open documents are revalidated once, not once per change.
+        // `clear` empties the user's three lists, whatever the scope; loaded trust lists stay.
         let clear = a.opt_bool("clear")?.unwrap_or(false);
-        let mut certs: Vec<Certificate> = if clear { Vec::new() } else { self.session.trusted_certificates().to_vec() };
+        let listed = |l: &[Certificate]| if clear { Vec::new() } else { l.to_vec() };
+        let (mut roots, mut signers, mut tsas) =
+            (listed(self.session.trusted_certificates()), listed(self.session.trusted_signers()), listed(self.session.trusted_tsas()));
+        let certs: &mut Vec<Certificate> = match scope {
+            "signer" => &mut signers,
+            "tsa" => &mut tsas,
+            _ => &mut roots,
+        };
         // Which certificates are already in, by their bytes: a set, so a bundle of many distinct
         // certificates isn't compared against every one before it.
         let mut known: std::collections::HashSet<Vec<u8>> = certs.iter().map(|c| c.raw.clone()).collect();
+        // What this call adds comes after this point in the list.
+        let before = certs.len();
         let paths: Vec<String> = match a.get("paths") {
             None => Vec::new(),
             Some(v) => v
@@ -406,7 +427,10 @@ impl Automation {
             let lower = p.to_ascii_lowercase();
             let found = if lower.ends_with(".p12") || lower.ends_with(".pfx") {
                 let id = sign::pkcs12::open(&bytes, a.opt_str("password")?.unwrap_or("")).map_err(failed)?;
-                std::iter::once(id.certificate).chain(id.chain).collect()
+                // As roots, the identity's issuers come with it, as importing a CA's chain does.
+                // As a signer or a timestamp authority only the identity itself is meant: its
+                // issuers can't sign documents or stamp, so their entries would trust nothing.
+                if scope == "root" { std::iter::once(id.certificate).chain(id.chain).collect() } else { vec![id.certificate] }
             } else {
                 sign::x509::load_certificates(&bytes).map_err(failed)?
             };
@@ -416,6 +440,19 @@ impl Automation {
                 }
             }
         }
+        // A timestamp-only entry for a certificate that is not issued for time stamping is kept,
+        // as asked, but can never make trusted time: say so rather than report it as trusted.
+        // Only for what this call added, so an entry from an earlier call isn't warned of again.
+        let warnings: Vec<String> = if scope == "tsa" {
+            certs
+                .iter()
+                .skip(before)
+                .filter(|c| !c.may_timestamp())
+                .map(|c| format!("{} is not issued for time stamping, so its timestamps are never trusted time.", c.display_name()))
+                .collect()
+        } else {
+            Vec::new()
+        };
         // The trust list, off until asked for. `None`: not mentioned, left alone.
         let eu_list = match a.get("eu_trusted_list") {
             None => None,
@@ -433,9 +470,14 @@ impl Automation {
             Some(_) => return Err(bad("eu_trusted_list must be the path of a trust list file, or false")),
         };
         if certs_changed || eu_list.is_some() {
+            // A root is trusted as a signer and, when issued for time stamping, as a timestamp
+            // authority too, so a signer or timestamp entry for one is dropped, whichever scope
+            // came first: `update_trust` collapses them.
             self.session.update_trust(|trust| {
                 if certs_changed {
-                    trust.certs = certs;
+                    trust.certs = roots;
+                    trust.signers = signers;
+                    trust.tsas = tsas;
                 }
                 match eu_list {
                     Some(Some(list)) => trust.add_list(list),
@@ -444,9 +486,15 @@ impl Automation {
                 }
             });
         }
-        Ok(json!({
+        let mut out = json!({
             "trusted": self.session.trusted_certificates().iter().map(cert_json).collect::<Vec<_>>(),
+            "trusted_signers": self.session.trusted_signers().iter().map(cert_json).collect::<Vec<_>>(),
+            "trusted_tsas": self.session.trusted_tsas().iter().map(cert_json).collect::<Vec<_>>(),
             "trust_lists": self.session.trust_lists().iter().map(|l| json!({ "name": l.name, "certificates": l.certs.len() })).collect::<Vec<_>>(),
-        }))
+        });
+        if !warnings.is_empty() {
+            out["warnings"] = json!(warnings);
+        }
+        Ok(out)
     }
 }

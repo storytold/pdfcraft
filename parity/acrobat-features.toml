@@ -6629,8 +6629,8 @@ milestone = "M9"
 status = "shipped"
 commands = ["sign.panel"]
 tools = ["sign_trust"]
-evidence = ["crates/sign/tests/it/pdf.rs::signing_then_validating_with_and_without_trust", "crates/ui-egui/tests/it/signing.rs::drawing_a_signature_creating_an_id_signing_and_trusting", "crates/automation/tests/it/automation.rs::digital_ids_signing_and_validation_through_tools"]
-notes = "trusted certificates persist with the app's settings"
+evidence = ["crates/sign/tests/it/pdf.rs::signing_then_validating_with_and_without_trust", "crates/ui-egui/tests/it/signing.rs::drawing_a_signature_creating_an_id_signing_and_trusting", "crates/automation/tests/it/automation.rs::digital_ids_signing_and_validation_through_tools", "crates/sign/tests/it/chain.rs::trusting_a_signer_does_not_trust_what_it_issues", "crates/sign/tests/it/pdf.rs::a_trusted_signer_is_not_a_trusted_timestamp_authority", "crates/ui-egui/tests/it/trust_signer.rs::trust_from_older_settings_is_migrated_by_scope_and_scopes_persist", "crates/ui-egui/tests/it/trust_signer.rs::saving_removes_the_old_trust_list_from_config_toml"]
+notes = "trusted certificates persist in config.toml ([signature] trusted_roots, trusted_signers, trusted_tsas), each as a root, a signer only or a timestamp authority only. \"Add to trusted certificates\" trusts the signer only: signatures made with exactly that certificate, never the certificates it issues, and never as a timestamp authority; on a document timestamp the same row's button is \"Trust for timestamps\", which trusts the authority for timestamps only and is offered only when that certificate is issued for time stamping. The Certificate Viewer's Trust tab can trust a certificate that may issue as a root, after saying what that implies. The unscoped trusted list of earlier releases (config.toml or the app.ron import) is migrated, never as a root: an entry issued for time stamping becomes a timestamp authority, one that can sign documents a signer, one that can do both both, and one that can do neither a signer; saving removes the old list. Loaded trust lists are not settings"
 
 [[feature]]
 id = "sign.trust-import"
@@ -6641,8 +6641,8 @@ milestone = "M9"
 status = "partial"
 commands = []
 tools = ["sign_trust"]
-evidence = ["crates/automation/tests/it/automation.rs::digital_ids_signing_and_validation_through_tools"]
-notes = "import .cer/.pem/.der/.p7b/.p7c/.p12 through the tool; per-certificate trust settings not yet"
+evidence = ["crates/automation/tests/it/automation.rs::digital_ids_signing_and_validation_through_tools", "crates/sign/tests/it/pdf.rs::a_certificate_trusted_for_timestamps_only_gives_trusted_time_and_nothing_else", "crates/automation/tests/it/automation.rs::sign_trust_clear_keeps_trust_lists_and_a_tsa_entry_that_cannot_stamp_warns", "crates/automation/tests/it/automation.rs::sign_trust_takes_only_the_identity_from_a_p12_under_a_narrow_scope_and_warns_once"]
+notes = "import .cer/.pem/.der/.p7b/.p7c/.p12 through the tool, as roots (the default), as signers only, or as timestamp authorities only (scope; a .p12 adds its chain as roots and only its own certificate under the other scopes; one not issued for time stamping is added with a warning); clear empties those three and keeps loaded trust lists; the Certificate Viewer trusts a certificate as a signer, a root or a timestamp authority. Other per-certificate trust settings (certified documents, dynamic content, scripts) not yet"
 
 [[feature]]
 id = "sign.eutl"
