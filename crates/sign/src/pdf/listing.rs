@@ -559,11 +559,14 @@ pub fn list_cached_at(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &
             continue;
         }
         let Some(v) = f.signature(doc) else { continue };
-        let mut info = field_row(doc, &pages, f, true);
-        let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut info, cache, when: &early };
+        // Finding the signed revision writes nothing to the row: an ordinary signature's row is
+        // built in the last pass, a document timestamp's here.
+        let mut unused = standalone_row();
+        let context = SignatureValidation { doc, bytes, trust, field: Some(f), stamp_ref: None, info: &mut unused, cache, when: &early };
         let (end, sig_doc, sig_v) = earliest_signed(&context, &v);
         if holds_doc_timestamp(&v, &sig_v) {
-            stamps.extend(validate_as_signed(context, &v, (sig_doc, sig_v)));
+            let mut info = field_row(doc, &pages, f, true);
+            stamps.extend(validate_as_signed(SignatureValidation { info: &mut info, ..context }, &v, (sig_doc, sig_v)));
             stamped.insert(i, info);
         } else {
             pending.insert(i, end);

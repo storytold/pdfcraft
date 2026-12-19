@@ -435,7 +435,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The certificates the chain may be built from: the file's own, and those trusted directly
     // or through a trust list.
-    let pool: Vec<Certificate> = embedded.iter().chain(trust.anchors()).cloned().collect();
+    let pool: Vec<&Certificate> = embedded.iter().chain(trust.anchors()).collect();
     // The time the chain and the revocation evidence are judged at: the signature's own trusted
     // timestamp, else the earliest trusted document timestamp that covers the signature (it
     // proves the signature existed then), else now. The signer's claimed time (signingTime, else
@@ -443,7 +443,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     // it the checks still run (#7929).
     let stamped = when.stamps.iter().filter(|s| covered <= s.covers).map(|s| s.at).min().filter(|_| info.timestamp_time.is_none());
     let at = info.timestamp_time.or(stamped).unwrap_or(when.now);
-    let (chain, refused) = build_chain_noted(&cert, &pool, Some(at));
+    let (chain, refused) = build_chain_noted(&cert, pool.iter().copied(), Some(at));
     let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
     // The first trusted certificate going up the chain, and what makes it trusted.
     let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
@@ -762,15 +762,18 @@ pub(super) fn current_time() -> Time {
 /// report it good, never make it trusted.
 ///
 /// [`CertificateList::check`]: crate::revocation::CertificateList::check
-fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, pool: &[Certificate], at: Time, info: &mut SignatureInfo) -> DssRevocation {
+fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, pool: &[&Certificate], at: Time, info: &mut SignatureInfo) -> DssRevocation {
     use crate::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
     let Some(signer) = signer else { return DssRevocation::NotRevoked };
     let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
     let Some(dss) = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()).map(|d| doc.resolve(&d)).and_then(|d| d.as_dict().cloned()) else {
         return DssRevocation::NotRevoked;
     };
-    let issuer =
-        info.chain.get(1).or_else(|| pool.iter().find(|c| c.subject.raw == signer.issuer.raw && signer.signed_by(&c.public_key))).unwrap_or(signer);
+    let issuer = info
+        .chain
+        .get(1)
+        .or_else(|| pool.iter().copied().find(|c| c.subject.raw == signer.issuer.raw && signer.signed_by(&c.public_key)))
+        .unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
     // contradicts a revocation.
     let mut revoked = None;
