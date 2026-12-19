@@ -9,6 +9,7 @@ impl PdfCraftApp {
     /// command states and host. eframe calls the hook once per frame, before the first pass, so
     /// a second pass of the same frame runs on what this call set and fires nothing twice.
     pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::forms_ui::editor::note_select_all_shortcut(ctx, raw);
         // The find bar's field takes the first Escape to clear itself, and the runtime drops the event before
         // the bar is drawn. Note it here, ahead of both, so the bar can close in the same press (#9254).
         let escape = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. }));
