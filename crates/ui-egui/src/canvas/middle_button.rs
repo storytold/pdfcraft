@@ -3,7 +3,7 @@
 //! By default the platform rule applies: latched auto-scroll on Linux and held panning on Windows
 //! and macOS. Choosing [`MiddleButtonAction::Zoom`] enables Okular-style vertical drag-to-zoom.
 
-use craft::pages::ui::PageViewState;
+use craft::pages::ui::{PageViewState, PlacedPage};
 use craft::pages::{Fit, ZOOM_RANGE};
 use egui::{Context, CursorIcon, Event, Key, PointerButton, Pos2, Rect};
 
@@ -52,6 +52,43 @@ impl MiddleButtonAction {
     }
 }
 
+/// Snapshot of the view centre taken before `PageView::show_at_with` during a middle-button zoom
+/// drag so we can cancel any middle-button pan `PageView` applies in the same pass.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ZoomViewAnchor {
+    offset: (f64, f64),
+    zoom: f64,
+    /// `(page_index, fx, fy)` in that page's screen rect when a page covered the viewport centre.
+    page_center: Option<(usize, f64, f64)>,
+}
+
+impl ZoomViewAnchor {
+    pub(crate) fn capture(rect: Rect, view: &PageViewState, placed: &[PlacedPage]) -> Self {
+        let center = rect.center();
+        let page_center = placed.iter().find(|p| p.rect.contains(center) && p.rect.width() > 0.0 && p.rect.height() > 0.0).map(|p| {
+            let fx = f64::from((center.x - p.rect.left()) / p.rect.width());
+            let fy = f64::from((center.y - p.rect.top()) / p.rect.height());
+            (p.page, fx, fy)
+        });
+        Self { offset: view.offset, zoom: view.zoom, page_center }
+    }
+
+    pub(crate) fn restore(self, rect: Rect, view: &mut PageViewState, placed: &[PlacedPage]) {
+        if (view.zoom - self.zoom).abs() <= 1e-9 {
+            view.offset = self.offset;
+            return;
+        }
+        let center = rect.center();
+        if let Some((page, fx, fy)) = self.page_center
+            && let Some(p) = placed.iter().find(|p| p.page == page && p.rect.width() > 0.0 && p.rect.height() > 0.0)
+        {
+            let target_x = f64::from(p.rect.left()) + fx * f64::from(p.rect.width());
+            let target_y = f64::from(p.rect.top()) + fy * f64::from(p.rect.height());
+            view.offset = (view.offset.0 + (target_x - f64::from(center.x)), view.offset.1 + (target_y - f64::from(center.y)));
+        }
+    }
+}
+
 /// Active state of a middle-button drag-to-zoom gesture on one document view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct MiddleZoomDrag {
@@ -62,6 +99,8 @@ pub(crate) struct MiddleZoomDrag {
 struct ActiveDrag {
     anchor: Pos2,
     start_zoom: f64,
+    start_fit: Fit,
+    start_offset: (f64, f64),
     dragged: bool,
 }
 
@@ -85,52 +124,66 @@ impl MiddleZoomDrag {
 
         ctx.input_mut(|i| {
             if !unobstructed {
-                if self.active.is_some() {
-                    self.active = None;
-                }
+                self.active = None;
                 return;
             }
 
-            let mut start_pos: Option<Pos2> = None;
+            let mut started_this_pass = false;
+            let mut held_pos: Option<Pos2> = None;
+
             i.events.retain(|event| match event {
                 Event::PointerButton { pos, button: PointerButton::Middle, pressed: true, .. } => {
                     if self.active.is_none() && rect.contains(*pos) {
-                        start_pos = Some(*pos);
+                        let start_zoom = if view.zoom.is_finite() { view.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()) } else { 1.0 };
+                        self.active = Some(ActiveDrag { anchor: *pos, start_zoom, start_fit: view.fit, start_offset: view.offset, dragged: false });
+                        started_this_pass = true;
+                        released = false;
+                        cancelled = false;
+                        held_pos = Some(*pos);
                         false
                     } else {
                         self.active.is_none()
                     }
                 }
-                Event::PointerButton { button: PointerButton::Middle, pressed: false, .. } if self.active.is_some() => {
-                    released = true;
+                Event::PointerMoved(pos) if self.active.is_some() && !released && !cancelled => {
+                    held_pos = Some(*pos);
+                    true
+                }
+                Event::PointerButton { pos, button: PointerButton::Middle, pressed: false, .. } if self.active.is_some() => {
+                    if !cancelled {
+                        held_pos = Some(*pos);
+                        released = true;
+                    }
                     false
                 }
-                Event::Key { key: Key::Escape, pressed: true, .. } if self.active.is_some() => {
+                Event::Key { key: Key::Escape, pressed: true, .. } if self.active.is_some() && !released => {
                     cancelled = true;
                     false
                 }
                 _ => true,
             });
 
-            if let Some(pos) = start_pos {
-                let start_zoom = if view.zoom.is_finite() { view.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()) } else { 1.0 };
-                self.active = Some(ActiveDrag { anchor: pos, start_zoom, dragged: false });
-            }
-
             if self.active.is_some() {
-                latest_pos = i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()).or_else(|| i.pointer.interact_pos());
-                if !released && !cancelled && start_pos.is_none() && !i.pointer.button_down(PointerButton::Middle) {
+                latest_pos = held_pos.or_else(|| {
+                    if !released { i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()).or_else(|| i.pointer.interact_pos()) } else { None }
+                });
+                if !released && !cancelled && !started_this_pass && !i.pointer.button_down(PointerButton::Middle) {
                     released = true;
                 }
             }
         });
 
+        if !cancelled && !released && self.active.is_some() && crate::canvas::escape_in_frame(ctx) {
+            cancelled = true;
+        }
+
         if cancelled {
             if let Some(drag) = self.active.take()
                 && drag.dragged
             {
-                view.fit = Fit::None;
+                view.fit = drag.start_fit;
                 view.zoom = drag.start_zoom;
+                view.offset = drag.start_offset;
             }
             return;
         }
