@@ -819,6 +819,12 @@ impl crate::Document {
     pub fn document_scripts(&self) -> Vec<(String, String)> {
         self.editor.as_ref().map(|e| document_scripts(&e.cos)).unwrap_or_default()
     }
+
+    /// The primary action script of one catalog additional-action trigger, and its continuation.
+    pub fn catalog_action_script(&self, event: pdfcraft_forms::CatalogActionEvent) -> Result<pdfcraft_forms::CatalogActionScript, String> {
+        let editor = self.editor.as_ref().ok_or_else(|| "the document's catalog is not available".to_string())?;
+        pdfcraft_forms::catalog_action_script(&editor.cos, event).map_err(|e| e.to_string())
+    }
 }
 
 /// When a signature field's XFA signing scripts run ([`Session::run_sign_event`]).

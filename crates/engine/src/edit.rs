@@ -504,6 +504,11 @@ pub enum Edit {
         name: String,
         script: Option<String>,
     },
+    /// Set or remove the leading JavaScript of a catalog additional-action trigger.
+    SetCatalogActionScript {
+        event: pdfcraft_forms::CatalogActionEvent,
+        script: Option<String>,
+    },
     /// Field Properties ▸ a custom script: set or remove field `name`'s JavaScript for `event`
     /// (keystroke, format, validate, calculate or mouse_up).
     SetFieldScript {

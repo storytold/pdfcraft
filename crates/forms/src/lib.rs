@@ -21,6 +21,7 @@ pub mod af;
 pub mod appearance;
 mod author;
 mod calc_order;
+mod catalog_actions;
 pub mod detect;
 mod scripting;
 pub mod table;
@@ -31,6 +32,7 @@ pub use author::{
     set_button_icon_target, set_props,
 };
 pub use calc_order::{CalculatedField, CalculationIssue, CalculationOrder, calculation_order, set_calculation_order};
+pub use catalog_actions::{CatalogActionEvent, CatalogActionScript, catalog_action_script, set_catalog_action_script};
 pub use scripting::{
     DocumentTrigger, FieldChange, FieldEvent, NoScripts, PageEvent, PageScript, ScriptResult, Scripts, apply_script_changes, document_action_scripts,
     document_scripts, document_scripts_named, page_scripts, set_document_script, set_field_script,

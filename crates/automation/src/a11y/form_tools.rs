@@ -183,6 +183,30 @@ impl Automation {
         Ok(with_warnings(self.js_document_scripts(a)?, warnings))
     }
 
+    /// `js_document_actions`: inspect the primary action and readable script of each catalog AA trigger.
+    pub(crate) fn js_document_actions(&self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let mut out = json!({});
+        for event in pdfcraft_engine::CatalogActionEvent::ALL {
+            out[event.id()] = match doc.catalog_action_script(event) {
+                Ok(action) => {
+                    json!({"action_type":action.action_type,"script":action.script,"chained_actions":action.chained_actions,"runs_in_pdfcraft":event.runs_in_pdfcraft()})
+                }
+                Err(error) => json!({"error":error,"runs_in_pdfcraft":event.runs_in_pdfcraft()}),
+            };
+        }
+        Ok(out)
+    }
+
+    /// `js_set_document_action`: add, replace or remove the primary JavaScript on one catalog AA trigger.
+    pub(crate) fn js_set_document_action(&mut self, a: &Args) -> Result<Value> {
+        let event = pdfcraft_engine::CatalogActionEvent::from_id(a.str("event")?).ok_or_else(|| failed("unknown document action event"))?;
+        let edit = pdfcraft_engine::Edit::SetCatalogActionScript { event, script: a.opt_str("script")?.map(str::to_string) };
+        let id = self.doc(a)?.id;
+        let warnings = self.apply_with_warnings(id, edit)?;
+        Ok(with_warnings(self.js_document_actions(a)?, warnings))
+    }
+
     /// `form_set_script`: set field `field`'s JavaScript for `event` to `script`, or remove it when
     /// `script` is left out, as one undoable edit; returns the console output and errors.
     pub(crate) fn form_set_script(&mut self, a: &Args) -> Result<Value> {

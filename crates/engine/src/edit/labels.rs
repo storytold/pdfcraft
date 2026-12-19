@@ -320,8 +320,10 @@ impl Edit {
             Edit::ConvertPdfA { level } => Label::with("Save as {level}", level.label()),
             Edit::RemoveStandardId { standard } => Label::with("Remove {standard} identification", standard.label()),
             Edit::SetFieldScript { name, .. } => Label::with("Edit script of {name}", name.as_str()),
-            Edit::SetDocumentScript { script: None, .. } => Label::of("Delete document JavaScript"),
-            Edit::SetDocumentScript { .. } => Label::of("Edit document JavaScript"),
+            Edit::SetDocumentScript { script: None, .. } | Edit::SetCatalogActionScript { script: None, .. } => {
+                Label::of("Delete document JavaScript")
+            }
+            Edit::SetDocumentScript { .. } | Edit::SetCatalogActionScript { .. } => Label::of("Edit document JavaScript"),
             Edit::EditTextLine { .. } | Edit::EditTextBlock { .. } => Label::of("Edit text"),
             Edit::PrepareText { .. } => Label::of("Prepare grouped text"),
             Edit::RegisterTextFont { .. } => Label::of("Load document font"),
