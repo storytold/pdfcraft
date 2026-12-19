@@ -1,6 +1,6 @@
 # File format parity
 
-> **Last reviewed:** 2026-11-26 · **Last updated:** 2026-11-26 · **Change:** minor (rows brought up to date with the code and `parity/acrobat-features.toml`: PCX in Create PDF, the portfolio view, Markdown export, and OCR's editable output, second engine, scan clean-up and camera images) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** minor (PDF/E-1 declaration/identification only; no verifier or converter) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Every format Acrobat Pro reads or writes, and PdfCraft's support for it. Acrobat's list comes from
 its bundle's `Info.plist` `CFBundleDocumentTypes` (what it opens) and its public documentation
@@ -27,7 +27,8 @@ features total).
 | Linearized PDF (Fast Web View) | R W | R (as normal PDF); no W | none for W | `core.linearization` planned |
 | Damaged PDF | R (repair) | R (repair, logged) | high | `core.repair-broken-files`, nightly fuzzing |
 | PDF/A-1, 2, 3, 4 | R W, verify | R; verify/convert 2b and 3b (partial) | basic | `optimize.pdfa-*`; veraPDF not yet used as oracle |
-| PDF/X, PDF/UA, PDF/E, PDF/VT | R W, verify | R only | none | [pdf-spec-parity.md](pdf-spec-parity.md) |
+| PDF/X, PDF/UA, PDF/VT | R W, verify | R only | none | [pdf-spec-parity.md](pdf-spec-parity.md) |
+| PDF/E-1 | R W, verify | R; PDF/E-1 declaration/identification only; no verifier or converter | basic for identification | `optimize.pdfe` partial; `optimize.standards-panel`; `compliant` remains PDF/A-only; [pdf-spec-parity.md](pdf-spec-parity.md) |
 | PDF Portfolio (collection) | R W | R: opens the document its `/D` names, and lists its files in the Attachments panel, each PDF opening in a tab; each file can be saved with Save attachment; no details or tile view, folders, preview or saving edits back; no creating, and no extracting all files at once (planned) | basic | `organize.portfolio-view` partial; `organize.portfolio-extract`, `organize.portfolio-create` planned |
 | XFA forms (in PDF) | R W (fill) | R, lay out dynamic forms, fill, save datasets (partial) | basic | `form.xfa-*` partial; `crates/xfa` tests |
 
@@ -111,6 +112,7 @@ features total).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-19 | minor | PDF/E-1 is separate from PDF/X, PDF/UA and PDF/VT: declaration/identification only, with no verifier or converter; `compliant` remains PDF/A-only. |
 | 2026-11-26 | minor | Rows brought up to date: Create PDF reads PCX (#6396, #7378); the portfolio view is partial (#5259); Markdown export is listed (#5208); OCR's editable output, the tesseract engine and its languages, rotation and deskew, scan clean-up and camera images are basic, not none. |
 | 2026-10-22 | minor | Office documents (Word, Excel, PowerPoint, OpenDocument, RTF) open from File ▸ Open as new PDFs, converted by an installed LibreOffice; `create.from-office` partial. |
 | 2026-10-19 | patch | Certificates row: `.p7b`/`.p7c` bundles (DER or PEM `PKCS7`/`CMS`) are read for trust import. |
