@@ -31,7 +31,7 @@ fn align_places(stack: &[usize], places: &mut Vec<Option<GoTo>>) {
 
 impl DocView {
     /// Where a bookmark made now should go: the page and the `/XYZ` position `[left, top]` in user
-    /// space. With text selected it is the corner of the selection that shows at its top-left
+    /// space. With text selected from the current page on it is the corner of the selection that shows at its top-left
     /// (its page, both coordinates); otherwise the top of the window (the page showing there, and
     /// only the position along the window's vertical, so the reader's other scroll position and
     /// zoom are kept). `None` before the first frame has laid pages out, when the bookmark just
@@ -42,11 +42,13 @@ impl DocView {
         if self.organize {
             return None;
         }
-        // Across pages, the corner is on the selection's first page.
+        // Across pages, the corner is on the selection's first page. A selection that starts on another page than the
+        // one the page box shows (text selected on a page since scrolled from) doesn't take the bookmark off that page.
         // The page's text at view rotation 0: the bounds below are in view space, which View ▸ Rotate View leaves unturned.
         let upright = self.session.doc_texts(0, &self.page_sizes);
         if let Some(sel) = self.session.text.selection
             && let first = *sel.pages().start()
+            && first == self.view.current
             && let Some(source) = upright.app(first)
             && let Some(p) = info.pages.get(first)
         {
