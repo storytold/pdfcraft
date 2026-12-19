@@ -247,6 +247,7 @@ struct PrefsDraft {
     custom_reading_colors: bool,
     default_mode: Mode,
     view_defaults: ViewDefaults,
+    default_cover: bool,
     full_screen_fill: bool,
     full_screen_escape_exits: bool,
     show_form_field_reminder: bool,
@@ -289,6 +290,7 @@ impl PrefsDraft {
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
             default_mode: app.default_mode,
             view_defaults: app.view_defaults,
+            default_cover: app.default_cover,
             full_screen_fill: app.full_screen_fill,
             full_screen_escape_exits: app.full_screen_escape_exits,
             show_form_field_reminder: app.show_form_field_reminder,
@@ -336,6 +338,7 @@ impl PrefsDraft {
             custom_reading_colors: false,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
+            default_cover: false,
             full_screen_fill: true,
             full_screen_escape_exits: true,
             show_form_field_reminder: true,
@@ -717,6 +720,7 @@ impl PreferencesModel for Prefs<'_> {
             }
             ("view.mode", PrefValue::Choice(id)) => d.default_mode = lookup(&mode_table(), &id).unwrap_or(d.default_mode),
             ("view.layout", PrefValue::Choice(id)) => d.view_defaults.display = lookup(&layout_table(), &id).unwrap_or(d.view_defaults.display),
+            ("view.cover", PrefValue::Bool(v)) => d.default_cover = v,
             ("view.continuous", PrefValue::Bool(v)) => d.view_defaults.continuous = v,
             ("view.gaps", PrefValue::Bool(v)) => d.view_defaults.page_gaps = v,
             ("view.full_screen_fill", PrefValue::Bool(v)) => d.full_screen_fill = v,
@@ -833,6 +837,7 @@ impl PreferencesModel for Prefs<'_> {
             "documents" => {
                 d.default_mode = fresh.default_mode;
                 d.view_defaults = fresh.view_defaults;
+                d.default_cover = fresh.default_cover;
                 d.full_screen_fill = fresh.full_screen_fill;
                 d.full_screen_escape_exits = fresh.full_screen_escape_exits;
                 d.always_default_view = fresh.always_default_view;
@@ -905,6 +910,7 @@ impl PreferencesDraft for Prefs<'_> {
         let d = self.draft.clone();
         self.app.date_text(Some(&d.date_format))?;
         let old_defaults = self.app.view_defaults;
+        let old_cover = self.app.default_cover;
         let old_always = self.app.always_default_view;
 
         // The date settings can still be refused by the session; they go first so a failure leaves the app unchanged.
@@ -936,6 +942,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.set_reading_colors(d.reading_colors);
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
+        self.app.default_cover = d.default_cover;
         self.app.full_screen_fill = d.full_screen_fill;
         self.app.full_screen_escape_exits = d.full_screen_escape_exits;
         self.app.show_form_field_reminder = d.show_form_field_reminder;
@@ -961,6 +968,7 @@ impl PreferencesDraft for Prefs<'_> {
             always_reset: old_always != self.app.always_default_view,
             layout: old_defaults.display != defaults.display,
             continuous: old_defaults.continuous != defaults.continuous,
+            cover: (old_cover != d.default_cover || (!old_always && self.app.always_default_view)).then_some(d.default_cover),
             gaps: old_defaults.page_gaps != defaults.page_gaps,
             fit: old_defaults.fit != defaults.fit,
             zoom: old_defaults.zoom != defaults.zoom,
@@ -1084,6 +1092,7 @@ impl Prefs<'_> {
                 .help(tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session.")),
             RowSpec::new("view.form_reminder", tl!("Show form field reminder"), RowKind::Bool(d.show_form_field_reminder)),
             choice_row("view.layout", tl!("Default page display"), v.display, &layout_table()),
+            RowSpec::new("view.cover", tl!("Show cover page in two-page view"), RowKind::Bool(d.default_cover)),
             RowSpec::new("view.continuous", tl!("Continuous scrolling"), RowKind::Bool(v.continuous)),
             RowSpec::new("view.gaps", tl!("Show gaps between pages"), RowKind::Bool(v.page_gaps))
                 .help(tl!("Hide gaps to join page edges. Margins inside the PDF remain unchanged.")),
@@ -1167,6 +1176,7 @@ struct ViewPrefChanges {
     always_reset: bool,
     layout: bool,
     continuous: bool,
+    cover: Option<bool>,
     gaps: bool,
     fit: bool,
     zoom: bool,
@@ -1175,7 +1185,7 @@ struct ViewPrefChanges {
 impl ViewPrefChanges {
     /// Whether any default or the "always" switch changed.
     fn any(self) -> bool {
-        self.always_reset || self.layout || self.continuous || self.gaps || self.fit || self.zoom
+        self.always_reset || self.layout || self.continuous || self.cover.is_some() || self.gaps || self.fit || self.zoom
     }
 }
 
@@ -1189,6 +1199,9 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         }
         if changes.always_reset || changes.continuous {
             saved.continuous = defaults.continuous;
+        }
+        if let Some(cover) = changes.cover {
+            saved.cover = cover;
         }
         if changes.always_reset || changes.fit {
             saved.fit = defaults.fit;
@@ -1208,6 +1221,9 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
         }
         if changes.always_reset || changes.continuous {
             shown.continuous = defaults.continuous;
+        }
+        if let Some(cover) = changes.cover {
+            shown.cover = cover;
         }
         if changes.always_reset || changes.fit {
             shown.fit = defaults.fit;
