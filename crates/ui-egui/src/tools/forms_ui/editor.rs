@@ -76,7 +76,7 @@ impl FieldLayout {
             LayoutJob::simple_singleline(shown.clone(), font_id, Color32::BLACK)
         };
         job.keep_trailing_whitespace = true;
-        let (align, factor) = match f.quadding {
+        let (align, factor) = match w.quadding.unwrap_or(f.quadding) {
             1 => (Align::Center, 0.5),
             2 => (Align::Max, 1.0),
             _ => (Align::Min, 0.0),
