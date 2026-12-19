@@ -2771,39 +2771,48 @@ fn a_stale_ocsp_response_is_read_for_the_signers_own_entry() {
     assert!(s.details.iter().any(|d| d.message.contains("revoked")), "{:?}", s.details);
 }
 
-/// A revocation only evidence outside its window states does not outweigh evidence that covers
-/// the judging time and reports the certificate good: a hold may have been lifted since.
+/// A CRL whose window has closed names the signer, and a later one current now does not. A
+/// certificate hold proves nothing once its window has closed, so the later list decides. A
+/// permanent revocation stands whether or not a later list leaves it out: only a hold can be lifted
+/// (#8296).
 #[test]
-fn current_evidence_outweighs_a_revocation_only_stale_evidence_states() {
+fn a_later_crl_lifts_a_lapsed_hold_but_not_a_revocation() {
+    use crate::crypto::{crl_entry_with_reason, crl_with_entry};
     use pdfcraft_sign::dss::{self, Evidence};
+    const CERTIFICATE_HOLD: u8 = 6;
     let t = |year, month, day| Time { year, month, day, hour: 0, minute: 0, second: 0 };
     let id = signer_id(t(2020, 1, 1), t(9999, 1, 1));
     let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { date: "D:20260815120000Z".into(), ..opts() }).unwrap();
-    // Listed (held) on 1 June by a CRL current in August; not listed by one current now.
-    let old = self_crl(&id, t(2026, 8, 1), t(2026, 9, 1), t(2026, 6, 1));
-    let alg = id.key.signature_algorithm(pdfcraft_sign::DigestAlg::Sha256);
-    let tbs = der::seq(&[&der::int(1), &alg, &id.certificate.subject.raw, &t(2026, 10, 1).encode(), &t(9999, 1, 1).encode()]);
-    let sig = id.key.sign(pdfcraft_sign::DigestAlg::Sha256, &tbs).unwrap();
-    let current = der::seq(&[&tbs, &alg, &der::bit_string(&sig)]);
+    // Listed on 1 June by a CRL current in August, revoked or held; not listed by one current now.
+    let revoked = self_crl(&id, t(2026, 8, 1), t(2026, 9, 1), t(2026, 6, 1));
+    let hold = crl_entry_with_reason(&id.certificate.serial, t(2026, 6, 1), CERTIFICATE_HOLD);
+    let held = crl_with_entry(&id, Some(hold), t(2026, 8, 1), t(2026, 9, 1));
+    let current = crl_with_entry(&id, None, t(2026, 10, 1), t(9999, 1, 1));
     let judged = |crls: Vec<Vec<u8>>| {
         let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls }).unwrap();
         signatures(&open(&ltv), &ltv, &trust).into_iter().find(|s| s.signed).unwrap()
     };
-    let s = judged(vec![old.clone(), current.clone()]);
-    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    let s = judged(vec![held.clone(), current.clone()]);
+    assert_eq!(s.status, Status::Valid, "lapsed hold, then a current list: {:?}", s.details);
     assert!(!s.details.iter().any(|d| d.message.contains("has been revoked")), "{:?}", s.details);
-    // Alone, the old list's entry still counts.
-    let s = judged(vec![old]);
-    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+    // Alone, a lapsed hold still does not revoke.
+    let s = judged(vec![held]);
+    assert_ne!(s.status, Status::Invalid, "lapsed hold alone: {:?}", s.details);
+    assert!(!s.details.iter().any(|d| d.message.contains("has been revoked")), "{:?}", s.details);
+    // The old list's permanent revocation counts, beside the current list and alone.
+    for (what, crls) in [("with the current list", vec![revoked.clone(), current]), ("alone", vec![revoked])] {
+        let s = judged(crls);
+        assert_eq!(s.status, Status::Invalid, "revocation {what}: {:?}", s.details);
+        assert!(s.details.iter().any(|d| d.message.contains("has been revoked")), "{what}: {:?}", s.details);
+    }
 }
 
-/// Good evidence outweighs a revocation only stale evidence states when it was issued after that
-/// evidence: then a hold may have been lifted since. Good evidence issued before says nothing of
-/// what was found later. An OCSP response from signing time with no `nextUpdate` (open-ended, so
-/// it covers any time) does not outweigh a CRL issued in August that revokes the signer on 1
-/// June; nor, under a trusted document timestamp of 15 October, does a response current then
-/// outweigh a CRL issued on 20 October that revokes the signer on 12 October (review of #8046).
+/// Good evidence issued before a revocation was found says nothing of it. An OCSP response from
+/// signing time with no `nextUpdate` (open-ended, so it covers any time) does not outweigh a CRL
+/// issued in August that revokes the signer on 1 June; nor, under a trusted document timestamp of
+/// 15 October, does a response current then outweigh a CRL issued on 20 October that revokes the
+/// signer on 12 October (review of #8046).
 #[test]
 fn older_good_evidence_does_not_outweigh_a_later_stated_revocation() {
     use crate::crypto::signed_ocsp;

@@ -458,11 +458,9 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     // Revocation evidence embedded in the document security store, if any. A verified
     // revocation is final: later blocks must not soften the verdict.
     let signer = info.chain.first().cloned();
-    // Without a trusted timestamp of its own the signature is judged later than the signer's
-    // claimed time used to be, often after the evidence's window closed: a revocation the
-    // evidence states still counts then.
-    let stale_counts = info.timestamp_time.is_none();
-    let revocation = check_dss_revocation(doc, signer.as_ref(), &pool, at, stale_counts, info);
+    // Without a trusted timestamp of its own the signature is judged now, often after the
+    // evidence's window closed; the evidence still proves a permanent revocation it dates by then.
+    let revocation = check_dss_revocation(doc, signer.as_ref(), &pool, at, info);
     let revoked = revocation == DssRevocation::Revoked;
     // Changes after signing.
     let mut locks = Locked::Kept;
@@ -753,20 +751,17 @@ pub(super) fn current_time() -> Time {
 /// Check the revocation evidence in the catalog's `/DSS` against the signer's chain at `at`.
 /// Only evidence whose signature verifies against the issuer counts; returns whether the
 /// certificate is revoked (which invalidates the signature), or whether a cap kept the check from
-/// reading all of the evidence.
+/// reading all of the evidence. Evidence issued after its window closed still proves a permanent
+/// revocation it dates at or before `at` (see [`CertificateList::check`]), so a signature judged
+/// now, long after the evidence was gathered, is still found revoked; a hold is not permanent.
 ///
 /// The issuer is the chain's, else the certificate in `pool` named as the signer's issuer whose
 /// key signed it. The chain leaves out an issuer that is not valid at `at` (one that has expired
 /// since, say), but that issuer's evidence still speaks for the signer: it can only revoke it or
 /// report it good, never make it trusted.
-fn check_dss_revocation(
-    doc: &Document,
-    signer: Option<&Certificate>,
-    pool: &[Certificate],
-    at: Time,
-    stale_counts: bool,
-    info: &mut SignatureInfo,
-) -> DssRevocation {
+///
+/// [`CertificateList::check`]: crate::revocation::CertificateList::check
+fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, pool: &[Certificate], at: Time, info: &mut SignatureInfo) -> DssRevocation {
     use crate::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
     let Some(signer) = signer else { return DssRevocation::NotRevoked };
     let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
@@ -776,32 +771,9 @@ fn check_dss_revocation(
     let issuer =
         info.chain.get(1).or_else(|| pool.iter().find(|c| c.subject.raw == signer.issuer.raw && signer.signed_by(&c.public_key))).unwrap_or(signer);
     // A verified revocation wins; "good" from any covering evidence is reported, but never
-    // contradicts a revocation. A revocation only evidence outside its window states counts
-    // unless evidence covering `at` and issued after it reports the certificate good: a hold can
-    // be lifted, and newer evidence then no longer lists it. Good evidence issued before the
-    // revoking evidence says nothing of what that evidence later states (review of #8046).
-    //
-    // This stale fallback is a stop-gap for #7928: remove it once #8296 lands. #8296 reads a
-    // revocation dated before `at` from `check` itself and leaves out certificate holds; this
-    // fallback reads evidence at its own issue time, where a hold still revokes, so keeping both
-    // would re-admit the holds #8296 excludes.
+    // contradicts a revocation.
     let mut revoked = None;
-    // The revocation the latest-issued stale evidence states, with that evidence's issue time.
-    let mut stale: Option<(Time, Time)> = None;
-    // The latest issue time of evidence covering `at` that reports the certificate good.
-    let mut covered: Option<Time> = None;
-    let mut note_stale = |stated: Option<Time>, issued: Time| {
-        if let Some(when) = stated
-            && stale.is_none_or(|(_, latest)| issued > latest)
-        {
-            stale = Some((when, issued));
-        }
-    };
-    let note_good = |issued: Time, covered: &mut Option<Time>| {
-        if covered.is_none_or(|latest| issued > latest) {
-            *covered = Some(issued);
-        }
-    };
+    let mut covered = false;
     let mut sources = Vec::new();
     // The revoked serials of the issuer's CRLs, so that a delegated OCSP responder can be checked
     // against them; each list is dropped before the next one is decoded.
@@ -815,13 +787,8 @@ fn check_dss_revocation(
                 revoked = Some(at);
                 break;
             }
-            RevocationStatus::Good => note_good(list.this_update, &mut covered),
-            // Outside its window, the list is read as of when it was issued.
-            RevocationStatus::Unknown => {
-                if stale_counts {
-                    note_stale(stated_revocation(list.check(signer, issuer, list.this_update), at), list.this_update);
-                }
-            }
+            RevocationStatus::Good => covered = true,
+            RevocationStatus::Unknown => {}
         }
         responder_crls.add(&list, issuer);
     }
@@ -840,28 +807,12 @@ fn check_dss_revocation(
                     revoked = Some(at);
                     break;
                 }
-                // Issued as of the signer's own entry: `Good` comes only from it.
-                RevocationStatus::Good => {
-                    if let Some(entry) = resp.response_for(signer, issuer) {
-                        note_good(entry.this_update, &mut covered);
-                    }
-                }
-                // Outside its window, the response is read as of when it was produced for the
-                // signer's certificate.
-                RevocationStatus::Unknown => {
-                    if stale_counts && let Some(issued) = resp.response_for(signer, issuer).map(|r| r.this_update) {
-                        note_stale(stated_revocation(resp.check_with_crls(signer, issuer, issued, &responder_crls), at), issued);
-                    }
-                }
+                RevocationStatus::Good => covered = true,
+                RevocationStatus::Unknown => {}
             }
         }
         cut |= ocsps.cut;
     }
-    // Evidence past a cap may report the certificate good, so a stale revocation then proves
-    // nothing either way.
-    let outweighed = |issued: Time| covered.is_some_and(|good| good > issued);
-    let revoked = revoked.or(stale.filter(|&(_, issued)| !outweighed(issued) && !cut).map(|(when, _)| when));
-    let covered = covered.is_some();
     match revoked {
         Some(at) => {
             info.status = Status::Invalid;
@@ -884,19 +835,6 @@ fn check_dss_revocation(
             DssRevocation::NotRevoked
         }
         None => DssRevocation::NotRevoked,
-    }
-}
-
-/// The date of a revocation that verified evidence `status`, read as of its own issue, states,
-/// when that date is not after `at`.
-///
-/// Evidence states the revocations made before it was issued whatever its window: the window says
-/// how long its "not revoked" holds. So a revocation dated by `at` still counts once the window
-/// has closed, as when a signature without a trusted timestamp is judged now.
-fn stated_revocation(status: crate::revocation::RevocationStatus, at: Time) -> Option<Time> {
-    match status {
-        crate::revocation::RevocationStatus::Revoked { at: when } if when <= at => Some(when),
-        _ => None,
     }
 }
 
