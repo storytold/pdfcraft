@@ -5010,9 +5010,9 @@ fn a_hostile_callout_line_is_never_rewritten_into_another_shape() {
         assert!(same(&doc), "{what}: refused, so unchanged");
         let s = summaries(&doc).into_iter().find(|s| s.index == c).unwrap();
         assert_eq!((s.points.len(), s.text_box), (0, None), "{what}: nothing to drag");
-        let _ = set_rect(&mut doc, 0, c, [300.0, 580.0, 520.0, 640.0], &meta("r"));
+        set_rect(&mut doc, 0, c, [300.0, 580.0, 520.0, 640.0], &meta("r")).unwrap_err();
         assert!(same(&doc), "{what}: resizing leaves it as it was");
-        let _ = move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m"));
+        move_annotation(&mut doc, 0, c, 20.0, -15.0, &meta("m")).unwrap();
         assert_eq!(list(&doc, 0)[c].get(b"CL").and_then(Object::as_array).map(Vec::len), len, "{what}: moved in place");
         reopen(&doc);
     }
@@ -5561,6 +5561,38 @@ fn a_four_entry_colour_with_a_reference_is_not_read_as_zero() {
     assert!(black.contains("0 0 0 RG") && !black.contains("0 1 1 RG"), "CMYK black, no cyan stand-in: {black}");
     assert_eq!(props(&doc, 0, 0).and_then(|p| p.color), Some([0.0, 0.0, 0.0]));
     assert_ne!(summaries(&doc)[0].color, Some([0.0, 1.0, 1.0]), "nor cyan in the comment list");
+}
+
+/// The comment list takes a FreeText's colour from its `/DA` `rg` when all three operands are
+/// PDF numbers. A malformed or non-finite operand (`NaN`, `inf` and an overflowing number all
+/// parse as Rust floats) is no colour, so the annotation's own `/C` is kept, not replaced.
+#[test]
+fn a_free_text_colour_comes_from_its_da_only_when_the_operands_are_numbers() {
+    let das = ["0 0 1 rg /Helv 12 Tf", "x 0 1 rg /Helv 12 Tf", "NaN 0 1 rg /Helv 12 Tf", "0 inf 1 rg /Helv 12 Tf", "0 0 1e39 rg /Helv 12 Tf"];
+    let annots: Vec<String> = das
+        .iter()
+        .enumerate()
+        .map(|(i, da)| {
+            let y = 10 + 40 * i;
+            format!("<< /Type /Annot /Subtype /FreeText /Rect [10 {y} 90 {}] /C [0 1 0] /DA ({da}) /Contents (Hi) >>", y + 30)
+        })
+        .collect();
+    let refs: Vec<String> = (0..das.len()).map(|i| format!("{} 0 R", 4 + i)).collect();
+    let page = format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", refs.join(" "));
+    let mut objects: Vec<&[u8]> =
+        vec![b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 220] >>", page.as_bytes()];
+    objects.extend(annots.iter().map(String::as_bytes));
+    let listed = summaries(&document_of(&objects));
+    assert_eq!(listed.len(), das.len());
+    for s in &listed {
+        let (da, kept) = (das[s.index], [0.0, 1.0, 0.0]);
+        if s.index == 0 {
+            assert_ne!(s.color, Some(kept), "a valid rg replaces /C: {da}");
+            assert_eq!(s.color, Some([0.0, 0.0, 1.0]), "{da}");
+        } else {
+            assert_eq!(s.color, Some(kept), "an invalid rg keeps /C: {da}");
+        }
+    }
 }
 
 /// A text markup annotation is drawn over its `/QuadPoints` (ISO 32000-2 Table 182), and an
