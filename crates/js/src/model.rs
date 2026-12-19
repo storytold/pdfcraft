@@ -60,6 +60,8 @@ pub struct FieldState {
     pub fill_color: Option<std::sync::Arc<[String]>>,
     /// Normal push-button caption, when this is a button.
     pub caption: Option<String>,
+    /// Existing down and rollover captions from widget zero (faces 1 and 2).
+    pub alternate_captions: [Option<String>; 2],
     /// A setter ran, even if its text equals widget 0: other widgets may differ.
     pub caption_written: bool,
     pub rect: Option<[f64; 4]>,
@@ -71,6 +73,8 @@ pub struct FieldState {
     pub border_style: String,
     pub user_name: String,
     pub icon: Option<u64>,
+    /// Existing down and rollover icon references from widget zero (faces 1 and 2).
+    pub alternate_icons: [Option<u64>; 2],
     pub caption_mixed: bool,
     pub icon_mixed: bool,
     pub icon_written: bool,
@@ -100,6 +104,7 @@ impl FieldState {
             text_color: None,
             fill_color: None,
             caption: None,
+            alternate_captions: Default::default(),
             caption_written: false,
             rect: None,
             page_rotation: 0,
@@ -110,6 +115,7 @@ impl FieldState {
             border_style: "solid".into(),
             user_name: String::new(),
             icon: None,
+            alternate_icons: Default::default(),
             caption_mixed: false,
             icon_mixed: false,
             icon_written: false,

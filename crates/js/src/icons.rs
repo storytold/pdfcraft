@@ -1,5 +1,5 @@
 //! Document-bound icon handles. Only object identities minted by this host are accepted.
-use crate::host::{FieldKey, arg, error, host, read, write};
+use crate::host::{FieldKey, arg, button_face, error, host, read, write};
 use crate::{Attribute, Context, JsObject, JsResult, JsValue, ObjectInitializer};
 
 /// Accept omitted/normal face zero only; reject unsupported icon states before touching a field.
@@ -12,14 +12,15 @@ fn normal_face(args: &[JsValue], index: usize, c: &mut Context) -> JsResult<()> 
     }
     Ok(())
 }
-/// Return a context-minted normal-icon handle, reusing object identity and enforcing the handle limit.
+/// Return a context-minted handle for the requested button icon, reusing object identity and enforcing the handle limit.
 pub(crate) fn get(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
-    normal_face(args, 0, c)?;
+    let face = button_face(args, c)?;
     let f = read(c, name)?;
     if f.kind != crate::FieldType::Button {
         return Err(error("icons require a push button"));
     }
-    let Some(id) = f.icon else { return Ok(JsValue::null()) };
+    let icon = if face == 0 { f.icon } else { f.alternate_icons[face - 1] };
+    let Some(id) = icon else { return Ok(JsValue::null()) };
     if let Some((obj, _)) = host(c)?.borrow().icons.iter().find(|(_, i)| *i == id) {
         return Ok(obj.clone().into());
     }
