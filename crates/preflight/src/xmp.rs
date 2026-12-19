@@ -5,13 +5,15 @@ use pdfcraft_cos::Document;
 
 /// The largest XMP packet read; a larger one is treated as missing.
 pub(crate) const MAX_XMP_BYTES: usize = 8 * 1024 * 1024;
-/// Namespace URIs of the PDF/A and PDF/UA identification schemas.
+/// Namespace URIs of the PDF/A, PDF/UA and PDF/E identification schemas.
 pub(crate) const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
 pub(crate) const PDFUA_ID: &str = "http://www.aiim.org/pdfua/ns/id/";
+pub(crate) const PDFE_ID: &str = "http://www.aiim.org/pdfe/ns/id/";
 
-/// Read an identification property by its expanded XML name, not its arbitrary prefix. A packet
-/// that is not well-formed XML (an undeclared prefix, an illegal character) or is too deep or wide
-/// to parse safely is read by the conventional prefix (`pdfaid:`, `pdfuaid:`) instead, as before.
+/// Read an identification property by its expanded XML name, not its arbitrary prefix. For PDF/A
+/// and PDF/UA only, a packet that is not well-formed XML (an undeclared prefix, an illegal
+/// character) or is too deep or wide to parse safely is read by the conventional prefix (`pdfaid:`,
+/// `pdfuaid:`) instead, as before.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
     if xmp.len() > MAX_XMP_BYTES {
         return None;
@@ -338,6 +340,8 @@ mod limit_tests {
         let undeclared = r#"<rdf:Description pdfaid:part="3" pdfaid:conformance="u"/>"#;
         assert_eq!(identifier(undeclared, PDFA_ID, "part").as_deref(), Some("3"));
         assert_eq!(identifier(undeclared, PDFA_ID, "conformance").as_deref(), Some("u"));
+        let undeclared_pdfe = r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" pdfe:ISO_PDFEVersion="PDF/E-1"/>"#;
+        assert_eq!(identifier(undeclared_pdfe, PDFE_ID, "ISO_PDFEVersion"), None);
         let over_bytes = format!("<root>{}</root>", " ".repeat(8 * 1024 * 1024));
         assert_eq!(identifier(&over_bytes, PDFA_ID, "part"), None);
     }
