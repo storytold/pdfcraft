@@ -32,18 +32,62 @@ impl crate::PdfCraftApp {
         crate::side_panels::command(self, reset, params)
     }
 
+    /// One row per view, including both views of a split document. A key lasts until its tab closes.
+    pub(crate) fn listed_tabs(&self) -> Vec<Value> {
+        self.views
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| {
+                let doc = self.session.get(view.id)?;
+                Some(json!({
+                    "tab": index,
+                    "tab_key": view.view_key(),
+                    "doc": view.id.0,
+                    "name": doc.name,
+                    "path": doc.path,
+                    "pages": doc.info.pages.len(),
+                    "dirty": doc.dirty,
+                    "active": self.active == Some(index)
+                }))
+            })
+            .collect()
+    }
+
+    /// Close a particular tab without changing focus first or answering a save prompt on the user's behalf.
+    pub(crate) fn close_listed_tab(&mut self, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
+        let index = match (params.get("tab_key"), params.get("path")) {
+            (Some(key), None) => self.tab_with_key(key.as_u64().ok_or("tab_key must be an unsigned integer")?),
+            (None, Some(path)) => {
+                let path = path.as_str().filter(|s| !s.is_empty()).ok_or("path must be a non-empty listed document path")?;
+                let mut matches = self.views.iter().enumerate().filter(|(_, v)| self.session.get(v.id).and_then(|d| d.path.as_deref()) == Some(path));
+                let first = matches.next().map(|(i, _)| i);
+                if matches.next().is_some() {
+                    return Err("That path has several open tabs. Use a tab_key from ui.tabs.".into());
+                }
+                first
+            }
+            _ => return Err("Give exactly one of tab_key or path from ui.tabs.".into()),
+        }
+        .ok_or("No open tab matches the requested tab_key or path.")?;
+        let view = &self.views[index];
+        let key = view.view_key();
+        if self.modal_open() || self.close_guard.is_some() {
+            return Err("Finish the open dialog before closing a tab.".into());
+        }
+        if self.session.get(view.id).is_some_and(|d| d.dirty) || self.asks_before_closing(index) {
+            return Err("This tab has unsaved changes. Save it or close it in the window.".into());
+        }
+        self.request_close_tab(ctx, index);
+        if self.tab_with_key(key).is_some() {
+            return Err("The tab is still open. Finish its review in the window.".into());
+        }
+        Ok(json!({ "closed": true, "tab_key": key }))
+    }
+
     /// `ui.state`: what an agent needs to aim its next request.
     pub(crate) fn state(&self, ctx: &egui::Context) -> Value {
         let active = self.active.and_then(|i| self.views.get(i));
-        let docs: Vec<Value> = self
-            .views
-            .iter()
-            .enumerate()
-            .filter_map(|(i, v)| {
-                let d = self.session.get(v.id)?;
-                Some(json!({ "tab": i, "doc": v.id.0, "name": d.name, "path": d.path, "pages": d.info.pages.len(), "dirty": d.dirty, "active": self.active == Some(i) }))
-            })
-            .collect();
+        let docs = self.listed_tabs();
         #[cfg(not(target_arch = "wasm32"))]
         let pending_opens: Vec<Value> =
             self.pending_opens.iter().map(|pending| json!({ "token": pending.token, "name": pending.name, "path": pending.path })).collect();
