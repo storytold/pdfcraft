@@ -88,7 +88,14 @@ fn chinese_ui_text_prefers_the_chinese_face() {
         eprintln!("skipping chinese_ui_text_prefers_the_chinese_face: no Hans face bundled (set CRAFT_FONTS_DIR with a Chinese face to run it)");
         return;
     }
-    let defs = definitions("zh-hans");
+    if crate::support::skip_without_catalogs("chinese_ui_text_prefers_the_chinese_face") {
+        return;
+    }
+    let Some(zh_hans) = Lang::from_code("zh-hans") else {
+        eprintln!("skipping chinese_ui_text_prefers_the_chinese_face: zh-hans interface language is not available");
+        return;
+    };
+    let defs = ui_fonts(zh_hans).stack().flat_definitions();
     let hans: Vec<String> = pdfcraft_fonts::ui_chinese_fonts().iter().map(|f| f.name()).collect();
     for family in [FontFamily::Proportional, FontFamily::Monospace] {
         let stack = &defs.families[&family];
