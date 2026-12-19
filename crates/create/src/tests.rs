@@ -1068,6 +1068,17 @@ fn image_data_far_past_its_samples_is_not_decoded() {
     let out = extract_images(&doc, &[0], 0);
     assert!(out.images.is_empty(), "an image is not written without the mask that hides its content");
     assert_eq!(out.skipped.len(), 1);
+
+    // A mask that is only damaged, not past its allowance, is left out as before: the image
+    // exports opaque.
+    let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+    with_image(&mut doc, |doc| {
+        let m = doc.add(Object::Stream(Stream::flate(image_dict(4, 2, "DeviceGray", 8), &[0u8; 3])));
+        let mut d = image_dict(4, 2, "DeviceRGB", 8);
+        d.set(b"SMask".to_vec(), Object::Ref(m));
+        Stream::from_raw(d, vec![10; 24])
+    });
+    assert_eq!(alphas(&exported_rgba(&doc).1), [255; 8]);
 }
 
 #[test]
@@ -1103,9 +1114,7 @@ fn a_jpeg_with_thousands_of_extended_xmp_chunks_keeps_its_mask() {
         d.set(b"SMask".to_vec(), Object::Ref(mask));
         Stream::from_raw(d, vec![10; 24])
     });
-    // The image goes with its mask rather than coming out opaque, and the decoder is never reached.
-    let out = extract_images(&doc, &[0], 0);
-    assert!(out.images.is_empty() && out.skipped.len() == 1, "{out:?}");
+    assert_eq!(alphas(&exported_rgba(&doc).1), [255; 8]);
     assert_eq!(crate::extract::JPEGS_DECODED.with(std::cell::Cell::get), 0);
 }
 
@@ -2395,12 +2404,11 @@ fn jbig2_images_export_as_their_picture() {
     large[11..15].copy_from_slice(&20_000u32.to_be_bytes());
     large[15..19].copy_from_slice(&10_000u32.to_be_bytes());
     assert!(skipped(&page(20_000, 4, &large, None, false)), "a page far taller than the image");
-    // A stencil /Mask that can't be decoded takes its image with it: left out, the image would
-    // export opaque, showing what the mask hides.
+    // Refused the same ways as a stencil /Mask, it is left out: the image exports opaque.
     for (width, height, mask) in [(w + 8, h, &jbig2), (20_000, 4, &large)] {
-        let out = extract_images(&page(width, height, mask, None, true), &[0], 0);
-        assert!(out.images.is_empty(), "a {width}-wide mask is left out");
-        assert!(out.skipped.iter().any(|(_, _, why)| why.contains("mask")), "a {width}-wide mask's image is skipped: {:?}", out.skipped);
+        let rgba = exported_rgba(&page(width, height, mask, None, true)).1;
+        assert_eq!(rgba.len() as i64, width * height * 4, "a {width}-wide mask");
+        assert!(alphas(&rgba).iter().all(|a| *a == 255), "a refused {width}-wide mask is left out");
     }
     // Damaged data never panics.
     for end in [0, 1, 10, 20, 30, jbig2.len() / 2] {
@@ -2754,8 +2762,7 @@ fn a_jpeg_mask_pays_for_its_samples() {
 
 /// What decoding a JPEG takes goes by its header, so that is what has to agree with the
 /// dictionary before it is decoded: one image of a pixel can hold a page of 500 megapixels. The
-/// file comes out as it is either way, so what shows is whether it was decoded; read as a mask
-/// that can't be decoded, it takes the image with it.
+/// file comes out as it is either way, so what shows is whether it was decoded.
 #[test]
 fn a_jpeg_larger_than_its_dictionary_says_isnt_decoded() {
     use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
@@ -2782,8 +2789,7 @@ fn a_jpeg_larger_than_its_dictionary_says_isnt_decoded() {
     let (honest, lying) = (doc.add(Object::Stream(keyed(4))), doc.add(Object::Stream(keyed(1))));
     assert_eq!(decodes(&doc, honest), 1);
     assert_eq!(decodes(&doc, lying), 0);
-    // The same as a mask: its header disagreeing with its dictionary, it isn't decoded, and the
-    // image goes with it rather than being written out opaque.
+    // The same as a mask: read as none, without being decoded.
     let mut mask = keyed(1);
     mask.dict.remove(b"Mask");
     let mask = doc.add(Object::Stream(mask));
@@ -2795,23 +2801,19 @@ fn a_jpeg_larger_than_its_dictionary_says_isnt_decoded() {
     image.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
     image.set(b"SMask".to_vec(), Object::Ref(mask));
     let image = doc.add(Object::Stream(Stream::from_raw(image, vec![0x80])));
-    let unmasked = || {
-        crate::extract::JPEGS_DECODED.with(|n| n.set(0));
-        let why = crate::extract::image_file_within(&doc, image, &mut ImageBudget::with_work(u64::MAX)).unwrap_err();
-        (crate::extract::JPEGS_DECODED.with(std::cell::Cell::get), why)
-    };
-    let (decoded, why) = unmasked();
-    assert_eq!(decoded, 0, "read as none, without being decoded");
-    assert!(why.contains("mask"), "{why}");
+    assert_eq!(decodes(&doc, image), 0);
     // Reading the header to find that out is paid for: a mask can be mostly tables, shared by
     // every image of a file, and with nothing left it isn't read.
+    let mut budget = ImageBudget::with_work(u64::MAX);
+    assert!(crate::extract::image_file_within(&doc, image, &mut budget).is_ok());
+    assert_eq!(u64::MAX - budget.work_left(), 2 + 4 * jpeg.len() as u64 + 2, "its one declared sample twice, its bytes, the image's byte and pixel");
     let mut budget = ImageBudget::with_work(0);
     assert!(crate::extract::image_file_within(&doc, image, &mut budget).is_err());
     assert_eq!(budget.refused(), 1, "the image goes, with its mask unread");
 }
 
-/// A mask past the allowance, like one that can't be decoded, can't be left out either: the image
-/// would come out opaque, showing what the mask hides. The image goes, with the reason.
+/// A mask past the allowance can't be left out as an unreadable one is, or the image comes out
+/// opaque, showing what the mask hides: the image goes, with the reason.
 #[test]
 fn an_image_whose_jbig2_mask_is_past_the_allowance_is_left_out() {
     use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
@@ -2965,7 +2967,7 @@ fn proportions_up_to_the_limit_scale_as_they_did() {
 }
 
 /// A mask past the pixel limit is counted as a refusal, so Office export reports the page truncated;
-/// a mask of no size is only unreadable.
+/// a mask of no size is only unreadable, and the image exports without it as before.
 #[test]
 fn an_oversized_mask_is_a_limit_refusal() {
     use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
@@ -2987,11 +2989,11 @@ fn an_oversized_mask_is_a_limit_refusal() {
         image.set(b"SMask".to_vec(), Object::Ref(mask));
         let image = doc.add(Object::Stream(Stream::from_raw(image, vec![0x80])));
         let mut budget = ImageBudget::with_work(u64::MAX);
-        assert!(crate::extract::image_file_within(&doc, image, &mut budget).is_err());
-        budget.refused()
+        let exported = crate::extract::image_file_within(&doc, image, &mut budget).is_ok();
+        (exported, budget.refused())
     };
-    assert_eq!(refusals(100_000), 1, "past the pixel limit");
-    assert_eq!(refusals(0), 0, "no size is only unreadable");
+    assert_eq!(refusals(100_000), (false, 1), "past the pixel limit, the image goes with its mask");
+    assert_eq!(refusals(0), (true, 0), "no size is only unreadable: the image exports without it");
 }
 
 /// A CMYK JPEG past the decoder's Extended XMP bound is still decoded (its chunks left out) and
