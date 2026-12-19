@@ -863,9 +863,8 @@ impl Automation {
         self.apply(a, Edit::DeleteAnnotation { page, index })
     }
 
-    /// The XFDF of the listed comments and their replies (`comments`: 1-based [page, index] pairs).
-    pub(crate) fn comments_copy(&self, a: &Args) -> Result<Value> {
-        let id = self.doc(a)?.id;
+    /// Resolve a list of 1-based [page, index] pairs as the comment tools address them.
+    fn comment_targets(&self, a: &Args) -> Result<Vec<(usize, usize)>> {
         let all = self.comments(a)?;
         let shape = || ToolError::InvalidArgs("comments: [[page, index], …] (1-based, as comment_list reports)".into());
         let list = a.get("comments").and_then(Value::as_array).ok_or_else(shape)?;
@@ -879,8 +878,24 @@ impl Automation {
             }
             which.push((page, index));
         }
+        Ok(which)
+    }
+
+    /// The XFDF of the listed comments and their replies (`comments`: 1-based [page, index] pairs).
+    pub(crate) fn comments_copy(&self, a: &Args) -> Result<Value> {
+        let id = self.doc(a)?.id;
+        let which = self.comment_targets(a)?;
         let xfdf = self.session.export_comments(id, &which).map_err(failed)?;
         Ok(json!({ "xfdf": xfdf, "comments": which.len() }))
+    }
+
+    /// Copy the listed comments onto their own pages, without a clipboard or a second call.
+    pub(crate) fn comments_duplicate(&mut self, a: &Args) -> Result<Value> {
+        let comments = self.comment_targets(a)?;
+        let before = self.comments(a)?.len();
+        let mut out = self.apply(a, Edit::DuplicateComments { comments })?;
+        out["comments"] = json!(self.comments(a)?.len().saturating_sub(before));
+        Ok(out)
     }
 
     /// Add the comments of `xfdf` (from `comments_copy`) to `page` as new comments.
