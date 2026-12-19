@@ -268,6 +268,11 @@ impl Session {
         }
     }
 
+    /// The whole trust store: the user's certificates and the loaded trust lists.
+    pub fn trust_store(&self) -> &TrustStore {
+        &self.trust
+    }
+
     /// The certificates trusted for signing.
     pub fn trusted_certificates(&self) -> &[pdfcraft_sign::Certificate] {
         &self.trust.certs
