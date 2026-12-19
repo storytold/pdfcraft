@@ -510,6 +510,23 @@ fn pdfe_identification_requires_a_valid_exact_declaration() {
 }
 
 #[test]
+fn pdfe_identification_rejects_peripheral_whitespace() {
+    let declarations = [" PDF/E-1 ", "\tPDF/E-1\t", "\nPDF/E-1\r\n"]
+        .into_iter()
+        .flat_map(|value| {
+            [
+                format!(r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/" pdfe:ISO_PDFEVersion="{value}"/>"#),
+                format!(r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>{value}</pdfe:ISO_PDFEVersion></root>"#),
+            ]
+        })
+        .collect::<Vec<_>>();
+
+    let identified = declarations.iter().map(|xml| declared(&with_xmp(xml)).pdfe).collect::<Vec<_>>();
+
+    assert_eq!(identified, vec![None; declarations.len()]);
+}
+
+#[test]
 fn level_a_and_u_files_are_identified_at_level_b_of_their_part() {
     fn identifies(part: &str, conformance: Option<&str>, level: Level) -> bool {
         let conformance = conformance.map(|c| format!("<pdfaid:conformance>{c}</pdfaid:conformance>")).unwrap_or_default();
