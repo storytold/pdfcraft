@@ -66,7 +66,7 @@ pub(super) fn is_doc_timestamp(d: &Dict) -> bool {
 
 /// The DocMDP permission level (`/P`, 1 to 3) that signature value `v` asks for in its `/Reference`,
 /// or `None` when it asks for none.
-fn docmdp_reference(doc: &Document, v: &Dict) -> Option<u8> {
+pub(super) fn docmdp_reference(doc: &Document, v: &Dict) -> Option<u8> {
     v.get(b"Reference")
         .map(|r| doc.resolve(r))
         .and_then(|r| r.as_array().cloned())
@@ -275,7 +275,30 @@ fn validate_signature(context: SignatureValidation<'_>, mut sig_doc: Document, m
     let s = &sd.signer;
     // A quirk is a whole sentence the reader words for itself, so it goes on the list in `WORDINGS`.
     info.details.extend(sd.quirks.iter().copied().map(Detail::plain));
-    info.digest = Some(s.digest);
+    // The /SubFilter names how the signature binds the document (ISO 32000-2 §12.8.3.3). One that
+    // names a detached signature rules out encapsulated content: a detached signature digests the
+    // byte ranges itself. Only adbe.pkcs7.sha1 signs their SHA-1 digest, carried as encapsulated
+    // content; going by the content alone would let a signature marked detached be bound by SHA-1
+    // alone (#9108). The rule runs one way: an adbe.pkcs7.sha1 signature without encapsulated
+    // content is read by its CMS's shape, as detached, and so is one with no /SubFilter or one not
+    // known here; the binding is reported either way.
+    //
+    // A signature refused for this is invalid whatever else holds, but the rest is still checked
+    // and said (signer, algorithm, timestamp, later changes), so the user sees more than the
+    // refusal. Every way out below that is not already invalid makes it so.
+    let detached = matches!(info.sub_filter.as_deref(), Some("adbe.pkcs7.detached" | "ETSI.CAdES.detached"));
+    let refused = detached && sd.content.is_some();
+    if refused {
+        invalid(
+            info,
+            Detail::plain(
+                "The signature's /SubFilter says it is detached, but it carries signed content of its own, which a detached signature must not.",
+            ),
+        );
+    }
+    // The hash that binds the document: SHA-1 when the signature signs the document's SHA-1 digest.
+    let binding = if sd.content.is_some() { DigestAlg::Sha1 } else { s.digest };
+    info.digest = Some(binding);
     info.timestamp = s.timestamp;
     let mut unverified_time = None;
     if let Some(raw) = &s.timestamp_token {
@@ -355,19 +378,40 @@ fn validate_signature(context: SignatureValidation<'_>, mut sig_doc: Document, m
     let Some(cert) = sd.signer_certificate().cloned() else {
         return invalid(info, Detail::plain("The signer's certificate is not in the signature."));
     };
-    info.algorithm = Some(format!("{} with {}", cert.public_key.describe(), s.scheme_digest.unwrap_or(s.digest).name()));
+    let signed_with = s.scheme_digest.unwrap_or(s.digest);
+    info.algorithm = Some(match sd.content {
+        Some(_) => format!("{} with {}, over the document's {} digest", cert.public_key.describe(), signed_with.name(), binding.name()),
+        None => format!("{} with {}", cert.public_key.describe(), signed_with.name()),
+    });
     info.signer = Some(cert.display_name());
     let mut notes = Vec::new();
     match sd.verify_signature_noting(&cert, &content_digest, &mut notes) {
         // A note is a whole sentence the reader words for itself, like a quirk.
-        Ok(true) => info.details.extend(notes.into_iter().map(Detail::plain)),
+        Ok(true) => {
+            info.details.extend(notes.iter().copied().map(Detail::plain));
+            // The document's own hash is weak even when the signature over its digest is not.
+            if sd.content.is_some() {
+                info.details.push(Detail::plain(
+                    "The signature signs the document's SHA-1 digest (the legacy adbe.pkcs7.sha1 format), so only SHA-1 binds it to the document.",
+                ));
+                if let Some(weak) = binding.weakness()
+                    && !notes.contains(&weak)
+                {
+                    info.details.push(Detail::plain(weak));
+                }
+            }
+        }
         Ok(false) => {
             info.certificate = Some(cert);
             return invalid(info, Detail::plain("The signature value does not match the signer's certificate: the signature is corrupt."));
         }
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
-            return unsupported(info, &e);
+            unsupported(info, &e);
+            if refused {
+                info.status = Status::Invalid;
+            }
+            return;
         }
         Err(e) => {
             info.certificate = Some(cert);
@@ -375,9 +419,12 @@ fn validate_signature(context: SignatureValidation<'_>, mut sig_doc: Document, m
         }
     }
     finish_validation(
-        SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, when },
+        SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache, when },
         VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time },
     );
+    if refused {
+        info.status = Status::Invalid;
+    }
 }
 
 /// The verdict once the signature value has been checked: chain and trust, the signing time
@@ -385,7 +432,7 @@ fn validate_signature(context: SignatureValidation<'_>, mut sig_doc: Document, m
 fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
     let SignatureValidation { doc, bytes, trust, info, cache, when, .. } = context;
     let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
-    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(Time::from_pdf));
+    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The certificates the chain may be built from: the file's own, and those trusted directly
     // or through a trust list.
     let pool: Vec<Certificate> = embedded.iter().chain(trust.anchors()).cloned().collect();
@@ -526,6 +573,15 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         }
         problems = true;
     }
+    // A `/M` that is there but unreadable, with no other time to go by, leaves the signer's
+    // certificate unchecked against any time (expiry, revocation, issuers): not Valid.
+    if info.timestamp_time.is_none() && info.signing_time.is_none() && info.date.is_some() {
+        info.details.push(Detail::plain("The signing time could not be read, so the signer's certificate could not be checked against it."));
+        if !problems && !revoked {
+            info.status = Status::Unknown;
+        }
+        problems = true;
+    }
     if let Some(why) = cert.signing_problem() {
         info.details.push(why);
         if !problems && !revoked {
@@ -599,12 +655,24 @@ pub(crate) struct DssEvidence<'a> {
     left: usize,
     /// A cap stopped the array being read in full.
     pub(crate) cut: bool,
+    /// A stream was passed over because it could not be decoded within the evidence size cap.
+    /// Not a cap on the array, so it leaves `cut` alone, but the evidence is not all read.
+    pub(crate) skipped: bool,
 }
 
 impl<'a> DssEvidence<'a> {
     pub(crate) fn new(doc: &'a Document, dss: &Dict, key: &[u8]) -> Self {
         let items = dss.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default();
-        DssEvidence { doc, items: items.into_iter(), seen: HashSet::new(), tried: HashSet::new(), taken: 0, left: MAX_DSS_BYTES, cut: false }
+        DssEvidence {
+            doc,
+            items: items.into_iter(),
+            seen: HashSet::new(),
+            tried: HashSet::new(),
+            taken: 0,
+            left: MAX_DSS_BYTES,
+            cut: false,
+            skipped: false,
+        }
     }
 }
 
@@ -639,7 +707,10 @@ impl Iterator for DssEvidence<'_> {
             }
             self.taken += 1;
             // A stream past the evidence cap would not parse as evidence either.
-            let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else { continue };
+            let Ok(bytes) = s.decoded_within(crate::revocation::MAX_EVIDENCE) else {
+                self.skipped = true;
+                continue;
+            };
             let Some(left) = self.left.checked_sub(bytes.len()) else {
                 self.cut = true;
                 return None;
@@ -689,7 +760,7 @@ fn check_dss_revocation(
     stale_counts: bool,
     info: &mut SignatureInfo,
 ) -> DssRevocation {
-    use crate::revocation::{CertificateList, OcspResponse, RevocationStatus};
+    use crate::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
     let Some(signer) = signer else { return DssRevocation::NotRevoked };
     let Some(root) = doc.root() else { return DssRevocation::NotRevoked };
     let Some(dss) = doc.get(root).as_dict().and_then(|c| c.get(b"DSS").cloned()).map(|d| doc.resolve(&d)).and_then(|d| d.as_dict().cloned()) else {
@@ -725,6 +796,9 @@ fn check_dss_revocation(
         }
     };
     let mut sources = Vec::new();
+    // The revoked serials of the issuer's CRLs, so that a delegated OCSP responder can be checked
+    // against them; each list is dropped before the next one is decoded.
+    let mut responder_crls = ResponderCrls::none();
     let mut crls = DssEvidence::new(doc, &dss, b"CRLs");
     for r in crls.by_ref() {
         let Ok(list) = CertificateList::parse(&r) else { continue };
@@ -742,14 +816,19 @@ fn check_dss_revocation(
                 }
             }
         }
+        responder_crls.add(&list, issuer);
     }
     let mut cut = crls.cut;
     if revoked.is_none() {
+        // A cap on the CRLs, or a CRL too large to read, leaves a delegate unproven.
+        if crls.cut || crls.skipped {
+            responder_crls.mark_incomplete();
+        }
         let mut ocsps = DssEvidence::new(doc, &dss, b"OCSPs");
         for r in ocsps.by_ref() {
             let Ok(resp) = OcspResponse::parse(&r) else { continue };
             sources.push("OCSP");
-            match resp.check(signer, issuer, at) {
+            match resp.check_with_crls(signer, issuer, at, &responder_crls) {
                 RevocationStatus::Revoked { at } => {
                     revoked = Some(at);
                     break;
@@ -764,7 +843,7 @@ fn check_dss_revocation(
                 // signer's certificate.
                 RevocationStatus::Unknown => {
                     if stale_counts && let Some(issued) = resp.response_for(signer, issuer).map(|r| r.this_update) {
-                        note_stale(stated_revocation(resp.check(signer, issuer, issued), at), issued);
+                        note_stale(stated_revocation(resp.check_with_crls(signer, issuer, issued, &responder_crls), at), issued);
                     }
                 }
             }
