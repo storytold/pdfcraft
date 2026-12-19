@@ -2340,10 +2340,30 @@ fn middle_button_drag_zooms_when_configured() {
     ok(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "zoom" }));
     h.run_steps(2);
 
+    // Start from a scrollable, known zoom away from the top edge so panning would visibly shift offset.
+    h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::None;
+    h.state_mut().views[0].view.zoom = 4.0;
+    h.run_steps(2);
+    h.state_mut().views[0].view.offset = (100.0, 300.0);
+    h.run_steps(2);
     let start_zoom = h.state().views[0].zoom();
+    let start_offset = h.state().views[0].view.offset;
     let center = h.state().views[0].viewport_rect().center();
 
-    // Press middle button at center and drag up -> zoom in.
+    // Measure what a pure zoom round-trip (no middle button) produces so we distinguish
+    // PageView's own zoom re-centering from any unwanted middle-button panning.
+    let zoomed_target = start_zoom * (100.0_f64 / 150.0).exp2();
+    h.state_mut().views[0].view.zoom = zoomed_target;
+    h.run_steps(2);
+    h.state_mut().views[0].view.zoom = start_zoom;
+    h.run_steps(2);
+    let pure_zoom_offset = h.state().views[0].view.offset;
+
+    // Reset to the starting offset before testing middle-button drag-to-zoom.
+    h.state_mut().views[0].view.offset = start_offset;
+    h.run_steps(2);
+
+    // Press middle button at center and drag up-right -> zoom in without panning.
     h.input_mut().events.push(egui::Event::PointerMoved(center));
     h.input_mut().events.push(egui::Event::PointerButton {
         pos: center,
@@ -2353,12 +2373,25 @@ fn middle_button_drag_zooms_when_configured() {
     });
     h.run_steps(2);
 
-    let up = egui::pos2(center.x, center.y - 100.0);
-    h.input_mut().events.push(egui::Event::PointerMoved(up));
+    let up_right = egui::pos2(center.x + 80.0, center.y - 100.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(up_right));
     h.run_steps(2);
     let zoomed_in = h.state().views[0].zoom();
     assert!(zoomed_in > start_zoom, "dragging middle button up should zoom in: {start_zoom} -> {zoomed_in}");
     assert!(!h.state().views[0].auto_scrolling(), "zoom drag must not trigger auto-scroll");
+
+    // Drag back to the anchor Y (keeping X shifted): zoom returns to start_zoom and offset matches pure zoom.
+    let back_to_anchor_y = egui::pos2(center.x + 80.0, center.y);
+    h.input_mut().events.push(egui::Event::PointerMoved(back_to_anchor_y));
+    h.run_steps(2);
+    assert!((h.state().views[0].zoom() - start_zoom).abs() < 1e-4, "returning to anchor Y restores zoom");
+    assert!(
+        (h.state().views[0].view.offset.0 - start_offset.0).abs() < 1.0 && (h.state().views[0].view.offset.1 - pure_zoom_offset.1).abs() < 1.0,
+        "zoom drag must not pan the view: got {:?}, expected ({}, {})",
+        h.state().views[0].view.offset,
+        start_offset.0,
+        pure_zoom_offset.1
+    );
 
     // Drag down past the anchor -> zoom out.
     let down = egui::pos2(center.x, center.y + 100.0);
@@ -2367,19 +2400,47 @@ fn middle_button_drag_zooms_when_configured() {
     let zoomed_out = h.state().views[0].zoom();
     assert!(zoomed_out < start_zoom, "dragging middle button down should zoom out: {start_zoom} -> {zoomed_out}");
 
-    // Release middle button.
+    // Release middle button followed by unheld movement in the same frame: final zoom uses release pos.
+    let release_pos = egui::pos2(center.x, center.y + 75.0);
+    let after_release = egui::pos2(center.x, center.y - 150.0);
     h.input_mut().events.push(egui::Event::PointerButton {
-        pos: down,
+        pos: release_pos,
         button: egui::PointerButton::Middle,
         pressed: false,
         modifiers: egui::Modifiers::NONE,
     });
+    h.input_mut().events.push(egui::Event::PointerMoved(after_release));
     h.run_steps(2);
+    let expected_after_release = start_zoom * (-75.0_f64 / 150.0).exp2();
+    assert!(
+        (h.state().views[0].zoom() - expected_after_release).abs() < 1e-3,
+        "zoom should use release position and ignore later movement: got {}, expected {expected_after_release}",
+        h.state().views[0].zoom()
+    );
 
-    // Moving after release must not change zoom.
-    h.input_mut().events.push(egui::Event::PointerMoved(up));
+    // Escape during a drag restores starting zoom and Fit.
+    h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::Width;
     h.run_steps(2);
-    assert!((h.state().views[0].zoom() - zoomed_out).abs() < 1e-6, "zoom must stay fixed after release");
+    let fit_zoom = h.state().views[0].zoom();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(center.x, center.y - 100.0)));
+    h.run_steps(2);
+    assert!(h.state().views[0].zoom() > fit_zoom, "drag from Fit::Width should zoom in");
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].view.fit, pdfcraft_ui_egui::canvas::Fit::Width, "Escape must restore starting Fit");
+    assert!((h.state().views[0].zoom() - fit_zoom).abs() < 1e-4, "Escape must restore starting zoom");
 
     // Existing modes remain selectable.
     ok(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "pan" }));

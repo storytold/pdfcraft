@@ -108,6 +108,7 @@ impl PdfCraftApp {
             ("middle_button_action", _) => {
                 self.middle_button_action =
                     middle_button::MiddleButtonAction::parse(value).ok_or("middle_button_action must be pan, autoscroll, or zoom")?;
+                self.sync_open_middle_button_action();
             }
             ("invert_middle_drag", _) => {
                 self.invert_middle_drag = value.parse::<bool>().map_err(|_| "invert_middle_drag must be true or false")?;

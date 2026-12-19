@@ -1890,11 +1890,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
     let middle_action = app.middle_button_action;
     let view = &mut app.views[index];
-    if middle_action == middle_button::MiddleButtonAction::Zoom {
+    let zoom_anchor = if middle_action == middle_button::MiddleButtonAction::Zoom {
+        let was_active = view.middle_zoom.is_active();
+        let anchor = middle_button::ZoomViewAnchor::capture(rect, &view.view, &view.session.placed);
         view.middle_zoom.handle_input(ui.ctx(), rect, unobstructed, navigation.invert_middle, &mut view.view);
+        (was_active || view.middle_zoom.is_active()).then_some(anchor)
     } else {
         view.middle_zoom.cancel();
-    }
+        None
+    };
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
     let tool = page_tools::seen_tool(&view.session, chosen);
@@ -2128,7 +2132,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.spacing = Some(out.spacing);
     view.viewport = rect;
     view.canvas = body_out.shown;
-    if view.middle_zoom.is_active() {
+    if let Some(anchor) = zoom_anchor {
+        anchor.restore(rect, &mut view.view, &out.pages);
         craft::ui::primitives::cancel_press_of(ui.ctx(), out.canvas.response.id);
         view.middle_scrolling = false;
     } else {

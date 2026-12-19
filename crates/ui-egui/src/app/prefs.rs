@@ -58,7 +58,8 @@ impl PdfCraftApp {
         // PdfCraft's Hand stops at release; it does not coast after a drag.
         options.flick_panning = false;
         // Linux latches a middle-click auto-scroll; the other platforms drag the view. When Zoom is
-        // chosen, canvas intercepts the middle press before PageView sees it.
+        // chosen, map to Pan (no auto-scroll latch after release); canvas cancels the press and
+        // preserves the view centre so the drag only zooms.
         options.middle_button = match self.middle_button_action {
             crate::middle_button::MiddleButtonAction::AutoScroll => craft::behavior::MiddleButton::AutoScroll,
             crate::middle_button::MiddleButtonAction::Pan | crate::middle_button::MiddleButtonAction::Zoom => craft::behavior::MiddleButton::Pan,
