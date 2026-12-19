@@ -35,6 +35,48 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// Undo and Redo on the toolbar use the same history and enabled states as the edit commands.
+#[test]
+fn toolbar_undo_redo_follow_document_history() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar-history.pdf", None, FIXTURE.to_vec()).expect("the test PDF opens");
+    });
+    let rotation = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(h.state().views[0].id).unwrap().info.pages[0].rotation;
+    for label in ["Undo", "Redo"] {
+        assert!(h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled(), "no history to {label} at first");
+    }
+    let before = rotation(&h);
+    assert!(h.execute("page.rotate"));
+    h.run_steps(3);
+    let rotated = rotation(&h);
+    assert_ne!(before, rotated);
+    assert!(!h.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::Button, "Undo").click();
+    h.run_steps(3);
+    assert_eq!(rotation(&h), before);
+    assert!(h.get_by_role_and_label(Role::Button, "Undo").accesskit_node().is_disabled());
+    let redo = h.get_by_role_and_label(Role::Button, "Redo");
+    assert!(!redo.accesskit_node().is_disabled());
+    redo.focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_focused());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(rotation(&h), rotated);
+    assert!(h.get_by_role_and_label(Role::Button, "Redo").accesskit_node().is_disabled());
+
+    // Existing custom tool lists can already contain either action; neither should appear twice.
+    h.set_option("hotbar-tools", "edit.redo,edit.undo").unwrap();
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    for label in ["Undo", "Redo"] {
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, label).filter(|n| toolbar.contains_rect(n.rect())).count(), 1);
+    }
+}
+
 /// A toolbar restored from a narrow pixel-width layout still paints a whole button.
 #[test]
 fn quick_toolbar_restored_from_pixel_width_fits_its_controls() {
