@@ -87,6 +87,10 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// Where the last successful restack of one object or a group ([`Edit::RestackObject`],
+    /// [`Edit::RestackObjects`]) put each object it moved, as `(before, after)`: a caller that keeps
+    /// a selection on them tells pictures that look alike apart by this. Empty after any other edit.
+    pub restacked: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
@@ -337,6 +341,17 @@ impl Document {
     /// Edit a PDF: the images `page` draws (0-based).
     pub fn page_images(&self, page: usize) -> Vec<pdfcraft_edit::PageImage> {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
+    }
+
+    /// The added item that draws page image `index` (0-based, as [`Self::page_images`] lists
+    /// them), when that picture is an Add content item and no other entry owns its stream.
+    pub fn added_index_for_image(&self, page: usize, index: usize) -> Option<usize> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::added_index_for_image(&e.cos, page, index).ok().flatten())
+    }
+
+    /// Every page image drawn by an added item's own content stream, as `(image index, added index)`.
+    pub fn added_image_indexes(&self, page: usize) -> Vec<(usize, usize)> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::added_image_indexes(&e.cos, page).ok()).unwrap_or_default()
     }
 
     /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when

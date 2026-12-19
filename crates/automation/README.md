@@ -165,10 +165,17 @@ claude mcp add pdfcraft -- pdfcraft-cli mcp --root <dir>
 with generation-scoped kind/index references. `object_move {doc, page, objects, offset, generation?}`
 moves 1–1000 references atomically in displayed points (right/down), preserving source glyph bytes
 and fonts. A refusal changes nothing; success is one undo step. `all: true` takes every object on the
-page instead, as ⌘A does. `object_copy {doc, page, objects | all, cut?}` copies them with every
-resource they use and `object_paste {doc, page}` pastes them as page content that draws the same,
-into the same or another open document, stepped as the app steps a paste. See
-[the selection and movement guide](../../docs/editing-multiple-objects.md) for limits and examples.
+page instead, as ⌘A does.
+`object_copy {doc, page, objects | all, cut?}` copies them with every resource they use and
+`object_paste {doc, page}` pastes them as page content that draws the same, into the same or another
+open document, stepped as the app steps a paste.
+`object_restack {doc, page, kind, index, direction, generation?}` brings one object to the front or
+sends it to the back, or raises or lowers it one level (`direction` `front`, `forward`, `backward`,
+`back`); give `objects` (a 1–1000-item array of `{kind, index}`) instead to move a group together,
+keeping its own order. Only the objects' drawings move in the page's paint order, so geometry,
+fonts, colours and clips stay.
+See [the selection and movement
+guide](../../docs/editing-multiple-objects.md) for limits and examples.
 
 ## Accessibility review record
 

@@ -19,6 +19,13 @@ use pdfcraft_render::DocInfo;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::canvas::{DocView, PageGeometry, PageSession, PageXform};
 
+struct LevelCache {
+    page: usize,
+    generation: u64,
+    objects: Vec<EditableObject>,
+    added_images: HashMap<usize, usize>,
+}
+
 #[derive(Default)]
 pub(crate) struct ObjectSelection {
     generation: Option<u64>,
@@ -27,6 +34,11 @@ pub(crate) struct ObjectSelection {
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
+    /// Where a restack put each object of `pending`, as `(before, after)`: pictures that look
+    /// alike are told apart by this, not by their geometry.
+    moved: Vec<(ObjectTarget, ObjectTarget)>,
+    /// The document content generation the saved restack mapping belongs to.
+    moved_generation: Option<u64>,
     pub notice: Option<String>,
     input_blocked: bool,
     /// A paragraph (page, block) to select once the document is at hand: Esc in the inline
@@ -34,6 +46,10 @@ pub(crate) struct ObjectSelection {
     select_paragraph: Option<(usize, usize)>,
     /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
     marquee_mods: Mods,
+    /// The editable objects and the image-to-added mapping of one page at one edit generation,
+    /// for callers that ask on every repaint (the level buttons): rebuilding the inventory per
+    /// frame parses the page again.
+    level_cache: Option<LevelCache>,
 }
 
 impl ObjectSelection {
@@ -43,6 +59,9 @@ impl ObjectSelection {
 
     /// The page and index of the one picture selected as an object, the way a single picture is selected.
     pub(crate) fn single_image(&self) -> Option<(usize, usize)> {
+        if self.pending.is_some() {
+            return None;
+        }
         match (self.page, self.selected.as_slice()) {
             (Some(page), [only]) if only.target.kind == ObjectKind::Image => Some((page, only.target.index)),
             _ => None,
@@ -53,8 +72,27 @@ impl ObjectSelection {
         self.selected.get(index).map(|o| o.target)
     }
 
+    pub(crate) fn page(&self) -> Option<usize> {
+        self.page
+    }
+
+    /// Keep the selection across a restack: the edit only moves the drawings in the page's paint
+    /// order, so the same objects are remapped by their unchanged geometry and text. `moved` says
+    /// where the engine put each one, which decides between objects that look alike.
+    pub(crate) fn keep_after_restack(&mut self, moved: &[(ObjectTarget, ObjectTarget)], generation: u64) {
+        if !self.selected.is_empty() {
+            self.pending = Some(self.selected.clone());
+            self.moved = moved.to_vec();
+            self.moved_generation = Some(generation);
+        }
+    }
+
     /// The page and references of the objects selected together, if any: what Copy and Cut take.
+    /// While a remap is pending, the old targets must not reach commands before `prepare` applies it.
     pub(crate) fn selection(&self) -> Option<(usize, Vec<ObjectTarget>)> {
+        if self.pending.is_some() {
+            return None;
+        }
         self.page.filter(|_| !self.selected.is_empty()).map(|page| (page, self.selected.iter().map(|o| o.target).collect()))
     }
 
@@ -107,6 +145,8 @@ impl ObjectSelection {
         self.page = None;
         self.selected.clear();
         self.pending = None;
+        self.moved.clear();
+        self.moved_generation = None;
         self.select_paragraph = None;
     }
 
@@ -125,19 +165,40 @@ impl ObjectSelection {
         let generation = doc.edit_generation();
         if self.generation != Some(generation) {
             self.cache.clear();
+            self.level_cache = None;
             let expected = self.pending.take();
+            let moved = if self.moved_generation.take() == Some(doc.content_generation()) {
+                std::mem::take(&mut self.moved)
+            } else {
+                self.moved.clear();
+                Vec::new()
+            };
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
                 let mut out = Vec::new();
                 for old in expected {
-                    let mut matches = inventory.iter().filter(|o| {
+                    let alike = |o: &EditableObject| {
                         o.target.kind == old.target.kind
                             && o.content_type == old.content_type
                             && o.text == old.text
                             && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
-                    });
-                    let object = matches.next()?;
-                    if matches.next().is_some() || out.iter().any(|o: &EditableObject| o.target == object.target) {
+                    };
+                    // Where the restack put it, when that is still what it looks like; otherwise
+                    // the one object that looks like it, and no guess between several.
+                    let placed =
+                        moved.iter().find(|(from, _)| *from == old.target).and_then(|(_, to)| inventory.iter().find(|o| o.target == *to && alike(o)));
+                    let object = match placed {
+                        Some(object) => object,
+                        None => {
+                            let mut matches = inventory.iter().filter(|o| alike(o));
+                            let object = matches.next()?;
+                            if matches.next().is_some() {
+                                return None;
+                            }
+                            object
+                        }
+                    };
+                    if out.iter().any(|o: &EditableObject| o.target == object.target) {
                         return None;
                     }
                     out.push(object.clone());
@@ -153,6 +214,8 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.moved.clear();
+            self.moved_generation = None;
         }
         if let Some((page, block)) = self.select_paragraph.take()
             && let Ok(objects) = self.inventory(doc, page)
@@ -174,8 +237,24 @@ impl ObjectSelection {
         Edit::MoveObjects { page, objects: self.selected.iter().map(|o| o.target).collect(), offset }
     }
 
-    /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them, or
-    /// why they can't be.
+    /// The objects of `page` that can be selected together, as `doc.editable_objects` lists them,
+    /// and the page's image-to-added mapping, or why they can't be.
+    /// [`Self::inventory`] for a caller that is not the selection: cached by page and edit
+    /// generation, so a repaint does not read the page again and an edit still refreshes it.
+    pub(crate) fn level_inventory(&mut self, doc: &Document, page: usize) -> Result<(Vec<EditableObject>, HashMap<usize, usize>), String> {
+        let generation = doc.edit_generation();
+        if let Some(cache) = &self.level_cache
+            && cache.page == page
+            && cache.generation == generation
+        {
+            return Ok((cache.objects.clone(), cache.added_images.clone()));
+        }
+        let objects = doc.editable_objects(page)?;
+        let added_images: HashMap<usize, usize> = doc.added_image_indexes(page).into_iter().collect();
+        self.level_cache = Some(LevelCache { page, generation, objects: objects.clone(), added_images: added_images.clone() });
+        Ok((objects, added_images))
+    }
+
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {
         if self.cache.len() >= 8 && !self.cache.contains_key(&page) {
             self.cache.clear();
