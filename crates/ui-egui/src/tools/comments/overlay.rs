@@ -255,15 +255,16 @@ pub(crate) fn paste_outline(draw: &Draw<'_>, cx: &ToolContext<'_>, paste: &Paste
     let Some(style) = cx.style() else { return };
     let line = style.color(style.tokens.color.overlay.line);
     let Some(under) = map.to_page(page, Point::new(f64::from(at.x), f64::from(at.y))) else { return };
-    let [x, y] = map.to_user(page, under);
-    let [bx0, by0, bx1, by1] = paste.bounds;
-    let (dx, dy) = (x - (bx0 + bx1) / 2.0, y - (by0 + by1) / 2.0);
+    let Some(info) = map.info.pages.get(page) else { return };
+    let Some(bounds) = paste.bounds_on(info.rotation) else { return };
+    let [bx0, by0, bx1, by1] = bounds;
+    let [dx, dy] = PastePlacement::center_offset(bounds, map.to_user(page, under));
     let on_screen = |q: [f64; 2]| map.to_screen(page, map.to_doc(page, [q[0] + dx, q[1] + dy])).unwrap_or(at);
     let gap = style.tokens.space.gap.tight;
     let frame = Rect::from_two_pos(on_screen([bx0, by0]), on_screen([bx1, by1])).expand(gap);
     draw.stroke(&PaintShape::Polygon(rect_corners(frame)), StrokeWidth::Thin, line);
     for outline in &paste.outlines {
-        paint_outline(draw, outline, &on_screen, line);
+        paint_outline(draw, outline, info.rotation, &on_screen, line);
     }
     let label = crate::i18n::fmt(tl!("Comments: {n}"), &[("n", &paste.count.to_string())]);
     let mut run = TextRun::new(label);
@@ -278,7 +279,7 @@ fn rect_corners(r: Rect) -> Vec<Pos2> {
 
 /// One copied comment's outline on screen (`at` maps a user-space point, moved to where the bundle hangs), in the
 /// comment's colour, or `fallback` when it has none.
-fn paint_outline(draw: &Draw<'_>, outline: &O, at: &dyn Fn([f64; 2]) -> Pos2, fallback: StyleColor) {
+fn paint_outline(draw: &Draw<'_>, outline: &O, rotation: u16, at: &dyn Fn([f64; 2]) -> Pos2, fallback: StyleColor) {
     let width = StrokeWidth::Medium;
     let own = |c: &Option<[f64; 3]>| {
         c.map(|[r, g, b]| {
@@ -290,7 +291,8 @@ fn paint_outline(draw: &Draw<'_>, outline: &O, at: &dyn Fn([f64; 2]) -> Pos2, fa
         None => draw.stroke(&shape, width, fallback),
     };
     match outline {
-        O::Rect { rect, round, color } => {
+        O::Rect { rect, round, no_rotate, color } => {
+            let rect = if *no_rotate { pdfcraft_render::upright_rect(*rect, rotation) } else { *rect };
             let r = Rect::from_two_pos(at([rect[0], rect[1]]), at([rect[2], rect[3]]));
             if *round {
                 let (c, rx, ry) = (r.center(), r.width() / 2.0, r.height() / 2.0);
