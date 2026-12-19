@@ -292,7 +292,7 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
 }
 
 pub(super) fn is_row(node: &Node) -> bool {
-    matches!(node, Node::Subform(s) if s.layout == Layout::Row)
+    matches!(node, Node::Subform(s) if s.layout.is_row())
 }
 
 /// The Acrobat date pattern for an XFA picture clause such as `date{YYYY-MM-DD}`.

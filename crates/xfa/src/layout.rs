@@ -16,8 +16,8 @@ use base64::Engine;
 use crate::XfaError;
 use crate::data::{DataNode, DataPath, data_date_letters, data_path, data_to_iso, date_letters, is_on, iso_to_pattern, pattern_to_iso};
 use crate::model::{
-    Access, Area, Border, Common, Draw, ExclGroup, Field, Font, HAlign, Layout, Margin, Node, Occur, PageArea, PageRole, Para, Placement, Presence,
-    Rect, Script, SomIndices, Stroke, Subform, Template, Ui, VAlign, Value, Views,
+    Access, Area, Border, ColSpan, Common, Draw, ExclGroup, Field, Font, HAlign, Layout, Margin, Node, Occur, PageArea, PageRole, Para, Placement,
+    Presence, Rect, Script, SomIndices, Stroke, Subform, Template, Ui, VAlign, Value, Views,
 };
 use crate::text::{self, Block, Face, Span};
 
@@ -29,12 +29,14 @@ mod flow;
 mod items;
 mod measure;
 mod pages;
+mod table;
 
 pub(crate) use common::date_pattern;
 pub use common::formatted_value;
 use common::{clamp_opt, collect_names, collect_values};
 pub(crate) use items::UNDERLINE_DROP;
 pub use items::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetBorder, WidgetKind};
+pub use table::{EmptyFieldWidth, RowDirection, SpanningCells, TableOptions};
 
 /// Most pages a form may lay out to.
 pub const MAX_PAGES: usize = 500;
@@ -235,6 +237,8 @@ struct Layouter<'t> {
     /// The pages' copies of master content that overrides changed, kept for the whole layout so
     /// their addresses stay unique (the measurement cache keys on them).
     master_copies: Vec<Rc<Vec<Node>>>,
+    /// The readings taken where the spec leaves table layout and growable fields open.
+    table: TableOptions,
 }
 
 /// How many instances of a repeating subform to lay out: what the data holds once it holds
@@ -258,17 +262,33 @@ pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Su
 
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).
 pub fn layout(tpl: &Template, data: Option<&DataNode>) -> Result<Form, XfaError> {
-    layout_inner(tpl, data, None)
+    layout_inner(tpl, data, None, TableOptions::default())
+}
+
+/// [`layout`], with the readings `opts` picks where XFA 3.3 leaves table layout and growable
+/// fields open, and `ov` as for [`layout_with_overrides`].
+pub fn layout_with_table_options(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    ov: Option<&crate::script::Overrides>,
+    opts: TableOptions,
+) -> Result<Form, XfaError> {
+    layout_inner(tpl, data, ov, opts)
 }
 
 /// [`layout`], with what scripts set (`ov`) applied to page-master content page by page: a
 /// field hidden on the second page made from a page area is hidden there only. The rest of the
 /// template takes `ov` before this ([`crate::script::apply_overrides`]).
 pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate::script::Overrides) -> Result<Form, XfaError> {
-    layout_inner(tpl, data, Some(ov))
+    layout_inner(tpl, data, Some(ov), TableOptions::default())
 }
 
-fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crate::script::Overrides>) -> Result<Form, XfaError> {
+fn layout_inner(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    overrides: Option<&crate::script::Overrides>,
+    table: TableOptions,
+) -> Result<Form, XfaError> {
     let areas = match &tpl.root.page_set {
         Some(ps) if !ps.areas.is_empty() => ps.areas.clone(),
         _ => vec![PageArea {
@@ -319,6 +339,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         preferred_epoch: 0,
         overrides,
         master_copies: Vec::new(),
+        table,
     };
     let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
     l.new_page()?;
