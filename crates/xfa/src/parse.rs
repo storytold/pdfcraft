@@ -726,7 +726,8 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                     return Value::Empty;
                 }
                 let href = c.attribute("href").map(str::trim).filter(|h| !h.is_empty()).map(str::to_string);
-                return Value::Image { content_type: c.attribute("contentType").unwrap_or("").to_string(), data, href };
+                let aspect = c.attribute("aspect").map(str::trim).filter(|a| !a.is_empty()).map(str::to_string);
+                return Value::Image { content_type: c.attribute("contentType").unwrap_or("").to_string(), data, href, aspect };
             }
             "line" => {
                 return Value::Line { slope_up: c.attribute("slope") == Some("/"), edge: child(c, "edge").map(parse_edge).unwrap_or_default() };

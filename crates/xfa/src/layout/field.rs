@@ -1,8 +1,8 @@
 use super::common::{button_action, date_pattern};
 use super::items::{BorderShape, Item, Widget, WidgetBorder, WidgetKind};
 use super::{
-    Access, Border, Ctx, Engine, Face, Field, HAlign, Layouter, MAX_DATA_IMAGE, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views,
-    XfaError, data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
+    Access, Border, Ctx, Face, Field, HAlign, Layouter, Margin, Para, Placement, Presence, Rect, Ui, VAlign, Value, Views, XfaError,
+    data_date_letters, data_path, data_to_iso, is_on, iso_to_pattern, pattern_to_iso, text,
 };
 
 impl Layouter<'_> {
@@ -72,36 +72,12 @@ impl Layouter<'_> {
                 return Ok(());
             }
             Ui::ImageEdit => {
-                // The picture the data holds (base64, as Designer saves it) or the template's.
-                let field_name = f.common.name.clone().unwrap_or_else(|| "an image field".into());
-                let text: Vec<u8> = self
-                    .data
-                    .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
-                    .map(|t| t.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
-                    .unwrap_or_default();
-                let from_data = if text.is_empty() {
-                    None
-                } else if text.len() > MAX_DATA_IMAGE / 3 * 4 + 4 {
-                    self.warn_once(format!("{field_name}: the picture in the data is larger than 32 MB and is left out"));
-                    None
-                } else {
-                    match base64::engine::general_purpose::STANDARD.decode(&text) {
-                        Ok(d) if crate::image::kind(&d).is_some() => Some(d),
-                        Ok(_) => {
-                            self.warn_once(format!("{field_name}: the picture in the data is not a JPEG, PNG, GIF, BMP or TIFF and is left out"));
-                            None
-                        }
-                        Err(_) => {
-                            self.warn_once(format!("{field_name}: the data holds no readable picture (not base64) and is left out"));
-                            None
-                        }
-                    }
-                };
+                // The picture the field shows: the one the data holds (base64, as Designer saves
+                // it) or the template's, which `image_field_picture` warns about when the
+                // data's is left out.
                 let box_ = ui.inset(&f.ui_margin);
-                match (&from_data, &f.value) {
-                    (Some(d), _) => self.draw_image(d, "", box_)?,
-                    (None, Value::Image { content_type, data, .. }) => self.draw_image(data, content_type, box_)?,
-                    _ => {}
+                if let Some((pic, content_type)) = self.image_field_picture(f, &som_path()) {
+                    self.draw_image(&pic, content_type, box_)?;
                 }
                 // Then the field itself, which clicking gives a new picture.
             }

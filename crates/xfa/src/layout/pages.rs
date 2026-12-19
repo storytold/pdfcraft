@@ -46,10 +46,13 @@ pub(super) enum Dest {
 }
 
 impl Layouter<'_> {
-    pub(super) fn warn_once(&mut self, msg: impl Into<String>) {
+    pub(super) fn warn_once(&self, msg: impl Into<String>) {
         let m = msg.into();
-        if self.warned.insert(m.clone()) && self.warnings.len() < 100 {
-            self.warnings.push(m);
+        if self.warned.borrow_mut().insert(m.clone()) {
+            let mut w = self.warnings.borrow_mut();
+            if w.len() < 100 {
+                w.push(m);
+            }
         }
     }
 
