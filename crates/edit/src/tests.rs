@@ -4,6 +4,9 @@ use pdfcraft_cos::{Document, SaveOptions, write_full, write_incremental};
 
 use super::*;
 
+#[path = "optional_content_tests.rs"]
+mod optional_content_tests;
+
 #[path = "added_view_tests.rs"]
 mod added_view_tests;
 #[path = "mark_transaction_tests.rs"]

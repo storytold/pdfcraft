@@ -1,0 +1,111 @@
+//! Synthetic regression fixtures for #3211; no external PDF or font assets.
+use super::*;
+
+/// Build one original synthetic page with hidden/shown groups, an OCMD and a form.
+fn fixture(content: &str, form_oc: &str, config: &str) -> Document {
+    let page = stream("", content);
+    let form = stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] {form_oc}"), "BT /F1 12 Tf 40 500 Td (FORM_SECRET) Tj ET");
+    build(&[
+        &format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R 7 0 R] /D << {config} >> >> >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> /XObject << /Fm 8 0 R >> /Properties << /Hidden 6 0 R /Shown 7 0 R /Member 9 0 R >> >> /Contents 4 0 R >>",
+        &page,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /OCG /Name (Hidden) >>",
+        "<< /Type /OCG /Name (Shown) >>",
+        &form,
+        "<< /Type /OCMD /OCGs [6 0 R 7 0 R] /P /AllOn >>",
+    ])
+}
+
+/// Read paragraph text through the same reader Office export uses.
+fn texts(doc: &Document) -> Vec<String> {
+    text::reading_blocks(doc, 0).unwrap().into_iter().map(|b| b.text).collect()
+}
+
+const OFF: &str = "/OFF [6 0 R] /ON [7 0 R]";
+
+/// Checks that hidden optional content is absent from export and edit text.
+#[test]
+fn hidden_optional_content_is_absent_from_export_and_edit_text() {
+    let doc = fixture(
+        "BT /F1 12 Tf 40 700 Td (PUBLIC) Tj ET /OC /Hidden BDC BT /F1 12 Tf 40 680 Td (SECRET) Tj ET EMC /OC /Shown BDC BT /F1 12 Tf 40 600 Td (SHOWN) Tj ET EMC",
+        "",
+        OFF,
+    );
+    assert_eq!(texts(&doc), ["PUBLIC", "SHOWN"]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap().iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["PUBLIC", "SHOWN"]);
+    let pages = pdfcraft_model::pages(&doc);
+    let glyphs = text::glyph_text_lines(&doc, &pages[0]).unwrap();
+    assert!(glyphs.iter().any(|line| line.text == "SECRET"), "the audit still reads retained glyphs");
+}
+
+/// Checks that hidden forms and forms called inside hidden spans are not exported.
+#[test]
+fn hidden_forms_and_forms_called_inside_hidden_spans_are_not_exported() {
+    for (content, form_oc, expected) in [
+        ("/Fm Do", "/OC 6 0 R", Vec::<&str>::new()),
+        ("/OC /Hidden BDC /Fm Do EMC", "", vec![]),
+        ("/OC /Shown BDC /Fm Do EMC", "", vec!["FORM_SECRET"]),
+        ("/Fm Do", "/OC 7 0 R", vec!["FORM_SECRET"]),
+    ] {
+        assert_eq!(texts(&fixture(content, form_oc, OFF)), expected);
+    }
+}
+
+/// Checks that hidden show operators still advance the visible text.
+#[test]
+fn hidden_show_operators_still_advance_the_visible_text() {
+    let hidden = fixture("BT /F1 12 Tf 40 700 Td (BEFORE) Tj /OC /Hidden BDC (SECRET) Tj EMC (AFTER) Tj ET", "", OFF);
+    let shown = fixture("BT /F1 12 Tf 40 700 Td (BEFORE) Tj (SECRET) Tj (AFTER) Tj ET", "", OFF);
+    let before = text::text_lines(&shown, 0).unwrap();
+    let after = text::text_lines(&hidden, 0).unwrap();
+    assert!(!after.iter().any(|l| l.text.contains("SECRET")));
+    // The final visible run must keep its original PDF position, not close up the hidden gap.
+    assert_eq!(after.last().unwrap().rect[2], before.last().unwrap().rect[2]);
+}
+
+/// Checks that nested hidden spans do not reveal text when inner scopes end.
+#[test]
+fn nested_hidden_spans_do_not_reveal_text_when_inner_scopes_end() {
+    let doc = fixture(
+        "/OC /Hidden BDC /OC /Shown BDC BT /F1 12 Tf 40 700 Td (SECRET) Tj ET EMC /Span BMC BT /F1 12 Tf 40 600 Td (STILL_SECRET) Tj ET EMC EMC BT /F1 12 Tf 40 500 Td (PUBLIC) Tj ET",
+        "",
+        OFF,
+    );
+    assert_eq!(texts(&doc), ["PUBLIC"]);
+    let open = fixture("BT /F1 12 Tf 40 700 Td (PUBLIC) Tj ET /OC /Hidden BDC BT /F1 12 Tf 40 600 Td (SECRET) Tj ET", "", OFF);
+    assert_eq!(texts(&open), ["PUBLIC"]);
+}
+
+/// Checks that default off and on off overrides match rendering.
+#[test]
+fn default_off_and_on_off_overrides_match_rendering() {
+    let content = "/OC /Hidden BDC BT /F1 12 Tf 40 700 Td (HIDDEN_GROUP) Tj ET EMC /OC /Shown BDC BT /F1 12 Tf 40 500 Td (SHOWN_GROUP) Tj ET EMC";
+    assert_eq!(texts(&fixture(content, "", "/BaseState /OFF /ON [7 0 R]")), ["SHOWN_GROUP"]);
+    assert!(texts(&fixture(content, "", "/BaseState /OFF /ON [7 0 R] /OFF [7 0 R]")).is_empty());
+    assert_eq!(texts(&fixture(content, "", "")), ["HIDDEN_GROUP", "SHOWN_GROUP"]);
+}
+
+/// Checks that membership policies and single group membership are respected.
+#[test]
+fn membership_policies_and_single_group_membership_are_respected() {
+    use pdfcraft_cos::{ObjRef, Object};
+    for (groups, policy, visible) in [
+        (vec![6, 7], "AnyOn", true),
+        (vec![6, 7], "AllOn", false),
+        (vec![6, 7], "AnyOff", true),
+        (vec![6, 7], "AllOff", false),
+        (vec![6], "AnyOn", false),
+        (vec![6], "AnyOff", true),
+    ] {
+        let mut doc = fixture("/OC /Member BDC BT /F1 12 Tf 40 700 Td (MEMBER) Tj ET EMC", "", OFF);
+        doc.update_dict(ObjRef::new(9, 0), |d| {
+            d.set(b"P".to_vec(), Object::Name(policy.as_bytes().to_vec()));
+            let refs: Vec<_> = groups.iter().map(|n| Object::Ref(ObjRef::new(*n, 0))).collect();
+            d.set(b"OCGs".to_vec(), if refs.len() == 1 { refs[0].clone() } else { Object::Array(refs) });
+        })
+        .unwrap();
+        assert_eq!(!texts(&doc).is_empty(), visible, "{groups:?} {policy}");
+    }
+}

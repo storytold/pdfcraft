@@ -514,8 +514,9 @@ impl crate::Document {
                     [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
                 };
                 let unit = display_unit(info);
-                let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
-                let forms_unread = reading.truncated;
+                let reading = pdfcraft_edit::reading_blocks_checked(cos, i)
+                    .unwrap_or_else(|_| pdfcraft_edit::ReadingBlocks { blocks: Vec::new(), truncated: true });
+                let text_unread = reading.truncated;
                 let blocks = reading
                     .blocks
                     .into_iter()
@@ -561,7 +562,7 @@ impl crate::Document {
                         })
                     })
                     .collect();
-                if forms_unread || over_budget {
+                if text_unread || over_budget {
                     truncated.push(i);
                 }
                 // The page colour (Edit a PDF ▸ Background, a producer's page fill) for formats that keep one.

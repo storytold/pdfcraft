@@ -1,6 +1,7 @@
 use super::fallback::is_type3_fallback;
 use super::rewrite::vertical_advance;
 use super::{Dict, Document, EditError, HashMap, Matrix, Metrics, Object, Op, Rc};
+use crate::optional_content::Visibility;
 
 /// Text and graphics state captured for rewriting.
 #[derive(Clone, Debug, PartialEq)]
@@ -699,6 +700,7 @@ pub(super) struct Carry {
     pub(super) marked: Vec<Option<usize>>,
     /// For each open marked-content sequence, its optional content group when it is `/OC`.
     pub(super) layers: Vec<Option<Vec<u8>>>,
+    pub(super) visibility: Option<Visibility>,
     /// Bytes of glyph text the rest of the page may still produce (see [`MAX_PAGE_TEXT`]).
     pub(super) text_left: usize,
     pub(super) containers: Rc<super::containers::Containers>,
@@ -744,6 +746,7 @@ impl Carry {
             stack: Vec::new(),
             marked: Vec::new(),
             layers: Vec::new(),
+            visibility: None,
             text_left: MAX_PAGE_TEXT,
             containers: Rc::default(),
             at: Vec::new(),
@@ -772,10 +775,40 @@ struct MarkedContent {
     layers: Vec<Option<Vec<u8>>>,
     // The `/PCEdLine` sequences around the text (a replacement mixing fonts), innermost last.
     edited: Vec<Option<usize>>,
-    actual_text: Vec<Option<(usize, usize, String)>>,
+    actual_text: Vec<Option<(usize, usize, usize, String)>>,
+    actual_text_generation: usize,
 }
 
 impl MarkedContent {
+    /// Advance the visibility scope and discard logical replacements that may contain hidden text.
+    fn update_visibility(
+        &mut self,
+        visibility: Option<&mut Visibility>,
+        doc: &Document,
+        resources: &Dict,
+        xobjects: Option<&Dict>,
+        op: &Op,
+        reads_actual_text: bool,
+    ) -> Result<bool, EditError> {
+        let Some(visibility) = visibility else { return Ok(true) };
+        let draw = op.is("Do");
+        let draws_form = reads_actual_text
+            && draw
+            && op
+                .name(0)
+                .and_then(|name| xobjects.and_then(|objects| objects.get(name)))
+                .is_some_and(|object| matches!(&*doc.resolve(object), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form")));
+        visibility.apply(doc, resources, op);
+        let visible = visibility.visible() && (!draw || op.name(0).is_none_or(|name| visibility.xobject_visible(doc, xobjects, name)));
+        visibility.check_budget()?;
+        let shows_text = matches!(op.op.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"");
+        // A form can contain hidden text that a logical replacement would otherwise restore.
+        if draws_form || (!visible && (shows_text || draw)) {
+            self.actual_text_generation += 1;
+        }
+        Ok(visible)
+    }
+
     fn begin(&mut self, doc: &Document, op: &Op, index: usize, logical_text: Option<&Dict>, shown_count: usize) {
         // Marked text paragraphs/headings are authoritative boundaries. Ignore artifacts and
         // inner spans, which inherit their enclosing region.
@@ -795,14 +828,16 @@ impl MarkedContent {
             Object::String(value) if value.bytes.len() <= 4_000_000 => Some(value.to_text()),
             _ => None,
         });
-        self.actual_text.push(logical.map(|text| (shown_count, index, text)));
+        self.actual_text.push(logical.map(|text| (shown_count, index, self.actual_text_generation, text)));
     }
 
     fn end(&mut self, index: usize, shown: &mut Vec<Shown>) {
         self.regions.pop();
         self.layers.pop();
         self.edited.pop();
-        if let Some(Some((start, open, logical))) = self.actual_text.pop() {
+        if let Some(Some((start, open, generation, logical))) = self.actual_text.pop()
+            && generation == self.actual_text_generation
+        {
             let tail = shown.split_off(start.min(shown.len()));
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
@@ -849,6 +884,17 @@ struct TextRunState<'a> {
     soft_break: bool,
     hard_break: bool,
     soft_gap: usize,
+}
+
+fn show_visible_text(op: &Op, i: usize, state: &mut TextRunState<'_>, visible: bool) -> Result<bool, EditError> {
+    let before = state.out.len();
+    show_text(op, i, state)?;
+    if !visible {
+        // Advance the pen as usual, but never emit a hidden show into the read result.
+        state.out.truncate(before);
+        state.carry.gap_space = false;
+    }
+    Ok(state.out.len() > before)
 }
 
 fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), EditError> {
@@ -1092,6 +1138,12 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     Ok(())
 }
 
+fn collect_visible_invocation(invoked: Option<&mut Vec<Invocation>>, i: usize, op: &Op, ts: &Ts, visible: bool) {
+    if visible && let (Some(list), Some(name)) = (invoked, op.name(0)) {
+        list.push((i, name.to_vec(), ts.clone()));
+    }
+}
+
 pub(super) fn interpret(
     doc: &Document,
     ops: &[Op],
@@ -1102,9 +1154,10 @@ pub(super) fn interpret(
     // `Some(properties)`: read `/ActualText`, looking named property lists up in `properties`.
     logical_text: Option<&Dict>,
 ) -> Result<Vec<Shown>, EditError> {
-    let (mut held_fonts, mut held_states, none) = (None, None, Dict::new());
+    let (mut held_fonts, mut held_states, mut held_xobjects, none) = (None, None, None, Dict::new());
     let fonts_res = super::resource_dict(doc, resources, b"Font", &mut held_fonts).unwrap_or(&none);
     let states = super::resource_dict(doc, resources, b"ExtGState", &mut held_states).unwrap_or(&none);
+    let xobjects = carry.visibility.as_ref().and_then(|_| super::resource_dict(doc, resources, b"XObject", &mut held_xobjects));
     let mut out: Vec<Shown> = Vec::new();
     let mut by_font: HashMap<pdfcraft_cos::ObjRef, CachedFont> = HashMap::new();
     let mut ts = carry.ts.clone();
@@ -1135,6 +1188,8 @@ pub(super) fn interpret(
     let mut pending_clip: Option<Option<Vec<[f64; 4]>>> = None;
     let mut clip_pending = false;
     for (i, op) in ops.iter().enumerate() {
+        let visible = marked.update_visibility(carry.visibility.as_mut(), doc, resources, xobjects, op, logical_text.is_some())?;
+
         // A gap's space carries only into a `Tj` or `TJ` right after it.
         if !matches!(op.op.as_slice(), b"Tj" | b"TJ") {
             carry.gap_space = false;
@@ -1201,7 +1256,7 @@ pub(super) fn interpret(
                     hard_break = true;
                     soft_break = false;
                 }
-                marked.begin(doc, op, i, logical_text, out.len());
+                marked.begin(doc, op, i, logical_text.filter(|_| visible), out.len());
             }
             b"EMC" => {
                 marked.end(i, &mut out);
@@ -1322,11 +1377,7 @@ pub(super) fn interpret(
                     ts.line_cap = line_cap(doc, params.get(b"LC")).unwrap_or(ts.line_cap);
                 }
             }
-            b"Do" => {
-                if let (Some(list), Some(name)) = (invoked.as_deref_mut(), op.name(0)) {
-                    list.push((i, name.to_vec(), ts.clone()));
-                }
-            }
+            b"Do" => collect_visible_invocation(invoked.as_deref_mut(), i, op, &ts, visible),
             b"Td" | b"TD" => {
                 if let Some([x, y]) = op.nums::<2>() {
                     if op.is("TD") {
@@ -1347,7 +1398,6 @@ pub(super) fn interpret(
                 tm = tlm;
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => {
-                let before = out.len();
                 let mut state = TextRunState {
                     ts: &mut ts,
                     tm: &mut tm,
@@ -1361,10 +1411,9 @@ pub(super) fn interpret(
                     hard_break,
                     soft_gap,
                 };
-                show_text(op, i, &mut state)?;
                 // A numeric-only TJ adjustment shows no glyphs and pushes nothing: the break
                 // belongs to whichever text-showing operator comes next.
-                if out.len() > before {
+                if show_visible_text(op, i, &mut state, visible)? {
                     soft_break = false;
                     hard_break = false;
                     soft_gap = 1;

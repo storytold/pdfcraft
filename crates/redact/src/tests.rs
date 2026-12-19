@@ -4295,13 +4295,16 @@ fn hidden_ocmd_all_on_content_is_removed_before_its_off_group_is_unlinked() {
     })
     .unwrap();
 
-    let before = pdfcraft_edit::text_lines(&doc, 0).unwrap();
-    assert!(before.iter().any(|line| line.text.contains("PUBLIC")));
-    assert!(before.iter().any(|line| line.text.contains("SECRET")), "extractor sees source text before sanitization");
+    let visible_before = pdfcraft_edit::text_lines(&doc, 0).unwrap();
+    assert!(visible_before.iter().any(|line| line.text.contains("PUBLIC")));
+    assert!(!visible_before.iter().any(|line| line.text.contains("SECRET")), "ordinary extraction honors the off layer");
+    // Filtering is not sanitization: inspect the retained glyphs independently of visibility.
+    let before = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).unwrap();
+    assert!(before.iter().any(|line| line.text.contains("SECRET")), "hidden source glyphs exist before sanitization");
     remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
 
     let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
-    let lines = pdfcraft_edit::text_lines(&saved, 0).unwrap();
+    let lines = pdfcraft_edit::glyph_text_lines(&saved, &pdfcraft_model::pages(&saved)[0]).unwrap();
     assert!(lines.iter().any(|line| line.text.contains("PUBLIC")), "visible content remains: {lines:?}");
     assert!(!lines.iter().any(|line| line.text.contains("SECRET")), "hidden text is extractable: {lines:?}");
     assert!(!write_full(&saved, &SaveOptions::default()).unwrap().windows(6).any(|w| w == b"SECRET"));

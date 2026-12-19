@@ -259,3 +259,11 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
   embeds a font that is not an `ATTRIBUTION.toml` entry.
 - The ArtCraft name, wordmark and logos in `docs/brand/` are trademarks of the ArtCraft Team, not open
   source (terms in `docs/brand/LICENSE-brand.txt`); they stay in PdfCraft, unmodified.
+
+### Optional content in exported text
+
+Office export uses the default layer configuration for marked content and form
+text. This filters exported text, not the source PDF, and it is not redaction.
+The redaction audit continues to read retained glyphs independently of layer
+visibility. The visibility checks are bounded across each page and its forms;
+a page whose text cannot be read within the budget is reported as truncated.
