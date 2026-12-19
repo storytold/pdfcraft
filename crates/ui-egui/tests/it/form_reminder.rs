@@ -91,6 +91,7 @@ fn preferences_can_restore_the_form_reminder() {
     let ctx = h.ctx.clone();
     h.state_mut().set_option(&ctx, "dialog", "preferences").unwrap();
     h.run_steps(4);
+    crate::support::preferences_page(&mut h, "Documents and view");
     h.get_by_role_and_label(Role::CheckBox, PREFERENCE).scroll_to_me();
     h.run_steps(4);
     shot(&mut h, "preferences-reminder-off");

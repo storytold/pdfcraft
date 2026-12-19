@@ -227,6 +227,9 @@ fn preferences_theme_cards_and_use_system_setting_stay_in_sync() {
         h.run_steps(3);
         h.get_all_by_label(choice).last().expect("mode option").click();
         h.run_steps(3);
+        // Preferences is staged: Apply takes the choice and keeps the window open for the next one.
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
     }
     let (mut h, c) = harness();
     h.get_by_label("Display theme: Use system setting").click_secondary();
