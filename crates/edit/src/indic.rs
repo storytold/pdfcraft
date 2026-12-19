@@ -9,6 +9,14 @@
 //! cluster. The editor presents and edits text in logical order. When a source font is flagged with
 //! `visual_order`, [`to_logical`] converts extracted stream text to logical order for editing, and
 //! [`to_visual`] converts logical edits back into the visual glyph sequence the font expects.
+//!
+//! A Unicode font shaped by the producer is drawn in visual order too: the shaper has already put
+//! the pre-base vowel sign's glyph first and the reph's glyph after its syllable, and a ToUnicode
+//! that maps each glyph to its own text reads back in that order. Such a font has no telling name,
+//! so [`shows_visual_order`] finds it from the text itself (#2509).
+//!
+//! The reph (Devanagari and Gujarati RA + virama before a consonant) is drawn after its syllable:
+//! after the consonant cluster and its vowel signs, before candrabindu, anusvara and visarga.
 
 /// Whether `c` is an Indic consonant across covered scripts.
 pub fn is_indic_consonant(c: char) -> bool {
@@ -122,9 +130,139 @@ fn modifiers_end(chars: &[char], start: usize) -> usize {
     end
 }
 
-/// Convert Indic text from visual glyph order (pre-base vowels before their consonant cluster)
-/// to standard Unicode logical order.
+/// Convert Indic text from visual glyph order (pre-base vowels before their consonant cluster,
+/// reph after its syllable) to standard Unicode logical order.
 pub fn to_logical(text: &str) -> String {
+    reph_to_logical(&pre_base_to_logical(text))
+}
+
+/// Convert Indic text from standard Unicode logical order to visual display order for fonts
+/// that expect pre-base vowels before their consonant cluster and the reph after its syllable.
+pub fn to_visual(text: &str) -> String {
+    pre_base_to_visual(&reph_to_visual(text))
+}
+
+/// Whether `text` can only be in visual order: a pre-base vowel sign before a consonant that
+/// follows no consonant (a word never starts with one in typing order), or a reph that no
+/// consonant follows (in typing order one always does: a dead RA ending a word is written with
+/// a ZWJ or ZWNJ, or is so rare in Hindi and Gujarati that the reph drawn after a word's last
+/// syllable, as in धर्म drawn ध म र्, is what it means). Text in typing order shows neither, so a
+/// font whose text does is drawn in visual order (#2509).
+pub fn shows_visual_order(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    chars.iter().enumerate().any(|(i, &c)| {
+        let after_consonant = i.checked_sub(1).and_then(|p| at(&chars, p)).is_some_and(|p| is_indic_consonant(p) || is_indic_nukta(p));
+        let stranded_pre_base = is_indic_pre_base_vowel(c) && !after_consonant && {
+            let v_end = modifiers_end(&chars, i + 1);
+            cluster_end(&chars, v_end) > v_end
+        };
+        stranded_pre_base || (reph_at(&chars, i) && !at(&chars, i + 2).is_some_and(is_indic_consonant))
+    })
+}
+
+/// Whether `c` is a dependent vowel sign, pre-base or not, of a script with a reph (Devanagari,
+/// Gujarati).
+fn is_indic_vowel_sign(c: char) -> bool {
+    matches!(
+        c,
+        '\u{093A}'..='\u{093B}' | '\u{093E}'..='\u{094C}' | '\u{094E}'..='\u{094F}' | '\u{0955}'..='\u{0957}' | '\u{0962}'..='\u{0963}' // Devanagari
+        | '\u{0ABE}'..='\u{0AC5}' | '\u{0AC7}'..='\u{0AC9}' | '\u{0ACB}'..='\u{0ACC}' | '\u{0AE2}'..='\u{0AE3}' // Gujarati
+    )
+}
+
+/// Whether a RA and a virama start at `i` that are neither part of a conjunct (a virama, with
+/// or without a ZWJ or ZWNJ after it, before the RA) nor an eyelash RA (a ZWJ or ZWNJ after the
+/// virama): a reph, wherever it is drawn.
+fn reph_at(chars: &[char], i: usize) -> bool {
+    let joiner = |c: char| matches!(c, '\u{200C}' | '\u{200D}');
+    let before = |back: usize| i.checked_sub(back).and_then(|p| at(chars, p));
+    let joined_to_previous = before(1).is_some_and(is_indic_virama) || (before(1).is_some_and(joiner) && before(2).is_some_and(is_indic_virama));
+    at(chars, i).is_some_and(|c| matches!(c, '\u{0930}' | '\u{0AB0}'))
+        && at(chars, i + 1).is_some_and(is_indic_virama)
+        && !at(chars, i + 2).is_some_and(joiner)
+        && !joined_to_previous
+}
+
+/// Logical to visual: each reph moves after its consonant cluster and vowel signs (candrabindu,
+/// anusvara and visarga stay after it).
+fn reph_to_visual(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while let Some(ch) = at(&chars, i) {
+        if reph_at(&chars, i) && at(&chars, i + 2).is_some_and(is_indic_consonant) {
+            let mut end = cluster_end(&chars, i + 2);
+            while at(&chars, end).is_some_and(is_indic_vowel_sign) {
+                end += 1;
+            }
+            out.extend_from_slice(chars.get(i + 2..end).unwrap_or_default());
+            out.extend_from_slice(chars.get(i..i + 2).unwrap_or_default());
+            i = end;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// Visual to logical: each reph drawn after its syllable moves before that syllable's consonant
+/// cluster. In visual order every reph follows its syllable, also when the next syllable starts
+/// with a consonant (धर्मशाला is drawn ध म र् श ा ल ा). Runs after [`pre_base_to_logical`], so a
+/// pre-base vowel sign already follows its cluster.
+fn reph_to_logical(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    while let Some(ch) = at(&chars, i) {
+        if reph_at(&chars, i)
+            && let Some(start) = syllable_start(&out)
+        {
+            out.splice(start..start, chars.get(i..i + 2).unwrap_or_default().iter().copied());
+            i += 2;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out.into_iter().collect()
+}
+
+/// Where the syllable that ends `chars` starts: back over its vowel signs and modifiers, then its
+/// consonant cluster (consonants with their nuktas, joined by viramas and optional ZWNJ/ZWJ).
+/// `None` when no consonant ends it.
+fn syllable_start(chars: &[char]) -> Option<usize> {
+    let mut k = chars.len();
+    while k > 0 && at(chars, k - 1).is_some_and(|c| is_indic_vowel_sign(c) || is_indic_vowel_modifier(c)) {
+        k -= 1;
+    }
+    let mut found = None;
+    loop {
+        let mut j = k;
+        if j > 0 && at(chars, j - 1).is_some_and(is_indic_nukta) {
+            j -= 1;
+        }
+        if !(j > 0 && at(chars, j - 1).is_some_and(is_indic_consonant)) {
+            break;
+        }
+        j -= 1;
+        found = Some(j);
+        // Joined to the consonant before it by a virama (and a ZWNJ or ZWJ)?
+        let mut before = j;
+        if before > 0 && at(chars, before - 1).is_some_and(|c| matches!(c, '\u{200C}' | '\u{200D}')) {
+            before -= 1;
+        }
+        if before > 1 && at(chars, before - 1).is_some_and(is_indic_virama) {
+            k = before - 1;
+            continue;
+        }
+        break;
+    }
+    found
+}
+
+/// Visual to logical for pre-base vowel signs only (see [`to_logical`]).
+fn pre_base_to_logical(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<char> = Vec::with_capacity(chars.len());
     let mut i = 0;
@@ -145,9 +283,8 @@ pub fn to_logical(text: &str) -> String {
     out.into_iter().collect()
 }
 
-/// Convert Indic text from standard Unicode logical order to visual display order for fonts
-/// that expect pre-base vowels before their consonant cluster.
-pub fn to_visual(text: &str) -> String {
+/// Logical to visual for pre-base vowel signs only (see [`to_visual`]).
+fn pre_base_to_visual(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out: Vec<char> = Vec::with_capacity(chars.len());
     let mut i = 0;
@@ -335,6 +472,70 @@ mod tests {
         let kn_visual = "\u{0BC6}\u{0C95}\u{0CBC}";
         assert_eq!(to_logical(kn_visual), kn_logical);
         assert_eq!(to_visual(kn_logical), kn_visual);
+    }
+
+    #[test]
+    fn reph_is_drawn_after_its_syllable() {
+        for (logical, visual) in [
+            // धर्म: ध र् म / ध म र्
+            ("\u{0927}\u{0930}\u{094D}\u{092E}", "\u{0927}\u{092E}\u{0930}\u{094D}"),
+            // कीर्ति: the reph's syllable also has a pre-base vowel sign.
+            ("\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "\u{0915}\u{0940}\u{093F}\u{0924}\u{0930}\u{094D}"),
+            // सूर्य: a conjunct-free syllable at the end; कार्यों: anusvara stays after the reph.
+            ("\u{0938}\u{0942}\u{0930}\u{094D}\u{092F}", "\u{0938}\u{0942}\u{092F}\u{0930}\u{094D}"),
+            ("\u{0915}\u{093E}\u{0930}\u{094D}\u{092F}\u{094B}\u{0902}", "\u{0915}\u{093E}\u{092F}\u{094B}\u{0930}\u{094D}\u{0902}"),
+            // वर्त्मान-like cluster: र्त्म, the reph over a two-consonant cluster.
+            ("\u{0935}\u{0930}\u{094D}\u{0924}\u{094D}\u{092E}", "\u{0935}\u{0924}\u{094D}\u{092E}\u{0930}\u{094D}"),
+            // Gujarati ધર્મ and a reph before another word: ધર્મ કર્મ.
+            ("\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}", "\u{0AA7}\u{0AAE}\u{0AB0}\u{0ACD}"),
+            (
+                "\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE} \u{0A95}\u{0AB0}\u{0ACD}\u{0AAE}",
+                "\u{0AA7}\u{0AAE}\u{0AB0}\u{0ACD} \u{0A95}\u{0AAE}\u{0AB0}\u{0ACD}",
+            ),
+        ] {
+            assert_eq!(to_visual(logical), visual, "{logical}");
+            assert_eq!(to_logical(visual), logical, "{visual}");
+        }
+        // धर्मशाला: the next syllable starts with a consonant.
+        let logical = "\u{0927}\u{0930}\u{094D}\u{092E}\u{0936}\u{093E}\u{0932}\u{093E}";
+        let visual = "\u{0927}\u{092E}\u{0930}\u{094D}\u{0936}\u{093E}\u{0932}\u{093E}";
+        assert_eq!(to_visual(logical), visual);
+        assert_eq!(to_logical(visual), logical);
+        // A RA below a consonant (क्र), joined to one through a ZWJ (क्‍र्य), and an eyelash RA
+        // (र्‍य) are not rephs.
+        for s in ["\u{0915}\u{094D}\u{0930}", "\u{0915}\u{094D}\u{200D}\u{0930}\u{094D}\u{092F}", "\u{0930}\u{094D}\u{200D}\u{092F}"] {
+            assert_eq!(to_visual(s), s);
+            assert_eq!(to_logical(s), s);
+        }
+    }
+
+    #[test]
+    fn visual_order_shows_in_text_typing_order_never_has() {
+        // Drawn: ि first in किताब, a reph after its syllable (धर्म, in a sentence, before a vowel
+        // sign), Gujarati િ first in કિતાબ and the reph in ધર્મ.
+        for visual in [
+            "\u{093F}\u{0915}\u{0924}\u{093E}\u{092C}",
+            "\u{092E}\u{0947} \u{093F}\u{0926}\u{0928}",
+            "\u{0915}\u{0940}\u{093F}\u{0924}\u{0930}\u{094D}",
+            "\u{0927}\u{092E}\u{0930}\u{094D}",
+            "\u{0927}\u{092E}\u{0930}\u{094D} \u{0939}\u{0948}",
+            "\u{0924}\u{0930}\u{094D}\u{093E}",
+            "\u{0AA7}\u{0AAE}\u{0AB0}\u{0ACD}",
+            "\u{0ABF}\u{0A95}\u{0AA4}\u{0ABE}\u{0AAC}",
+        ] {
+            assert!(shows_visual_order(visual), "{visual}");
+        }
+        // Typing order, or drawing order that reads as valid text: बढ़िया drawn as ब ि ढ़ या.
+        for text in [
+            "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}",
+            "\u{092C}\u{093F}\u{0922}\u{093C}\u{092F}\u{093E}",
+            "\u{0927}\u{0930}\u{094D}\u{092E}",
+            "\u{0A95}\u{0ABF}\u{0AA4}\u{0ABE}\u{0AAC}",
+            "Hello",
+            "\u{093F}",
+        ] {
+            assert!(!shows_visual_order(text), "{text}");
+        }
     }
 
     #[test]

@@ -804,10 +804,21 @@ impl MarkedContent {
         self.edited.pop();
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
+            // Glyphs drawn exactly as the visual order of their Indic `/ActualText` show their
+            // font is drawn in visual order, so an edit writes it that way again (#2509).
+            let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
+            let indic_visual = drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && {
+                let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
+                logical != drawn && crate::indic::to_visual(&logical) == drawn
+            };
             if tail.iter().any(|s| s.glyph_count > 0) {
                 let mut items = tail.into_iter();
                 if let Some(mut first) = items.next() {
                     for item in items {
+                        // A nested span's visual order belongs to its own font only.
+                        if item.font == first.font && item.base_font == first.base_font {
+                            first.visual_order |= item.visual_order;
+                        }
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);
                         first.extra_ops.push(item.op);
                         first.extra_ops.extend(item.extra_ops);
@@ -825,6 +836,7 @@ impl MarkedContent {
                     // bidi recovery. Word and Chrome also wrap Latin ligatures mid-word.
                     first.logical_order = logical.chars().any(crate::bidi::is_rtl);
                     first.actual_text = true;
+                    first.visual_order |= indic_visual;
                     first.text = logical;
                     first.start_x = first.rect[0];
                     first.end_x = first.rect[2];

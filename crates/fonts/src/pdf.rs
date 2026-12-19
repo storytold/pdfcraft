@@ -71,6 +71,10 @@ pub struct Metrics {
     code_len: usize,
     /// Valid single-character explicit mappings, preindexed once for large full CJK fonts.
     explicit_reverse: HashMap<char, u32>,
+    /// Glyphs a shaping producer drew for an Indic consonant cluster (a conjunct such as क्ष, a
+    /// half form such as क्, a reph र्), by the text the ToUnicode gives them, longest first. See
+    /// [`indic_cluster`].
+    cluster_reverse: Vec<(String, u32)>,
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
@@ -1106,6 +1110,7 @@ impl Metrics {
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
+            cluster_reverse: Vec::new(),
             outlined_cids: Vec::new(),
             glyph_codes: None,
             glyphless: false,
@@ -1169,6 +1174,16 @@ impl Metrics {
             }
         }
         m.explicit_reverse = reverse;
+        let mut clusters: HashMap<&str, u32> = HashMap::new();
+        for (&code, (_, text)) in &m.unicode.explicit {
+            // The text the code reads as, which a later range may have remapped, must be the cluster.
+            if indic_cluster(text) && m.unicode.text(code).is_some_and(|t| t == text.as_str()) && m.has_glyph(code) && !m.text_is_guess(code) {
+                clusters.entry(text.as_str()).and_modify(|c| *c = (*c).min(code)).or_insert(code);
+            }
+        }
+        let mut clusters: Vec<(String, u32)> = clusters.into_iter().map(|(t, c)| (t.to_owned(), c)).collect();
+        clusters.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()).then_with(|| a.0.cmp(&b.0)));
+        m.cluster_reverse = clusters;
         // Only a font known to be laid out in visual order counts: a missing GSUB proves nothing
         // (bare CFF and subset fonts often drop it), and the font program is never decoded here.
         if legacy_indic_font(&m.base_font) {
@@ -1494,10 +1509,17 @@ impl Metrics {
             }
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
-        for ch in text.chars() {
-            let code = *reverse.get(&ch)?;
+        let mut rest = text;
+        while let Some(ch) = rest.chars().next() {
+            // The font's own glyph for an Indic conjunct, half form or reph, as its producer drew
+            // it: one character per glyph would draw क्ष as क ् ष (#2509).
+            let (code, len) = match self.cluster_reverse.iter().find(|(cluster, _)| rest.starts_with(cluster.as_str())) {
+                Some((cluster, code)) => (*code, cluster.len()),
+                None => (*reverse.get(&ch)?, ch.len_utf8()),
+            };
             let bytes = code.to_be_bytes();
             out.extend_from_slice(&bytes[4 - self.code_len.clamp(1, 4)..]);
+            rest = rest.get(len..).unwrap_or_default();
         }
         Some(out)
     }
@@ -1522,6 +1544,44 @@ fn only_char(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(c)
+}
+
+/// Whether `text` is an Indic consonant cluster one glyph can stand for: two or more characters
+/// of one Indic block (U+0900–U+0D7F), consonants each with an optional nukta, joined by viramas
+/// (each optionally followed by ZWJ or ZWNJ), optionally ending in a virama: क्ष, त्र, श्र, क्
+/// (half form), र् (reph), ड़ (with a nukta). Vowel signs are left out: a producer that maps a
+/// glyph to a whole syllable (कि) gives that text to one of its glyphs, not to what it draws.
+/// Every Indic block puts its nukta at offset 0x3C, its virama at 0x4D and its consonants at
+/// 0x15–0x39 (Devanagari, Bengali, Gurmukhi and Oriya also 0x58–0x5F).
+fn indic_cluster(text: &str) -> bool {
+    let mut chars = text.chars().peekable();
+    let Some(first) = chars.peek().copied() else { return false };
+    let block = u32::from(first) & !0x7F;
+    if !(0x0900..=0x0D00).contains(&block) {
+        return false;
+    }
+    let offset = |c: char| (u32::from(c) & !0x7F == block).then_some(u32::from(c) & 0x7F);
+    let consonant = |c: char| offset(c).is_some_and(|o| (0x15..=0x39).contains(&o) || (block <= 0x0B00 && (0x58..=0x5F).contains(&o)));
+    let mut count = 0usize;
+    loop {
+        match chars.next() {
+            Some(c) if consonant(c) => count += 1,
+            _ => return false,
+        }
+        if chars.next_if(|&c| offset(c) == Some(0x3C)).is_some() {
+            count += 1;
+        }
+        if chars.next_if(|&c| offset(c) == Some(0x4D)).is_none() {
+            return chars.next().is_none() && count >= 2;
+        }
+        count += 1;
+        if chars.next_if(|&c| matches!(c, '\u{200C}' | '\u{200D}')).is_some() {
+            count += 1;
+        }
+        if chars.peek().is_none() {
+            return count >= 2;
+        }
+    }
 }
 
 /// Keeps the lowest code found for `c`.

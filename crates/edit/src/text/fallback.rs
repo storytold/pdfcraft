@@ -763,7 +763,16 @@ pub(super) fn source_character_advance(metrics: &Metrics, ch: char, size: f64, c
 
 pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> Result<Vec<Op>, EditError> {
     if let Some(bytes) = metrics.encode(text) {
-        return Ok(vec![Op::new("Tj", vec![Object::String(PdfString::literal(bytes))])]);
+        let shown = Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]);
+        // Indic text written in visual order carries its typing order, so it reads back as typed
+        // even when nothing else on the page shows the font's order (#2509).
+        let logical = if metrics.visual_order { crate::indic::to_logical(text) } else { String::new() };
+        if !metrics.visual_order || logical == text {
+            return Ok(vec![shown]);
+        }
+        let mut properties = Dict::new();
+        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&crate::bidi::to_logical(&logical))));
+        return Ok(vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]), shown, Op::new("EMC", Vec::new())]);
     }
     let adjustment = -1000.0 * (space + (char_spacing + word_spacing) / size);
     if !adjustment.is_finite() {

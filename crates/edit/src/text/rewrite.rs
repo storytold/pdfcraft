@@ -64,7 +64,12 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let ops = pieces.parse().ops;
     let first = target.ops.first().copied().filter(|i| *i < ops.len()).ok_or_else(|| EditError::Invalid("the page's content changed".into()))?;
     // The line's own font, when it can show every character.
-    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= target.visual_order;
+        m
+    });
     let visual_indic = font.as_ref().is_some_and(|m| m.visual_order) || target.visual_order;
     let indic_text = if visual_indic { crate::indic::to_visual(&text) } else { text.clone() };
     // Typed in logical order; drawn left to right (right-to-left runs reversed).
@@ -1096,8 +1101,13 @@ struct SourceFont {
 }
 
 fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLine, flat: &str, style: &BlockStyle) -> SourceFont {
-    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
-    let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= first.visual_order;
+        m
+    });
+    let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order);
     let indic_text = if visual_indic { crate::indic::to_visual(flat) } else { flat.to_owned() };
     let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
     let space = metrics.as_ref().map_or(0.33, |m| source_space(doc, fonts_res, m));

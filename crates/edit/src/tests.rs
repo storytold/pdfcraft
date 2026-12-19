@@ -11694,8 +11694,161 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
     assert_eq!(lines[0].text, "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}");
 }
 
+/// One page in a Unicode font named `base_font` (not a legacy visual-order name) whose ToUnicode
+/// maps one glyph per code the way a shaping producer writes it: pre-base vowel signs, reph and
+/// conjunct glyphs each map to the text they stand for (#2509).
+///
+/// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न.
+/// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
+fn shaped_indic_page(base_font: &str, content: &str) -> Document {
+    let map: [(u8, &str); 24] = [
+        (b' ', " "),
+        (b'A', "\u{092C}"),
+        (b'B', "\u{093F}"),
+        (b'C', "\u{0922}\u{093C}"),
+        (b'D', "\u{092F}"),
+        (b'E', "\u{093E}"),
+        (b'F', "\u{0915}"),
+        (b'G', "\u{0924}"),
+        (b'H', "\u{0927}"),
+        (b'I', "\u{092E}"),
+        (b'J', "\u{0930}\u{094D}"),
+        (b'K', "\u{0915}\u{094D}\u{0937}"),
+        (b'L', "\u{0940}"),
+        (b'M', "\u{0926}"),
+        (b'N', "\u{0928}"),
+        (b'a', "\u{0A95}"),
+        (b'b', "\u{0ABF}"),
+        (b'c', "\u{0AA4}"),
+        (b'd', "\u{0ABE}"),
+        (b'e', "\u{0AAC}"),
+        (b'f', "\u{0AA7}"),
+        (b'g', "\u{0AAE}"),
+        (b'h', "\u{0AB0}\u{0ACD}"),
+        (b'i', "\u{0A95}\u{0ACD}\u{0AB7}"),
+    ];
+    let entries: Vec<String> = map
+        .iter()
+        .map(|(code, text)| {
+            let units: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+            format!("<{code:02X}> <{units}>")
+        })
+        .collect();
+    let cmap = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
+         1 begincodespacerange <00> <FF> endcodespacerange {} beginbfchar {} endbfchar endcmap \
+         CMapName currentdict /CMap defineresource pop end end",
+        entries.len(),
+        entries.join(" ")
+    );
+    let widths: Vec<&str> = (32..=122u8)
+        .map(|c| {
+            if c == b' ' {
+                "250"
+            } else if map.iter().any(|(m, _)| *m == c) {
+                "500"
+            } else {
+                "0"
+            }
+        })
+        .collect();
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /FirstChar 32 /LastChar 122 /Widths [{}] /ToUnicode 6 0 R >>",
+        widths.join(" ")
+    );
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", content),
+        &font,
+        &stream("", &cmap),
+    ])
+}
+
+/// A Unicode font drawn in visual order (a pre-base vowel sign begins a word, which typing order
+/// never does) is read in typing order, and so is every other line in that font on the page,
+/// where the order alone doesn't show it: "बढ़िया" must not stay "बिढ़या" (#2509).
+#[test]
+fn unicode_indic_font_drawn_in_visual_order_reads_in_typing_order() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj 0 -20 Td (ABCDE) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(texts, ["\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}", "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}"]);
+    assert!(lines.iter().all(|l| l.visual_order));
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(texts.iter().all(|t| reading.contains(t)), "{reading:?}");
+}
+
+/// A reph is drawn after the syllable it sits on; it is read back before it, in Devanagari and
+/// Gujarati, also with a pre-base vowel sign in the same syllable: धर्म, कीर्ति, ધર્મ (#2509).
+#[test]
+fn reph_drawn_after_its_syllable_reads_before_it() {
+    // ध म र्  |  क ी ि त र्  |  ધ મ ર્
+    let doc = shaped_indic_page("ABCDEF+NirmalaUI", "BT /F1 12 Tf 40 500 Td (HIJ) Tj 0 -20 Td (FLBGJ) Tj 0 -20 Td (fgh) Tj ET");
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["\u{0927}\u{0930}\u{094D}\u{092E}", "\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}",]);
+}
+
+/// Gujarati in a Unicode font drawn in visual order: "કિતાબ" is drawn િ ક ત ા બ.
+#[test]
+fn gujarati_drawn_in_visual_order_reads_in_typing_order() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansGujarati-Regular", "BT /F1 12 Tf 40 500 Td (bacde) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "\u{0A95}\u{0ABF}\u{0AA4}\u{0ABE}\u{0AAC}");
+}
+
+/// An edited line in a Unicode font drawn in visual order is written in that order with the
+/// font's own conjunct and reph glyphs, and reads back as typed: no stray ि after its consonant,
+/// no क ् ष for क्ष (#2509).
+#[test]
+fn edited_line_in_a_visual_order_unicode_font_keeps_matras_reph_and_conjuncts() {
+    let devanagari = [
+        // दिन: ि is drawn first.
+        ("\u{0926}\u{093F}\u{0928}", "(BMN)"),
+        // क्षमा: one conjunct glyph.
+        ("\u{0915}\u{094D}\u{0937}\u{092E}\u{093E}", "(KIE)"),
+        // धर्म: the reph after the syllable.
+        ("\u{0927}\u{0930}\u{094D}\u{092E}", "(HIJ)"),
+        // कीर्ति: pre-base vowel sign and reph in one syllable.
+        ("\u{0915}\u{0940}\u{0930}\u{094D}\u{0924}\u{093F}", "(FLBGJ)"),
+    ];
+    for (typed, drawn) in devanagari {
+        let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+        assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None, "{typed}");
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains(drawn), "{typed}: {content}");
+        assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed, "{content}");
+    }
+    // ક્ષ and ધર્મ in Gujarati, in a line whose page shows visual order (િ first).
+    for (typed, drawn) in [("\u{0A95}\u{0ACD}\u{0AB7}\u{0ABE}", "(id)"), ("\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}", "(fgh)")] {
+        let mut doc = shaped_indic_page("ABCDEF+NotoSansGujarati-Regular", "BT /F1 12 Tf 40 500 Td (bacde) Tj ET");
+        assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None, "{typed}");
+        let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+        assert!(content.contains(drawn), "{typed}: {content}");
+        assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    }
+}
+
 /// Lines of a paragraph drawn turned on the page (a landscape page drawn a quarter turn round)
 /// are separate rows, and adding a word keeps them apart (#1443).
+/// The page's only visual-order evidence is the line being edited, and the new text shows none
+/// ("बढ़िया" drawn ब ि ढ़ या reads as valid text): it still reads back as typed, and a second edit
+/// is still written in visual order (#2509).
+#[test]
+fn visual_order_survives_an_edit_that_removes_its_evidence() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let badhiya = "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}";
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, badhiya);
+    // दिन: ि is drawn before द.
+    text::replace_line(&mut doc, 0, 0, "\u{0926}\u{093F}\u{0928}").unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(BMN)"), "{content}");
+}
+
 #[test]
 fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
     for cm in ["0 1 -1 0 600 0", "0 -1 1 0 0 800", "-1 0 0 -1 600 800"] {
