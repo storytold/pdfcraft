@@ -1360,10 +1360,10 @@ fn withheld_covered_text_is_not_assembled() {
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
     let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld = budget.hidden_text(&lines, false, &[PAGE], None, |_| true).expect("within the budget");
+    let withheld = budget.hidden_text(&lines, false, &[PAGE], None, |_, _| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
-    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], None, |_| false).expect("within the budget"), None);
-    let copied = budget.hidden_text(&lines, true, &[PAGE], None, |_| true).expect("within the budget");
+    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], None, |_, _| false).expect("within the budget"), None);
+    let copied = budget.hidden_text(&lines, true, &[PAGE], None, |_, _| true).expect("within the budget");
     assert_eq!(copied.as_deref(), Some("SECRET DATA 123"));
 }
 
@@ -1960,9 +1960,10 @@ fn white_cover_distinguishes_painted_and_clip_only_glyph_sources() {
         glyph_source: Some(crate::cover::GlyphSource { operators: 0..5, painted: false }),
     };
 
-    assert!(!crate::hides(&cover, line));
+    let non_blank = crate::run_non_blank(line);
+    assert!(!crate::hides(&cover, line, &non_blank));
     cover.glyph_source.as_mut().unwrap().painted = true;
-    assert!(crate::hides(&cover, line));
+    assert!(crate::hides(&cover, line, &non_blank));
 }
 
 #[test]
@@ -2126,13 +2127,16 @@ fn earlier_blank_run_with_ink_is_ignored_with_copying_allowed_or_withheld() {
     assert!(between < runs[1].3, "cover position must fall between the two runs: {runs:?}");
     let cover = [98.0, 690.0, 52.0 + 98.0, 724.0];
 
-    assert!(!crate::covers_before(&cover, between, &lines[0]), "blank earlier run must not count as covered");
-    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, covered_text: 0 };
+    let non_blank = crate::run_non_blank(&lines[0]);
+    assert!(!crate::covers_before(&cover, between, &lines[0], &non_blank), "blank earlier run must not count as covered");
+    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld =
-        budget.hidden_text(&lines, false, &[cover], Some(between), |line| crate::covers_before(&cover, between, line)).expect("within budget");
-    let allowed =
-        budget.hidden_text(&lines, true, &[cover], Some(between), |line| crate::covers_before(&cover, between, line)).expect("within budget");
+    let withheld = budget
+        .hidden_text(&lines, false, &[cover], Some(between), |_, line| crate::covers_before(&cover, between, line, &non_blank))
+        .expect("within budget");
+    let allowed = budget
+        .hidden_text(&lines, true, &[cover], Some(between), |_, line| crate::covers_before(&cover, between, line, &non_blank))
+        .expect("within budget");
     assert_eq!(withheld, None);
     assert_eq!(allowed, None);
 }
