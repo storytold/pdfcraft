@@ -263,10 +263,9 @@ mod host {
     }
 
     /// The `pdfcraft:open` payload, `{ name, bytes }` where `bytes` holds a PDF: hand it to the
-    /// intake, which wakes the app. The crate has cleaned usable names, and the listener
-    /// supplies `document.pdf` when there was none.
+    /// intake, which wakes the app. The host bridge cleans supplied names, and the listener
+    /// supplies `document.pdf` when no name is supplied.
     fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
-        let name = if name == "document" { DEFAULT_NAME } else { name }.to_string();
         let FileData::Bytes(view) = data else {
             eframe::web_sys::console::warn_1(&format!("PdfCraft: host file {name} came as a File; PdfCraft reads bytes only; not opened").into());
             return;
@@ -278,7 +277,7 @@ mod host {
             );
             return;
         }
-        opens.open_bytes(name, Arc::from(view.to_vec()));
+        opens.open_bytes(name.to_owned(), Arc::from(view.to_vec()));
     }
 }
 
