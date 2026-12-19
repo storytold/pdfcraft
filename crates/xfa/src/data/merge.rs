@@ -225,14 +225,23 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
                 edits.push(Edit { start: n.range().start, end: n.range().end, text: format!("<{name} {attr}>{base64}</{name}>") });
             }
             Op::Remove(path) => {
-                // The element at `path`, with the whitespace before it.
+                // Usually the whitespace before a removed element is indentation; in a forced
+                // data value it belongs to the enclosing scalar and must stay.
                 let mut node = Some(data);
+                let mut forced_value = false;
+                let mut forced_parent = false;
                 for (name, idx) in path {
+                    forced_parent = forced_value;
                     node = node.and_then(|n| n.children().filter(|c| c.is_element() && c.tag_name().name() == name).nth(*idx));
+                    forced_value |= node.is_some_and(|n| n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataValue"));
                 }
                 if let Some(n) = node {
                     let r = n.range();
-                    let start = src.get(..r.start).map_or(r.start, |before| r.start - before.len() + before.trim_end().len());
+                    let start = if forced_parent {
+                        r.start
+                    } else {
+                        src.get(..r.start).map_or(r.start, |before| r.start - before.len() + before.trim_end().len())
+                    };
                     edits.push(Edit { start, end: r.end, text: String::new() });
                 }
             }
@@ -322,6 +331,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
         let mut node = data;
         let mut depth = 0;
         let mut have = 0;
+        let mut forced_value = false;
         for (name, idx) in &w.path {
             let kids = index.entry(node.id()).or_insert_with(|| {
                 let mut by: HashMap<String, Vec<crate::xml::NodeId>> = HashMap::new();
@@ -334,6 +344,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             match same.and_then(|v| v.get(*idx)).and_then(|id| tree.get_node(*id)) {
                 Some(next) => {
                     node = next;
+                    forced_value |= node.attribute((XFA_DATA_NS, "dataNode")) == Some("dataValue");
                     depth += 1;
                 }
                 None => {
@@ -352,7 +363,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             // A multi-select choice list is bound to a data group of `value` elements, one per
             // pick, and its value is theirs joined by newlines (XFA 3.3 p. 198); a new pick
             // replaces them all, as in Acrobat (p. 199).
-            if is_value_group(node) {
+            if !forced_value && is_value_group(node) {
                 // Every text segment of each `value`, as `current` reads a leaf (a comment may
                 // split or lead it).
                 let held: Vec<String> = node
@@ -391,12 +402,16 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 let all: String = node.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
                 // Ignore existing XML indentation, but not whitespace in the accepted value.
                 // A skipped mismatch must warn: relayout would otherwise use stale data.
-                if all.trim() != w.text {
-                    skipped(warnings, STRUCTURED, &w.som);
+                if all.trim() == w.text || (forced_value && all == w.text) {
+                    continue;
                 }
-                continue;
-            }
-            if current == w.text {
+                if !forced_value {
+                    skipped(warnings, STRUCTURED, &w.som);
+                    continue;
+                }
+                // The explicit dataValue marker makes this a scalar. Replacing it removes
+                // the old content but keeps the enclosing element and its attributes.
+            } else if current == w.text {
                 continue;
             }
             match replace_edit(src, node, &escaped) {

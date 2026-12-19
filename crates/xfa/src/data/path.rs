@@ -1,14 +1,29 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
+fn to_node(n: crate::xml::Node, depth: usize, inherited_value: bool) -> DataNode {
     let name = n.tag_name().name().to_string();
-    let children: Vec<DataNode> =
-        if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
-    // The text of a leaf is its value (its text nodes: a comment is not part of it); a
-    // container's own text is whitespace.
-    let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
-    let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
-    DataNode { name, text, children, group }
+    let marker = n.attribute((XFA_DATA_NS, "dataNode"));
+    // A data value may contain other data values, never a data group (XFA 3.3 pp. 141, 543).
+    let forced_value = depth > 0 && (inherited_value || marker == Some("dataValue"));
+    let has_children = depth < MAX_DEPTH && n.children().any(|c| c.is_element());
+    let mut children = Vec::new();
+    let mut text = String::new();
+    let mut child_text_offsets = Vec::new();
+    for child in n.children() {
+        if has_children && child.is_element() {
+            if forced_value {
+                child_text_offsets.push(text.len());
+            }
+            children.push(to_node(child, depth + 1, forced_value));
+        } else if (forced_value || !has_children)
+            && child.is_text()
+            && let Some(part) = child.text()
+        {
+            text.push_str(part);
+        }
+    }
+    let group = !forced_value && marker == Some("dataGroup");
+    DataNode { name, text, children, group, forced_value, child_text_offsets }
 }
 
 /// The `xfa:data` element of the datasets packet in `xdp` (or a bare datasets document), as a
@@ -21,7 +36,7 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, false))
 }
 
 /// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:
@@ -48,7 +63,7 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
         .or_else(|| doc.descendants().find(|n| is(n, "datasets")))?;
     let data = datasets.children().find(|n| is(n, "data"))?;
-    Some(to_node(data, 0))
+    Some(to_node(data, 0, false))
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
