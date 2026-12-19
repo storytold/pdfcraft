@@ -21,12 +21,12 @@ const MAX_IMAGE_WORKERS: usize = 8;
 const IMAGE_MEMORY: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// Page `page` drawn at `dpi` and encoded as `format`, saying it was drawn at `used` dpi.
-fn draw_image(renderer: &mut PageRenderer, page: usize, dpi: f64, format: ImageFormat, used: f64) -> Result<Vec<u8>, String> {
+fn draw_image(renderer: &mut PageRenderer, page: usize, dpi: f64, format: ImageFormat, color: ImageColor, used: f64) -> Result<Vec<u8>, String> {
     let r = renderer.render(RenderRequest { page, scale: (dpi.clamp(18.0, 1200.0) / 72.0) as f32, ..Default::default() });
     if let Some(e) = r.error {
         return Err(format!("page {}: {e}", page + 1));
     }
-    encode_image(r.width, r.height, &r.rgba, format, used)
+    encode_image_in(r.width, r.height, &r.rgba, format, color, used)
 }
 
 /// Tells the workers of [`Exporter::images`] to stop when dropped.
@@ -53,6 +53,8 @@ pub struct Exporter {
     pages: usize,
     /// Each page's displayed size in points, for [`Exporter::dpi_used`].
     sizes: Vec<(f32, f32)>,
+    /// What [`Exporter::image`] and [`Exporter::images`] write: colour unless [`Exporter::with_color`] says gray.
+    color: ImageColor,
 }
 
 /// What an export needs from a document, as plain values that can move to a worker thread.
@@ -120,7 +122,15 @@ impl Exporter {
             config: src.config,
             pages: src.pages,
             sizes: src.sizes,
+            color: ImageColor::Rgb,
         }
+    }
+
+    /// An exporter whose [`Exporter::image`] and [`Exporter::images`] files are in `color`.
+    #[must_use]
+    pub fn with_color(mut self, color: ImageColor) -> Self {
+        self.color = color;
+        self
     }
 
     /// The resolution page `page` is actually exported at when asked for `dpi`: lower than asked
@@ -152,7 +162,7 @@ impl Exporter {
     pub fn image(&mut self, page: usize, dpi: f64, format: ImageFormat) -> Result<Vec<u8>, String> {
         self.check(page)?;
         let used = self.dpi_used(page, dpi);
-        draw_image(&mut self.renderer, page, dpi, format, used)
+        draw_image(&mut self.renderer, page, dpi, format, self.color, used)
     }
 
     /// Pages `pages` as image files of `format`, handed to `sink` in order with their page
@@ -191,7 +201,7 @@ impl Exporter {
         }
         let used: Vec<f64> = pages.iter().map(|p| self.dpi_used(*p, dpi)).collect();
         let count = self.pages;
-        let (bytes, config) = (&self.bytes, &self.config);
+        let (bytes, config, color) = (&self.bytes, &self.config, self.color);
         let next = AtomicUsize::new(0);
         let stop = AtomicBool::new(false);
         // How many pages `sink` has taken; a worker waits while its page is `workers` past it.
@@ -221,7 +231,7 @@ impl Exporter {
                                 break;
                             }
                             let img = if page < count {
-                                catch_unwind(AssertUnwindSafe(|| draw_image(renderer, page, dpi, format, used)))
+                                catch_unwind(AssertUnwindSafe(|| draw_image(renderer, page, dpi, format, color, used)))
                                     .unwrap_or_else(|_| Err(format!("page {}: the export crashed", page + 1)))
                             } else {
                                 Err(format!("page {} does not exist", page + 1))
@@ -321,10 +331,23 @@ impl Exporter {
 /// so other programs show and print it at the page's size. A PNG says nothing: its `pHYs` counts
 /// pixels per metre, so 72 dpi would read back as 72.009 and a page made from it would shrink.
 pub fn encode_image(width: u32, height: u32, premultiplied: &[u8], format: ImageFormat, dpi: f64) -> Result<Vec<u8>, String> {
-    match format {
-        ImageFormat::Png => encode_png(width, height, premultiplied),
-        ImageFormat::Jpeg { quality } => encode_jpeg(width, height, premultiplied, quality, dpi),
-        ImageFormat::Tiff => encode_tiff(width, height, premultiplied, dpi),
+    encode_image_in(width, height, premultiplied, format, ImageColor::Rgb, dpi)
+}
+
+/// [`encode_image`] in `color`. Gray is written as a true one-channel image in every format, from
+/// the page composited over white, including for PNG.
+pub fn encode_image_in(width: u32, height: u32, premultiplied: &[u8], format: ImageFormat, color: ImageColor, dpi: f64) -> Result<Vec<u8>, String> {
+    match (format, color) {
+        (ImageFormat::Png, ImageColor::Rgb) => encode_png(width, height, premultiplied),
+        (ImageFormat::Png, ImageColor::Gray) => {
+            check_raster(width, height, premultiplied)?;
+            let img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Gray, over_white_gray(premultiplied))
+                .map_err(|e| e.to_string())?;
+            let opts = craft_image_codecs::EncodeOptions { png_compression: craft_image_codecs::PngCompression::Fast, ..Default::default() };
+            craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &opts).map_err(|e| e.to_string())
+        }
+        (ImageFormat::Jpeg { quality }, color) => encode_jpeg_in(width, height, premultiplied, quality, color, dpi),
+        (ImageFormat::Tiff, color) => encode_tiff_in(width, height, premultiplied, color, dpi),
     }
 }
 
@@ -357,6 +380,16 @@ pub fn encode_png(width: u32, height: u32, premultiplied: &[u8]) -> Result<Vec<u
     let img = craft_image_codecs::Image::from_u8(width, height, layout, data).map_err(|e| e.to_string())?;
     let opts = craft_image_codecs::EncodeOptions { png_compression: craft_image_codecs::PngCompression::Fast, ..Default::default() };
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &opts).map_err(|e| e.to_string())
+}
+
+/// The colours an exported page is written in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageColor {
+    /// The page as drawn: RGB, with alpha preserved for a translucent PNG.
+    #[default]
+    Rgb,
+    /// One channel of luma (Rec. 601: 0.299 R + 0.587 G + 0.114 B), for smaller files and grayscale workflows.
+    Gray,
 }
 
 /// Image file formats for Export ▸ Image.
@@ -406,22 +439,44 @@ fn check_raster(width: u32, height: u32, premultiplied: &[u8]) -> Result<(), Str
 
 /// Premultiplied RGBA composited over white → RGB.
 fn over_white(premultiplied: &[u8]) -> Vec<u8> {
+    premultiplied.as_chunks::<4>().0.iter().flat_map(rgb_over_white).collect()
+}
+
+fn rgb_over_white(p: &[u8; 4]) -> [u8; 3] {
+    let k = 255 - p[3];
+    [p[0].saturating_add(k), p[1].saturating_add(k), p[2].saturating_add(k)]
+}
+
+/// Premultiplied RGBA composited over white → one luma byte per pixel (Rec. 601, rounded).
+fn over_white_gray(premultiplied: &[u8]) -> Vec<u8> {
     premultiplied
         .as_chunks::<4>()
         .0
         .iter()
-        .flat_map(|p| {
-            let k = 255 - p[3];
-            [p[0].saturating_add(k), p[1].saturating_add(k), p[2].saturating_add(k)]
+        .map(|p| {
+            let [r, g, b] = rgb_over_white(p).map(u32::from);
+            ((299 * r + 587 * g + 114 * b + 500) / 1000) as u8
         })
         .collect()
 }
 
+/// Premultiplied RGBA over white, as the channels `color` writes.
+fn flattened(premultiplied: &[u8], color: ImageColor) -> (craft_image_codecs::ChannelLayout, Vec<u8>) {
+    match color {
+        ImageColor::Rgb => (craft_image_codecs::ChannelLayout::Rgb, over_white(premultiplied)),
+        ImageColor::Gray => (craft_image_codecs::ChannelLayout::Gray, over_white_gray(premultiplied)),
+    }
+}
+
 /// Premultiplied RGBA → baseline JPEG at `dpi` (pages are opaque: transparency becomes white paper).
 pub fn encode_jpeg(width: u32, height: u32, premultiplied: &[u8], quality: u8, dpi: f64) -> Result<Vec<u8>, String> {
+    encode_jpeg_in(width, height, premultiplied, quality, ImageColor::Rgb, dpi)
+}
+
+fn encode_jpeg_in(width: u32, height: u32, premultiplied: &[u8], quality: u8, color: ImageColor, dpi: f64) -> Result<Vec<u8>, String> {
     check_raster(width, height, premultiplied)?;
-    let rgb = over_white(premultiplied);
-    let mut img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgb, rgb).map_err(|e| e.to_string())?;
+    let (layout, pixels) = flattened(premultiplied, color);
+    let mut img = craft_image_codecs::Image::from_u8(width, height, layout, pixels).map_err(|e| e.to_string())?;
     let d = dpi.round() as f32;
     img.meta.dpi = Some((d, d));
     let opts = craft_image_codecs::EncodeOptions { jpeg_quality: quality.clamp(1, 100), embed_metadata: true, ..Default::default() };
@@ -430,9 +485,13 @@ pub fn encode_jpeg(width: u32, height: u32, premultiplied: &[u8], quality: u8, d
 
 /// Premultiplied RGBA → TIFF (RGB, LZW-compressed) at `dpi`.
 pub fn encode_tiff(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> Result<Vec<u8>, String> {
+    encode_tiff_in(width, height, premultiplied, ImageColor::Rgb, dpi)
+}
+
+fn encode_tiff_in(width: u32, height: u32, premultiplied: &[u8], color: ImageColor, dpi: f64) -> Result<Vec<u8>, String> {
     check_raster(width, height, premultiplied)?;
-    let rgb = over_white(premultiplied);
-    let mut img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgb, rgb).map_err(|e| e.to_string())?;
+    let (layout, pixels) = flattened(premultiplied, color);
+    let mut img = craft_image_codecs::Image::from_u8(width, height, layout, pixels).map_err(|e| e.to_string())?;
     let d = dpi as f32;
     img.meta.dpi = Some((d, d));
     let opts =
@@ -480,7 +539,7 @@ mod image_name_tests {
 
 #[cfg(test)]
 mod raster_tests {
-    use super::{ImageFormat, encode_image, encode_png};
+    use super::{ImageColor, ImageFormat, encode_image, encode_image_in, encode_png};
 
     const FORMATS: [ImageFormat; 3] = [ImageFormat::Png, ImageFormat::Jpeg { quality: 90 }, ImageFormat::Tiff];
 
@@ -509,6 +568,15 @@ mod raster_tests {
         assert_eq!(pixels, [128, 0, 64, 128, 0, 0, 0, 0, 10, 20, 30, 255]);
     }
 
+    #[test]
+    fn grayscale_raster_composites_transparency_over_white() {
+        let rgba = [[0, 0, 0, 0], [0, 0, 0, 128], [255, 0, 0, 255]];
+        let png = encode_image_in(3, 1, rgba.as_flattened(), ImageFormat::Png, ImageColor::Gray, 72.0).unwrap();
+        let (layout, pixels) = decode(&png);
+        assert_eq!(layout, craft_image_codecs::ChannelLayout::Gray);
+        assert_eq!(pixels, [255, 127, 76]);
+    }
+
     /// A buffer that is not exactly `width × height` RGBA pixels is an error in every format,
     /// opaque or not. A partial trailing pixel used to be dropped and the rest written as a
     /// valid image, and a buffer too short for its size panicked in the JPEG and TIFF encoders.
@@ -526,6 +594,7 @@ mod raster_tests {
         for format in FORMATS {
             for (what, width, height, data) in cases {
                 assert!(encode_image(width, height, data, format, 72.0).is_err(), "{}, {what}", format.label());
+                assert!(encode_image_in(width, height, data, format, ImageColor::Gray, 72.0).is_err(), "gray {}, {what}", format.label());
             }
         }
     }
