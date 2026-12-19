@@ -64,7 +64,7 @@ pub const MAX_VERIFY_BYTES: u64 = 4 << 30;
 /// The default search roots: [`ADDONS_FOLDER`] under each model search directory, in its order.
 #[must_use]
 pub fn default_roots() -> Vec<PathBuf> {
-    crate::Models::search_dirs().into_iter().map(|d| d.join(ADDONS_FOLDER)).collect()
+    crate::model_search_dirs().into_iter().map(|d| d.join(ADDONS_FOLDER)).collect()
 }
 
 /// One discovered model folder.
