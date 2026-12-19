@@ -3209,30 +3209,59 @@ fn a_drag_across_columns_of_running_text_keeps_reading_order() {
 /// left-then-right order, and a triple click stays inside its column.
 #[test]
 fn three_columns_of_running_text_keep_their_gutters() {
-    let mut v = Vec::new();
-    let rows = [
-        "A line of running text",
-        "of the middle column",
-        "that reads down the page",
-        "for several ordinary rows",
-        "until it ends here and",
-        "the next column starts",
-    ];
-    for x in [10.0, 210.0, 410.0] {
-        for (row, s) in rows.iter().enumerate() {
-            word(&mut v, s, x, 10.0 + row as f32 * 14.0, 6.0);
+    // The far-left column shares the middle column's rows (aligned) or not (staggered): neither
+    // may count as a second line beside the middle-right gutter.
+    for stagger in [0.0, 7.0] {
+        let mut v = Vec::new();
+        let rows = [
+            "A line of running text",
+            "of the middle column",
+            "that reads down the page",
+            "for several ordinary rows",
+            "until it ends here and",
+            "the next column starts",
+        ];
+        for (col, x) in [10.0, 210.0, 410.0].into_iter().enumerate() {
+            for (row, s) in rows.iter().enumerate() {
+                word(&mut v, s, x, 10.0 + row as f32 * 14.0 + if col == 0 { stagger } else { 0.0 }, 6.0);
+            }
         }
+        let t = layout(v);
+        let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+        let mid = at(210.0, 24.0);
+        let (first, last) = t.line_at(mid).expect("a line");
+        assert!(
+            t.glyphs[first..=last].iter().all(|g| g.rect[0] >= 210.0 && g.rect[2] < 410.0),
+            "stagger {stagger}: the middle column alone: {first}..={last}"
+        );
+        // A drag from the middle column into the right keeps left-then-right order.
+        let right = at(410.0, 10.0);
+        let x = Some((t.glyphs[right].rect[0] + t.glyphs[right].rect[2]) / 2.0);
+        assert_eq!(t.visual_between(mid, right + 2, x), None, "stagger {stagger}: reading order across the middle-right gutter");
     }
-    let t = layout(v);
-    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
-    let mid = at(210.0, 24.0);
-    let (first, last) = t.line_at(mid).expect("a line");
-    assert!(t.glyphs[first..=last].iter().all(|g| g.rect[0] >= 210.0 && g.rect[2] < 410.0), "the middle column alone: {first}..={last}");
-    // A drag from the middle column into the right keeps left-then-right order: the far-left
-    // column shares the middle column's rows and must not count as a second line on them.
-    let right = at(410.0, 10.0);
-    let x = Some((t.glyphs[right].rect[0] + t.glyphs[right].rect[2]) / 2.0);
-    assert_eq!(t.visual_between(mid, right + 2, x), None, "reading order across the middle-right gutter");
+}
+
+/// Solid-set rows at a pitch of one em or less: boxes that touch (pitch 10) or overlap without
+/// one's centre falling in the other (pitch 9) stay separate rows; only a centre inside the other
+/// box joins them, the same test `one_a_row` applies.
+#[test]
+fn one_per_row_keeps_touching_and_overlapping_lines_apart() {
+    let line = |y: f32| [10.0, y, 100.0, y + 10.0];
+    for pitch in [10.0, 9.0] {
+        let rows = one_per_row((0..3).map(|k| line(10.0 + k as f32 * pitch)).collect(), |a, _| *a);
+        assert_eq!(rows.len(), 3, "pitch {pitch}: touching or overlapping lines stay rows");
+    }
+    assert_eq!(one_per_row(vec![line(10.0), line(12.0)], |a, _| *a).len(), 1, "a centre inside the other box is one row");
+}
+
+/// Only the column nearest the gutter counts: a farther column, and its short lines', evidence
+/// is dropped, while the nearest column's shortest line still counts.
+#[test]
+fn nearest_column_drops_a_farther_column() {
+    let near = vec![[100.0, 0.0, 200.0, 10.0], [100.0, 12.0, 190.0, 22.0], [100.0, 24.0, 120.0, 34.0]];
+    let mut all = near.clone();
+    all.push([0.0, 0.0, 40.0, 10.0]);
+    assert_eq!(nearest_column(all, true), near, "the far column is dropped, the short line kept");
 }
 
 /// A column of running text beside a short sidebar (not a table: most of its rows have nothing

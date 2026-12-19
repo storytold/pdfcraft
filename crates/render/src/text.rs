@@ -58,21 +58,55 @@ fn quad_contains(quad: &[[f32; 2]; 4], x: f32, y: f32) -> bool {
     positive != negative
 }
 
-/// One line per row of `lines`: lines whose vertical ranges overlap are one row, and `nearer`
-/// keeps the one that matters (the line nearest the gutter).
+/// Whether `a` and `b` sit on one row, by the same centre test `running_text_beside`'s
+/// `one_a_row` uses: one's vertical centre falls in the other's box.
+fn same_row(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    let (ca, cb) = ((a[1] + a[3]) / 2.0, (b[1] + b[3]) / 2.0);
+    (b[1]..=b[3]).contains(&ca) || (a[1]..=a[3]).contains(&cb)
+}
+
+/// One line per row of `lines`, keeping the one `nearer` picks. Rows are grouped by
+/// [`same_row`], not by touching boxes: solid-set text at a pitch of one em or less would
+/// otherwise chain every line into one row.
 fn one_per_row(mut lines: Vec<[f32; 4]>, nearer: impl Fn(&[f32; 4], &[f32; 4]) -> [f32; 4]) -> Vec<[f32; 4]> {
     lines.sort_by(|a, b| a[1].total_cmp(&b[1]));
-    let mut rows: Vec<([f32; 4], f32)> = Vec::new();
+    let mut rows: Vec<[f32; 4]> = Vec::new();
     for r in lines {
         match rows.last_mut() {
-            Some((kept, bottom)) if r[1] <= *bottom => {
-                *bottom = bottom.max(r[3]);
-                *kept = nearer(kept, &r);
-            }
-            _ => rows.push((r, r[3])),
+            Some(kept) if same_row(kept, &r) => *kept = nearer(kept, &r),
+            _ => rows.push(r),
         }
     }
-    rows.into_iter().map(|(kept, _)| kept).collect()
+    rows
+}
+
+/// The run of `lines` nearest a gutter: sorted from the gutter outward, ended where a line no
+/// longer reaches the run's far edge. A column further away starts its own run and is dropped,
+/// while a short line of the nearest column (it starts at that column's margin) still counts.
+fn nearest_column(mut lines: Vec<[f32; 4]>, from_left: bool) -> Vec<[f32; 4]> {
+    if from_left {
+        lines.sort_by(|a, b| b[2].total_cmp(&a[2]));
+    } else {
+        lines.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    }
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    let mut edge = f32::NAN;
+    for r in lines {
+        let reaches = if from_left { r[2] >= edge } else { r[0] <= edge };
+        if out.is_empty() || reaches {
+            edge = if out.is_empty() {
+                if from_left { r[0] } else { r[2] }
+            } else if from_left {
+                edge.min(r[0])
+            } else {
+                edge.max(r[2])
+            };
+            out.push(r);
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// One glyph on the page.
@@ -757,8 +791,11 @@ impl PageText {
             one_a_row && w >= gutter * 0.5 && w >= tallest * RUNNING_TEXT_EMS && starts * 2 >= n && ends * 2 >= n
         };
         let reach = hi.max(g1 + gutter);
-        let left = one_per_row(lines.values().filter(|r| r[2] <= g0).copied().collect(), |a, b| if b[2] > a[2] { *b } else { *a });
-        let right = one_per_row(lines.values().filter(|r| r[0] >= g1 && r[0] <= reach).copied().collect(), |a, b| if b[0] < a[0] { *b } else { *a });
+        let left =
+            one_per_row(nearest_column(lines.values().filter(|r| r[2] <= g0).copied().collect(), true), |a, b| if b[2] > a[2] { *b } else { *a });
+        let right = one_per_row(nearest_column(lines.values().filter(|r| r[0] >= g1 && r[0] <= reach).copied().collect(), false), |a, b| {
+            if b[0] < a[0] { *b } else { *a }
+        });
         left.len() <= SIDE_BY_SIDE_LINES && right.len() <= SIDE_BY_SIDE_LINES && column(left) && column(right)
     }
 
