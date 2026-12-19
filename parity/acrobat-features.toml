@@ -1997,11 +1997,34 @@ evidence = [
   "crates/engine/src/text_script.rs::text_with_characters_unicode_cannot_raise_toggles_back",
   "crates/ui-egui/src/tools/edit_text_ui.rs::superscript_and_subscript_conversion",
   "crates/ui-egui/tests/it/editing.rs::the_format_panel_toggles_superscript_and_subscript_on_selection",
+  "crates/ui-egui/tests/it/script_noop.rs::script_buttons_with_nothing_to_raise_leave_hidden_text_bytes_history_and_saved_pixels_unchanged",
+  "crates/ui-egui/tests/it/script_noop.rs::superscript_on_hidden_text_raises_it_and_shows_it",
+  "crates/ui-egui/tests/it/script_noop.rs::a_superscript_another_program_wrote_shows_pressed_and_goes_back_on_the_baseline",
+  "crates/ui-egui/src/tools/edit_text_ui.rs::a_size_picked_with_superscript_is_the_size_it_is_raised_from",
+  "crates/ui-egui/src/tools/edit_text_ui.rs::a_pending_script_is_a_change_until_it_is_applied",
   "crates/automation/tests/it/automation.rs::superscript_and_subscript_through_tools",
   "crates/engine/src/text_script.rs::mixed_plain_and_scripted_text_normalizes_instead_of_round_tripping",
   "crates/automation/tests/it/automation.rs::mixed_script_tools_normalize_but_undo_restores_the_exact_mixture",
+  "crates/automation/tests/it/text_rise.rs::superscript_raises_and_shrinks_the_run_and_keeps_its_characters_and_font",
+  "crates/automation/tests/it/text_rise.rs::subscript_lowers_the_run_less_than_superscript_raises_it",
+  "crates/automation/tests/it/text_rise.rs::characters_mode_keeps_the_unicode_conversion",
+  "crates/automation/tests/it/text_rise.rs::a_superscript_from_another_producer_reads_as_raised_and_goes_back_to_the_size_around_it",
+  "crates/edit/src/text_rise_tests.rs::a_raised_range_keeps_the_line_baseline_around_it",
+  "crates/edit/src/text_rise_tests.rs::a_rise_that_is_not_finite_or_too_large_is_refused",
+  "crates/automation/tests/it/text_rise.rs::the_size_and_distance_are_settings",
+  "crates/automation/tests/it/text_rise.rs::a_range_of_only_spaces_is_no_edit",
+  "crates/automation/tests/it/text_rise.rs::superscript_on_hidden_text_leaves_it_hidden_and_searchable_after_save",
+  "crates/automation/tests/it/text_rise.rs::a_paragraph_that_ends_in_hidden_text_is_refused_too",
+  "crates/engine/src/text_script.rs::runs_read_the_script_of_every_run_and_skip_spaces",
+  "crates/engine/src/text_script.rs::rise_ranges_raise_and_lower_plain_text_at_the_ratios",
+  "crates/engine/src/text_script.rs::a_raised_run_goes_back_at_the_size_around_it",
+  "crates/edit/src/text_rise_tests.rs::a_lowered_run_that_abuts_the_text_before_it_stays_in_its_paragraph",
+  "crates/engine/src/text_script.rs::other_ratios_set_the_size_and_distance",
+  "crates/automation/tests/it/text_rise.rs::a_paragraph_of_more_runs_than_one_edit_styles_is_raised",
+  "crates/automation/tests/it/text_rise.rs::a_zero_distance_for_the_script_asked_for_is_refused",
+  "crates/edit/src/text_rise_tests.rs::an_underlined_raised_range_is_underlined_where_it_is_drawn",
 ]
-notes = "Toggled in the Format text panel for the selection, and headlessly with text_script on a paragraph or a byte range of it; each toggle of a paragraph is one undo step. Uses Unicode superscript and subscript forms (2 ↔ ²) rather than text rise (Ts) and font scaling, so the font must provide the corresponding glyphs and extracted text contains the Unicode characters. Characters Unicode has no form for (q, most capitals in subscript) stay unchanged and do not determine script state. Two toggles restore uniformly plain or uniformly scripted inputs. Mixed input normalizes (H₂2 → H₂₂ → H22), so a second toggle does not recover the original mixture; Undo restores the exact prior text. The mathematical minus sign U+2212 has its own script mapping, while ASCII hyphen-minus stays unchanged."
+notes = "Edit a PDF ▸ Format text ▸ Superscript and Subscript on a paragraph being edited (the selection, or all of it), and headlessly text_script on a paragraph or a byte range of it (one undo step per toggle), keep the selected runs' characters and font and draw them at 0.6 of the size around them on a baseline moved by text rise (Ts): +0.34 of that size for superscript, -0.18 for subscript. The standard sets no size or distance, so text_script takes size_ratio, superscript_rise and subscript_drop to change them; the panel uses the defaults. Find, copy and extraction still read the plain characters, the toggle reads back from the runs' rise (also in files from other producers), and the result survives save and reopen. Pressing it on runs already in that script puts them back on the baseline at the size around them. text_script refuses a paragraph with hidden text (rendering mode 3, an OCR layer) in any run and leaves it unchanged rather than drawn over the scan; the panel does not refuse it: Superscript or Subscript on hidden text rewrites it raised, smaller and shown, as any edit of hidden text does (text_edit with ranges that carry a rise can draw it the same way). Partial: the panel has no control for the ratios, and text being added (which has no runs yet) still converts characters to their Unicode superscript and subscript forms (2 ↔ ²), as text_script does with mode characters. In that conversion the font must provide the glyphs and extracted text contains the Unicode characters; characters Unicode has no form for (q, most capitals in subscript) stay unchanged and do not determine script state; mixed input normalizes (H₂2 → H₂₂ → H22), and Undo restores the exact prior text. The mathematical minus sign U+2212 has its own mapping, while ASCII hyphen-minus stays unchanged."
 
 [[feature]]
 id = "edit.paragraph-alignment"
@@ -2286,8 +2309,12 @@ evidence = [
   "crates/edit/tests/it/image_opacity.rs::setting_opacity_again_replaces_it_instead_of_stacking",
   "crates/edit/tests/it/image_opacity.rs::placed_artwork_takes_the_opacity",
   "crates/automation/tests/it/image_opacity.rs::image_edit_sets_opacity_that_renders_undoes_and_saves",
+  "crates/ui-egui/tests/it/image_opacity.rs::the_picture_menu_sets_the_image_opacity",
+  "crates/ui-egui/tests/it/object_properties.rs::x_typed_in_the_panel_moves_the_image_and_undo_restores_it",
+  "crates/ui-egui/tests/it/object_properties.rs::opacity_typed_in_the_panel_is_one_undo_step",
+  "crates/ui-egui/tests/it/object_properties.rs::a_locked_aspect_scales_the_height_with_the_width",
 ]
-notes = "The image_edit action opacity sets an image or placed artwork to any value from 0 to 1, and page_images reports the fill opacity (ca) each is drawn at by the page's own graphics states: a soft mask, a transparency group around it or a form's own opacity is not counted, so it is not the full rendered opacity. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately, and artwork that sets its own opacity is refused. Text colour is in Edit text. Still missing: text opacity, recolouring vector paths (edit.vector-edit), a properties panel showing colour space and font, and Convert colour on a selection."
+notes = "Edit mode: right-click an image or placed artwork ▸ Opacity (100, 75, 50 or 25%); image_edit action opacity takes any value from 0 to 1, and page_images reports the fill opacity (ca) each is drawn at by the page's own graphics states: a soft mask, a transparency group around it or a form's own opacity is not counted, so it is not the full rendered opacity. Setting it again replaces the value; Form artwork without a transparency group fades each shape it draws separately, and artwork that sets its own opacity is refused. Text colour is in Edit text. The Properties side panel (rail icon, View > Side panels, the picture menu's Properties item, `ui.panel properties`) shows the selected image's X, Y, Width and Height in the app's units with an aspect lock, its opacity, rotate and flip buttons, Replace and Save image as, its pixel size and resolution; each committed value is one undo step. Images only. Still missing: text opacity, recolouring vector paths (edit.vector-edit), colour space and font in the panel, panel sections for text and drawings, and Convert colour on a selection."
 
 [[feature]]
 id = "edit.link-create"
@@ -2682,7 +2709,7 @@ status = "shipped"
 commands = ["edit.edit_text"]
 tools = ["text_edit"]
 evidence = ["crates/edit/src/tests.rs::paragraphs_take_new_formatting", "crates/ui-egui/tests/it/editing.rs::the_format_panel_restyles_the_paragraph_being_edited", "crates/automation/tests/it/automation.rs::editing_existing_text_through_tools", "crates/ui-egui/tests/it/content.rs::format_text_panel_sets_alignment_and_bold_for_the_armed_style"]
-notes = "Edit a PDF ▸ Format text, laid out as Acrobat's panel, for the paragraph being edited and for added text: font (the source font kept, the document's fonts, families, installed or loaded font files), size, colour, alignment, bold and italic, line spacing, horizontal scale and character spacing; each change applies at once as one undo step, keeping the paragraph open. Shown disabled with a Planned tooltip until they exist: bulleted and numbered lists (edit.lists), superscript and subscript (edit.text-super-subscript), paragraph spacing, and underline, line spacing and horizontal scale on added text. UI tests lost in the craft framework port (#8160), still to replace: `format_text_rows_line_up_and_fit_the_panel`."
+notes = "Edit a PDF ▸ Format text, laid out as Acrobat's panel, for the paragraph being edited and for added text: font (the source font kept, the document's fonts, families, installed or loaded font files), size, colour, alignment, bold and italic, line spacing, horizontal scale and character spacing; each change applies at once as one undo step, keeping the paragraph open. Shown disabled with a Planned tooltip until they exist: bulleted and numbered lists (edit.lists), paragraph spacing, underline, line spacing and horizontal scale on added text, and superscript and subscript on added text already placed on the page and on the style armed for the next added text (text still being typed converts its characters instead: edit.text-super-subscript). UI tests lost in the craft framework port (#8160), still to replace: `format_text_rows_line_up_and_fit_the_panel`."
 
 [[feature]]
 id = "edit.adobe-express-edits"
@@ -3287,6 +3314,18 @@ commands = []
 tools = []
 evidence = []
 notes = ""
+
+[[feature]]
+id = "organize.scale-pages"
+title = "Scale page contents to a new size (fit or fill)"
+area = "D"
+tier = "P2"
+milestone = "M11"
+status = "partial"
+commands = ["page.scale"]
+tools = ["page_scale", "page_scale_shared_measures"]
+evidence = ["crates/organize/src/scale_tests.rs::fit_shrinks_the_whole_page_inside_the_new_size_and_centres_it", "crates/organize/src/scale_tests.rs::destinations_to_a_scaled_page_move_wherever_they_are", "crates/automation/tests/it/automation.rs::scaling_pages_to_a_size_through_tools", "crates/automation/tests/it/automation.rs::page_scale_takes_user_unit_sizes_and_returns_its_repairs", "crates/engine/src/tests.rs::scaling_pages_needs_the_comments_permission_too", "crates/ui-egui/tests/it/page_scale.rs::scaling_the_selected_page_resizes_that_page_alone_and_one_undo_restores_it", "crates/ui-egui/tests/it/page_scale.rs::fill_scales_the_content_more_than_fit", "crates/ui-egui/tests/it/page_scale.rs::a_size_the_engine_refuses_stops_ok_and_says_why", "crates/organize/src/scale_tests.rs::reuse_points_the_scaled_pages_at_the_matching_scale", "crates/automation/tests/it/automation.rs::page_scale_lists_a_shared_scale_and_reuses_a_match", "crates/ui-egui/tests/it/page_scale_shared.rs::a_shared_scale_asks_and_an_existing_match_is_used_and_undone", "crates/ui-egui/tests/it/page_scale_shared.rs::cancelling_the_question_scales_nothing"]
+notes = "Scale pages in the Organize Pages panel (page.scale) and the page_scale tool. Sizes are taken at the /UserUnit a reader applies. Needs the modify and comment permissions, since comments move with the content. Refused, with nothing changed: an empty page list, a size whose boxes a reader would replace with its default, a measuring scale pushed out of range, and a comment or bead shared with a page scaled differently or not at all. Destinations given as a page index move with their page; a remote go-to's page is left alone. The dialog takes a paper preset or a custom size in the preferences' unit, Fit or Fill, whether to match each page's orientation, and a page range; OK stays off, with the engine's own reason shown, while the size is not a finite number of at least a point a side (the dialog sets no upper limit, and a size a reader would replace is refused only once OK is pressed). The tool takes sizes in points. Content, fill patterns, comments, links, destinations and measuring scales move together; comment border widths and text sizes keep their size; geospatial measures are left as they were and reported in repairs, which the tool's result lists. Content that pops more graphics states than it pushes can escape the scaling. Thumbnails are not rescaled. A measuring scale also used by a page that is not scaled stays as it is there; the scaled pages get a copy of their own, or, when asked (the dialog asks only when such a scale is found; the tool takes shared_measures, and page_scale_shared_measures lists the shared scales), an existing rectilinear scale that reads the same after scaling: same units, later factors equal, the first factor close enough that a 1000 pt length shows the same to the last format's precision, and the same origin, area, angle, slope and axis-ratio formats. Matching works on measure dictionaries, not measurement groups."
 
 [[feature]]
 id = "organize.page-transitions"
@@ -9575,8 +9614,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["doc.compare"]
 tools = ["doc_compare"]
-evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools"]
-notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared; the GUI does not show it yet."
+evidence = ["crates/compare/src/lib.rs::finds_changed_regions", "crates/compare/src/similarity.rs::identical_pictures_score_highest_and_more_damage_scores_lower", "crates/engine/src/tests.rs::comparing_two_versions_of_a_document", "crates/automation/tests/it/automation.rs::comparing_documents_through_tools", "crates/ui-egui/tests/it/compare.rs::compare_panel_shows_each_pages_similarity", "crates/ui-egui/tests/it/compare.rs::compare_panel_says_how_many_pages_were_not_scored", "crates/ui-egui/src/workflows/compare_ui.rs::percent_never_reads_100_for_a_page_with_a_listed_difference"]
+notes = "Pages rendered at 72 dpi and compared page by page; differing regions shaded orange where no text change explains them. Automation also reports each page's structural similarity (SSIM on luma), null for a page that could not be compared. The Compare panel keeps a \"Page similarity\" section, collapsed at first, with one row per scored page (\"New file, page n: x% alike\"), never 100% for a page whose rendering differs or that has a listed visual difference (the score is on luma, so a colour-only change can score 1), and a line saying how many pages in the compared range were not scored."
 
 [[feature]]
 id = "misc.compare-side-by-side"
