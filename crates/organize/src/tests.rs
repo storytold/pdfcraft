@@ -4742,6 +4742,25 @@ fn split_pages_cut_each_page_into_its_cells_in_reading_order() {
     }
 }
 
+/// eliets2 on #5587: the parts of a split page share its fonts and images; each part holding a
+/// copy of its own multiplied the file's size by the number of parts.
+#[test]
+fn split_parts_share_the_page_resources() {
+    let mut doc = doc_c();
+    let fonts = |doc: &Document| {
+        doc.object_numbers()
+            .into_iter()
+            .filter(|n| doc.get(ObjRef::new(*n, doc.generation(*n))).as_dict().is_some_and(|d| d.name(b"Type") == Some(b"Font")))
+            .count()
+    };
+    assert_eq!(fonts(&doc), 1);
+    split_pages(&mut doc, &[0, 1], 2, 2).unwrap();
+    assert_eq!(walk(&doc).unwrap().len(), 8);
+    assert_eq!(fonts(&doc), 1, "one font for all eight parts");
+    let doc = full_roundtrip(&doc);
+    assert_eq!(fonts(&doc), 1);
+}
+
 #[test]
 fn split_pages_refuse_what_they_cannot_do_and_change_nothing() {
     let mut doc = open(fixture());

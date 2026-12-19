@@ -166,8 +166,14 @@ pub fn import_pages(dst: &mut Document, src: &Document, src_pages: &[usize], at:
 /// [`import_pages`] within one document: `src` is a copy of `dst` as it was, object for object.
 /// The copies' links and GoTo actions keep the pages they name, which are still in `dst`, instead
 /// of losing every destination outside the pages copied (Split Pages, jpeskov on #5587).
+/// The copies share the pages' fonts, images and other resources, as Duplicate Pages' do, rather
+/// than each holding its own (eliets2 on #5587).
 pub(crate) fn copy_pages_in_place(dst: &mut Document, src: &Document, src_pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
-    import_pages_inner(dst, src, src_pages, at, FieldConflicts::Merge, true).map(|o| o.pages)
+    let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
+    let pages = import_pages_inner(dst, src, src_pages, at, FieldConflicts::Merge, true)?.pages;
+    let created = added_objects(dst, &before);
+    crate::dedupe::dedupe_resources(dst, &created, true);
+    Ok(pages)
 }
 
 /// What `import_pages_mapped` copied.
