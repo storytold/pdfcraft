@@ -252,7 +252,9 @@ impl ContentNames {
     }
 
     /// The names of `listed` that the content of `pages` uses with `Do`: `None` when one page's
-    /// content doesn't decode. Each distinct content is read once at most.
+    /// content doesn't decode. A content with a key ([`ContentKey::of`]) is read once in a call, and
+    /// not again for a later dictionary while what it draws fits in `room`; past the room it is read
+    /// again for each dictionary. A content with no key is read for each page that has it.
     fn drawn(&mut self, doc: &Document, pages: &[ObjRef], index: &HashMap<ObjRef, usize>, listed: &[Vec<u8>]) -> Option<HashSet<Vec<u8>>> {
         let listed: HashSet<&[u8]> = listed.iter().map(Vec::as_slice).collect();
         let mut drawn = HashSet::new();
