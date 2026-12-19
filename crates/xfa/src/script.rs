@@ -752,11 +752,19 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
 /// Lay the form out again from its template, data and overrides, replacing the pages and the
 /// generated fields (a script added a row or hid a subform).
 pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> {
+    rerender_keeping(doc, tpl, &HashMap::new())
+}
+
+/// [`rerender`], keeping what was typed into the fields that take no part in data binding
+/// (`<bind match="none"/>`): `typed` holds it by SOM, as [`crate::typed_values`] reads it from
+/// the AcroForm. No data holds it, so the new layout would otherwise give them the template's
+/// value back.
+pub fn rerender_keeping(doc: &mut Document, tpl: &Template, typed: &HashMap<String, String>) -> Result<Report, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;
     let data = parse_datasets(&packets.xdp);
     let ov = overrides(doc);
     let laid = apply_overrides(tpl, &ov);
-    let form = crate::layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
+    let form = crate::layout::layout_keeping(&laid, data.as_ref(), &ov, typed)?;
     if form.pages.is_empty() {
         return Err(XfaError::Malformed("the template laid out to no pages".into()));
     }

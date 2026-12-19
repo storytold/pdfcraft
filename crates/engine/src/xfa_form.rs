@@ -33,7 +33,7 @@ pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String
 }
 
 /// The form's fields as the XFA data layer wants them.
-fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
+pub(crate) fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
     use pdfcraft_forms::FieldKind as K;
     pdfcraft_forms::fields(doc)
         .into_iter()
@@ -266,12 +266,14 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
         cx.xfa_out.console.push(format!("{} field value(s) taken from the imported data", taken.len()));
     }
     // Not laid out again (a static form, or scripts off): fields the data no longer holds are
-    // emptied, so the data replaced is the data shown.
+    // emptied, so the data replaced is the data shown. A field that takes no part in data
+    // binding keeps its value: no data was ever its value.
     if cx.xfa.is_none() && calculate {
         let data = xfa_field_data(doc);
         let present: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &data).into_iter().map(|(n, _)| n).collect();
+        let unbound = pdfcraft_xfa::unbound_fields(doc, None, &data);
         for f in pdfcraft_forms::fields(doc) {
-            if present.contains(&f.name) || f.value.is_empty() {
+            if present.contains(&f.name) || unbound.contains(&f.name) || f.value.is_empty() {
                 continue;
             }
             use pdfcraft_forms::FieldKind as K;

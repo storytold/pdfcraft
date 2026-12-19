@@ -2,7 +2,7 @@ use super::common::clamp_opt;
 use super::field::auto_check_reserve;
 use super::{
     Access, Area, Ctx, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_MEASURES, Measured, Node, Para, Placement, Rect, SomIndices,
-    Subform, Ui, Value, data_path, text,
+    Subform, Ui, Value, text,
 };
 
 /// Where [`Layouter::pack_instances`] puts one object: the (child index, instance) steps to it, and
@@ -25,8 +25,10 @@ impl Layouter<'_> {
         let own = ctx.with_som(c, index);
         // Only containers recurse; their addresses are stable for the whole layout (the
         // template is borrowed, the root and page areas are held by the layouter). Without data
-        // every instance is alike, so one measurement serves them all.
-        let som = || if self.data.is_some() { own.som.clone() } else { String::new() };
+        // every instance is alike, so one measurement serves them all; what was typed into an
+        // unbound field tells instances apart too.
+        let by_instance = self.data.is_some() || self.typed.is_some_and(|t| !t.is_empty());
+        let som = || if by_instance { own.som.clone() } else { String::new() };
         let key = match node {
             Node::Subform(s) => Some((&**s as *const Subform as usize, avail_w.to_bits(), depth, som())),
             Node::Area(a) => Some((&**a as *const Area as usize, avail_w.to_bits(), depth, som())),
@@ -333,18 +335,17 @@ impl Layouter<'_> {
         if f.access == Access::NonInteractive { face } else { face.unscaled() }
     }
 
-    /// The height the text of a multi-line text field takes (its value in the data, else the
-    /// template's), for a field without a fixed height, which grows to hold its text. `ctx`
-    /// is the field's own (its SOM ends in the field) and `outer_para` the paragraph around it.
-    /// Zero for anything else. A nameless field takes no part in data binding (XFA 3.3 p. 194),
-    /// and its `ctx` ends in its parent: its text is the template's. So is a non-interactive
-    /// `match="none"` field's; an interactive one is measured by the data its widget shows.
+    /// The height the text of a multi-line text field takes (the value it shows: the data's,
+    /// else the template's), for a field without a fixed height, which grows to hold its text.
+    /// `ctx` is the field's own (its SOM ends in the field) and `outer_para` the paragraph around
+    /// it. Zero for anything else. A nameless or `match="none"` field takes no part in data
+    /// binding (XFA 3.3 p. 194): it is measured by what was typed into it before the form was
+    /// laid out again, else by the template's text, as it is drawn.
     fn grown_text_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
         if !f.grows_with_text() {
             return 0.0;
         }
-        let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+        let value = self.held_value(f, &ctx.som).or_else(|| f.value.plain());
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
