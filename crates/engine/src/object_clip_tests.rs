@@ -255,3 +255,34 @@ fn several_objects_delete_last_first() {
     .unwrap();
     assert_eq!(order, [('t', 3), ('t', 1), ('i', 0), ('a', 2), ('a', 0)]);
 }
+
+/// A drawn line is picked where it shows, deleted alone or with a paragraph as one undo step,
+/// and the hit test reads the page again once the document changes.
+#[test]
+fn drawn_paths_are_hit_and_deleted_in_one_step() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let resources = format!("<< /Font << /F1 {HELVETICA} >> >>");
+    let bytes = pdf(&[("2 w 20 50 m 280 50 l S 0 0 1 rg 40 120 60 60 re f BT /F1 20 Tf 20 250 Td (Keep) Tj ET", &resources)], &[]);
+    let a = s.open("lines.pdf", None, bytes, None).unwrap();
+    let before = s.get(a).unwrap().editable_objects(0).unwrap();
+    let paths: Vec<_> = before.iter().filter(|o| o.target.kind == ObjectKind::Path).map(|o| o.target).collect();
+    assert_eq!(paths.len(), 2, "{before:?}");
+    let doc = s.get(a).unwrap();
+    assert_eq!(doc.path_at(0, [150.0, 50.5], 1.0), Some(paths[0].index), "on the line");
+    assert_eq!(doc.path_at(0, [70.0, 150.0], 0.0), Some(paths[1].index), "inside the fill");
+    assert_eq!(doc.path_at(0, [150.0, 90.0], 1.0), None, "between them");
+
+    let delete = Edit::delete_objects(0, vec![paths[0]]).unwrap();
+    assert!(matches!(&delete, Edit::DeleteObjects { objects, .. } if objects == &[paths[0]]), "{delete:?}");
+    s.apply(a, delete).unwrap();
+    assert_eq!(s.get(a).unwrap().can_undo(), Some("Delete content"));
+    assert_eq!(s.get(a).unwrap().path_at(0, [150.0, 50.5], 1.0), None, "the cache follows the edit");
+    let text = before.iter().find(|o| o.target.kind == ObjectKind::Text).map(|o| o.target).unwrap();
+    let rest = s.get(a).unwrap().editable_objects(0).unwrap();
+    let square = rest.iter().find(|o| o.target.kind == ObjectKind::Path).map(|o| o.target).unwrap();
+    s.apply(a, Edit::delete_objects(0, vec![square, text]).unwrap()).unwrap();
+    assert!(s.get(a).unwrap().editable_objects(0).unwrap().is_empty());
+    s.undo(a).unwrap();
+    s.undo(a).unwrap();
+    assert_eq!(s.get(a).unwrap().editable_objects(0).unwrap(), before, "each delete is one undo step");
+}

@@ -672,3 +672,199 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+/// A page that draws two lines (one blue) and a label, with nothing added.
+fn line_harness() -> Harness<'static, PdfCraftApp> {
+    drawing_harness("2 w 50 250 m 350 250 l S 0 0 1 RG 40 60 m 120 60 l S BT /F1 12 Tf 240 90 Td (Keep here) Tj ET")
+}
+
+/// A 400 × 500 page that draws `body` (Helvetica as /F1), open in Edit text at 100%.
+fn drawing_harness(body: &'static str) -> Harness<'static, PdfCraftApp> {
+    drawing_harness_with(body, None)
+}
+
+/// [`drawing_harness`], with `picture` (a Form's content, 100 × 100) as /Pic.
+fn drawing_harness_with(body: &'static str, picture: Option<&'static str>) -> Harness<'static, PdfCraftApp> {
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Pic 6 0 R >> >> >>"
+            .into(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ];
+    let picture = picture.unwrap_or("");
+    objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Length {} >>\nstream\n{picture}\nendstream", picture.len()));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.session = pdfcraft_engine::Session::new().with_clock(|| 1_700_000_000);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "lines.pdf", None, out.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+#[test]
+fn a_drawn_line_is_picked_up_on_its_stroke_and_dragged_as_one_undo_step() {
+    let mut h = line_harness();
+    let before = objects(&h);
+    let line = before.iter().find(|o| o.target.kind == pdfcraft_engine::ObjectKind::Path && o.rect[1] > 200.0).unwrap().clone();
+    // Empty space beside the line selects nothing.
+    let p = at(&h, 200.0, 200.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.query_all_by_label_contains("object selected").next().is_none());
+    // The line is 250 pt up a 500 pt page: 250 pt down from its top.
+    let (a, b) = (at(&h, 200.0, 250.0), at(&h, 230.0, 270.0));
+    drag(&mut h, a, b);
+    let after = objects(&h);
+    for old in &before {
+        let new = after.iter().find(|o| o.target == old.target).unwrap();
+        let shift = if old.target == line.target { [30.0, -20.0] } else { [0.0, 0.0] };
+        for i in 0..4 {
+            assert!((new.rect[i] - old.rect[i] - shift[i % 2]).abs() < 0.01, "{old:?} -> {new:?}");
+        }
+    }
+    h.get_by_label("1 object selected");
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Move object"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before);
+}
+
+/// A marquee takes the lines wholly inside it and the label it touches, not a line it only crosses;
+/// Delete then removes them together as one undo step.
+#[test]
+fn a_marquee_takes_whole_lines_and_delete_removes_them_in_one_step() {
+    let mut h = line_harness();
+    let before = objects(&h);
+    // From above-left of the short blue line (40–120 across, 440 down) to past the label, short of the long line.
+    let (a, b) = (at(&h, 30.0, 380.0), at(&h, 300.0, 450.0));
+    drag(&mut h, a, b);
+    h.get_by_label("2 objects selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    assert_eq!(after.len(), 1, "only the long line is left: {after:?}");
+    assert!(after[0].target.kind == pdfcraft_engine::ObjectKind::Path && after[0].rect[1] > 200.0);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Delete content"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(objects(&h), before);
+}
+
+/// The shape of drawn path `index` on the first page: its geometry's box and, for a straight line, its ends.
+fn path_shape(h: &Harness<'static, PdfCraftApp>, index: usize) -> ([f64; 4], Option<[[f64; 2]; 2]>) {
+    let app = h.state();
+    app.session.get(app.views[0].id).unwrap().path_shape(0, index).unwrap()
+}
+
+/// As in Acrobat, a selected line has a handle at each end: dragging one moves that end alone, as one undo step,
+/// and the line stays selected.
+#[test]
+fn a_selected_line_end_drags_on_its_own() {
+    let mut h = line_harness();
+    let p = at(&h, 200.0, 250.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    assert_eq!(path_shape(&h, 0).1, Some([[50.0, 250.0], [350.0, 250.0]]));
+    // The right end, 50 points up.
+    let (a, b) = (at(&h, 350.0, 250.0), at(&h, 350.0, 200.0));
+    drag(&mut h, a, b);
+    let ends = path_shape(&h, 0).1.expect("still a straight line");
+    for (got, want) in ends.iter().flatten().zip([50.0, 250.0, 350.0, 300.0]) {
+        assert!((got - want).abs() < 0.5, "{ends:?}");
+    }
+    h.get_by_label("1 object selected");
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Resize object"));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(path_shape(&h, 0).1, Some([[50.0, 250.0], [350.0, 250.0]]));
+}
+
+/// A selected shape has a box with corner and side handles: a corner drag resizes it, its stroke kept.
+#[test]
+fn a_selected_shape_resizes_by_its_corner() {
+    let mut h = drawing_harness("2 w 0 0 1 RG 100 150 200 100 re S");
+    // Its left side, 200 points down the page.
+    let p = at(&h, 100.0, 300.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.get_by_label("1 object selected");
+    assert_eq!(path_shape(&h, 0).0, [100.0, 150.0, 300.0, 250.0]);
+    // The bottom right corner, 50 points right and 30 down.
+    let (a, b) = (at(&h, 300.0, 350.0), at(&h, 350.0, 380.0));
+    drag(&mut h, a, b);
+    let bounds = path_shape(&h, 0).0;
+    for (got, want) in bounds.iter().zip([100.0, 120.0, 350.0, 250.0]) {
+        assert!((got - want).abs() < 0.5, "{bounds:?}");
+    }
+    let rect = objects(&h)[0].rect;
+    assert!((rect[2] - rect[0] - 252.0).abs() < 0.5, "the 2 pt stroke is not scaled: {rect:?}");
+    h.get_by_label("1 object selected");
+}
+
+/// A picture painted over a page-sized background shape is picked where it shows, as before shapes
+/// were selectable; a line painted over the picture is picked on its stroke.
+#[test]
+fn a_picture_over_a_background_shape_stays_selectable_and_a_line_over_it_is_picked() {
+    let mut h =
+        drawing_harness_with("0.9 g 0 0 400 500 re f q 1 0 0 1 100 200 cm /Pic Do Q 2 w 50 250 m 350 250 l S", Some("1 0.2 0.1 rg 0 0 100 100 re f"));
+    // On the line where it crosses the picture: the line, which Delete then removes alone.
+    let before = objects(&h);
+    let p = at(&h, 150.0, 250.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.image_selection.is_none(), "the picture is not selected");
+    h.get_by_label("1 object selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    let gone: Vec<_> = before.iter().filter(|o| !after.iter().any(|n| n.rect == o.rect)).collect();
+    assert!(
+        gone.len() == 1 && gone[0].target.kind == pdfcraft_engine::ObjectKind::Path && gone[0].rect[1] > 240.0,
+        "only the line is deleted: {gone:?}"
+    );
+    // On the picture: the picture, not the background under it.
+    let p = at(&h, 150.0, 220.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.image_selection.is_some(), "the picture is selected");
+    assert!(h.query_all_by_label_contains("object selected").next().is_none(), "no shape is selected");
+}
+
+/// A picture clipped to a triangle hides a line drawn before it only inside the triangle: a
+/// Shift-click on the line beside the triangle, though inside the picture's box, takes the line.
+#[test]
+fn a_shift_click_beside_a_clipped_picture_takes_the_line_it_does_not_cover() {
+    let mut h = drawing_harness_with(
+        "2 w 50 280 m 350 280 l S q 100 200 m 200 200 l 100 300 l h W n 1 0 0 1 100 200 cm /Pic Do Q",
+        Some("1 0.2 0.1 rg 0 0 100 100 re f"),
+    );
+    let before = objects(&h);
+    // 180 across and 280 up a 500-point page: outside the triangle, inside the picture's box.
+    let p = at(&h, 180.0, 220.0);
+    click(&mut h, p, Modifiers::SHIFT);
+    h.get_by_label("1 object selected");
+    h.key_press(Key::Delete);
+    h.run_steps(4);
+    let after = objects(&h);
+    let gone: Vec<_> = before.iter().filter(|o| !after.iter().any(|n| n.rect == o.rect)).collect();
+    assert!(gone.len() == 1 && gone[0].target.kind == pdfcraft_engine::ObjectKind::Path, "the line is taken: {gone:?}");
+}

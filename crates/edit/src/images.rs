@@ -56,6 +56,12 @@ pub struct PageImage {
 }
 
 impl PageImage {
+    /// Where its `Do` is among the operators of the page's streams joined, as
+    /// [`PagePath::paint_index`](crate::PagePath::paint_index) counts them: the larger is drawn over the other.
+    pub fn paint_index(&self) -> usize {
+        self.op
+    }
+
     /// Whether an active clip was written by PdfCraft's image crop tool.
     pub fn has_editor_crop(&self) -> bool {
         self.clips.iter().any(|clip| clip.app_crop)

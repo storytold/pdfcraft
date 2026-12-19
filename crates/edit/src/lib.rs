@@ -50,6 +50,7 @@ pub use rules::page_rules;
 pub mod objects;
 pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
+    transform_path,
 };
 
 mod flatten;
@@ -59,6 +60,8 @@ pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;
 pub use images::{ArrangeOrder, ImageChange, PageImage, change_image, page_images, reading_images, rect_to_rect, turn_about_centre, turn_by_degrees};
+pub mod paths;
+pub use paths::{PagePath, delete_paths, page_paths, path_at, selectable_paths, topmost_path_at};
 pub mod bidi;
 pub mod indic;
 mod linebreak;
