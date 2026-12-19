@@ -639,6 +639,169 @@ pub enum PageEvent {
     Close,
 }
 
+impl PageEvent {
+    fn action_key(self) -> &'static [u8] {
+        match self {
+            Self::Open => b"O",
+            Self::Close => b"C",
+        }
+    }
+}
+
+/// The page's primary action, with its JavaScript source when readable. An unknown chain
+/// count means the chain could not be walked completely within its bounds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageActionScript {
+    pub action_type: Option<String>,
+    pub script: Option<String>,
+    pub chained_actions: Option<usize>,
+}
+
+fn page_action_dictionary(doc: &Document, page: usize) -> Result<(ObjRef, pdfcraft_cos::Dict), FormError> {
+    let page_ref =
+        crate::page_refs(doc).get(page).copied().ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page.saturating_add(1))))?;
+    let object = doc.get(page_ref);
+    let d = object.as_dict().ok_or_else(|| FormError::Invalid("the page is not a dictionary".into()))?;
+    let aa = match d.get(b"AA") {
+        Some(value) => {
+            doc.resolve(value).as_dict().cloned().ok_or_else(|| FormError::Invalid("the page's additional actions are not a dictionary".into()))?
+        }
+        None => Default::default(),
+    };
+    Ok((page_ref, aa))
+}
+
+/// Count and validate the continuation before an author changes the primary action. Never
+/// copy an unbounded array or retain a reference back to an action being replaced/removed.
+fn continuation_count(doc: &Document, next: Option<&Object>, primary: Option<ObjRef>, unique: bool) -> Result<usize, FormError> {
+    let mut pending: Vec<Object> = next.cloned().into_iter().collect();
+    let mut seen = HashSet::new();
+    let mut visited = 0;
+    let mut count = 0;
+    while let Some(raw) = pending.pop() {
+        visited += 1;
+        if visited > MAX_CHAINED_ACTIONS {
+            return Err(FormError::Invalid("the action chain exceeds the editing limit".into()));
+        }
+        if let Some(r) = raw.as_ref() {
+            if primary.is_some_and(|p| p.num == r.num) {
+                return Err(FormError::Invalid("the action chain refers back to its primary action".into()));
+            }
+            if !seen.insert(r.num) {
+                if unique {
+                    return Err(FormError::Invalid("the action chain shares or repeats an action; its first action cannot be copied safely".into()));
+                }
+                continue;
+            }
+        }
+        let resolved = doc.resolve(&raw);
+        if let Some(list) = resolved.as_array() {
+            if visited.saturating_add(pending.len()).saturating_add(list.len()) > MAX_CHAINED_ACTIONS {
+                return Err(FormError::Invalid("the action chain exceeds the editing limit".into()));
+            }
+            pending.extend(list.iter().cloned());
+        } else if let Some(d) = resolved.as_dict() {
+            count += 1;
+            pending.extend(d.get(b"Next").cloned());
+        } else {
+            return Err(FormError::Invalid("the action chain contains an invalid entry".into()));
+        }
+    }
+    Ok(count)
+}
+
+/// Inspect only the page's own `/AA /O` or `/C`, independent of its annotations' actions.
+pub fn page_action_script(doc: &Document, page: usize, event: PageEvent) -> Result<PageActionScript, FormError> {
+    let (_, aa) = page_action_dictionary(doc, page)?;
+    let Some(action) = aa.get(event.action_key()) else {
+        return Ok(PageActionScript { chained_actions: Some(0), ..Default::default() });
+    };
+    let resolved = doc.resolve(action);
+    let d = resolved.as_dict().ok_or_else(|| FormError::Invalid("the page action is not a dictionary".into()))?;
+    let mut budget = crate::script_budget();
+    Ok(PageActionScript {
+        action_type: Some(d.name(b"S").map_or_else(|| "Unknown".into(), |name| String::from_utf8_lossy(name).into_owned())),
+        script: javascript(doc, action, &mut budget),
+        chained_actions: continuation_count(doc, d.get(b"Next"), action.as_ref(), false).ok(),
+    })
+}
+
+/// Promote the continuation after removing a primary action. Several siblings become the
+/// first action's own continuation, after the first action's existing `/Next` entries.
+/// Copy the first dictionary so other triggers referring to it are never modified.
+fn promote_continuation(doc: &Document, next: Option<&Object>) -> Result<Option<Object>, FormError> {
+    let Some(next) = next else { return Ok(None) };
+    let resolved = doc.resolve(next);
+    let Some(items) = resolved.as_array() else { return Ok(Some(next.clone())) };
+    let Some((first, rest)) = items.split_first() else { return Ok(None) };
+    let first_dict = doc.resolve(first);
+    let first_dict = first_dict.as_dict().ok_or_else(|| FormError::Invalid("the first chained action is not a dictionary".into()))?;
+    if rest.is_empty() {
+        return Ok(Some(first.clone()));
+    }
+    let mut action = first_dict.clone();
+    let mut continuation = match action.get(b"Next") {
+        Some(next) => doc.resolve(next).as_array().cloned().unwrap_or_else(|| vec![next.clone()]),
+        None => Vec::new(),
+    };
+    continuation.extend(rest.iter().cloned());
+    action.set(b"Next".to_vec(), Object::Array(continuation));
+    Ok(Some(Object::Dict(action)))
+}
+
+/// Set or remove the page's primary JavaScript. An existing non-script primary action becomes
+/// the new script's continuation. Replacing a script keeps its other dictionary entries, and
+/// removing one promotes the remaining actions in their original order.
+pub fn set_page_action_script(doc: &mut Document, page: usize, event: PageEvent, source: Option<&str>) -> Result<(), FormError> {
+    if source.is_some_and(|s| s.len() > 256 * 1024) {
+        return Err(FormError::Invalid("an edited JavaScript can be at most 256 KiB long".into()));
+    }
+    let (page_ref, mut aa) = page_action_dictionary(doc, page)?;
+    let key = event.action_key();
+    let previous = aa.get(key).cloned();
+    let mut action = match &previous {
+        Some(old) => doc.resolve(old).as_dict().cloned().ok_or_else(|| FormError::Invalid("the page action is not a dictionary".into()))?,
+        None => Default::default(),
+    };
+    let was_script = action.name(b"S") == Some(b"JavaScript");
+    if source.is_none() && !was_script {
+        return Ok(());
+    }
+    if was_script {
+        let next = action.get(b"Next");
+        let unique = source.is_none() && next.is_some_and(|n| doc.resolve(n).as_array().is_some_and(|items| items.len() > 1));
+        continuation_count(doc, next, previous.as_ref().and_then(Object::as_ref), unique)?;
+    }
+    let replacement = match source {
+        Some(js) => {
+            if !was_script {
+                action = pdfcraft_cos::Dict::new();
+                if let Some(old) = previous {
+                    action.set(b"Next".to_vec(), old);
+                }
+            }
+            action.set(b"S".to_vec(), Object::name("JavaScript"));
+            action.set(b"JS".to_vec(), PdfString::text(js));
+            Some(Object::Dict(action))
+        }
+        None => promote_continuation(doc, action.get(b"Next"))?,
+    };
+    match replacement {
+        Some(action) => aa.set(key.to_vec(), action),
+        None => {
+            aa.remove(key);
+        }
+    }
+    doc.update_dict(page_ref, |d| {
+        if aa.is_empty() {
+            d.remove(b"AA");
+        } else {
+            d.set(b"AA".to_vec(), Object::Dict(aa));
+        }
+    })?;
+    Ok(())
+}
+
 /// A script a page runs as it opens or closes, with the field whose widget carries it (`None`:
 /// the page's own action, or an annotation that isn't a field's).
 #[derive(Clone, Debug, PartialEq, Eq)]

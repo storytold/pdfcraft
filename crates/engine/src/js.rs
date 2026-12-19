@@ -815,6 +815,12 @@ impl crate::Document {
         self.editor.as_ref().and_then(|e| pdfcraft_forms::field_action_chains(&e.cos, name).ok()).unwrap_or_default()
     }
 
+    /// Inspect a page's primary open or close action for authoring.
+    pub fn page_action_script(&self, page: usize, event: pdfcraft_forms::PageEvent) -> Result<pdfcraft_forms::PageActionScript, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        Ok(pdfcraft_forms::page_action_script(&editor.cos, page, event)?)
+    }
+
     /// Document JavaScripts (name, source), in name order.
     pub fn document_scripts(&self) -> Vec<(String, String)> {
         self.editor.as_ref().map(|e| document_scripts(&e.cos)).unwrap_or_default()
