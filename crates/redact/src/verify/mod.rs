@@ -356,10 +356,10 @@ pub(crate) mod tests_support {
         let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(crate::tests_verify::pdf_bytes(objs, ""))).unwrap();
         let mut needles = Vec::new();
         add_needle(&mut needles, false, "SECRETVALUE".to_string(), Some(0));
-        let mut acc = Acc::new(Ctx::new(Default::default()));
+        let mut acc = Acc::new(Ctx::new(Default::default()), &needles);
         // Page 1 (the survivor's) fits in what is left; page 2 does not.
         acc.ctx.work.set(MAX_WORK - 100_000);
-        sweep_pages(&needles, &doc, 0, "", &mut acc);
+        sweep_pages(&doc, 0, "", &mut acc);
         let text = acc.reps.get(&Surface::ExtractedText).unwrap();
         (text.survivors > 0, !text.problems.is_empty())
     }

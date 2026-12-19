@@ -32,3 +32,36 @@ fn match_count_exhaustion_is_incomplete_not_a_truncated_pass() {
     let hay = b"SECRET42 ".repeat((1 << 16) + 1);
     assert!(bytes_counts(&needles, &hay, 6, &Ctx::new(HashSet::new())).is_none());
 }
+
+#[test]
+fn many_small_objects_can_be_swept_with_the_same_matchers() {
+    use super::{
+        Surface, Verdict,
+        limits::MAX_WORK,
+        sweep::{Acc, sweep_doc},
+    };
+    use crate::tests_verify::{open, pdf_bytes};
+
+    let mut needles = Vec::new();
+    for i in 0..40 {
+        add_needle(&mut needles, false, format!("REMOVED_{i:04}"), None);
+    }
+    let mut objects = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), b"<< /Type /Pages /Kids [] /Count 0 >>".to_vec()];
+    objects.extend((0..100).map(|_| b"<< /S /Span /ActualText (Ordinary) >>".to_vec()));
+    for has_survivor in [false, true] {
+        let mut objects = objects.clone();
+        if has_survivor {
+            objects.push(b"<< /S /Span /ActualText (REMOVED_0039) >>".to_vec());
+        }
+        let bytes = pdf_bytes(objects, "");
+        let doc = open(bytes.clone());
+        let mut acc = Acc::new(Ctx::new(HashSet::new()), &needles);
+        // Plenty for the patterns once and all these small inputs, but too little to
+        // construct the same matchers for each name and string.
+        acc.ctx.work.set(MAX_WORK - 200_000);
+        sweep_doc(&doc, &bytes, 0, "", &mut acc);
+        let objects = acc.finish().into_iter().find(|r| r.surface == Surface::ObjectStrings).unwrap();
+        assert!(objects.problems.is_empty(), "{:?}", objects.problems);
+        assert_eq!(objects.verdict, if has_survivor { Verdict::Survivor } else { Verdict::Clean });
+    }
+}
