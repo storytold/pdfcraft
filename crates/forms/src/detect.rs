@@ -1,5 +1,5 @@
 //! Prepare a form ▸ automatic field detection: find where a printed form expects answers —
-//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells and small squares —
+//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells, small squares and empty ballot glyphs —
 //! and name each new field from the label next to it (Acrobat's auto-naming).
 //!
 //! [`detect`] is a pure function over the page's words and drawn shapes; [`page_shapes`] reads
@@ -49,7 +49,7 @@ pub struct Candidate {
 /// points along its sides (#2942: a cell drawn with a midpoint on each vertical side).
 const MAX_RECT_POINTS: usize = 16;
 
-/// Maximum rectangle inputs examined for combs and boxes, and maximum combined drawn/existing
+/// Maximum rectangle inputs examined for combs and boxes, and maximum combined drawn/existing/glyph
 /// rectangle inputs examined for check-box labels. Count inputs before filtering or deduplication:
 /// repeated or irrelevant rectangles must not defeat the bound on pairwise comparisons.
 pub const MAX_DETECTION_BOXES: usize = 2000;
@@ -599,11 +599,123 @@ impl WidgetIndex {
     }
 }
 
+/// A standalone empty ballot is often a font glyph. Its advance can be narrower than
+/// the line height, so centre a square on it before the ordinary check-box pass.
+fn ballot_square(word: &Word) -> Option<[f64; 4]> {
+    if word.text != "☐" {
+        return None;
+    }
+    let [x, y, right, top] = word.rect;
+    let (w, h) = (right - x, top - y);
+    if !(5.0..=20.0).contains(&w) || !(5.0..=25.0).contains(&h) || !(0.65..=1.25).contains(&(w / h)) {
+        return None;
+    }
+    let side = w.min(h);
+    let (left, bottom) = (x + (w - side) / 2.0, y + (h - side) / 2.0);
+    Some([left, bottom, left + side, bottom + side])
+}
+
+/// Share a page allowance across rule, occupied-edge and underscore searches.
+/// Charge before checking alignment, including borders that produce no fields.
+const MAX_BORDER_VISITS: usize = 64 * MAX_DETECTION_BOXES;
+
+/// Limit repeated label scans for rules, including rejected and duplicate candidates.
+const MAX_RULE_LABEL_PAIRS: usize = MAX_DETECTION_BOXES * MAX_DETECTION_BOXES;
+
+fn visit_border(remaining: &mut usize) -> Option<()> {
+    *remaining = remaining.checked_sub(1)?;
+    #[cfg(test)]
+    work_bound_tests::record_border_visit();
+    Some(())
+}
+
+/// The height index tells us whether unexamined borders remain in range. Exactly
+/// filling the allowance is safe if the next border is outside the search window.
+fn borders_in(borders: &[[f64; 4]], skip: impl Fn(&[f64; 4]) -> bool, top: f64) -> (&[[f64; 4]], bool) {
+    let rest = &borders[borders.partition_point(skip)..];
+    let count = rest.partition_point(|b| b[1] <= top);
+    (&rest[..count.min(MAX_DETECTION_BOXES)], count > MAX_DETECTION_BOXES)
+}
+
+fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: &[Word], remaining: &mut usize) -> Option<[f64; 4]> {
+    let [left, y, right, _] = r;
+    // Skip both strokes of a double border. Even a short row must constrain the field.
+    let (window, truncated) = borders_in(borders, |b| b[1] <= y + 3.0, y + 60.0);
+    let mut higher = window.iter();
+    let mut above = None;
+    for b in higher.by_ref() {
+        visit_border(remaining)?;
+        if (b[0] - left).abs() <= 1.0 {
+            above = Some(b);
+            break;
+        }
+    }
+    if above.is_none() && truncated {
+        return None;
+    }
+    let top = above.map_or(y + 17.0, |b| (y + 17.0).min(b[1] - 1.0));
+    let rect = [left, y + 1.0, right, top];
+    if top - rect[1] < 9.0 {
+        return None;
+    }
+    let mut covered = false;
+    let start = occupied.partition_point(|b| b[0] < left - 1.0);
+    for b in occupied[start..].iter().take_while(|b| b[0] <= left + 1.0) {
+        visit_border(remaining)?;
+        if (b[2] - right).abs() > 1.0 {
+            continue;
+        }
+        // A top edge may also start a blank row. A bottom edge may belong to
+        // an entire table whose text is several rows above this one.
+        if (b[3] - y).abs() <= 1.0 && above.is_none() {
+            return None;
+        }
+        if (b[1] - y).abs() <= 1.0 && above.is_none_or(|top| b[3] <= top[1] + 1.0) {
+            covered = true;
+        }
+    }
+    if !covered && !labels.iter().any(|w| rectangles_overlap(w.rect, rect)) {
+        return Some(rect);
+    }
+    // A caption needs a taller row and a matching right edge at the same height.
+    let border = above.filter(|b| b[1] - y >= 12.0)?;
+    if (border[2] - right).abs() > 1.0 {
+        let mut matched = false;
+        for b in higher.take_while(|b| b[1] <= border[1] + 1.0) {
+            visit_border(remaining)?;
+            if (b[0] - left).abs() <= 1.0 && (b[2] - right).abs() <= 1.0 {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return None;
+        }
+    }
+    // Check the entire caption against a fixed cell. Shrinking the region after
+    // each word could hide the rest of a long line depending on extraction order.
+    let cell = [left, rect[1], right, border[1] - 1.0];
+    let mut caption_left = right;
+    let mut ceiling = top;
+    for word in labels.iter().filter(|w| rectangles_overlap(w.rect, cell)) {
+        let [x0, y0, x1, y1] = word.rect;
+        if x0 < left - 1.0 || x1 > (left + right) / 2.0 || (border[1] - y1).abs() > 4.0 {
+            return None;
+        }
+        caption_left = caption_left.min(x0);
+        ceiling = ceiling.min(y0 - 1.0);
+    }
+    (caption_left - left <= 10.0 && ceiling - rect[1] >= 9.0).then_some([left, rect[1], right, ceiling])
+}
+
 /// Propose fields for a page. `existing` are the page's widget rectangles (no candidate
 /// overlaps them); names are unique against `taken`.
 ///
 /// Box detection considers only the first [`MAX_DETECTION_BOXES`] drawn rectangles in input
-/// order, and check-box labelling considers at most that many drawn/existing rectangles combined.
+/// order, and check-box labelling considers at most that many drawn/existing rectangles and glyphs combined.
+/// Rule and underscore searches share a page limit on border visits. After exhaustion,
+/// explicit blanks remain eligible and no further rule fields are proposed.
+/// A separate page limit bounds rule-label pairs for overlap, caption and naming passes.
 /// Limits apply before pairwise comb/overlap/label work, not just to accepted candidates. This
 /// heuristic can return a partial set on unusually complex pages, like raster shape detection;
 /// the retained candidates are still returned in reading order. Every existing widget remains
@@ -625,9 +737,28 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
     // Text that isn't underscores (labels), and underscore runs (blanks).
     let (blanks, labels): (Vec<&Word>, Vec<&Word>) = words.iter().partition(|w| w.text.len() >= 3 && w.text.chars().all(|c| c == '_'));
     let labels: Vec<Word> = labels.into_iter().cloned().collect();
+    let mut borders: Vec<_> = shapes.rules.iter().copied().filter(|r| r[2] - r[0] >= 40.0 && r[1].is_finite()).collect();
+    borders.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+    let mut remaining = MAX_BORDER_VISITS;
     for b in blanks {
-        let h = (b.rect[3] - b.rect[1]).max(10.0);
-        let rect = [b.rect[0], b.rect[1], b.rect[2], b.rect[1] + (h * 1.4).clamp(12.0, 22.0)];
+        let [left, y, right, top] = b.rect;
+        let h = (top - y).max(10.0);
+        let end = y + (h * 1.4).clamp(12.0, 22.0);
+        // Don't expand an underscore run through a shared border into the next row.
+        let (window, truncated) = borders_in(&borders, |r| r[1] < top, end);
+        let mut ceiling = if truncated { top } else { end };
+        for r in window {
+            if visit_border(&mut remaining).is_none() {
+                // Keep the explicit blank, but don't expand it through an unchecked border.
+                ceiling = top;
+                break;
+            }
+            if r[0] <= left + 1.0 && r[2] >= right - 1.0 {
+                ceiling = r[1];
+                break;
+            }
+        }
+        let rect = [left, y, right, ceiling];
         let l = label_for(&labels, rect);
         push(Kind::Text, rect, l, &mut out);
     }
@@ -644,14 +775,15 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
     // `existing` contains geometry only: a small square widget of any type reserves its label.
     // Cap examined inputs, not accepted boxes, so duplicates cannot keep this pass running.
     let mut checkboxes: Vec<[f64; 4]> = Vec::new();
-    for r in boxes.iter().chain(existing.iter()).take(MAX_DETECTION_BOXES) {
+    let ballots = labels.iter().filter_map(ballot_square);
+    for r in boxes.iter().chain(existing).copied().chain(ballots).take(MAX_DETECTION_BOXES) {
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
         if (5.0..=20.0).contains(&w)
             && (5.0..=20.0).contains(&h)
             && (w / h - 1.0).abs() < 0.25
-            && !out.iter().map(|c| &c.rect).chain(checkboxes.iter()).any(|e| overlaps(*e, *r))
+            && !out.iter().map(|c| &c.rect).chain(checkboxes.iter()).any(|e| overlaps(*e, r))
         {
-            checkboxes.push(*r);
+            checkboxes.push(r);
         }
     }
     let checkboxes = sort_reading_order(checkboxes, |r| *r);
@@ -660,27 +792,34 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
         let l = checkbox_label(&labels, *r, &checkboxes, &mut used_words);
         push(Kind::CheckBox, *r, l, &mut out);
     }
+    let mut occupied = Vec::new();
     // Empty boxes big enough to write in: text fields inside them.
     for r in boxes {
         let (w, h) = (r[2] - r[0], r[3] - r[1]);
-        let has_text = labels.iter().any(|x| overlaps(x.rect, *r));
-        if w >= 40.0 && (12.0..=60.0).contains(&h) && !has_text {
+        // A box can be inset by a point at each end of a 40 pt rule.
+        if w < 38.0 {
+            continue;
+        }
+        if labels.iter().any(|x| overlaps(x.rect, *r)) {
+            occupied.push(*r);
+        } else if w >= 40.0 && (12.0..=60.0).contains(&h) {
             let inner = [r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0];
             let l = label_for(&labels, *r);
             push(Kind::Text, inner, l, &mut out);
         }
     }
-    // Rules: a text field sitting on the line.
+    occupied.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut label_pairs = MAX_RULE_LABEL_PAIRS;
     for r in &shapes.rules {
-        let w = r[2] - r[0];
-        if w < 40.0 {
+        if remaining == 0 || labels.len() > label_pairs {
+            break;
+        }
+        if r[2] - r[0] < 40.0 {
             continue;
         }
-        // A line that underlines text (or a table border with text on it) isn't a blank.
-        let rect = [r[0], r[1] + 1.0, r[2], r[1] + 17.0];
-        if labels.iter().any(|x| overlaps(x.rect, rect)) {
-            continue;
-        }
+        // Reserve a whole label set before validating or naming this rule.
+        label_pairs -= labels.len();
+        let Some(rect) = rule_field(*r, &borders, &occupied, &labels, &mut remaining) else { continue };
         let l = label_for(&labels, rect);
         push(Kind::Text, rect, l, &mut out);
     }
@@ -719,6 +858,7 @@ mod work_bound_tests {
     // wall time: appending more hostile rectangles must not add pairwise comparisons.
     thread_local! {
         static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+        static BORDER_VISITS: Cell<usize> = const { Cell::new(0) };
         static INDEX_VISITS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -728,6 +868,65 @@ mod work_bound_tests {
 
     pub(super) fn record_index_visit() {
         INDEX_VISITS.set(INDEX_VISITS.get() + 1);
+    }
+
+    pub(super) fn record_border_visit() {
+        BORDER_VISITS.set(BORDER_VISITS.get() + 1);
+    }
+
+    #[test]
+    fn coincident_rules_do_not_exhaust_the_search_for_the_next_row() {
+        let heading = Word { text: "Heading".into(), rect: [15.0, 75.0, 58.0, 84.0] };
+        let words = [heading, Word { text: "Member".into(), rect: [15.0, 64.0, 39.0, 72.0] }];
+        let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 74.0, 110.0, 74.0], [10.0, 52.0, 110.0, 52.0]] };
+        let expected = detect(&words, &shapes, &[], &[]);
+        assert_eq!(expected.len(), 1);
+        let mut offset = shapes.clone();
+        offset.rules.extend(std::iter::repeat_n([10.0, 55.0, 110.0, 55.0], MAX_DETECTION_BOXES));
+        assert_eq!(detect(&words, &offset, &[], &[]), expected);
+        for count in [MAX_DETECTION_BOXES, 10 * MAX_DETECTION_BOXES] {
+            shapes.rules.resize(count + 1, [10.0, 52.0, 110.0, 52.0]);
+            BORDER_VISITS.set(0);
+            assert_eq!(detect(&words, &shapes, &[], &[]), expected);
+            assert!(BORDER_VISITS.get() > 0 && BORDER_VISITS.get() <= 2 * count);
+        }
+    }
+
+    #[test]
+    fn dense_rules_share_a_page_allowance() {
+        let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 52.0, 110.0, 52.0]; 100] };
+        let lower_count = shapes.rules.len();
+        // Every lower rule has a full window of unrelated borders to its right.
+        shapes.rules.extend(std::iter::repeat_n([150.0, 74.0, 250.0, 74.0], MAX_DETECTION_BOXES));
+        BORDER_VISITS.set(0);
+        let fields = detect(&[], &shapes, &[], &[]);
+        let visits = BORDER_VISITS.get();
+        assert!(!fields.is_empty());
+        assert!(visits > MAX_DETECTION_BOXES && visits <= MAX_BORDER_VISITS);
+        // Double the queries without changing a complete window into a truncated one.
+        shapes.rules.extend_from_within(..lower_count);
+        BORDER_VISITS.set(0);
+        assert_eq!(detect(&[], &shapes, &[], &[]), fields);
+        assert!(BORDER_VISITS.get() <= MAX_BORDER_VISITS);
+    }
+
+    #[test]
+    fn repeated_captions_have_bounded_label_comparisons() {
+        let mut words = vec![Word { text: "Other".into(), rect: [150.0, 64.0, 175.0, 72.0] }; MAX_DETECTION_BOXES];
+        words[0] = Word { text: "Member".into(), rect: [15.0, 64.0, 39.0, 72.0] };
+        words[1] = Word { text: "Heading".into(), rect: [15.0, 75.0, 58.0, 84.0] };
+        let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 74.0, 110.0, 74.0]] };
+        shapes.rules.resize(MAX_DETECTION_BOXES + 1, [10.0, 52.0, 110.0, 52.0]);
+        COMPARISONS.set(0);
+        let fields = detect(&words, &shapes, &[], &[]);
+        let comparisons = COMPARISONS.get();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Member");
+        assert!(comparisons > 0);
+        shapes.rules.extend_from_within(..);
+        COMPARISONS.set(0);
+        assert_eq!(detect(&words, &shapes, &[], &[]), fields);
+        assert_eq!(COMPARISONS.get(), comparisons);
     }
 
     #[test]
@@ -841,5 +1040,182 @@ mod work_bound_tests {
         many.extend(std::iter::repeat_n(row[1], 5000));
         assert_eq!(combs(&row), vec![([10.0, 10.0, 40.0, 22.0], 3)]);
         assert_eq!(combs(&many), combs(&row));
+    }
+}
+
+#[cfg(test)]
+mod printed_form_tests {
+    use super::*;
+
+    fn word(text: &str, rect: [f64; 4]) -> Word {
+        Word { text: text.into(), rect }
+    }
+
+    #[test]
+    fn ballot_glyphs_share_labels_and_exclusions_with_drawn_boxes() {
+        let words = [
+            word("☐", [10.0, 50.0, 17.5, 60.0]),
+            word("One", [20.0, 50.0, 36.0, 60.0]),
+            word("☐", [52.0, 50.0, 59.5, 60.0]),
+            word("Two", [62.0, 50.0, 78.0, 60.0]),
+            word("☑", [90.0, 50.0, 97.5, 60.0]),
+            word("A☐B", [10.0, 20.0, 18.0, 30.0]),
+        ];
+        let shapes = Shapes { boxes: vec![[10.0, 51.0, 17.5, 58.5]], rules: vec![] };
+        let fields = detect(&words, &shapes, &[], &[]);
+        let names: Vec<_> = fields.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["One", "Two"]);
+        assert!(fields.iter().all(|c| c.kind == Kind::CheckBox));
+        let existing: Vec<_> = fields.iter().map(|c| c.rect).collect();
+        assert!(detect(&words, &shapes, &existing, &[]).is_empty());
+    }
+
+    #[test]
+    fn compact_rows_keep_each_blank_and_clear_the_next_underline() {
+        let words = [word("Title", [30.0, 80.0, 55.0, 90.0]), word("____", [45.0, 23.5, 80.0, 33.5])];
+        let shapes = Shapes {
+            boxes: vec![],
+            rules: vec![[20.0, 50.0, 90.0, 50.0], [20.0, 79.8, 90.0, 79.8], [20.0, 35.1, 140.0, 35.1], [20.0, 64.9, 90.0, 64.9]],
+        };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 4, "{fields:?}");
+        for pair in fields.windows(2) {
+            assert!(!rectangles_overlap(pair[0].rect, pair[1].rect));
+        }
+        assert!(fields[2].rect[2] > fields[1].rect[2]);
+        assert!(fields[3].rect[3] <= shapes.rules[2][1]);
+    }
+
+    #[test]
+    fn reserve_space_below_corner_caption_but_skip_filled_label_and_underlined_text() {
+        let words = [
+            word("Heading", [15.0, 75.0, 58.0, 84.0]),
+            word("Member", [15.0, 64.0, 48.0, 72.0]),
+            word("Category", [150.0, 46.0, 185.0, 57.0]),
+            word("Underlined", [15.0, 24.0, 58.0, 32.0]),
+        ];
+        let shapes = Shapes {
+            boxes: vec![[110.0, 30.2, 230.0, 73.8]],
+            rules: vec![
+                [10.0, 74.0, 110.0, 74.0],
+                [10.0, 52.0, 110.0, 52.0],
+                [110.0, 30.0, 230.0, 30.0],
+                [110.0, 74.0, 230.0, 74.0],
+                [10.0, 23.0, 110.0, 23.0],
+            ],
+        };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 1, "{fields:?}");
+        assert_eq!(fields[0].name, "Member");
+        assert!(fields[0].rect[3] <= words[1].rect[1] && fields[0].rect[1] > 52.0);
+    }
+
+    fn rule(y: f64) -> [f64; 4] {
+        [10.0, y, 110.0, y]
+    }
+
+    #[test]
+    fn truncated_rule_search_skips_only_the_unverified_field() {
+        let mut shapes = Shapes { boxes: vec![], rules: vec![rule(52.0), rule(63.0)] };
+        let unrelated = [150.0, 56.0, 250.0, 56.0];
+        shapes.rules.extend(std::iter::repeat_n(unrelated, MAX_DETECTION_BOXES - 1));
+        let column = |s: &Shapes| detect(&[], s, &[], &[]).into_iter().filter(|f| f.rect[0] < 110.0).collect::<Vec<_>>();
+        let complete = column(&shapes);
+        assert_eq!(complete.len(), 2);
+        assert!(complete[1].rect[3] < 63.0);
+        shapes.rules.push(unrelated);
+        assert_eq!(column(&shapes), complete[..1]);
+    }
+
+    #[test]
+    fn truncated_underscore_search_keeps_the_original_blank() {
+        let words = [word("____", [15.0, 42.0, 55.0, 52.0])];
+        let unrelated = [150.0, 53.0, 250.0, 53.0];
+        let mut shapes = Shapes { boxes: vec![], rules: vec![unrelated; MAX_DETECTION_BOXES] };
+        // A full window with nothing more in range is still a complete search.
+        let blank = |s: &Shapes| detect(&words, s, &[], &[]).into_iter().find(|f| f.rect[0] == words[0].rect[0]).expect("underscore").rect;
+        assert!(blank(&shapes)[3] > words[0].rect[3]);
+        shapes.rules.push(rule(54.0));
+        assert_eq!(blank(&shapes), words[0].rect);
+    }
+
+    #[test]
+    fn short_rows_clamp_in_both_orders_and_reject_tiny_gaps() {
+        let mut shapes = Shapes { boxes: vec![], rules: vec![rule(52.0), rule(63.0)] };
+        let fields = detect(&[], &shapes, &[], &[]);
+        assert_eq!(fields.len(), 2);
+        assert!(fields[1].rect[3] < 63.0 && fields[0].rect[1] > 63.0);
+        shapes.rules.reverse();
+        assert_eq!(detect(&[], &shapes, &[], &[]), fields);
+
+        let heading = word("Heading", [15.0, 70.0, 58.0, 79.0]);
+        shapes.rules = vec![rule(52.0), rule(56.0)];
+        assert!(detect(&[heading], &shapes, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn underscore_stops_at_a_border_exactly_at_its_top() {
+        let words = [word("____", [15.0, 42.0, 55.0, 52.0])];
+        let shapes = Shapes { boxes: vec![], rules: vec![rule(52.0)] };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 2);
+        assert!(fields[1].rect[3] <= 52.0);
+    }
+
+    #[test]
+    fn caption_checks_the_whole_line_in_either_word_order() {
+        let shapes = Shapes { boxes: vec![], rules: vec![rule(52.0), rule(74.0)] };
+        let heading = word("Heading", [15.0, 75.0, 58.0, 84.0]);
+        let mut words = [heading, word("Member", [15.0, 64.0, 39.0, 72.0]), word("Name", [42.0, 64.0, 57.0, 72.0])];
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Member Name");
+        words.swap(1, 2);
+        assert_eq!(detect(&words, &shapes, &[], &[]), fields);
+        words[1] = word("Do not write in this box", [42.0, 64.0, 108.0, 72.0]);
+        assert!(detect(&words, &shapes, &[], &[]).is_empty());
+        words.swap(1, 2);
+        assert!(detect(&words, &shapes, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn occupied_box_does_not_hide_other_rows() {
+        let words = [word("Header", [15.0, 183.0, 70.0, 195.0])];
+        let rules = vec![rule(100.0), rule(130.0), rule(160.0), rule(180.0), rule(200.0)];
+        let shapes = Shapes { boxes: vec![[10.0, 100.0, 110.0, 200.0]], rules };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 3, "{fields:?}");
+        assert!(fields[2].rect[3] < 130.0);
+
+        let words = [word("Filled", [20.0, 35.0, 80.0, 44.0]), word("Heading", [15.0, 75.0, 58.0, 84.0])];
+        let shapes = Shapes { boxes: vec![[10.0, 30.0, 110.0, 52.0]], rules: vec![rule(52.0), rule(74.0)] };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 1);
+        assert!(fields[0].rect[1] > 52.0 && fields[0].rect[3] < 74.0);
+    }
+
+    #[test]
+    fn nearby_boxes_of_different_widths_do_not_mask_occupied_edges() {
+        let words = [word("Label", [25.0, 115.0, 72.0, 125.0])];
+        let mut shapes = Shapes { boxes: vec![[10.0, 99.0, 200.0, 149.5], [10.0, 99.4, 110.0, 150.0]], rules: vec![rule(99.4), rule(150.0)] };
+        assert!(detect(&words, &shapes, &[], &[]).is_empty());
+        shapes.boxes[1][0] += 0.2;
+        assert!(detect(&words, &shapes, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn caption_survives_background_insets_and_duplicate_strokes() {
+        let words = [word("Heading", [15.0, 75.0, 58.0, 84.0]), word("Member", [15.0, 64.0, 39.0, 72.0])];
+        let mut shapes = Shapes { boxes: vec![[10.0, 52.0, 110.0, 74.0]], rules: vec![rule(52.0), rule(74.0)] };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Member");
+        shapes.boxes.clear();
+        shapes.rules[1] = [10.2, 74.0, 109.8, 74.0];
+        assert_eq!(detect(&words, &shapes, &[], &[]), fields);
+        shapes.rules.extend([rule(53.0), [10.0, 74.0, 150.0, 74.0]]);
+        assert_eq!(detect(&words, &shapes, &[], &[]), fields);
+        shapes.rules.swap(1, 3);
+        assert_eq!(detect(&words, &shapes, &[], &[]), fields);
     }
 }
