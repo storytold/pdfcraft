@@ -99,6 +99,10 @@ impl PdfCraftApp {
                     _ => return Err("rulers must be on or off".into()),
                 };
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            ("close_window_on_last_document", _) => {
+                self.close_window_on_last_document = value.parse::<bool>().map_err(|_| "close_window_on_last_document must be true or false")?;
+            }
             ("update_check_at_start", _) => {
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
             }
