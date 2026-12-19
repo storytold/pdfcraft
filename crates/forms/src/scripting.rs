@@ -585,15 +585,22 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
     let mut budget = crate::script_budget();
+    let mut remaining = MAX_CHAINED_ACTIONS;
+    chained_scripts_with_budget(doc, first, &mut budget, &mut remaining)
+}
+
+/// The same walk with a shared allowance for callers reading more than one trigger.
+fn chained_scripts_with_budget(doc: &Document, first: Option<Object>, budget: &mut pdfcraft_cos::DecodeBudget, remaining: &mut usize) -> Vec<String> {
     let mut seen: HashSet<u32> = HashSet::new();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
     let mut out = Vec::new();
     while let Some(raw) = pending.pop() {
-        visited += 1;
-        if visited > MAX_CHAINED_ACTIONS {
+        if visited == MAX_CHAINED_ACTIONS || *remaining == 0 {
             break;
         }
+        visited += 1;
+        *remaining -= 1;
         if let Some(r) = raw.as_ref()
             && !seen.insert(r.num)
         {
@@ -607,7 +614,7 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
         }
         let Some(d) = action.as_dict() else { continue };
         if d.name(b"S") == Some(b"JavaScript".as_slice())
-            && let Some(js) = crate::script(doc, &raw, &mut budget)
+            && let Some(js) = crate::script(doc, &raw, budget)
         {
             out.push(js);
         }
@@ -649,11 +656,14 @@ pub struct PageScript {
 
 /// Most annotations of one page whose actions are read.
 const MAX_PAGE_ANNOTATIONS: usize = 10_000;
+/// Bound the total action reads on a page, even when each annotation has long chains.
+const MAX_PAGE_ACTIONS: usize = 1 + 2 * MAX_PAGE_ANNOTATIONS;
 
 /// The JavaScript page `page` (0-based) runs for `event`, in the order it runs: the page's own
 /// action (`/AA /O` or `/C`), then each annotation's, in the page's `/Annots` order (`/AA /PO`
-/// then `/PV` as the page opens, `/PC` then `/PI` as it closes). Other kinds of action, and
-/// actions chained with `/Next`, are left out.
+/// then `/PV` as the page opens, `/PC` then `/PI` as it closes). Each trigger follows its
+/// `/Next` chain in depth-first order, looking through other action types for scripts. The
+/// stream decode and total action allowances are shared across the page.
 pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageScript> {
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
     let page_obj = doc.get(page_ref);
@@ -664,14 +674,17 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     };
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
-    let mut out = Vec::new();
-    if let Some(action) = additional(pd).and_then(|aa| aa.get(own).cloned())
-        && let Some(script) = javascript(doc, &action, &mut budget)
-    {
-        out.push(PageScript { field: None, script });
-    }
+    let mut remaining = MAX_PAGE_ACTIONS;
+    let own_action = additional(pd).and_then(|aa| aa.get(own).cloned());
+    let mut out: Vec<_> = chained_scripts_with_budget(doc, own_action, &mut budget, &mut remaining)
+        .into_iter()
+        .map(|script| PageScript { field: None, script })
+        .collect();
     let annots = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for item in annots.iter().take(MAX_PAGE_ANNOTATIONS) {
+        if remaining == 0 {
+            break;
+        }
         let annot = doc.resolve(item);
         let Some(ad) = annot.as_dict() else { continue };
         let Some(aa) = additional(ad) else { continue };
@@ -680,23 +693,14 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
             _ => None,
         };
         for k in keys {
-            if let Some(action) = aa.get(k)
-                && let Some(script) = javascript(doc, action, &mut budget)
-            {
-                out.push(PageScript { field: field.clone(), script });
-            }
+            out.extend(
+                chained_scripts_with_budget(doc, aa.get(k).cloned(), &mut budget, &mut remaining)
+                    .into_iter()
+                    .map(|script| PageScript { field: field.clone(), script }),
+            );
         }
     }
     out
-}
-
-/// The script of a JavaScript action (`/S /JavaScript`); `None` for any other action.
-fn javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::DecodeBudget) -> Option<String> {
-    let a = doc.resolve(action);
-    if a.as_dict()?.name(b"S")? != b"JavaScript" {
-        return None;
-    }
-    crate::script(doc, action, budget)
 }
 
 /// Add (or replace) a document-level JavaScript named `name`.

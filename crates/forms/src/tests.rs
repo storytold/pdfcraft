@@ -8503,6 +8503,39 @@ fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
 }
 
 #[test]
+fn page_and_annotation_scripts_follow_action_chains_in_order() {
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O << /S /GoTo /D [3 0 R /Fit] /Next [6 0 R 7 0 R] >> /C << /S /JavaScript /JS (close) /Next << /S /JavaScript /JS (close-next) >> >> >> /Annots [4 0 R 5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (anim) /Rect [0 0 100 100] /P 3 0 R /AA << /PO << /S /Named /N /NextPage /Next << /S /JavaScript /JS (start) >> >> /PV << /S /JavaScript /JS (visible) /Next << /S /JavaScript /JS (visible-next) >> >> /PC << /S /JavaScript /JS (stop) /Next << /S /JavaScript /JS (stop-next) >> >> /PI << /S /Named /N /PrevPage /Next << /S /JavaScript /JS (invisible) >> >> >> >>".into(),
+        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen) /Next << /S /JavaScript /JS (screen-next) >> >> >> >>".into(),
+        "<< /S /JavaScript /JS (first) /Next [8 0 R 6 0 R] >>".into(),
+        "<< /S /JavaScript /JS (last) >>".into(),
+        "<< /S /JavaScript /JS (nested) >>".into(),
+    ]);
+    let scripts = |event| page_scripts(&doc, 0, event).into_iter().map(|s| (s.field, s.script)).collect::<Vec<_>>();
+    let expected = |items: &[(Option<&str>, &str)]| items.iter().map(|(f, js)| (f.map(str::to_string), js.to_string())).collect::<Vec<_>>();
+    assert_eq!(
+        scripts(PageEvent::Open),
+        expected(&[
+            (None, "first"),
+            (None, "nested"),
+            (None, "last"),
+            (Some("anim"), "start"),
+            (Some("anim"), "visible"),
+            (Some("anim"), "visible-next"),
+            (None, "screen"),
+            (None, "screen-next"),
+        ])
+    );
+    assert_eq!(
+        scripts(PageEvent::Close),
+        expected(&[(None, "close"), (None, "close-next"), (Some("anim"), "stop"), (Some("anim"), "stop-next"), (Some("anim"), "invisible")])
+    );
+}
+
+#[test]
 fn copying_a_field_makes_an_independent_field() {
     let mut doc = fixture();
     // address.city takes its value and read-only flag from its parent.
