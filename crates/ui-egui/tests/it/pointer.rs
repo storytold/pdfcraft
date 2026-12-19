@@ -480,8 +480,9 @@ fn a_comments_tip_shows_with_every_tool_beside_its_cursor() {
     // Not while drawing freehand, where it would cover the next stroke (#429), nor with Fill & Sign.
     let ink = QuickTool::Comment(CommentTool::Ink);
     assert_eq!(hover(&mut h, ink, nudge(3.0), Crosshair), (Crosshair, false), "freehand");
+    // A Fill & Sign mark shows in the pointer's place (#9611).
     let fill = QuickTool::Fill(FillTool::Check);
-    assert_eq!(hover(&mut h, fill, nudge(4.0), Crosshair), (Crosshair, false), "Fill & Sign");
+    assert_eq!(hover(&mut h, fill, nudge(4.0), egui::CursorIcon::None), (egui::CursorIcon::None, false), "Fill & Sign");
 }
 
 /// Narrows the paragraph by dragging its left edge 100 pt inward, starting `dx` screen points

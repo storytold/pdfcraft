@@ -146,6 +146,18 @@ impl FillMark {
             FillMark::Line => vec![vec![[x0, y0 + h / 2.0], [x1, y0 + h / 2.0]]],
         }
     }
+
+    /// The width of the pen [`strokes`](Self::strokes) draws with in `rect`, the mark's upright box: a share of the
+    /// shorter side, and for the line its height held between 0.5 and 2.
+    pub fn pen_width(self, rect: [f64; 4]) -> f64 {
+        let (w, h) = ((rect[2] - rect[0]).abs(), (rect[3] - rect[1]).abs());
+        if self == FillMark::Line { h.clamp(0.5, 2.0) } else { w.min(h) * 0.12 }
+    }
+
+    /// The radius of the dot's filled circle, centred in `rect`.
+    pub fn dot_radius(rect: [f64; 4]) -> f64 {
+        (rect[2] - rect[0]).abs().min((rect[3] - rect[1]).abs()) * 0.3
+    }
 }
 
 /// The stamps of Acrobat's stamp palette (drawn in PdfCraft's own style).

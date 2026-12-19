@@ -105,6 +105,27 @@ impl<'a> CommentsTool<'a> {
         self
     }
 
+    /// Whether a pasted comment follows the pointer, which is on a page.
+    fn pasting_at(&self, cx: &ToolContext<'_>) -> bool {
+        self.paste.is_some() && cx.pointer.is_some_and(|p| self.page_under(p.pos).is_some())
+    }
+
+    /// The cursor of the tool beneath where a press goes on to it (`press`); `None` where a pasted comment, a comment's
+    /// handles or body, or a running annotation gesture has the pointer. A markup tool's crosshair is the annotation
+    /// tool's idle face; the drag selects text, so the text's cursor shows over it.
+    fn beneath_cursor(&self, cx: &ToolContext<'_>) -> Option<Cursor> {
+        if self.pasting_at(cx) || self.annotating() {
+            return None;
+        }
+        let idle = match self.annotate.cursor(cx) {
+            Cursor::System(CursorIcon::Default) => true,
+            Cursor::System(CursorIcon::Crosshair) => matches!(self.quick, QuickTool::Comment(_)),
+            _ => false,
+        };
+        let beneath = self.beneath.as_ref()?.cursor(cx);
+        (idle && !matches!(beneath, Cursor::System(CursorIcon::Default))).then_some(beneath)
+    }
+
     fn annotations(&self, page: usize) -> Vec<Marked> {
         bridge::annotations(self.map.info, &self.map, self.quick, self.allowed)
             .into_iter()
@@ -369,24 +390,10 @@ impl CanvasTool for CommentsTool<'_> {
     }
 
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        if self.paste.is_some() && cx.pointer.is_some_and(|p| self.page_under(p.pos).is_some()) {
+        if self.pasting_at(cx) {
             return Cursor::System(CursorIcon::Grabbing);
         }
-        let own = self.annotate.cursor(cx);
-        if self.annotating() {
-            return own;
-        }
-        // Where no comment takes the press, it goes on to the tool beneath (`press`): its cursor shows there. A markup
-        // tool's crosshair is the annotation tool's idle face; the drag selects text, so the text's cursor shows over it.
-        let idle = match own {
-            Cursor::System(CursorIcon::Default) => true,
-            Cursor::System(CursorIcon::Crosshair) => matches!(self.quick, QuickTool::Comment(_)),
-            _ => false,
-        };
-        match self.beneath.as_ref().map(|beneath| beneath.cursor(cx)) {
-            Some(beneath) if idle && !matches!(beneath, Cursor::System(CursorIcon::Default)) => beneath,
-            _ => own,
-        }
+        self.beneath_cursor(cx).unwrap_or_else(|| self.annotate.cursor(cx))
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
@@ -401,7 +408,12 @@ impl CanvasTool for CommentsTool<'_> {
             super::overlay::paste_outline(draw, cx, paste, &self.map, page, pointer.pos);
         }
         if let Some(beneath) = self.beneath.as_ref() {
-            beneath.paint(draw, cx);
+            // A tool that draws its own pointer, as Fill & Sign's mark does, draws it only where its cursor shows: over
+            // a comment's handles or body the pointer is the comment's.
+            let draws_pointer = matches!(beneath.cursor(cx), Cursor::System(CursorIcon::None));
+            if !draws_pointer || self.beneath_cursor(cx).is_some() {
+                beneath.paint(draw, cx);
+            }
         }
     }
 
