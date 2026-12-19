@@ -544,9 +544,18 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
+/// XHTML markup and the unqualified or template-namespaced markup accepted from legacy forms.
+/// A foreign element with a familiar local name has no XHTML meaning.
+fn is_rich_namespace(n: XmlNode) -> bool {
+    n.tag_name().namespace().is_none_or(|ns| ns == "http://www.w3.org/1999/xhtml" || ns.starts_with("http://www.xfa.org/schema/xfa-template/"))
+}
+
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
 fn parse_rich(body: XmlNode) -> RichText {
+    if !is_rich_namespace(body) {
+        return RichText::default();
+    }
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -606,7 +615,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                 }
                 continue;
             }
-            if !c.is_element() {
+            if !c.is_element() || !is_rich_namespace(c) {
                 continue;
             }
             match c.tag_name().name() {
@@ -660,7 +669,11 @@ fn parse_rich(body: XmlNode) -> RichText {
                     }
                     walk(c, &st, out, explicit, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                // Known containers whose specialized formatting is still separate work retain
+                // their text. The XFA 3.3 rich-text reference (pp. 1187 and 1209) says to leave
+                // out an unknown element together with all of its descendants.
+                "html" | "body" | "sub" | "sup" | "ol" | "ul" | "li" | "strong" | "em" => walk(c, style, out, explicit, depth + 1),
+                _ => {}
             }
         }
     }
