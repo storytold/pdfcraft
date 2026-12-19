@@ -52,6 +52,7 @@ fn edits_pages(edit: &Edit) -> bool {
         | Edit::SetTemplateHidden { .. }
         | Edit::ReplacePages { .. }
         | Edit::SetPageBox { .. }
+        | Edit::ScalePages { .. }
         | Edit::InsertPagesFrom { .. } => true,
         Edit::Batch { edits, .. } => edits.iter().any(edits_pages),
         _ => false,
@@ -59,13 +60,15 @@ fn edits_pages(edit: &Edit) -> bool {
 }
 
 /// How many pages `edit` leaves of the `shown` ones, for the page edits whose result needs no
-/// other document to tell: a rotation, page box, move or reversal keeps them all, and a deletion
+/// other document to tell: a rotation, scaling, page box, move or reversal keeps them all, and a deletion
 /// takes the distinct pages it names. A batch that edits pages is followed member by member in
 /// the order they run, its other members keeping the count; it has a count only when each of its
 /// page edits has one. `None` for any other edit.
 fn pages_after(edit: &Edit, shown: usize) -> Option<usize> {
     match edit {
-        Edit::RotatePages { .. } | Edit::SetPageBox { .. } | Edit::MovePages { .. } | Edit::ReversePages { .. } => Some(shown),
+        Edit::RotatePages { .. } | Edit::SetPageBox { .. } | Edit::ScalePages { .. } | Edit::MovePages { .. } | Edit::ReversePages { .. } => {
+            Some(shown)
+        }
         Edit::DeletePages { pages } => shown.checked_sub(pages.iter().filter(|p| **p < shown).collect::<std::collections::HashSet<_>>().len()),
         Edit::Batch { edits, .. } if edits_pages(edit) => {
             edits.iter().try_fold(shown, |n, e| if edits_pages(e) { pages_after(e, n) } else { Some(n) })
