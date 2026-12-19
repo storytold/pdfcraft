@@ -48,6 +48,9 @@ pub struct FieldState {
     pub default: Vec<String>,
     /// False when a PDF default stream was not decoded; reset must preserve the live value.
     pub default_known: bool,
+    /// Effective default check state of every actual button widget, in file order. `None`
+    /// for a non-button, an unreadable default or a synthetic field without widget metadata.
+    pub default_checked: Option<std::sync::Arc<[bool]>>,
     pub readonly: bool,
     pub required: bool,
     pub display: i32,
@@ -92,6 +95,7 @@ impl FieldState {
             value,
             default: Vec::new(),
             default_known: true,
+            default_checked: None,
             readonly: false,
             required: false,
             display: DISPLAY_VISIBLE,

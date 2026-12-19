@@ -212,6 +212,37 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn is_default_checked_reads_defaults_without_changing_current_values() {
+    let mut fields = fields();
+    let check = fields.iter_mut().find(|f| f.name == "agree").unwrap();
+    check.default = vec!["Yes".into()];
+    let outcome = run(
+        "var f = getField('agree'); [f.isDefaultChecked(0),f.isBoxChecked(0)].join(',');",
+        &Event::doc("Console"),
+        &doc(),
+        &fields,
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.result.as_deref(), Some("true,false"));
+    assert!(outcome.changed.is_empty());
+    for script in [
+        "getField('agree').isDefaultChecked(-1);",
+        "getField('agree').isDefaultChecked(0.5);",
+        "getField('agree').isDefaultChecked(2);",
+        "getField('price').isDefaultChecked(0);",
+    ] {
+        let outcome = run(script, &Event::doc("Console"), &doc(), &fields, &[], Limits::default());
+        assert!(outcome.error.is_some(), "{script}: {outcome:?}");
+        assert!(outcome.changed.is_empty());
+    }
+    fields.iter_mut().find(|f| f.name == "agree").unwrap().default_known = false;
+    let outcome = run("getField('agree').isDefaultChecked(0);", &Event::doc("Console"), &doc(), &fields, &[], Limits::default());
+    assert!(outcome.error.as_deref().is_some_and(|e| e.contains("default value could not be read")), "{outcome:?}");
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);

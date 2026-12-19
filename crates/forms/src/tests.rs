@@ -8010,6 +8010,35 @@ fn radio_buttons_sharing_an_on_state_are_exclusive_unless_in_unison() {
     assert!(matches!(set_value(&mut doc, "free", &FieldValue::Widget(usize::MAX)), Err(FormError::Invalid(_))));
 }
 
+#[test]
+fn default_button_checks_match_reset_for_exclusive_and_in_unison_groups() {
+    let mut doc = radio_groups();
+    let defaults = |doc: &Document, name| default_button_checks(field(&fields(doc), name)).unwrap().collect::<Vec<_>>();
+    for (name, expected) in [("plain", vec![true, false, false]), ("unison", vec![true, true, false])] {
+        set_props(&mut doc, name, &FieldProps { default_value: Some(Some("Yes".into())), ..Default::default() }).unwrap();
+        set_value(&mut doc, name, &FieldValue::Widget(2)).unwrap();
+        let predicted = defaults(&doc, name);
+        assert_eq!(predicted, expected);
+        reset(&mut doc, Some(&[name.into()])).unwrap();
+        assert_eq!(on_widgets(&doc, name).0, predicted, "{name} Reset agrees with the default query");
+    }
+    // In an exclusive group a repeated on-state name keeps the already selected widget.
+    set_value(&mut doc, "plain", &FieldValue::Widget(1)).unwrap();
+    assert_eq!(defaults(&doc, "plain"), [false, true, false]);
+    reset(&mut doc, Some(&["plain".into()])).unwrap();
+    assert_eq!(on_widgets(&doc, "plain").0, [false, true, false]);
+    // A group with no default resets to Off.
+    set_value(&mut doc, "free", &FieldValue::Widget(0)).unwrap();
+    assert_eq!(defaults(&doc, "free"), [false, false]);
+    reset(&mut doc, Some(&["free".into()])).unwrap();
+    assert_eq!(on_widgets(&doc, "free").0, [false, false]);
+    let mut doc = fixture();
+    set_props(&mut doc, "agree", &FieldProps { default_value: Some(Some("Yes".into())), ..Default::default() }).unwrap();
+    assert_eq!(defaults(&doc, "agree"), [true]);
+    reset(&mut doc, Some(&["agree".into()])).unwrap();
+    assert_eq!(on_widgets(&doc, "agree").0, [true]);
+}
+
 /// A radio group whose buttons share the on state `Yes`, have no `/AS` and whose `/V` is `Yes`:
 /// field flags `ff` on the field, entries `own` on the second button's own dictionary.
 fn radio_without_as(ff: u32, own: &str) -> Document {
