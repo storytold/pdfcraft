@@ -463,12 +463,13 @@ fn device_colour_in_forms_patterns_and_glyphs_is_found() {
     }
 }
 
+fn with_xmp(xmp: &str) -> Document {
+    let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+    build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "")
+}
+
 #[test]
 fn standards_identification_uses_namespace_not_prefix() {
-    fn with_xmp(xmp: &str) -> Document {
-        let stream = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
-        build(&["<< /Type /Catalog /Pages 2 0 R /Metadata 3 0 R >>", "<< /Type /Pages /Kids [] /Count 0 >>", &stream], "")
-    }
     let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:a="http://www.aiim.org/pdfa/ns/id/" xmlns:u="http://www.aiim.org/pdfua/ns/id/" a:part="2" a:conformance="B" u:part="1"/></rdf:RDF>"#;
     let element = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description><part xmlns="http://www.aiim.org/pdfa/ns/id/">2</part><x:conformance xmlns:x="http://www.aiim.org/pdfa/ns/id/" >B</x:conformance></rdf:Description></rdf:RDF>"#;
     for xml in [attribute, element] {
@@ -483,6 +484,29 @@ fn standards_identification_uses_namespace_not_prefix() {
     assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.6.4"));
     let nested = format!("{}{}", "<n>".repeat(1100), "</n>".repeat(1100));
     assert_eq!(declared(&with_xmp(&nested)).pdfa, None);
+}
+
+#[test]
+fn standards_identification_reads_pdfe1_by_namespace() {
+    let attribute = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:e="http://www.aiim.org/pdfe/ns/id/" e:ISO_PDFEVersion="PDF/E-1"/></rdf:RDF>"#;
+    let element = r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:e="http://www.aiim.org/pdfe/ns/id/"><e:ISO_PDFEVersion>PDF/E-1</e:ISO_PDFEVersion></rdf:Description></rdf:RDF>"#;
+    for xml in [attribute, element] {
+        assert_eq!(declared(&with_xmp(xml)).pdfe, Some(1));
+    }
+}
+
+#[test]
+fn pdfe_identification_requires_a_valid_exact_declaration() {
+    let other_standard = r#"<root xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" pdfuaid:part="1"/>"#;
+    assert_eq!(declared(&with_xmp(other_standard)).pdfe, None);
+    let wrong_namespace = r#"<root xmlns:pdfe="urn:wrong" pdfe:ISO_PDFEVersion="PDF/E-1"/>"#;
+    assert_eq!(declared(&with_xmp(wrong_namespace)).pdfe, None);
+    for value in ["1", "PDF/E-2", "pdf/e-1", "PDF/E-1x", ""] {
+        let xml = format!(r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>{value}</pdfe:ISO_PDFEVersion></root>"#);
+        assert_eq!(declared(&with_xmp(&xml)).pdfe, None, "value {value:?}");
+    }
+    let version_only = build(&["<< /Type /Catalog /Pages 2 0 R /Version /1.7 >>", "<< /Type /Pages /Kids [] /Count 0 >>"], "");
+    assert_eq!(declared(&version_only).pdfe, None);
 }
 
 #[test]

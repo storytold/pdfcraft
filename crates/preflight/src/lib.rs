@@ -240,6 +240,8 @@ pub struct Declared {
     /// `pdfaid:part` and `pdfaid:conformance`, e.g. (2, "B").
     pub pdfa: Option<(u8, String)>,
     pub pdfua: Option<u8>,
+    /// The PDF/E part declared by `pdfe:ISO_PDFEVersion`; `Some(1)` means declared, not verified.
+    pub pdfe: Option<u8>,
     /// Output intents' condition identifiers: every intent the document lists (each object
     /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
@@ -286,6 +288,7 @@ pub fn declared(doc: &Document) -> Declared {
         let conf = xmp::identifier(&x, xmp::PDFA_ID, "conformance").unwrap_or_default();
         d.pdfa = part.map(|p| (p, conf.to_uppercase()));
         d.pdfua = xmp::identifier(&x, xmp::PDFUA_ID, "part").and_then(|p| p.parse().ok());
+        d.pdfe = xmp::identifier(&x, xmp::PDFE_ID, "ISO_PDFEVersion").and_then(|value| (value == "PDF/E-1").then_some(1));
     }
     let cat = catalog(doc);
     let list = cat.get(b"OutputIntents").map(|o| doc.resolve(o));
