@@ -95,15 +95,39 @@ pub fn wasm(_: &[String]) -> anyhow::Result<()> {
 /// `cargo test`; doctests run separately because nextest does not run them. Examples are left
 /// out of the test build: clippy `--all-targets` already checks that they compile.
 pub fn test(_: &[String]) -> anyhow::Result<()> {
+    let target = target_dir();
+    std::fs::create_dir_all(&target).with_context(|| format!("create {}", target.display()))?;
+    let temp = PrivateDir::new_in(&target, "pdfcraft-test-run")?;
+    let result = workspace_tests(&temp.0);
+    let cleanup = temp.remove();
+    // Keep a test failure as the main error, but report any cleanup failure as well.
+    if let Err(e) = &cleanup {
+        eprintln!("test: {e:#}");
+    }
+    result.and(cleanup)
+}
+
+fn workspace_tests(temp: &Path) -> anyhow::Result<()> {
+    let test_cargo = || with_test_temp(cargo(), temp);
     let targets = ["--workspace", "--lib", "--bins", "--tests"];
-    let nextest = cargo().args(["nextest", "--version"]).output().is_ok_and(|o| o.status.success());
+    let nextest = test_cargo().args(["nextest", "--version"]).output().is_ok_and(|o| o.status.success());
     if nextest {
-        run_args(&[&["nextest", "run", "--no-fail-fast"][..], &targets].concat())?;
+        run_cargo_args(test_cargo(), &[&["nextest", "run", "--no-fail-fast"][..], &targets].concat())?;
     } else {
         eprintln!("test: cargo-nextest is not installed, using cargo test (cargo install cargo-nextest --locked)");
-        run_args(&[&["test", "--no-fail-fast"][..], &targets].concat())?;
+        run_cargo_args(test_cargo(), &[&["test", "--no-fail-fast"][..], &targets].concat())?;
     }
-    run_args(&["test", "--workspace", "--doc"])
+    run_cargo_args(test_cargo(), &["test", "--workspace", "--doc"])
+}
+
+/// The test subprocesses share a run-owned directory so the test gate can clean up even
+/// files whose individual tests do not remove them. Leave the parent process's environment
+/// alone; Rust and platform tools consult different variables on Unix and Windows.
+fn with_test_temp(mut c: Command, temp: &Path) -> Command {
+    for key in ["TMPDIR", "TMP", "TEMP"] {
+        c.env(key, temp);
+    }
+    c
 }
 
 pub fn ci(_: &[String]) -> anyhow::Result<()> {
@@ -183,7 +207,10 @@ pub fn deny(_: &[String]) -> anyhow::Result<()> {
 }
 
 fn run_args(args: &[&str]) -> anyhow::Result<()> {
-    let mut c = cargo();
+    run_cargo_args(cargo(), args)
+}
+
+fn run_cargo_args(mut c: Command, args: &[&str]) -> anyhow::Result<()> {
     c.args(args);
     run(c, &format!("cargo {}", args.join(" ")))
 }
@@ -330,15 +357,19 @@ pub fn text_oracle(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A new folder in the temporary directory that only this user can open (0700 on Unix), removed
-/// when dropped, on success and on error alike.
+/// A new folder that only this user can open (0700 on Unix), removed when dropped, on success
+/// and on error alike.
 struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new(prefix: &str) -> anyhow::Result<Self> {
+        Self::new_in(&std::env::temp_dir(), prefix)
+    }
+
+    fn new_in(parent: &Path, prefix: &str) -> anyhow::Result<Self> {
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         for attempt in 0..100u32 {
-            let path = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}-{attempt}", std::process::id()));
+            let path = parent.join(format!("{prefix}-{}-{nanos}-{attempt}", std::process::id()));
             // Only Unix sets a mode on the builder.
             #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
@@ -353,11 +384,22 @@ impl PrivateDir {
         }
         bail!("no unused temporary folder name for {prefix}")
     }
+
+    /// Report cleanup failures when the caller can still return an error. Drop is the fallback.
+    fn remove(mut self) -> anyhow::Result<()> {
+        let path = std::mem::take(&mut self.0);
+        match std::fs::remove_dir_all(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result.with_context(|| format!("remove {}", path.display())),
+        }
+    }
 }
 
 impl Drop for PrivateDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }
 
@@ -592,7 +634,7 @@ fn f1(a: &BTreeMap<String, usize>, b: &BTreeMap<String, usize>) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{PrivateDir, f1, order_score, root, word_sequence, words};
+    use super::{PrivateDir, f1, order_score, root, with_test_temp, word_sequence, words};
 
     /// Each run gets a new folder of its own, private to the user, gone when the run ends.
     #[test]
@@ -608,6 +650,39 @@ mod tests {
         std::fs::write(path.join("page.pam"), b"x").unwrap();
         drop(a);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn test_gate_temp_is_used_by_children_and_removed() {
+        const PROBE: &str = "PDFCRAFT_XTASK_TEMP_PROBE";
+        const FAIL: &str = "PDFCRAFT_XTASK_TEMP_PROBE_FAIL";
+        if let Some(expected) = std::env::var_os(PROBE) {
+            for key in ["TMPDIR", "TMP", "TEMP"] {
+                assert_eq!(std::env::var_os(key).as_ref(), Some(&expected));
+            }
+            // Exercise the child's actual OS temp directory, rather than only its environment.
+            std::fs::write(std::env::temp_dir().join("probe"), b"test").unwrap();
+            assert!(std::env::var_os(FAIL).is_none(), "intentional failure in the child");
+            return;
+        }
+        let parent = PrivateDir::new("pdfcraft-test-parent").unwrap();
+        let unrelated = parent.0.join("keep");
+        std::fs::write(&unrelated, b"other").unwrap();
+        for fail in [false, true] {
+            let scratch = PrivateDir::new_in(&parent.0, "gate").unwrap();
+            let path = scratch.0.clone();
+            let mut child = with_test_temp(std::process::Command::new(std::env::current_exe().unwrap()), &path);
+            child.args(["--exact", "gates::tests::test_gate_temp_is_used_by_children_and_removed"]).env(PROBE, &path).env_remove(FAIL);
+            if fail {
+                child.env(FAIL, "1");
+            }
+            let result = child.output().unwrap();
+            assert_eq!(result.status.success(), !fail, "{}", String::from_utf8_lossy(&result.stdout));
+            assert!(path.join("probe").is_file(), "the child wrote to the gate directory");
+            scratch.remove().unwrap();
+            assert!(!path.exists(), "even a failed test's temp files are removed");
+        }
+        assert!(unrelated.is_file(), "cleanup is confined to the gate's own directory");
     }
 
     /// The two scores answer different questions, and the point of adding the second one is the
