@@ -52,6 +52,8 @@ pub(crate) struct CommentsTool<'a> {
     hidden: bool,
     caret: Option<CaretSnap>,
     image_aspect: Option<(craft::review::AnnotationId, f64)>,
+    confirmed: Option<(Pos2, u32, Mods)>,
+    opened: Option<&'a mut Option<(usize, Pos2)>>,
 }
 
 impl<'a> CommentsTool<'a> {
@@ -80,6 +82,8 @@ impl<'a> CommentsTool<'a> {
             hidden: false,
             caret: None,
             image_aspect: None,
+            confirmed: None,
+            opened: None,
         }
     }
 
@@ -132,6 +136,31 @@ impl<'a> CommentsTool<'a> {
     pub(crate) fn caret_snap(mut self, snap: impl Fn(Point) -> Option<(Point, f64)> + Send + 'static) -> Self {
         self.caret = Some(Box::new(snap));
         self
+    }
+
+    /// The canvas press this pass confirms as a click (a `Release` with `click`): where it began, its click count and
+    /// modifiers. A drag, or a press a page part took, is none.
+    pub(crate) fn confirmed_click(mut self, click: Option<(Pos2, u32, Mods)>) -> Self {
+        self.confirmed = click;
+        self
+    }
+
+    /// Where a double-click that opened a text markup is left for the page body ([`opened_group_member`]).
+    pub(crate) fn opened_at(mut self, slot: &'a mut Option<(usize, Pos2)>) -> Self {
+        self.opened = Some(slot);
+        self
+    }
+
+    /// A text-markup comment (or its marker) under `pos`, for a double-click that reached the canvas tool instead of
+    /// `PageParts` (the pointer had left the window between the clicks) and that `AnnotateTool::press` ignores under
+    /// `MarkupPress::ClickOnly`.
+    fn markup_at(&self, pos: Pos2, cx: &ToolContext<'_>) -> Option<craft::review::AnnotationId> {
+        let space = cx.space()?;
+        let at = space.view.to_doc(pos);
+        let (tolerance, icon_side) = (space.view.doc_len(cx.slop), space.view.doc_len(cx.icon_side()));
+        let markers = bridge::marker_boxes(&self.map, &self.annotate.annotations, icon_side);
+        let id = craft::review::annotate::pick_at(&self.annotate.annotations, at, tolerance, icon_side, &markers)?;
+        self.annotate.annotations.iter().any(|a| a.id == id && a.kind.is_markup()).then_some(id)
     }
 
     fn page_under(&self, at: Pos2) -> Option<usize> {
@@ -240,6 +269,20 @@ impl CanvasTool for CommentsTool<'_> {
         self.annotate.each_pass(cx);
         if let Some(beneath) = self.beneath.as_mut() {
             beneath.each_pass(cx);
+        }
+        // A double-click on a text markup opens it once its release confirms a click, never on the press, so the
+        // press still reached the text beneath and a drag after the second press keeps selecting words.
+        if let Some((origin, clicks, mods)) = self.confirmed.take()
+            && clicks >= 2
+            && self.quick == QuickTool::Select
+            && let Some(page) = self.page_under(origin)
+            && let Some(id) = self.markup_at(origin, cx)
+        {
+            let words = cx.words::<AnnotateWords>();
+            self.annotate.click(id, mods, clicks, &words);
+            if let Some(slot) = self.opened.as_deref_mut() {
+                *slot = Some((page, origin));
+            }
         }
     }
 
@@ -452,6 +495,16 @@ pub(crate) fn context_comment(cx: &PageCx<'_>, at: Pos2) -> Option<usize> {
         return None;
     }
     cx.click_target(at).map(|a| a.index)
+}
+
+/// After a double-click opened a text markup from the canvas tool, remembers the group member under the pointer, as
+/// [`part_pressed`] does for a click the part took.
+pub(crate) fn opened_group_member(view: &mut CommentView, cx: &PageCx<'_>) {
+    if let Some((page, at)) = view.opened_at.take()
+        && page == cx.page
+    {
+        view.member = cx.picked(at, view.primary());
+    }
 }
 
 /// A click on a comment's body, from the page part that owns it (M-1): the annotation tool selects it with the
