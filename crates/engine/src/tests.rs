@@ -14711,6 +14711,121 @@ fn a_reset_clears_a_floating_field_in_every_row() {
     assert_eq!(text.matches("Amount: none").count(), 2, "both rows reset: {text}");
 }
 
+/// Resetting an XFA form through `Edit::ResetForm` (clicking a `resetData()` button in the
+/// app, Form ▸ Clear form, or `form_reset`) puts drawn non-widget fields (non-interactive
+/// text, barcode) and floating embedded fields back to their template defaults and lays the
+/// form out again, while a partial reset leaves unnamed drawn fields alone (#10452).
+#[test]
+fn reset_form_restores_xfa_drawn_and_floating_fields() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Code" w="2in" h="0.5in"><ui><barcode type="code128"/></ui><value><text>DEF123</text></value></field>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFTXT</text></value></field>
+ <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEFE</text></value></field>
+ <field name="F" id="floatF" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>DEFFLT</text></value></field>
+ <draw w="5in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Float: <span xfa:embed="#floatF"/></p></body></exData></value></draw>
+ <field name="set" w="2in" h="0.4in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">Code.rawValue = "NEW123"; T.rawValue = "NEWTXT"; E.rawValue = "NEWE"; F.rawValue = "NEWFLT";</script></event></field>
+ <field name="reset" w="2in" h="0.4in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
+ <field name="resetT" w="2in" h="0.4in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData("T");</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Code>OLD123</Code><T>OLDTXT</T><E>OLDE</E><F>OLDFLT</F></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("reset-drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    let field_val = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).map(|f| f.value.clone()).unwrap_or_default();
+
+    // A whole-form `resetData()` button uses native ResetForm; a targeted `resetData("T")`
+    // stays an XFA click script so it resets only T.
+    let reset_btn = s.get(id).unwrap().form.iter().find(|f| f.name == "reset").unwrap().button.clone();
+    assert_eq!(reset_btn, Some(pdfcraft_forms::af::ButtonAction::Reset { fields: Vec::new(), exclude: false }));
+    let reset_t_btn = s.get(id).unwrap().form.iter().find(|f| f.name == "resetT").unwrap().button.clone();
+    assert!(matches!(reset_t_btn, Some(pdfcraft_forms::af::ButtonAction::Script(_))), "resetData with args stays a script: {reset_t_btn:?}");
+
+    // Initial data is shown.
+    let initial = text(&s);
+    assert!(initial.contains("OLD123") && initial.contains("OLDTXT") && initial.contains("OLDFLT"), "{initial}");
+    assert_eq!(field_val(&s, "E"), vec!["OLDE".to_string()]);
+
+    // Click `set`: script values are shown.
+    let o = s.run_javascript(id, "", Some("set")).expect("set click");
+    assert_eq!(o.error, None, "{o:?}");
+    let after_set = text(&s);
+    assert!(after_set.contains("NEW123") && after_set.contains("NEWTXT") && after_set.contains("NEWFLT"), "{after_set}");
+    assert_eq!(field_val(&s, "E"), vec!["NEWE".to_string()]);
+
+    // Partial ResetForm of only `E` leaves drawn fields at their script values.
+    s.apply(id, Edit::ResetForm { names: Some(vec!["E".into()]) }).expect("partial reset");
+    let after_partial = text(&s);
+    assert_eq!(field_val(&s, "E"), vec!["DEFE".to_string()]);
+    assert!(after_partial.contains("NEW123") && after_partial.contains("NEWTXT") && after_partial.contains("NEWFLT"), "{after_partial}");
+
+    // Set again, then whole-form ResetForm (what clicking `reset` or Clear form runs).
+    let o = s.run_javascript(id, "", Some("set")).expect("set click");
+    assert_eq!(o.error, None, "{o:?}");
+    s.apply(id, Edit::ResetForm { names: None }).expect("whole reset");
+    let after_reset = text(&s);
+    assert_eq!(field_val(&s, "E"), vec!["DEFE".to_string()]);
+    assert!(
+        after_reset.contains("DEF123") && after_reset.contains("DEFTXT") && after_reset.contains("DEFFLT"),
+        "drawn and floating fields return to defaults: {after_reset}"
+    );
+    assert!(
+        !after_reset.contains("NEW123") && !after_reset.contains("NEWTXT") && !after_reset.contains("NEWFLT"),
+        "script values are gone after reset: {after_reset}"
+    );
+
+    // Undo restores the script values on the page, and redo puts the defaults back.
+    s.undo(id).expect("undo");
+    let after_undo = text(&s);
+    assert!(after_undo.contains("NEW123") && after_undo.contains("NEWTXT") && after_undo.contains("NEWFLT"), "{after_undo}");
+    s.redo(id).expect("redo");
+    let after_redo = text(&s);
+    assert!(after_redo.contains("DEF123") && after_redo.contains("DEFTXT") && after_redo.contains("DEFFLT"), "{after_redo}");
+
+    // Clicking `resetT` (`xfa.host.resetData("T")`) resets only `T`, leaving `E` and `F` alone.
+    let o = s.run_javascript(id, "", Some("set")).expect("set click");
+    assert_eq!(o.error, None, "{o:?}");
+    let o = s.run_javascript(id, "", Some("resetT")).expect("resetT click");
+    assert_eq!(o.error, None, "{o:?}");
+    let after_t = text(&s);
+    assert!(after_t.contains("DEFTXT") && !after_t.contains("NEWTXT"), "T reset: {after_t}");
+    assert!(after_t.contains("NEWFLT"), "unnamed floating field stays: {after_t}");
+    assert_eq!(field_val(&s, "E"), vec!["NEWE".to_string()]);
+}
+
+/// An unscripted XFA form with only drawn non-widget fields (no widgets) still clears its
+/// drawn fields back to their template defaults on a whole-form `Edit::ResetForm` (#10452).
+#[test]
+fn reset_form_restores_drawn_field_without_scripts_or_widgets() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFTXT</text></value></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><T>OLDTXT</T></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("unscripted-drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("OLDTXT"), "{}", text(&s));
+    s.apply(id, Edit::ResetForm { names: None }).expect("whole reset");
+    let after = text(&s);
+    assert!(after.contains("DEFTXT") && !after.contains("OLDTXT"), "drawn field reset: {after}");
+}
+
 /// An XFA button's click script may show the attachments panel; a text field's exit script
 /// asking the same is noted on the console and ignored.
 #[test]

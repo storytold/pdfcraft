@@ -944,23 +944,10 @@ impl<'a, 'b> Runner<'a, 'b> {
         let wanted = |som: &str| targets.as_ref().is_none_or(|t| t.matches(som));
         let listed: Option<Vec<String>> = targets.as_ref().map(|_| by_som.iter().filter(|(som, _)| wanted(som)).map(|(_, f)| f.clone()).collect());
         // Fields and exclusion groups of the live form with no widget yet (a row an opening
-        // script added, before the form is laid out again): their data goes back to the
-        // template's default too, or the value would stay and be laid out and saved.
-        let unshown: Vec<String> = {
-            let live = self.live();
-            let mut out = Vec::new();
-            let mut stack: Vec<&pdfcraft_xfa::FormNode> = vec![&live.root];
-            while let Some(n) = stack.pop() {
-                if matches!(n.kind, Some(pdfcraft_xfa::NodeKind::Field | pdfcraft_xfa::NodeKind::ExclGroup))
-                    && !by_som.contains_key(&n.som)
-                    && wanted(&n.som)
-                {
-                    out.push(n.som.clone());
-                }
-                stack.extend(n.children.iter());
-            }
-            out
-        };
+        // script added, before the form is laid out again, or a drawn field with no widget):
+        // their data goes back to the template's default too, or the value would stay and be
+        // laid out and saved.
+        let unshown = unshown_fields(self.live(), &by_som, targets.as_ref());
         for som in unshown {
             // A floating field rich text embeds goes back to its default with every row that
             // holds it (below).
@@ -1376,6 +1363,95 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
     for c in &n.children {
         collect_fields(c, out, depth + 1);
     }
+}
+
+/// SOM paths of fields and exclusion groups in `live` that have no widget in `by_som` and
+/// match `targets` (`None`: every object).
+fn unshown_fields(live: &LiveForm, by_som: &HashMap<String, String>, targets: Option<&ResetTargets>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&FormNode> = vec![&live.root];
+    while let Some(n) = stack.pop() {
+        if matches!(n.kind, Some(NodeKind::Field | NodeKind::ExclGroup)) && !by_som.contains_key(&n.som) && targets.is_none_or(|t| t.matches(&n.som))
+        {
+            out.push(n.som.clone());
+        }
+        stack.extend(n.children.iter());
+    }
+    out
+}
+
+/// Reset a laid-out XFA form's non-widget fields (drawn non-interactive fields, barcodes,
+/// hidden fields, exclusion groups and embedded floating fields) to their template defaults
+/// in the XFA datasets, matching `names` (`None`: the whole form; `Some(&[])`: none).
+/// Returns whether any drawn or embedded field's value changed, requiring a relayout.
+pub(crate) fn reset_unshown(
+    doc: &mut pdfcraft_cos::Document,
+    cached: Option<&Template>,
+    names: Option<&[String]>,
+    datasets: &mut Option<pdfcraft_cos::ObjRef>,
+    warnings: &mut Vec<String>,
+) -> Result<bool, String> {
+    if pdfcraft_xfa::existing_layout(doc).is_none() || names.is_some_and(<[String]>::is_empty) {
+        return Ok(false);
+    }
+    let tpl = match cached {
+        Some(tpl) => std::borrow::Cow::Borrowed(tpl),
+        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
+    };
+    let by_som = pdfcraft_xfa::fields_by_som(doc);
+    let data = pdfcraft_xfa::data_of(doc);
+    let ov = pdfcraft_xfa::overrides(doc);
+    let uses = pdfcraft_xfa::page_area_uses(doc, &tpl);
+    let live = pdfcraft_xfa::form_tree_paged(&tpl, data.as_ref(), &ov, &uses);
+    let targets = names.map(ResetTargets::new);
+    let mut ops = Vec::new();
+    let mut needs_relayout = false;
+
+    for som in unshown_fields(&live, &by_som, targets.as_ref()) {
+        if pdfcraft_xfa::field_is_embedded(&tpl, &som) {
+            continue;
+        }
+        let Some(text) = pdfcraft_xfa::reset_default(&tpl, &som) else { continue };
+        let path = pdfcraft_xfa::data_path(&tpl, &som);
+        if data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
+            needs_relayout |= pdfcraft_xfa::path_is_embedded(&tpl, &path) || pdfcraft_xfa::path_is_drawn(&tpl, &path);
+            ops.push(pdfcraft_xfa::DataOp::Value { path, text });
+        }
+    }
+
+    for (som, default) in pdfcraft_xfa::embedded_fields(&tpl) {
+        if by_som.contains_key(&som) || !targets.as_ref().is_none_or(|t| t.matches(&som)) {
+            continue;
+        }
+        let step_names: Vec<String> = pdfcraft_xfa::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        let paths = data.as_ref().map(|d| d.paths_named(&step_names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+        for path in paths {
+            if data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
+                needs_relayout = true;
+                ops.push(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
+            }
+        }
+    }
+
+    if !ops.is_empty() {
+        let r = pdfcraft_xfa::write_data_ops(doc, &ops, *datasets).map_err(|e| e.to_string())?;
+        if r.stream.is_some() {
+            *datasets = r.stream;
+        }
+        warnings.extend(r.warnings);
+    }
+    Ok(needs_relayout)
+}
+
+/// Lay out a laid-out XFA form again from its current data and redraw its widget appearances.
+pub(crate) fn relayout(doc: &mut pdfcraft_cos::Document, cached: Option<&Template>) -> Result<Vec<String>, String> {
+    let template = match cached {
+        Some(tpl) => std::borrow::Cow::Borrowed(tpl),
+        None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(doc).map_err(|e| e.to_string())?),
+    };
+    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    crate::xfa_redraw(doc)?;
+    Ok(report.warnings)
 }
 
 /// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
