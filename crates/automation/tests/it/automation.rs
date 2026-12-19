@@ -17807,3 +17807,99 @@ fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
     let undone = ok(&mut a, "page_scale_shared_measures", size);
     assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }
+
+/// #3726: physical page ranges and odd/even filters work through the existing extraction tool.
+#[test]
+fn extract_page_ranges_and_subsets_preserve_source_and_explicit_order() {
+    let dir = workdir("extract-ranges-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
+    for (selector, expected) in [
+        (json!({"range":"1-2, 3", "subset":"odd"}), "Page 1\nPage 3"),
+        (json!({"subset":"even"}), "Page 2"),
+        (json!({"range":"2-3", "subset":"odd"}), "Page 3"),
+        (json!({"range":"3-1, 3", "subset":"odd"}), "Page 3\nPage 1"),
+        (json!({"pages":[3,1,3]}), "Page 3\nPage 1\nPage 3"),
+    ] {
+        let mut args = selector;
+        args["doc"] = json!(doc);
+        let extracted = ok(&mut a, "page_extract", args)["document"]["doc"].as_u64().unwrap();
+        let content = page_text(&mut a, extracted).join("\n");
+        assert_eq!(content, expected);
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
+    assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
+}
+
+/// Bad selectors fail before file/directory creation or deletion, including an empty parity result.
+#[test]
+fn extract_page_ranges_refuse_invalid_selections_before_output() {
+    let dir = workdir("extract-invalid-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let bytes = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
+    for selector in [
+        json!({}),
+        json!({"range":"4"}),
+        json!({"range":""}),
+        json!({"range":"1,2","pages":[1]}),
+        json!({"range":"1","subset":"even"}),
+        json!({"subset":"bad"}),
+        json!({"range":123}),
+        json!({"pages":[]}),
+    ] {
+        let mut args = selector;
+        args["doc"] = json!(doc);
+        args["separate"] = json!(true);
+        args["delete"] = json!(true);
+        args["out_dir"] = json!("must-not-exist");
+        assert!(a.call("page_extract", &args).is_err(), "{args}");
+        assert!(!dir.join("must-not-exist").exists());
+        assert!(std::sync::Arc::ptr_eq(&bytes, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
+        assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
+    }
+}
+
+/// Deleting pages must keep the extracted copy, regardless of how the pages were selected.
+#[test]
+fn extract_delete_requires_a_destination_and_preserves_its_output() {
+    let dir = workdir("extract-delete-destination-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let id = pdfcraft_engine::DocId(doc);
+    let before = a.session().get(id).unwrap().bytes.clone();
+    for mut args in [json!({ "pages": [2] }), json!({ "range": "2", "out": null }), json!({ "subset": "even", "out_dir": "unused" })] {
+        args["doc"] = json!(doc);
+        args["open"] = json!(false);
+        args["delete"] = json!(true);
+        assert!(matches!(a.call("page_extract", &args), Err(ToolError::InvalidArgs(ref message)) if message.contains("delete needs")), "{args}");
+        let source = a.session().get(id).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &source.bytes));
+        assert!(!source.dirty);
+        assert!(!dir.join("unused").exists());
+    }
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"]);
+    for (delivery, written) in [
+        (json!({}), None),
+        (json!({ "open": true }), None),
+        (json!({ "open": false, "out": "only.pdf" }), Some("only.pdf")),
+        (json!({ "open": false, "separate": true, "out_dir": "parts" }), Some("parts/a-page2.pdf")),
+    ] {
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        let mut args = delivery;
+        args["doc"] = json!(doc);
+        args["range"] = json!("2");
+        args["delete"] = json!(true);
+        let result = ok(&mut a, "page_extract", args);
+        assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 3"]);
+        let extracted = if let Some(path) = written {
+            assert!(result["document"].is_null());
+            ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap()
+        } else {
+            result["document"]["doc"].as_u64().unwrap()
+        };
+        assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
+    }
+}
