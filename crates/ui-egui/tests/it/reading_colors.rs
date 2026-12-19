@@ -106,9 +106,10 @@ fn reading_colours_preference_round_trips() {
         let label = "Only change the colour of black text or line art";
         h.get_by_label(label).scroll_to_me();
         h.run_steps(2);
+        let before = h.state().reading_colors.params.unwrap().only_black;
         h.get_by_label(label).click();
         h.run_steps(3);
-        assert!(h.state().reading_colors.params.unwrap().only_black, "custom controls are editable starting from {preset}");
+        assert_ne!(h.state().reading_colors.params.unwrap().only_black, before, "custom controls are editable starting from {preset}");
     }
     pick_reading_colours(&mut h, "White on black");
     assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK, "the row applies immediately");
@@ -136,6 +137,54 @@ fn reading_colours_preference_round_trips() {
     assert_eq!(fresh.reading_colors, ReadingColors::default());
     restore(&mut fresh, r#"{"reading_colors": 7}"#);
     assert_eq!(fresh.reading_colors, ReadingColors::default());
+}
+
+/// Preferences open over a fresh app.
+fn preferences(app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
+    let mut app = Some(app);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app.take().expect("built once");
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_option(&egui::Context::default(), "dialog", "preferences").unwrap();
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+/// #10208: custom reading colours come back when Custom is chosen again after a preset or Off,
+/// and after a restart.
+#[test]
+fn custom_reading_colours_come_back_after_a_preset() {
+    let mut h = preferences(crate::control::new_app());
+    pick_reading_colours(&mut h, "Custom");
+    let label = "Only change the colour of black text or line art";
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    let custom = h.state().reading_colors;
+    assert!(custom.params.is_some_and(|p| p.only_black), "the custom colours differ from every preset");
+
+    for preset in ["White on black", "Off"] {
+        pick_reading_colours(&mut h, preset);
+        assert_ne!(h.state().reading_colors, custom, "{preset} applies");
+        pick_reading_colours(&mut h, "Custom");
+        assert_eq!(h.state().reading_colors, custom, "Custom after {preset} brings the custom colours back");
+    }
+
+    // Leave a preset chosen, then restart through the path the settings file uses.
+    pick_reading_colours(&mut h, "Yellow on black");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!(restored.reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    let mut h = preferences(restored);
+    pick_reading_colours(&mut h, "Custom");
+    assert_eq!(h.state().reading_colors, custom, "Custom after a restart brings the custom colours back");
 }
 
 #[test]

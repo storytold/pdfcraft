@@ -213,6 +213,7 @@ impl PdfCraftApp {
         };
         let view = settings::View {
             reading_colors: Some(self.reading_colors),
+            custom_reading_colors: self.custom_reading_colors,
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
@@ -575,6 +576,7 @@ impl PdfCraftApp {
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
         }
+        self.custom_reading_colors = v.custom_reading_colors;
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
         // Settings are untrusted: an unusable pattern keeps the default.
