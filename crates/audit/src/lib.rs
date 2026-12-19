@@ -194,7 +194,7 @@ impl Budget {
         copying: bool,
         areas: &[[f64; 4]],
         after: Option<(usize, usize)>,
-        hides: impl Fn(&TextLine) -> bool,
+        hides: impl Fn(usize, &TextLine) -> bool,
     ) -> Result<Option<String>, AuditError> {
         if lines.is_empty() || areas.is_empty() {
             return Ok(None);
@@ -208,16 +208,16 @@ impl Budget {
         self.spend(lines.len().saturating_mul(areas.len()).div_ceil(BOXES_PER_COMPARISON))?;
         let mut near = Vec::new();
         let mut cost = 0usize;
-        for (line, (bounds, line_cost)) in lines.iter().zip(&self.lines) {
+        for (i, (line, (bounds, line_cost))) in lines.iter().zip(&self.lines).enumerate() {
             if bounds.is_none_or(|b| areas.iter().any(|r| !apart(r, &b))) {
-                near.push(line);
+                near.push((i, line));
                 cost = cost.saturating_add(*line_cost);
             }
         }
         self.spend(cost.saturating_mul(areas.len()))?;
         if !copying {
             let mut hidden = false;
-            for line in near.into_iter().filter(|l| hides(l)) {
+            for (_, line) in near.into_iter().filter(|(i, l)| hides(*i, l)) {
                 // Trimming walks the line's text (padding and all): it costs its bytes.
                 self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
                 if !line.text.trim().is_empty() {
@@ -228,7 +228,7 @@ impl Budget {
             return Ok(hidden.then(String::new));
         }
         let mut covered = String::new();
-        for line in near.into_iter().filter(|l| hides(l)) {
+        for (_, line) in near.into_iter().filter(|(i, l)| hides(*i, l)) {
             // Copying and trimming the line walks its text once per cover: a long padded
             // line under many covers would otherwise be read far more than its runs suggest.
             self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
@@ -272,10 +272,13 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         // or substitute one must not hide text a cover sits on.
         let mut blank_clips = std::collections::HashSet::new();
         let lines = pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
+        let non_blank: Vec<Vec<bool>> = lines.iter().map(run_non_blank).collect();
         budget.start_page(&lines);
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
         for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
-            if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), Some(r.pos), |line| hides(&r, line))? {
+            if let Some(covered) =
+                budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), Some(r.pos), |i, line| hides(&r, line, &non_blank[i]))?
+            {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
@@ -289,7 +292,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 Mark::Square(rgb) if luminance(rgb) >= WHITE_LUMINANCE => (FindingKind::HiddenUnderWhite, None),
                 Mark::Highlight(rgb) | Mark::Square(rgb) => (FindingKind::CoveredText, Some(rgb)),
             };
-            if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, None, |line| {
+            if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, None, |_, line| {
                 mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST)
             })? {
                 let covered_text = budget.report_text(covered, copying)?;
@@ -332,12 +335,16 @@ fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
     [low(rect[0], rect[2], crop[0]), low(rect[1], rect[3], crop[1]), high(rect[0], rect[2], crop[2]), high(rect[1], rect[3], crop[3])]
 }
 
+fn run_non_blank(line: &TextLine) -> Vec<bool> {
+    line.runs_with_paint_pos().map(|(text, _, _, _)| !text.trim().is_empty()).collect()
+}
+
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly
 /// after the runs it overlaps, overlaps them substantially, and is dark enough against the
 /// line's color to make the text unreadable. Light covers (table shading, highlights) over dark
 /// text fail the contrast check and are not flagged.
-fn is_cover(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    covers_before(&rect.rect, rect.pos, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
+fn is_cover(rect: &cover::FilledRect, line: &TextLine, non_blank: &[bool]) -> bool {
+    covers_before(&rect.rect, rect.pos, line, non_blank) && contrast(line.color, rect.rgb) < COVER_CONTRAST
 }
 
 /// What a painted rectangle does to the text under it: white or nearly so, it whites the text out
@@ -348,11 +355,11 @@ fn rect_kind(rect: &cover::FilledRect) -> FindingKind {
 
 /// Does `rect` hide `line`: painted after the runs it overlaps and over them, and white or a
 /// cover ([`is_cover`]). Light covers in between (table shading) are not flagged.
-fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
+fn hides(rect: &cover::FilledRect, line: &TextLine, non_blank: &[bool]) -> bool {
     let kind = rect_kind(rect);
     let hides = match kind {
-        FindingKind::HiddenUnderWhite => covers_before(&rect.rect, rect.pos, line),
-        _ => is_cover(rect, line),
+        FindingKind::HiddenUnderWhite => covers_before(&rect.rect, rect.pos, line, non_blank),
+        _ => is_cover(rect, line, non_blank),
     };
     hides
         && !rect
@@ -364,7 +371,7 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
 /// Does `cover` hide a substantial part of the runs of `line` painted strictly before `pos`?
 /// A reordered line (whose `runs` were cleared) falls back to `line.first_paint_pos()` and its
 /// whole box and ink.
-fn covers_before(cover: &[f64; 4], pos: (usize, usize), line: &TextLine) -> bool {
+fn covers_before(cover: &[f64; 4], pos: (usize, usize), line: &TextLine, non_blank: &[bool]) -> bool {
     let mut saw_run = false;
     let mut any_before = false;
     let mut all_before = true;
@@ -386,8 +393,8 @@ fn covers_before(cover: &[f64; 4], pos: (usize, usize), line: &TextLine) -> bool
         return covers(cover, line);
     }
     let mut prior_ink = Vec::new();
-    for (text, ink, _, run_pos) in line.runs_with_paint_pos() {
-        if run_pos < pos && !text.trim().is_empty() {
+    for (i, (_, ink, _, run_pos)) in line.runs_with_paint_pos().enumerate() {
+        if run_pos < pos && non_blank.get(i).copied().unwrap_or(true) {
             prior_ink.extend_from_slice(ink);
         }
     }
