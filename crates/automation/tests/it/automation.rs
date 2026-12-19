@@ -16664,6 +16664,80 @@ fn ocr_models_lists_verifies_and_reports_shadowed_addons() {
     assert!(defaults["roots"].as_array().unwrap().is_empty(), "{defaults}");
 }
 
+/// The Manage OCR models actions end to end: a pack folder is listed as writable, a pack installs
+/// from a folder after its files check, lists with its size, refuses a second install of its name
+/// unless replace is set, and is removed with the space it took; a damaged pack and a folder
+/// outside the write root change nothing.
+#[test]
+fn ocr_packs_install_list_and_remove_inside_the_automation_roots() {
+    use sha2::Digest as _;
+    let dir = workdir("ocr-manage");
+    let mut a = auto(&dir);
+    let src = dir.join("download").join("tess-fra");
+    std::fs::create_dir_all(&src).unwrap();
+    let data = b"french language data";
+    let hex: String = sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(src.join("fra.traineddata"), data).unwrap();
+    std::fs::write(src.join("pdfcraft-ocr-model.txt"), format!("name = tess-fra\nengine = tesseract\nversion = 4\nsha256 = fra.traineddata {hex}\n"))
+        .unwrap();
+
+    let installed = ok(&mut a, "ocr_model_install", json!({ "source": "download", "folder": "packs" }));
+    assert_eq!(installed["name"], "tess-fra", "{installed}");
+    assert!(installed["bytes"].as_u64().unwrap() >= data.len() as u64, "{installed}");
+    let listed = ok(&mut a, "ocr_models", json!({ "folder": "packs" }));
+    assert_eq!(listed["models"][0]["name"], "tess-fra", "{listed}");
+    assert_eq!(listed["models"][0]["verified"], true, "{listed}");
+    assert_eq!(listed["models"][0]["bytes"], installed["bytes"], "{listed}");
+    assert_eq!(listed["folders"][0]["writable"], true, "{listed}");
+
+    let again = a.call("ocr_model_install", &json!({ "source": "download", "folder": "packs" })).unwrap_err().to_string();
+    assert!(again.contains("already installed"), "{again}");
+    assert_eq!(ok(&mut a, "ocr_model_install", json!({ "source": "download", "folder": "packs", "replace": true }))["replaced"], true);
+
+    std::fs::write(src.join("fra.traineddata"), b"damaged").unwrap();
+    let damaged = a.call("ocr_model_install", &json!({ "source": "download", "folder": "fresh" })).unwrap_err().to_string();
+    assert!(damaged.contains("fra.traineddata"), "the file that failed its check is named: {damaged}");
+    assert!(!dir.join("fresh").join("tess-fra").exists());
+    assert!(a.call("ocr_model_install", &json!({ "source": "download", "folder": "../outside" })).is_err());
+
+    let removed = ok(&mut a, "ocr_model_remove", json!({ "name": "tess-fra", "folder": "packs" }));
+    assert_eq!(removed["freed"], installed["bytes"], "{removed}");
+    assert!(ok(&mut a, "ocr_models", json!({ "folder": "packs" }))["models"].as_array().unwrap().is_empty());
+    let gone = a.call("ocr_model_remove", &json!({ "name": "tess-fra", "folder": "packs" })).unwrap_err().to_string();
+    assert!(gone.contains("no OCR pack named"), "{gone}");
+}
+
+/// A single Tesseract `.traineddata` file installs as a pack whose manifest this app writes: it
+/// needs the language (the refusal suggests the one its name points to), goes in under that
+/// language's Tesseract code, lists as checked, and a file that isn't language data is refused.
+#[test]
+fn a_traineddata_file_installs_as_a_checked_pack_for_the_language_given() {
+    let dir = workdir("ocr-traineddata");
+    let mut a = auto(&dir);
+    let mut data = 1i32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[0; 8]);
+    data.extend_from_slice(b"tamil language data");
+    std::fs::write(dir.join("tam_v3.1.traineddata"), &data).unwrap();
+
+    let unsaid = a.call("ocr_model_install", &json!({ "source": "tam_v3.1.traineddata", "folder": "packs" })).unwrap_err().to_string();
+    assert!(unsaid.contains("language") && unsaid.contains("Tamil"), "the language is asked for, with the guess: {unsaid}");
+    assert!(!dir.join("packs").join("tam_v3.1").exists());
+    let bad = a.call("ocr_model_install", &json!({ "source": "tam_v3.1.traineddata", "folder": "packs", "language": "zz" }));
+    assert!(matches!(bad, Err(ToolError::InvalidArgs(_))), "{bad:?}");
+
+    let installed = ok(&mut a, "ocr_model_install", json!({ "source": "tam_v3.1.traineddata", "folder": "packs", "language": "tam" }));
+    let folder = std::path::PathBuf::from(installed["folder"].as_str().unwrap());
+    assert_eq!(std::fs::read(folder.join("tam.traineddata")).unwrap(), data, "named for the language, so Tesseract finds it");
+    let listed = ok(&mut a, "ocr_models", json!({ "folder": "packs" }));
+    assert_eq!(listed["models"][0]["name"], installed["name"], "{listed}");
+    assert_eq!(listed["models"][0]["engine"], "tesseract", "{listed}");
+    assert_eq!(listed["models"][0]["verified"], true, "the written manifest's SHA-256 matches: {listed}");
+
+    std::fs::write(dir.join("notes.traineddata"), b"not language data").unwrap();
+    let wrong = a.call("ocr_model_install", &json!({ "source": "notes.traineddata", "folder": "other", "language": "ta" })).unwrap_err().to_string();
+    assert!(wrong.contains("not Tesseract language data"), "{wrong}");
+}
+
 /// ocr_engines lists the built-in engines, each runnable or with a reason, and counts the default
 /// add-on roots (outside the automation root) without reading them. A recognize tool that names an
 /// add-on it cannot find fails with that name and reads with nothing else; a malformed engine

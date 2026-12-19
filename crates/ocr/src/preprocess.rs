@@ -188,7 +188,7 @@ fn scaled_size(width: u32, height: u32, scale: f64) -> Result<(u32, u32), OcrErr
 
 /// Bilinear resize by `scale`, clamped at the edges; the result stays inside [`scaled_size`]'s
 /// limits (the side cap and the area cap).
-fn resize_bilinear(image: &OcrImage, scale: f64) -> Result<OcrImage, OcrError> {
+pub(crate) fn resize_bilinear(image: &OcrImage, scale: f64) -> Result<OcrImage, OcrError> {
     let (nw, nh) = scaled_size(image.width, image.height, scale)?;
     let mut out = vec![255u8; (nw as usize).checked_mul(nh as usize).and_then(|p| p.checked_mul(4)).ok_or(OcrError::ImageTooLarge)?];
     for (y, row) in out.chunks_exact_mut(4 * nw as usize).enumerate() {

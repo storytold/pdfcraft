@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 #[cfg(not(target_arch = "wasm32"))]
 use pdfcraft_engine::ocr::addons::default_roots;
+use pdfcraft_engine::ocr::online::{self, Service};
 use pdfcraft_engine::ocr::{EngineChoice, OcrSettings, addon_manifest, engines, languages};
 
 use super::{Args, Automation, Path, Result, ToolError, Value, file_access, json};
@@ -35,9 +36,13 @@ impl Automation {
     fn ocr_engines_with(&self, defaults: Vec<PathBuf>) -> Result<Value> {
         let (roots, refused) = self.resolve_roots(defaults);
         let list = engines::engine_list_within(&OcrSettings::default(), Some(&roots), &|p| self.readable(p));
+        // The online services come last, apart from the installed engines: each is reached only
+        // through online_service, and says where the pages would go.
+        let online = online::entries();
         let entries: Vec<Value> = list
             .entries
             .iter()
+            .chain(&online)
             .map(|e| {
                 let mut v = json!({
                     "name": e.name,
@@ -52,6 +57,10 @@ impl Automation {
                 }
                 if let Some(why) = &e.why_not {
                     v["unavailable"] = json!(why);
+                }
+                if let Some(service) = Service::parse(&e.name).filter(|_| e.source == engines::EntrySource::Online) {
+                    v["sends_pages_to"] = json!(service.host());
+                    v["key_variable"] = json!(service.key_variable());
                 }
                 v
             })
@@ -76,7 +85,27 @@ impl Automation {
     /// languages are checked against its manifest when the engines are built.
     pub(crate) fn ocr_engine_args(&self, a: &Args, settings: &mut OcrSettings) -> Result<()> {
         let mut model = None;
+        settings.online = match a.opt_str("online_service")? {
+            Some(name) => Some(Service::parse(name).ok_or_else(|| {
+                let names: Vec<&str> = Service::ALL.iter().map(|s| s.id()).collect();
+                ToolError::InvalidArgs(format!("unsupported online_service {name:?} ({})", names.join(" or ")))
+            })?),
+            None => None,
+        };
         if let Some(e) = a.opt_str("engine")? {
+            if let Some(service) = Service::parse(e) {
+                // Pages leave the computer only when the call says so in its own argument.
+                if settings.online != Some(service) {
+                    return Err(ToolError::InvalidArgs(format!(
+                        "{e:?} is an online service: name it with online_service, which sends the pages to {}",
+                        service.host()
+                    )));
+                }
+            } else if let Some(service) = settings.online {
+                return Err(ToolError::InvalidArgs(format!("engine {e:?} and online_service {:?} name two engines; give one", service.id())));
+            }
+        }
+        if let Some(e) = a.opt_str("engine")?.filter(|_| settings.online.is_none()) {
             match e.trim().to_ascii_lowercase().as_str() {
                 "ocrs" => settings.engine = EngineChoice::Ocrs,
                 "tesseract" => settings.engine = EngineChoice::Tesseract,
@@ -95,6 +124,9 @@ impl Automation {
             }
             model = Some(m);
         }
+        if let (Some(m), Some(service)) = (&model, settings.online) {
+            return Err(ToolError::InvalidArgs(format!("model {m:?} and online_service {:?} name two engines; give one", service.id())));
+        }
         settings.model = model;
         if let Some(l) = a.opt_str("language")? {
             settings.language = checked_language(l, settings)?;
@@ -111,7 +143,13 @@ fn addon_name(name: &str) -> std::result::Result<String, String> {
 /// `language` as a normalised set, every code one the chosen built-in engine reads.
 fn checked_language(language: &str, settings: &OcrSettings) -> Result<String> {
     let codes = languages::parse_set(language).map_err(ToolError::InvalidArgs)?;
-    if settings.model.is_none() {
+    if settings.online.is_some() {
+        let offered = online::languages();
+        let unread: Vec<&String> = codes.iter().filter(|c| !offered.iter().any(|o| o.eq_ignore_ascii_case(c))).collect();
+        if let Some(code) = unread.first() {
+            return Err(ToolError::InvalidArgs(format!("unsupported language {code} (supported: {})", offered.join(", "))));
+        }
+    } else if settings.model.is_none() {
         let unread = engines::unread_languages(language, settings.engine, None).map_err(ToolError::InvalidArgs)?;
         if !unread.is_empty() {
             let offered = engines::offered_languages(settings.engine, None);
@@ -147,5 +185,26 @@ mod tests {
         assert!(names.contains(&"one") && !names.contains(&"two"), "{out}");
         assert_eq!(out["outside"], 1, "{out}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An online service is used only when online_service names it, alone, with a language the
+    /// app offers; the engine list names where its pages would go.
+    #[test]
+    fn an_online_service_is_reached_only_through_its_own_argument() {
+        let a = Automation::new();
+        let settings = |args: Value| a.ocr_settings(&Args(&args));
+        let refused = |args: Value| settings(args.clone()).err().map(|e| e.to_string()).unwrap_or_else(|| panic!("accepted {args}"));
+        assert!(refused(json!({ "engine": "cohere" })).contains("online_service"), "an engine name never sends pages away");
+        assert!(refused(json!({ "online_service": "nope" })).contains("cohere"));
+        refused(json!({ "online_service": "cohere", "engine": "ocrs" }));
+        refused(json!({ "online_service": "cohere", "model": "my-model" }));
+        refused(json!({ "online_service": "google-vision", "language": "xx" }));
+        assert_eq!(settings(json!({})).unwrap().online, None, "nothing is online by default");
+        let chosen = settings(json!({ "online_service": "Google-Vision", "engine": "google-vision", "language": "de+en" })).unwrap();
+        assert_eq!(chosen.online, Some(Service::GoogleVision));
+        assert_eq!(chosen.language, "de+en");
+        let listed = a.ocr_engines_with(Vec::new()).unwrap();
+        let cohere = listed["engines"].as_array().unwrap().iter().find(|e| e["name"] == "cohere").unwrap();
+        assert_eq!((cohere["source"].as_str(), cohere["sends_pages_to"].as_str()), (Some("online"), Some("api.cohere.com")));
     }
 }
