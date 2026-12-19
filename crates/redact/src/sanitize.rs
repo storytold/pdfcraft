@@ -823,9 +823,16 @@ fn config_without(doc: &mut Document, mut d: Dict, keep: &impl Fn(&Object) -> bo
     Ok(d)
 }
 
+/// The optional content groups listed in `/OCProperties /OCGs`.
+fn listed_layers(doc: &Document) -> std::collections::HashSet<ObjRef> {
+    let Some((_, cat)) = catalog(doc) else { return std::collections::HashSet::new() };
+    let Some(oc) = sub(doc, &cat, b"OCProperties") else { return std::collections::HashSet::new() };
+    oc.get(b"OCGs").and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
+}
+
 /// Glyphs of hidden text, or content of hidden layers, on every page (`write` = remove them).
 fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Result<(usize, std::collections::HashSet<ObjRef>), RedactError> {
-    let off = if layers { hidden_layers(doc) } else { Vec::new() };
+    let (off, listed) = if layers { (hidden_layers(doc), listed_layers(doc)) } else { (Vec::new(), std::collections::HashSet::new()) };
     if !text && !layers {
         return Ok((0, std::collections::HashSet::new()));
     }
@@ -862,6 +869,7 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             scope.hidden_text = Some([c[0].min(c[2]), c[1].min(c[3]), c[0].max(c[2]), c[1].max(c[3])]);
         }
         scope.hidden_layers = off.iter().copied().collect();
+        scope.listed_layers = listed.clone();
         scope.layers_enabled = layers;
         let out = process(doc, &mut scope, &data, &resources, Matrix::IDENTITY);
         if let Some(error) = out.error {
