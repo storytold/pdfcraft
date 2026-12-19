@@ -309,6 +309,16 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
     Some(Edit { start: at, end: at, text })
 }
 
+/// The prefix (with its colon) of an existing data element, as spelled in the packet. Its
+/// namespace binding is still in scope for the children we add. The XFA data wrapper's own
+/// prefix names the envelope, so it is never inherited by a new record.
+fn data_child_prefix<'a>(src: &'a str, node: crate::xml::Node, data: crate::xml::Node) -> &'a str {
+    if node.id() == data.id() {
+        return "";
+    }
+    qname(src, &node.range()).and_then(|name| name.find(':').and_then(|at| name.get(..=at))).unwrap_or("")
+}
+
 /// The edits that put `wants` into the `data` element.
 fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
     // Element children by local name, per element visited (built once each).
@@ -365,7 +375,12 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 if held.iter().map(String::as_str).eq(wanted.iter().copied()) {
                     continue;
                 }
-                let inner: String = wanted.iter().map(|v| format!("<value>{}</value>", escape(v).0)).collect();
+                let prefix = data_child_prefix(src, node, data);
+                if !budget.take_name_bytes(wanted.len().saturating_mul(prefix.len())) {
+                    skipped(warnings, TOO_MANY, &w.som);
+                    continue;
+                }
+                let inner: String = wanted.iter().map(|v| format!("<{prefix}value>{}</{prefix}value>", escape(v).0)).collect();
                 // Emptied, the group keeps saying it is one (XFA 3.3 p. 150).
                 let needs_mark = wanted.is_empty() && !marked_data_group(node);
                 let mark = if needs_mark { mark_data_group_edit(src, node) } else { None };
@@ -420,7 +435,8 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                     added.len() - 1
                 }
             };
-            let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, &mut budget));
+            let prefix = data_child_prefix(src, node, data);
+            let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, prefix, &mut budget));
             match built {
                 Some(b) => b.text = w.text.clone(),
                 None => {
@@ -436,7 +452,8 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
     for (id, build) in added {
         let Some(node) = tree.get_node(id) else { continue };
         let mut inner = String::new();
-        build.write_children(&mut inner);
+        let reset_namespace = node.id() == data.id() && node.lookup_namespace_uri(None) == Some(XFA_DATA_NS);
+        build.write_children(&mut inner, data_child_prefix(src, node, data), reset_namespace);
         match append_edit(src, node, &inner) {
             Some(e) => edits.push(e),
             None => warnings.push("Some XFA data nodes could not be added; their field values were not written".into()),
