@@ -1235,6 +1235,17 @@ pub(crate) fn remove_counted(
     // widgets included) leaves the structure tree too.
     let listed_before = if annotations { listed_annotations(doc) } else { std::collections::HashSet::new() };
     if fields {
+        let unread = pdfcraft_forms::fields(doc)
+            .into_iter()
+            .filter(|f| f.value_unread && f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP"))))
+            .map(|f| f.name)
+            .collect::<Vec<_>>();
+        if let Some(first) = unread.first() {
+            return Err(RedactError::Refused(format!(
+                "{} form field(s) (starting with {first:?}) have no appearance and their value could not be read, so flattening them would drop their values",
+                unread.len()
+            )));
+        }
         // Fields without appearances get one first, so their values stay visible.
         pdfcraft_forms::redraw_fields(doc, |doc, f| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP"))))?;
         let n = pdfcraft_model::pages(doc).len();
