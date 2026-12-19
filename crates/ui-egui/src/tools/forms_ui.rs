@@ -1128,6 +1128,7 @@ mod tests {
             options: Vec::new(),
             selected: Vec::new(),
             single_value_is_array: false,
+            unread: Default::default(),
             da: String::new(),
             quadding: 0,
             tooltip: None,

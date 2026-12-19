@@ -316,6 +316,7 @@ impl Automation {
                     A::ShowHide { fields, hide: false } => json!({ "show": fields }),
                     A::Submit(u) => json!({ "submit": u }),
                     A::Other(s) => json!({ "other": s }),
+                    A::ScriptNotRead => json!({ "javascript": null, "not_read": true }),
                 };
                 v["trigger"] = json!(t.id());
                 v
@@ -351,8 +352,16 @@ impl Automation {
                 A::ShowHide { fields: names(&it["hide"]), hide: true }
             } else if let Some(u) = it["submit"].as_str() {
                 A::Submit(u.into())
+            } else if it["not_read"].as_bool() == Some(true) {
+                // A script `form_actions` didn't read, given back as it listed it: kept as it is.
+                A::ScriptNotRead
+            } else if let Some(o) = it["other"].as_str() {
+                // An action of another type, given back as `form_actions` listed it: kept as it is.
+                A::Other(o.into())
             } else {
-                return Err(bad(format!("{tid}: give one action (javascript, url, reset, menu, page, show, hide or submit)")));
+                return Err(bad(format!(
+                    "{tid}: give one action (javascript, url, reset, menu, page, show, hide or submit), or an item form_actions listed as other or not_read, to keep it"
+                )));
             };
             acts.push((t, act));
         }
