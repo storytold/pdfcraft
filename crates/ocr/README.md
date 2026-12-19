@@ -54,6 +54,72 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   appended under their engine's name. A merge is capped at 100 M word-pair comparisons (over
   it, the primary reading stands alone), and a failing partner degrades to the primary with a
   recorded note — a page is never skipped because a partner could not read it.
+- **Checkbox squares are erased before the ocrs engine reads the words** (Tesseract, the secondary
+  engine, is sent the page as it is). A form's hollow square beside a
+  label was boxed as a word, or with the label a millimetre away, and read as letters (`[`,
+  `[]`, `I`, `O`, `X`, `ITerrasse`, `[XExploitation`). Once the detector has found the words, a
+  closed outline of four straight strokes 0.85 to 2 median word heights on a side, square to
+  within a fifth, no thicker than a quarter of a word height, with paper beyond each stroke, a
+  quarter of a word height of paper on each side (a bold capital shaped like a box has its
+  neighbours at letter spacing) and mostly paper inside (`squares`) takes the paper grey inside it, together with the cross or
+  tick drawn to its frame, and the words are read again from that copy in the boxes found, each
+  box that held a square shrunk to the ink left in it along the word's own axes, so a turned
+  word keeps its length; a box that held a square and nothing else stays among the boxes while
+  the lines are grouped, so the labels either side of it do not chain into one line across the
+  page, and leaves them before the words are read. Ink in the square that does not touch the frame, corner to corner
+  included, stays and is read on its own when it stands upright (half or more of it in vertical
+  or horizontal runs), since a letter boxed as a drawing's datum symbol is the same shape; a
+  tick or a typed X that stops short of the frame is a mark and goes with it. A square whose
+  frame is touched by a digit or a letter is no checkbox and is left whole, frame and all: a
+  drawing's support number or revision index sits in a frame drawn through the glyph's
+  extremes, and the glyph is told from a cross or a tick drawn to the frame by meeting a side in
+  its middle half, staying inside the frame and running upright, where a cross meets the
+  corners on diagonals (half or more of its pixels in diagonal runs) and a tick runs out of the
+  square or on a diagonal; a boxed X, and letters made mostly of diagonals, still go with the
+  frame. The paper wanted beside a checkbox is counted from its sides, not from the ends of its
+  top stroke, which a cross's arms stretch at the corners and a faint corner leaves short; a
+  bottom stroke a pixel short at a ragged corner is still a stroke. Letters, filled squares, frames and
+  cells are kept, a letter against a square leaves both as they are (a stroke no wider than the ragged margin and no taller than the side, standing against it, is taken for the frame's own ragged edge), and a page without squares
+  is read as it is. A shadowed checkbox (a thick top and right edge with a thin left and
+  bottom, one of the checkbox glyphs a word processor offers) is a checkbox too: where its
+  corner tapers and the first run that reaches the left side lies inside the thick top
+  stroke, the top is found by walking up through the rows that are ink over four fifths of
+  the run and run no further than it (a rule or a neighbour the box is glued to stops the
+  walk, so the run is the top as before, and the test for paper above it decides: a box under
+  a rule thicker than the ragged margin is left, one under a thinner rule is erased and the
+  rule left whole), and the paper above, the stroke's thickness and the sides are measured
+  from it; the paper beside the square is counted over the rows between
+  the strokes, which a thick top's corner overshoots by a column; and a right side or bottom
+  thicker than the frame's rim is the frame's own shadow, not a glyph, when its deep ink runs
+  to the same depth from corner to corner with the side solid at both corners and nothing
+  leaving it (a glyph's stem is left by its bars, a glued label stem leaves a corner open, a
+  bold stem flush with the left side is deep ink still), and goes with the frame; a bold stem
+  flush with the right side and as tall as the inside, or a reversed L in the bottom-right
+  corner, is that shape itself and goes with the frame, an accepted exposure. A shadow
+  that starts below the top corner or right of the left one, as the classic glyph draws its
+  offset shadow, is no band from corner to corner, and that box is left as it is. A typed X over
+  the frame (the bold serif X a form filler types into the box, as on the synthesized IRS forms of
+  NIST Special Database 2), its serifs on the strokes or past them above and below, and past a
+  side on the rows between the strokes, by up to a fifth of a word height, and its arms as thick
+  as two strokes, is a cross still, told by two runs of ink spanning
+  the inside, one down each diagonal, each a diagonal stroke still a quarter of the way out from
+  the crossing, at least two steps and more than the ragged margin in pixels (the curves of a 9 pt
+  digit in a tight frame of 14 to 21 px have no quarter that far), and the inside drawn in
+  diagonal strokes, no more than 75 % of its ink on upright runs (a bold K's arms pass the probes
+  from its stem; its inside is 82 % upright, a typed X's at most 66 % on the SD2 boxes): the
+  probes of the top's thickness that run down the arms are left out, a side the X joins on the
+  middle row is measured by its median over the rows between the strokes, and the ink past the
+  frame within that fifth, a side longer than the other by it and the ragged margin, ink no wider
+  than that fifth beside the serifs' rows and an inside up to 65 % ink are allowed, the erasure
+  reaching that far and the ragged margin past it; a glyph flush against a crossed square over its
+  middle rows still leaves both (a mark no wider than that fifth, flush on the serifs' rows, goes
+  with the frame). A serif past a side on the top stroke's own rows widens the run the stroke is
+  found by: within the ragged margin the side's edge is still found and the serif goes with the
+  frame; wider than that but narrower than the side probe's band the edge defaults to the run's
+  end and the bottom's cover decides, the square reported that much too wide if found; wider
+  still, the side reads short and the box is left whole, X and all (the bottom's rows are not
+  tested; unmeasured on SD2). The page
+  itself is untouched; the square's state (empty or ticked) is not yet reported.
 - **Preprocessing between the raster and recognition**, a pure function in fixed order: DPI
   normalization to 300 (only when one of the steps below is on, since they are calibrated for
   it; with all of them off the raster is read exactly as rendered, and a scan at or above 300
