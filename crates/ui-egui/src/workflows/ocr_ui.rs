@@ -957,8 +957,29 @@ impl PdfCraftApp {
     pub(crate) fn poll_ocr(&mut self, ctx: &egui::Context) {
         #[cfg(target_arch = "wasm32")]
         self.pump_web_ocr(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.resume_ocr_jobs(ctx);
         self.poll_ocr_batch();
         self.poll_ocr_run(ctx);
+    }
+
+    /// A job whose thread the system refused to start stays in its queue with no lane to run it,
+    /// so recognition would look active for good (#1819): `resume` gives it one. No job is there to
+    /// wake the app, so it looks again shortly while one waits.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resume_ocr_jobs(&self, ctx: &egui::Context) {
+        let (runs, batches) = (self.ocr_runs.counts(), self.ocr_batches.counts());
+        let run_waits = runs.queued > 0 && runs.running == 0;
+        let batch_waits = batches.queued > 0 && batches.running == 0;
+        if run_waits {
+            self.ocr_runs.resume();
+        }
+        if batch_waits {
+            self.ocr_batches.resume();
+        }
+        if run_waits || batch_waits {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 
     /// Posts progress on Recognize Text in Multiple Files while it moves, and its summary once the
@@ -1209,7 +1230,7 @@ fn recognize_guarded<T>(recognize: impl FnOnce() -> Result<T, String>) -> Result
 mod tests {
     use super::*;
     use crate::{LeftPanel, Mode, QuickTool};
-    use craft::host::{AppInfo, ManualJobs};
+    use craft::host::{AppInfo, Jobs, ManualJobs};
     use pdfcraft_engine::ocr::{Recognizer, Recognizers};
     use pdfcraft_engine::{Edit, Session};
 
@@ -1390,6 +1411,53 @@ mod tests {
         app.poll_ocr(&egui::Context::default());
         assert!(label(&app).is_some(), "one undo step was added");
     }
+
+    /// The host's jobs while the system refuses new threads: a job is dropped unrun, as `ThreadJobs`
+    /// drops one whose thread could not start.
+    #[derive(Default)]
+    struct RefusingJobs {
+        refuse: std::sync::atomic::AtomicBool,
+        jobs: ManualJobs,
+    }
+
+    impl Jobs for RefusingJobs {
+        fn spawn(&self, name: &str, job: Box<dyn FnOnce() + Send>) {
+            if !self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+                self.jobs.spawn(name, job);
+            }
+        }
+    }
+
+    /// A run and a batch whose threads could not start are started again by a later pass, so
+    /// neither stays active for good (#1819).
+    #[test]
+    fn recognition_whose_thread_could_not_start_is_started_again() {
+        let jobs = Arc::new(RefusingJobs::default());
+        let host = craft::host::Host::builder(AppInfo { id: "pdfcraft-test", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, scan()).unwrap();
+        jobs.jobs.run_all();
+        let id = app.active_ids().unwrap().1;
+
+        jobs.refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+        app.ocr_run = Some(run_of(&app, false, false));
+        app.ocr_runs.submit(id, craft::host::queue::Priority::default(), |_| Ok(vec![one_word_page(None, Vec::new())]));
+        app.ocr_batch = Some(Arc::default());
+        app.ocr_batches.submit((), craft::host::queue::Priority::default(), |_| "the batch ended".to_owned());
+        app.poll_ocr(&egui::Context::default());
+        assert_eq!(jobs.jobs.waiting(), 0, "no thread started");
+        assert!(app.ocr_run.is_some() && app.ocr_batch.is_some(), "both still wait");
+
+        jobs.refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+        app.poll_ocr(&egui::Context::default());
+        jobs.jobs.run_all();
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.ocr_run.is_none(), "the run ended");
+        assert!(app.session.get(id).unwrap().can_undo().is_some(), "its words were applied");
+        assert!(app.ocr_batch.is_none(), "the batch ended");
+        assert!(posted(&mut app).contains("the batch ended"));
+    }
+
     /// A run's result is for the document as it was when the run started. Once the document has
     /// changed, a result of Edit's is dropped, not applied to whatever page now has its index, and
     /// the page may be judged again.
