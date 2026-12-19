@@ -36,6 +36,7 @@ mod overlay;
 mod popups;
 mod state;
 mod tool;
+mod window_styles;
 
 #[cfg(test)]
 use bridge::hover_tip;
@@ -369,6 +370,8 @@ pub struct CommentPrefs {
     /// `/T` of new comments (Acrobat: Preferences ▸ Identity, default the login name).
     pub author: String,
     styles: Vec<(CommentTool, Style)>,
+    /// Per-window defaults from the control channel. Never included in a settings snapshot.
+    window_styles: std::collections::HashMap<CommentTool, Style>,
     /// The font size of new text boxes and callouts (Make Properties Default).
     font_sizes: Vec<(CommentTool, f64)>,
     /// Keep the tool selected after use (the pin).
@@ -383,6 +386,7 @@ impl Default for CommentPrefs {
     fn default() -> Self {
         Self {
             author: login_name(),
+            window_styles: Default::default(),
             styles: ALL.iter().map(|t| (*t, Style::default_for(&t.sample()))).collect(),
             font_sizes: ALL.iter().filter_map(|t| t.default_font_size().map(|s| (*t, s))).collect(),
             pinned: false,
@@ -394,37 +398,41 @@ impl Default for CommentPrefs {
 
 impl CommentPrefs {
     pub fn style(&self, tool: CommentTool) -> Style {
-        self.styles.iter().find(|(t, _)| *t == tool).map(|(_, s)| s.clone()).unwrap_or_default()
+        self.window_styles.get(&tool).or_else(|| self.styles.iter().find(|(t, _)| *t == tool).map(|(_, style)| style)).cloned().unwrap_or_default()
     }
 
-    /// Every tool with its current default style (the persisted settings read this).
+    fn style_mut(&mut self, tool: CommentTool) -> Option<&mut Style> {
+        self.window_styles.get_mut(&tool).or_else(|| self.styles.iter_mut().find(|(t, _)| *t == tool).map(|(_, s)| s))
+    }
+
+    /// Every tool with its personal default, independent of any window overrides.
     pub fn styles(&self) -> impl Iterator<Item = (CommentTool, &Style)> {
         self.styles.iter().map(|(t, s)| (*t, s))
     }
 
     pub fn set_color(&mut self, tool: CommentTool, c: Rgb) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.color = c;
         }
     }
 
     /// Clamp and store the stroke width (`tool.min_width()..=MAX_LINE_WIDTH`) for `tool`.
     pub fn set_width(&mut self, tool: CommentTool, w: f64) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.width = if w.is_finite() { w.clamp(tool.min_width(), MAX_LINE_WIDTH) } else { s.width };
         }
     }
 
     /// The tool's opacity, 10–100 % (an invisible comment can't be found again).
     pub fn set_opacity(&mut self, tool: CommentTool, o: f64) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.opacity = if o.is_finite() { o.clamp(0.1, 1.0) } else { 1.0 };
         }
     }
 
     /// The text box tool's border shape (the other tools keep a rectangle).
     pub fn set_border_shape(&mut self, tool: CommentTool, shape: pdfcraft_engine::BorderShape) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.border_shape = if tool == CommentTool::TextBox { shape } else { pdfcraft_engine::BorderShape::Rectangle };
         }
     }
@@ -432,7 +440,7 @@ impl CommentPrefs {
     /// The tool's fill's own opacity (0–100 %) and a text box's or callout's text's (10–100 %),
     /// for new comments; `None`: as the tool's opacity.
     pub fn set_part_opacity(&mut self, tool: CommentTool, fill: Option<f64>, text: Option<f64>) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.fill_opacity = fill.filter(|o| o.is_finite() && tool.has_fill()).map(|o| o.clamp(0.0, 1.0));
             s.text_opacity = text.filter(|o| o.is_finite() && matches!(tool, CommentTool::TextBox | CommentTool::Callout)).map(|o| o.clamp(0.1, 1.0));
         }
@@ -440,14 +448,14 @@ impl CommentPrefs {
 
     /// The tool's fill (`None`: no fill).
     pub fn set_fill(&mut self, tool: CommentTool, fill: Option<Rgb>) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.fill = if tool.has_fill() { fill.filter(|c| c.iter().all(|x| x.is_finite())).map(|c| c.map(|x| x.clamp(0.0, 1.0))) } else { None };
         }
     }
 
     /// The border's own colour for new text boxes and callouts (`None`: the text colour).
     pub fn set_border_color(&mut self, tool: CommentTool, color: Option<Rgb>) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             s.border_color =
                 if tool.has_border_color() { color.filter(|c| c.iter().all(|x| x.is_finite())).map(|c| c.map(|x| x.clamp(0.0, 1.0))) } else { None };
         }
@@ -474,7 +482,7 @@ impl CommentPrefs {
     }
 
     pub fn set_style(&mut self, tool: CommentTool, style: Style) {
-        if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
+        if let Some(s) = self.style_mut(tool) {
             *s = style;
         }
     }
