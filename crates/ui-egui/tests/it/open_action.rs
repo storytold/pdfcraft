@@ -339,6 +339,14 @@ fn the_default_panel_preference_picks_the_panel_a_document_opens_with() {
     assert_eq!(open("pages", "/PageMode /UseNone"), None);
     assert_eq!(open("comments", "/Outlines 9 0 R /PageMode /UseNone"), None);
     assert_eq!(open("auto", "/Outlines 9 0 R /PageMode /UseNone"), None, "Automatic too");
+    // Automatic with a panel already open (eliets2 on #5599): the document that asks for none
+    // closes it, as one naming a panel replaces it.
+    let mut app = PdfCraftApp::new();
+    app.set_option("default-panel", "auto").unwrap();
+    app.open_bytes("bookmarks.pdf", None, fixture("/Outlines 9 0 R")).expect("opens");
+    assert_eq!(app.right, Some(Bookmarks));
+    app.open_bytes("none.pdf", None, fixture("/Outlines 9 0 R /PageMode /UseNone")).expect("opens");
+    assert_eq!(app.right, None, "a no-panel document in a new tab closes the open panel");
     // F4 closes the panel the document opened with and opens that one again, not the one shown
     // before (CodeRabbit on #5599).
     let mut app = PdfCraftApp::new();

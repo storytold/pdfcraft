@@ -382,8 +382,10 @@ impl PdfCraftApp {
             });
         // Preferences ▸ Default panel (#1495): Automatic only fills an empty right panel, as
         // before; a chosen panel replaces the one open (the right panel is shared by the tabs and
-        // comes back from the last session). A panel the document names still wins below.
-        let choose = self.right.is_none() || self.default_panel != DefaultPanel::Auto;
+        // comes back from the last session). A panel the document names still wins below, and a
+        // document that asks for no panel closes the one open, Automatic included (eliets2 on
+        // #5599), as one naming a panel replaces it.
+        let choose = self.right.is_none() || self.default_panel != DefaultPanel::Auto || doc.asks_for_no_panel();
         if activate && choose && !self.right_panel_closed && opening_mode != Mode::Read {
             self.right = match self.default_panel {
                 // A document that asks for no panel (`/PageMode /UseNone`) gets none, whatever
