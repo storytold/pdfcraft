@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-11-03 · **Last updated:** 2026-11-15 · **Change:** minor (Bosnian (`bs`) offered, its catalog from craft-i18n); previously minor (every catalog restated from `cargo xtask i18n-report` on `main` at `14ae839a`: 2,897 strings in the report's denominator; Hindi, Indonesian, Korean, Thai, Lao and Central Kurdish listed with their catalogs. Scores and estimates unchanged) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-11-03 · **Last updated:** 2026-12-09 · **Change:** minor (Tamil (`ta`) offered, its catalog from craft-i18n); previously minor (Bosnian (`bs`) offered, its catalog from craft-i18n) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Per-language status of PdfCraft's interface against Acrobat Pro's. How translations work and how to
 add a language: [localization.md](localization.md). Summary in [ROADMAP.md](../ROADMAP.md).
@@ -97,8 +97,9 @@ help/docs polish: their script work is done, and each catalog lacks 46 strings o
 | Central Kurdish (Sorani) | `ckb` | 2,754 (95.1%) | partial; right-to-left like Arabic | no |
 | Thai | `th` | 2,751 (95.0%) | partial | no |
 | Lao | `lo` | 2,504 (86.4%) | partial | no |
+| Tamil | `ta` | not yet measured (2,855 PdfCraft catalog rows) | partial (the release-pinned craft-fonts has no Tamil face yet, and the web build has none); AI-assisted, clean room; reviewed in the running app by native speakers, whose corrections are in [storytold/craft-i18n#226](https://github.com/storytold/craft-i18n/pull/226), not yet in the pinned craft-i18n | no |
 
-**25 other languages** ship (36 catalogs plus English = **37** interface languages in Preferences).
+**26 other languages** ship (37 catalogs plus English = **38** interface languages in Preferences).
 Their presence does not imply a detailed linguistic or runtime review.
 Acrobat languages PdfCraft lacks: Danish, Dutch, Swedish. Vietnamese is shipped here but not by Acrobat.
 
@@ -106,6 +107,7 @@ Acrobat languages PdfCraft lacks: Danish, Dutch, Swedish. Vietnamese is shipped 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-09 | minor | Tamil (`ta`) offered: `LANGUAGES` row, `ta-*` locales, Tamil date names, one/other plurals; the catalog is craft-i18n's |
 | 2026-11-04 | minor | Bosnian (`bs`, Latin, Ijekavian) offered: `LANGUAGES` row, `bs-*` locales, Bosnian date names, one/few/other plurals; the catalog is craft-i18n's (#141) |
 | 2026-11-03 | minor | Every catalog restated from `cargo xtask i18n-report` on `14ae839a` (of the 2,897 strings in the report's denominator), replacing the catalog-union measure, which had reached 2,895 keys and left rows "100%" that were 44 short (#5805). Hindi, Indonesian and Korean restated from 0 to their catalogs, and Thai, Lao and Central Kurdish added to the table. The ≈ 68% score is not re-scored |
 | 2026-10-25 | minor | Arabic current state corrected: catalogs stay logical, Arabic/Kurdish labels take an explicit RTL direction, and stock chrome mirrors; native/browser RTL input, IME and complex workflows remain unqualified. Native Simplified Chinese uses LXGW WenKai Lite; the web build still has no Hans face and the release-pinned craft-fonts still has no Telugu face. Scores and estimates unchanged |
