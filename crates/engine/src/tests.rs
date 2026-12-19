@@ -9114,6 +9114,31 @@ fn an_unbound_xfa_field_under_a_nameless_root_is_not_saved_to_the_data() {
     assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("memo[0]")), Some("data memo"), "the unbound edit is not");
 }
 
+/// #8648 review: an unbound field on a master page has a SOM path under its page area, not the
+/// root; it stays out of the data under a named root and a nameless one alike.
+#[test]
+fn an_unbound_xfa_field_on_a_master_page_is_not_saved_to_the_data() {
+    for root in [r#" name="form""#, ""] {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform{root} layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="2in" w="7.5in" h="8in"/><medium short="8.5in" long="11in"/>
+ <field name="stamp" x="0.5in" y="0.5in" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template stamp</text></value><bind match="none"/></field></pageArea></pageSet>
+ <field name="total" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data/></xfa:datasets></xdp:xdp>"#
+        );
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let name = |n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.contains(n)).unwrap().name.clone();
+        let (total, stamp) = (name("total"), name("stamp"));
+        s.apply(id, Edit::SetFieldValue { name: total, value: FieldValue::Text("43".into()) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: stamp, value: FieldValue::Text("typed stamp".into()) }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let cos = pdfcraft_cos::Document::open(saved).unwrap();
+        let packets = pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp;
+        assert!(packets.contains(">43<"), "a bound field's edit is saved (root{root})");
+        assert!(!packets.contains("typed stamp"), "the master page's unbound edit is not (root{root})");
+    }
+}
+
 /// #8648 review: a value typed into a `match="none"` field is not in the data, so a new layout
 /// (here the one an edit to a field that grows with its text runs) must carry it across, both
 /// for the unbound field that grows itself and for a fixed-height one beside it.

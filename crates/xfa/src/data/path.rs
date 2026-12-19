@@ -213,12 +213,23 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
 }
 
 /// The template field a field's SOM path names, as [`template_field`] finds it, and also when the
-/// root subform is unnamed: the layout then starts its fields' SOM paths below the root.
+/// root subform is unnamed (the layout then starts its fields' SOM paths below the root) and for
+/// a field on a named master page of the root's page set (whose path starts with the page area's
+/// name, as [`fields_with_som`] gives it).
 pub(crate) fn template_field_of_form<'a>(tpl: &'a Template, som: &str) -> Option<&'a Field> {
+    let path = som_to_path(som);
+    if let Some(((first, 0), rest)) = path.split_first() {
+        let areas = tpl.root.page_set.iter().flat_map(|ps| &ps.areas);
+        if let Some(area) = areas.into_iter().find(|a| a.name.as_deref() == Some(first.as_str()))
+            && let Some(Node::Field(f)) = object_under(&area.items, rest)
+        {
+            return Some(f);
+        }
+    }
     if tpl.root.common.name.is_some() {
         return template_field(tpl, som);
     }
-    match object_under(&tpl.root.children, &som_to_path(som))? {
+    match object_under(&tpl.root.children, &path)? {
         Node::Field(f) => Some(f),
         _ => None,
     }
