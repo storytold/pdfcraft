@@ -94,6 +94,33 @@ fn widget_of<'f>(form: &'f [FormField], key: &(String, usize)) -> Option<(usize,
     Some((w.page?, w))
 }
 
+fn snap_widget_move(
+    form: &[FormField],
+    info: &DocInfo,
+    xf: &PageXform,
+    page: usize,
+    widget: &(String, usize),
+    rect: Rect,
+    delta: Vec2,
+) -> (Vec2, Vec<crate::tools::snap_guides::GuideLine>) {
+    if delta == Vec2::ZERO {
+        return (delta, Vec::new());
+    }
+    let targets = form
+        .iter()
+        .flat_map(|field| {
+            field
+                .widgets
+                .iter()
+                .enumerate()
+                .filter(|(idx, w)| w.page == Some(page) && !(field.name == widget.0 && *idx == widget.1))
+                .map(|(_, w)| screen_rect(xf, info, page, w.rect))
+        })
+        .chain(std::iter::once(xf.rect));
+    let snap = crate::tools::snap_guides::snap_rect(rect.translate(delta), targets, crate::tools::snap_guides::SNAP_THRESHOLD);
+    (delta + snap.offset, snap.guides)
+}
+
 /// The screen rect of widget `key` and its page.
 fn widget_rect(xforms: &[(usize, PageXform)], info: &DocInfo, form: &[FormField], key: &(String, usize)) -> Option<(usize, Rect)> {
     let (page, w) = widget_of(form, key)?;
@@ -184,14 +211,16 @@ impl<'a> PrepareTool<'a> {
         self.prepare.outcome.placed = true;
     }
 
-    fn finish_move(&mut self, page: usize, offset: craft::behavior::kurbo::Vec2, widget: (String, usize)) {
+    fn finish_move(&mut self, page: usize, offset: craft::behavior::kurbo::Vec2, widget: (String, usize), shift: bool) {
         // A move under a point changes nothing.
         if offset.hypot() < 1.0 {
             return;
         }
         let Some((_, rect)) = widget_rect(self.xforms, self.info, self.form, &widget) else { return };
         let Some(xf) = transform_of(self.xforms, page) else { return };
-        let moved = rect.translate(vec2(offset.x as f32, offset.y as f32));
+        let delta = vec2(offset.x as f32, offset.y as f32);
+        let (snapped_delta, _) = if shift { (delta, Vec::new()) } else { snap_widget_move(self.form, self.info, &xf, page, &widget, rect, delta) };
+        let moved = rect.translate(snapped_delta);
         let user = user_rect(&xf, self.info, page, moved);
         let (name, wi) = widget;
         self.prepare.outcome.edit = Some(Edit::SetFieldProps { name, props: Box::new(FieldProps { rect: Some((wi, user)), ..Default::default() }) });
@@ -276,7 +305,7 @@ impl CanvasTool for PrepareTool<'_> {
             }
             Gesture::Move { page, gesture, widget } => {
                 let value = gesture.release(point(pointer.pos), pointer.mods, 1.0);
-                self.finish_move(page, value.delta, widget);
+                self.finish_move(page, value.delta, widget, pointer.mods.shift);
             }
         }
     }
@@ -362,13 +391,34 @@ pub(crate) fn selection_box(
         .show_at(ui, body);
     let mut edit = None;
     for event in &shown.edit.events {
-        let state = match event {
-            EditEvent::Commit { after, .. } => after,
-            EditEvent::Set { after, .. } => after,
+        let (state, is_live) = match event {
+            EditEvent::Commit { after, .. } => (after, false),
+            EditEvent::Set { after, .. } => (after, true),
             _ => continue,
         };
         let corners = state.quad.map(|p| view.to_screen(p));
-        let screen = Rect::from_points(&corners);
+        let mut screen = Rect::from_points(&corners);
+        let is_move =
+            (screen.width() - rect.width()).abs() < 0.5 && (screen.height() - rect.height()).abs() < 0.5 && (screen.min - rect.min).length() > 0.5;
+        let shift = ui.input(|i| i.modifiers.shift);
+        if is_move && !shift {
+            let targets = form
+                .iter()
+                .flat_map(|field| {
+                    field
+                        .widgets
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, widget)| widget.page == Some(page) && !(field.name == key.0 && *idx == key.1))
+                        .map(|(_, widget)| xf.user_rect(info, page, widget.rect.map(|v| v as f32)))
+                })
+                .chain(std::iter::once(xf.rect));
+            let snap = crate::tools::snap_guides::snap_rect(screen, targets, crate::tools::snap_guides::SNAP_THRESHOLD);
+            screen = screen.translate(snap.offset);
+            if is_live {
+                crate::tools::snap_guides::paint_guides(ui.painter(), &snap.guides, Some(xf.rect));
+            }
+        }
         edit = Some(user_rect(&xf, info, page, screen));
     }
     if let Some(user) = edit {
@@ -395,9 +445,13 @@ pub(crate) fn show_overlays(
 ) {
     let xforms = transforms(pages, info, rotation);
     let tab_order = if session.prepare.show_tab_numbers { crate::forms_ui::tab_order(form, info) } else { Vec::new() };
-    for &(page, _) in &xforms {
-        if let Some(overlay) = PrepareOverlay::new(form, &tab_order, session, info, &xforms, page) {
+    let shift = ui.input(|i| i.modifiers.shift);
+    for &(page, xf) in &xforms {
+        if let Some((overlay, guides)) = PrepareOverlay::new(form, &tab_order, session, info, &xforms, page, shift) {
             overlay.show_at(ui, body);
+            if !guides.is_empty() {
+                crate::tools::snap_guides::paint_guides(ui.painter(), &guides, Some(xf.rect));
+            }
         }
         selection_box(ui, body, view, session, form, info, &xforms, page);
     }
@@ -423,7 +477,8 @@ pub(crate) struct PrepareOverlay {
 }
 
 impl PrepareOverlay {
-    /// The overlay of `page`, from the form, the tab order and the session's selection and gesture.
+    /// The overlay of `page`, from the form, the tab order and the session's selection and gesture,
+    /// along with any active move-snapping guidelines.
     pub(crate) fn new(
         form: &[FormField],
         tab_order: &[(usize, usize)],
@@ -431,15 +486,24 @@ impl PrepareOverlay {
         info: &DocInfo,
         xforms: &[(usize, PageXform)],
         page: usize,
-    ) -> Option<Self> {
+        shift: bool,
+    ) -> Option<(Self, Vec<crate::tools::snap_guides::GuideLine>)> {
         let xf = transform_of(xforms, page)?;
         let prep: &PrepareView = &session.prepare;
-        let moving = match &prep.gesture {
+        let (moving, guides) = match &prep.gesture {
             Gesture::Move { page: p, gesture, widget } if *p == page => {
                 let d = gesture.value().delta;
-                Some((widget.clone(), vec2(d.x as f32, d.y as f32)))
+                let delta = vec2(d.x as f32, d.y as f32);
+                let (snapped_delta, guides) = if shift || delta == Vec2::ZERO {
+                    (delta, Vec::new())
+                } else {
+                    widget_of(form, widget)
+                        .map(|(_, w)| snap_widget_move(form, info, &xf, page, widget, screen_rect(&xf, info, page, w.rect), delta))
+                        .unwrap_or((delta, Vec::new()))
+                };
+                (Some((widget.clone(), snapped_delta)), guides)
             }
-            _ => None,
+            _ => (None, Vec::new()),
         };
         let shown = |f: &FormField, wi: usize, w: &pdfcraft_engine::FormWidget| {
             let mut rect = screen_rect(&xf, info, page, w.rect);
@@ -467,7 +531,7 @@ impl PrepareOverlay {
                 tabs.push((shown(f, wi, w), number.saturating_add(1)));
             }
         }
-        Some(Self { common: Common::new(), fields, tabs, page: xf.rect }.label(tl!("Form fields")))
+        Some((Self { common: Common::new(), fields, tabs, page: xf.rect }.label(tl!("Form fields")), guides))
     }
 }
 
