@@ -172,6 +172,20 @@ fn a_compressed_tessellation_is_rebuilt_and_rendered() {
     assert_ne!(pixel(&image, 20, 24), [255, 255, 255, 255], "the triangle");
 }
 
+#[test]
+fn a_file_with_no_product_tree_draws_meshes_from_no_placement() {
+    let points = [[-1., -1., 1.], [1., -1., 1.], [0., 1., 1.]];
+    let normals = [[0., 0., 1.]];
+    let corners = [(0, 0), (0, 3), (0, 6)];
+    for bytes in [prc_file(&tess_section(&points, &normals, &corners)), prc_file(&compressed_section(COMPRESSED_TRIANGLE))] {
+        let prc = PrcFile::parse(&bytes).unwrap();
+        assert!(!prc.stores_tree());
+        let meshes = assemble(&prc).unwrap();
+        assert!(!meshes.is_empty());
+        assert!(meshes.iter().all(|m| m.placement.is_none()), "no placement, so no part");
+    }
+}
+
 /// `model_render`'s end-to-end test embeds this builder's compressed triangle as hexadecimal;
 /// this keeps that fixture the builder's output.
 #[test]
