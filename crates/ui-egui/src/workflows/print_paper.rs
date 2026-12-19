@@ -7,6 +7,7 @@ use pdfcraft_engine::print::PAPERS;
 use serde::{Deserialize, Serialize};
 
 use crate::print_ui::PrintDraft;
+use crate::units::Unit;
 
 /// The largest side a custom paper can have, in points: PDF's own page limit (200 inches).
 pub const MAX_SIDE: f64 = 14_400.0;
@@ -112,6 +113,42 @@ impl PrintDraft {
         self.paper = self.papers.len() + self.custom_papers.len() - 1;
     }
 
+    /// The custom paper on the list of `size` points (either way round), to half a point.
+    fn custom_paper_of_size(&self, size: (f64, f64)) -> Option<usize> {
+        // `f64::min` drops a NaN side, so a page of no real size could match a square paper.
+        if !(size.0.is_finite() && size.1.is_finite()) {
+            return None;
+        }
+        let (short, long) = (size.0.min(size.1), size.0.max(size.1));
+        let pos = self.custom_papers.iter().position(|p| (p.width - short).abs() <= 0.5 && (p.height - long).abs() <= 0.5)?;
+        Some(self.papers.len() + pos)
+    }
+
+    /// Whether Match page at 100% can give a PDF page of `size` points a paper: one on the list
+    /// of that size, or a custom one ([`MIN_SIDE`]..=[`MAX_SIDE`]).
+    pub fn can_match_page(&self, size: (f64, f64)) -> bool {
+        self.matching_paper(size).or_else(|| self.custom_paper_of_size(size)).is_some() || CustomPaper::new("page", size.0, size.1).is_some()
+    }
+
+    /// Match page at 100%: choose the paper of a PDF page's `size` (points), standard, the
+    /// printer's or custom; a page of no listed size gets a custom paper of its own, named by its
+    /// size in `units`. False, and nothing chosen, for a page outside the custom paper limits.
+    pub fn match_page(&mut self, size: (f64, f64), units: Unit) -> bool {
+        if let Some(paper) = self.matching_paper(size).or_else(|| self.custom_paper_of_size(size)) {
+            self.paper = paper;
+            return true;
+        }
+        // Checked on the page's own sides first: `f64::min` would drop a NaN side.
+        let Some(page) = CustomPaper::new("page", size.0, size.1) else { return false };
+        match CustomPaper::new(&units.size(page.width, page.height), page.width, page.height) {
+            Some(paper) => {
+                self.add_custom_paper(paper);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Take the chosen custom paper off the list; the dialog goes back to the first size.
     pub fn remove_custom_paper(&mut self) {
         if let Some(i) = self.paper.checked_sub(self.papers.len())
@@ -173,5 +210,25 @@ mod tests {
         // A stale index reads as the first size, never out of bounds.
         d.paper = PAPERS.len() + 7;
         assert_eq!(d.paper_size(), PAPERS[0].1);
+    }
+
+    #[test]
+    fn a_page_of_no_listed_size_is_matched_with_a_custom_paper_of_its_size() {
+        let mut d = PrintDraft::default();
+        // A standard size is chosen as it is, whichever way round.
+        assert!(d.match_page((841.89, 595.28), Unit::Millimetres));
+        assert_eq!((d.paper_name().as_str(), d.custom_papers.len()), ("A4", 0));
+        // Any other size gets a custom paper, portrait, named by its size; matched again, the same one.
+        assert!(d.match_page((400.0, 300.0), Unit::Points));
+        assert_eq!((d.paper_name().as_str(), d.paper_size()), ("300.0 × 400.0 pt", (300.0, 400.0)));
+        d.paper = 0;
+        assert!(d.match_page((300.2, 400.0), Unit::Millimetres));
+        assert_eq!((d.paper_size(), d.custom_papers.len()), ((300.0, 400.0), 1));
+        // Outside what a custom paper takes: no button to press, and nothing changes.
+        for size in [(10.0, 400.0), (612.0, MAX_SIDE + 1.0), (f64::NAN, 400.0)] {
+            assert!(!d.can_match_page(size), "{size:?}");
+            assert!(!d.match_page(size, Unit::Points));
+        }
+        assert_eq!((d.paper_size(), d.custom_papers.len()), ((300.0, 400.0), 1));
     }
 }

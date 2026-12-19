@@ -895,16 +895,19 @@ fn architectural_page_can_be_matched_at_100_percent() {
 }
 
 #[test]
-fn custom_page_cannot_silently_match_a_standard_paper() {
+fn a_page_of_no_standard_size_is_matched_with_a_custom_paper_of_its_size() {
     let mut h = harness();
     h.open();
-    // The 300 x 400 pt fixture is not a standard sheet.
+    // The 300 x 400 pt fixture is not a standard sheet: it never gets a near one.
     assert!(pdfcraft_engine::print::matching_paper((300.0, 400.0)).is_none());
-    let before = h.state().print_draft.clone();
     h.action("paper.match");
     h.run_steps(1);
-    assert_eq!(h.state().print_draft.paper, before.paper);
-    assert_eq!(h.state().print_draft.size, before.size);
+    let d = &h.state().print_draft;
+    assert!(d.paper_is_custom(), "{}", d.paper_name());
+    assert_eq!(d.paper_size(), (300.0, 400.0));
+    let settings = d.settings(1, &[]).unwrap();
+    assert_eq!(settings.paper, (300.0, 400.0));
+    assert_eq!(settings.layout, pdfcraft_engine::print::Layout::Size(pdfcraft_engine::print::SizeMode::Actual));
 }
 
 /// The key of the note that points a driver without two-sided settings to its Properties.
