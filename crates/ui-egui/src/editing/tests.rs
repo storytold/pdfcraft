@@ -48,7 +48,7 @@ fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFile
 /// Answers the open Save picker with `path`, and lets the app take the answer on later passes and run the
 /// jobs it starts for the write.
 fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFiles, jobs: &ManualJobs, path: &Path) {
-    assert!(files.answer(Picked::Paths(vec![path.to_path_buf()])).is_some(), "a Save picker was open");
+    assert!(files.answer(Picked::Saved { path: path.to_path_buf(), file_type: None }).is_some(), "a Save picker was open");
     for _ in 0..6 {
         jobs.run_all();
         h.run_steps(1);
@@ -74,6 +74,41 @@ fn one_page_pdf() -> Vec<u8> {
     out
 }
 
+/// #9005: a pathless host document sends the changed PDF to the page and keeps no invented path.
+#[test]
+fn host_save_delivers_pathless_document_and_preserves_failures() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "sample.pdf", None, one_page_pdf()).unwrap();
+    let id = app.views[0].id;
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert!(app.session.get(id).unwrap().dirty);
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), None, "unhosted saves still use the browser picker");
+    app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
+    assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
+    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let sink = received.clone();
+    app.host_save = Some(Box::new(move |name, bytes, as_copy| {
+        sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
+        Ok(())
+    }));
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
+    assert!(!app.session.get(id).unwrap().dirty);
+    assert!(app.session.get(id).unwrap().path.is_none(), "host delivery does not create a filesystem path");
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::As), Some(true));
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::Copy), Some(true));
+    assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
+    let saved = received.lock().unwrap();
+    assert_eq!(saved.len(), 3);
+    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
+    let mut reopened = pdfcraft_engine::Session::new();
+    let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
+    assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
@@ -87,6 +122,39 @@ fn no_changes_pdf() -> Vec<u8> {
     };
     doc.set_encryption(&encryption).unwrap();
     pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+/// `one_page_pdf`, opening without a password, whose permissions allow changes but refuse copying.
+fn no_copying_pdf() -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
+    let encryption = pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 16,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    };
+    doc.set_encryption(&encryption).unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+/// #9832: a disabled Export comments or Export form data says why while a document is open:
+/// changes or copying refused, or nothing to export, never "Open a document first".
+#[test]
+fn a_disabled_export_says_why_while_a_document_is_open() {
+    let reasons = |pdf: Option<Vec<u8>>| {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        if let Some(pdf) = pdf {
+            app.open_bytes(&egui::Context::default(), "a.pdf", None, pdf).unwrap();
+        }
+        ["comment.export", "form.export_data"].map(|id| app.disabled_reason(pdfcraft_engine::commands::command(id).unwrap()))
+    };
+    assert_eq!(reasons(None), ["Open a document first"; 2]);
+    assert_eq!(reasons(Some(one_page_pdf())), ["This document has no comments to export", "This document has no form fields to export"]);
+    assert_eq!(reasons(Some(no_copying_pdf())), [crate::copy_refused().to_string(), crate::copy_refused().to_string()]);
+    assert_eq!(reasons(Some(no_changes_pdf())), ["The document's security settings don't allow this change"; 2]);
 }
 
 /// Undo with a new text box open on a document that refuses changes: the box is put back as
@@ -185,6 +253,49 @@ fn moving_pages_cancels_an_in_progress_drawing() {
     assert!(app.views[0].session.comments.tool.drawing().is_empty(), "the drawing's page index would now be a different page");
 }
 
+/// Saving two documents from the same input folder reuses the chosen output folder,
+/// with each document's own name. A removed output folder falls back to the source.
+#[test]
+fn save_as_remembers_the_destination_across_documents() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-as-folders");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let first = output.join("renamed.pdf");
+    let fallback = || Answer::Unavailable("show the in-app chooser".into());
+    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: first.clone(), filter: None }, fallback(), fallback()]);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    for name in ["first.pdf", "second.pdf"] {
+        let path = source.join(name);
+        let bytes = one_page_pdf();
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(path.to_string_lossy().into_owned()), bytes).unwrap();
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+    }
+    assert!(first.is_file());
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), output.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    std::fs::remove_dir_all(&output).unwrap();
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+    std::fs::remove_dir_all(source).unwrap();
+}
+
 #[test]
 fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alone() {
     let dir = staging_dir("mail-temp");
@@ -209,6 +320,54 @@ fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alo
     let app = h.state_mut();
     assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
     assert!(app.save_active(&egui::Context::default(), SaveTarget::InPlace));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #10241: Save that opens the picker because the file is an email attachment's temporary copy
+/// says why, as the picker opens; a document with no file, which opens the same picker, and an
+/// ordinary file saved in place say nothing of the kind.
+#[test]
+fn save_says_why_it_asks_where_to_keep_an_email_attachment() {
+    let mail_notice = || craft::ui::notices::PostedNotice::new(super::save::mail_copy_notice());
+    let dir = staging_dir("mail-temp-notice");
+    let cache = dir.join("INetCache").join("Content.Outlook").join("AB12CD34");
+    std::fs::create_dir_all(&cache).unwrap();
+    let attachment = cache.join("Quote.pdf");
+    std::fs::write(&attachment, one_page_pdf()).unwrap();
+    let ordinary = dir.join("Kept.pdf");
+    std::fs::write(&ordinary, one_page_pdf()).unwrap();
+    let ctx = egui::Context::default();
+
+    // The attachment's copy: the picker opens and a notice says why.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Quote.pdf", Some(attachment.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(app.posted_notices.contains(&mail_notice()), "Save said why it asks: {:?}", app.posted_notices);
+
+    // A document with no file opens the same picker without that notice.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Untitled.pdf", None, one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(!app.posted_notices.contains(&mail_notice()), "a new document is no email attachment: {:?}", app.posted_notices);
+
+    // An ordinary file saves in place without it.
+    let (mut h, _files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Kept.pdf", Some(ordinary.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    assert!(app.save_active(&ctx, SaveTarget::InPlace), "an ordinary file is written in place");
+    assert!(!app.posted_notices.contains(&mail_notice()), "an ordinary file is no email attachment: {:?}", app.posted_notices);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -266,4 +425,63 @@ fn recolouring_print_ink_text_in_its_box_drops_the_ink_without_an_empty_step() {
     assert_eq!(app.text_style.ink, None);
     let finished = finish(&mut app);
     assert!(finished.is_none(), "an empty Undo step: {finished:?}");
+}
+
+/// One page with a text field `qty` (value 4) whose validate action (ISO 32000-2 Table 199
+/// `/V`) rejects anything over 100.
+fn validated_form() -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /V (4) /Rect [20 350 280 372] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (if (event.value > 100) { app.alert('At most 100'); event.rc = false; }) >> >> >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #4498: a toolbar Save (Organize ▸ Save pages) queued in the frame whose typed value the
+/// validate action rejects does not run behind the refusal, just as a ⌘S pressed with it does not.
+#[test]
+fn a_save_action_queued_with_a_rejected_value_does_not_run() {
+    let (mut h, files, jobs) = shown_with_picks();
+    let ctx = egui::Context::default();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "order.pdf", None, validated_form()).unwrap();
+    app.active = Some(0);
+    let view = &mut app.views[0];
+    view.session.forms.committed = Some(crate::forms_ui::Focus {
+        name: "qty".into(),
+        obj: None,
+        widget: 0,
+        text: "4500".into(),
+        picked: Vec::new(),
+        selection: Default::default(),
+        list_open: false,
+        calendar_open: false,
+    });
+    view.session.pending_edit =
+        Some(pdfcraft_engine::Edit::SetFieldValue { name: "qty".into(), value: pdfcraft_engine::FieldValue::Text("4500".into()) });
+    view.pending_action = Some(crate::canvas::ViewAction::Save);
+    assert!(!app.process_pending_edits(&ctx), "the validate action rejects 4500");
+    assert!(app.views[0].pending_action.is_none(), "the queued Save is not left to run later");
+    for _ in 0..4 {
+        jobs.run_all();
+        h.run_steps(1);
+    }
+    assert!(files.requests().is_empty(), "the queued Save does not run behind the refusal: {:?}", files.requests());
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert_eq!(doc.form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()), Some(vec!["4".to_string()]), "qty keeps its value");
 }

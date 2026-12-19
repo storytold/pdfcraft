@@ -95,7 +95,7 @@ struct Owned {
 }
 
 fn modified_seconds(a: &Annotation) -> Option<i64> {
-    a.modified.as_deref().and_then(super::bridge::pdf_date_seconds)
+    a.modified_pdf.as_deref().and_then(super::bridge::pdf_date_seconds)
 }
 
 /// The window's messages: the comment, then its text replies in thread order. Replies are the comment's text
