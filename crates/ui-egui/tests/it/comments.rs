@@ -3992,7 +3992,8 @@ fn moved_fill_and_sign_text_is_drawn_where_it_goes_before_release() {
 }
 
 /// A comment kept upright on a turned page (NoRotate on a /Rotate 90 page) is drawn where it goes
-/// while it is dragged too: its layer is cut from the box it is drawn in, not from its /Rect.
+/// while it is dragged too: its layer is cut from the box it is drawn in, not from its /Rect, and
+/// that box is covered where it was (#9534).
 #[test]
 fn an_upright_comment_on_a_turned_page_is_drawn_where_it_goes_before_release() {
     let _gpu = crate::gpu();
@@ -4043,7 +4044,7 @@ fn an_upright_comment_on_a_turned_page_is_drawn_where_it_goes_before_release() {
         let pixels = h.render().unwrap();
         if red(px(&pixels, goes)) {
             shown = true;
-            assert!(red(px(&pixels, was)), "the page still shows it where it was");
+            assert!(!red(px(&pixels, was)), "the page doesn't show it where it was too");
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
