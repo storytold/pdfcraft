@@ -855,6 +855,36 @@ fn visible_signatures_show_a_drawn_typed_or_image_graphic() {
     assert!(!invisible.windows(6).any(|w| w == b"/Image"));
 }
 
+#[test]
+fn vector_signature_ink_is_optional_and_applies_to_the_correct_operator() {
+    use pdfcraft_sign::Graphic;
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let doc = open(&fixture());
+    let ink = [0.0, 0.25, 1.0];
+    let strokes = Graphic::Strokes(vec![vec![[0.0, 0.0], [1.0, 0.5]]]);
+    let outlines = Graphic::Outlines(vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 0.5], [0.0, 0.5]]]);
+    for (graphic, operator, black) in [(strokes.clone(), "RG", "q 0 G "), (outlines, "rg", "q 0 g\n")] {
+        let plain = pdfcraft_sign::sign(&doc, &id, &SignOptions { graphic: Some(graphic.clone()), ..opts() }).unwrap();
+        assert!(appearance_of(&plain, "Signature1").0.contains(black));
+        let colored = pdfcraft_sign::sign(&doc, &id, &SignOptions { graphic: Some(graphic), graphic_ink: Some(ink), ..opts() }).unwrap();
+        let content = appearance_of(&colored, "Signature1").0;
+        let line = content.lines().find(|line| line.starts_with("q ") && line.split_whitespace().nth(4) == Some(operator)).unwrap();
+        let rgb: Vec<f64> = line.split_whitespace().skip(1).take(3).map(|v| v.parse().unwrap()).collect();
+        assert_eq!(rgb, ink);
+        assert!(content.contains("BT\n0 g\n"), "the signer's details still use black text");
+    }
+
+    for opts in [
+        SignOptions { graphic: Some(strokes.clone()), graphic_ink: Some([0.0, -0.1, 1.0]), ..opts() },
+        SignOptions { graphic: Some(strokes.clone()), graphic_ink: Some([0.0, f64::NAN, 1.0]), ..opts() },
+        SignOptions { graphic: Some(strokes), graphic_ink: Some(ink), rect: None, ..opts() },
+        SignOptions { graphic: Some(picture(false)), graphic_ink: Some(ink), ..opts() },
+        SignOptions { graphic_ink: Some(ink), ..opts() },
+    ] {
+        assert!(matches!(pdfcraft_sign::sign(&doc, &id, &opts), Err(SignError::Pdf(m)) if m.contains("signature graphic ink")));
+    }
+}
+
 /// [`fixture`]'s page and "Approval" widget with extra entries: `page` (a `/Rotate`, say) and
 /// `widget` (an `/MK`); `pages` goes on the page tree node, where `/Rotate` is inheritable.
 fn rotated_fixture(pages: &str, page: &str, widget: &str) -> Vec<u8> {
