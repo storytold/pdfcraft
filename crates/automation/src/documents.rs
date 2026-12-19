@@ -210,7 +210,8 @@ impl Automation {
             self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
             self.listed.clear();
         }
-        self.listed.insert((doc, page), blocks.iter().map(BlockKey::of).collect());
+        let page_object = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
+        self.listed.insert((doc, page), (page_object, blocks.iter().map(BlockKey::of).collect()));
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -221,21 +222,30 @@ impl Automation {
     /// and lose its text (#2516). So is any number on a page of a document whose listings were
     /// dropped at the cap, until the page is listed again.
     pub(crate) fn paragraph_index(&self, doc: DocId, page: usize, k: i64, blocks: &[TextBlock]) -> Result<usize> {
-        let keys = self.listed.get(&(doc, page));
-        if keys.is_none() && self.evicted.contains(&doc) {
+        let entry = self.listed.get(&(doc, page));
+        if entry.is_none() && self.evicted.contains(&doc) {
             return Err(ToolError::InvalidArgs(format!(
                 "page {} has no paragraph listing any more: too many pages were listed and the oldest listings were dropped. List the page again with text_paragraphs",
                 page + 1
             )));
         }
-        let n = keys.map_or(blocks.len(), Vec::len);
+        let keys = entry.map(|(_, keys)| keys.as_slice());
+        let n = keys.map_or(blocks.len(), |keys| keys.len());
         let i = usize::try_from(k)
             .ok()
             .and_then(|k| k.checked_sub(1))
             .filter(|i| *i < n)
             .ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range: page {} has {n} paragraphs", page + 1)))?;
         let Some(keys) = keys else { return Ok(i) };
-        keys.get(i).and_then(|key| key.find(blocks, i)).ok_or_else(|| {
+        let current_page = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
+        let same_page = entry.is_some_and(|(listed, _)| listed.is_none() || *listed == current_page);
+        if keys.len() == blocks.len() && keys.iter().zip(blocks).all(|(key, block)| key.matches(block)) {
+            if same_page {
+                return Ok(i);
+            }
+        }
+        let found = same_page.then_some(()).and_then(|()| keys.get(i)).and_then(|key| key.find_unique(blocks));
+        found.ok_or_else(|| {
             ToolError::InvalidArgs(format!(
                 "paragraph {k} of page {} is no longer a paragraph of its own: an edit changed it or how the page is grouped. List the page again with text_paragraphs",
                 page + 1
@@ -243,14 +253,53 @@ impl Automation {
         })
     }
 
+    /// Re-anchor the remembered listings after undo or redo restored another state of the
+    /// document. A key updated by an edit names a paragraph in the state after that edit, which
+    /// the restored PDF no longer has; refresh each listed page from the restored blocks by
+    /// position when the same physical page is at that position and the count matches, and drop
+    /// the listing when regrouping changed the count. A listing whose page was replaced by a
+    /// restore keeps its old keys, so the next number lookup refuses it instead of rebinding it
+    /// to the restored page.
+    pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId) {
+        let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
+        if pages.is_empty() {
+            return;
+        }
+        let Some(current) = self.session.get(doc) else {
+            self.listed.retain(|(d, _), _| *d != doc);
+            return;
+        };
+        let current_pages = current.page_objects();
+        for page in pages {
+            let blocks = current.text_blocks(page);
+            let current_page = current_pages.as_ref().and_then(|pages| pages.get(page).copied());
+            let same_page = self.listed.get(&(doc, page)).is_some_and(|(listed, _)| listed.is_some() && *listed == current_page);
+            if !same_page {
+                continue;
+            }
+            if self.listed.get(&(doc, page)).is_some_and(|(_, keys)| keys.len() == blocks.len()) {
+                if let Some((_, keys)) = self.listed.get_mut(&(doc, page)) {
+                    for (key, block) in keys.iter_mut().zip(&blocks) {
+                        *key = BlockKey::of(block);
+                    }
+                }
+            } else {
+                self.listed.remove(&(doc, page));
+            }
+        }
+    }
+
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
-        let Some(keys) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let Some((_, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
         if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
             *key = BlockKey::of(edited);
         }
-        keys.iter().enumerate().filter(|(i, key)| key.find(after, *i).is_none()).map(|(i, _)| i + 1).collect()
+        if keys.len() == after.len() && keys.iter().zip(after).all(|(key, block)| key.matches(block)) {
+            return Vec::new();
+        }
+        keys.iter().enumerate().filter(|(_, key)| key.find_unique(after).is_none()).map(|(i, _)| i + 1).collect()
     }
 
     /// The document, if its security allows copying text and images out of it (Table 22, bit 5).

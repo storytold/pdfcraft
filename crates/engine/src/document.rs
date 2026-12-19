@@ -506,6 +506,15 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::text_lines(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The pre-existing reflow draft for a paragraph, used when a width change also carries
+    /// range offsets so those offsets keep the meaning they had before the draft changed.
+    pub fn legacy_reflow_text(&self, page: usize, block: usize) -> Option<String> {
+        let blocks = self.text_blocks(page);
+        let block = blocks.get(block)?;
+        let lines = self.text_lines(page);
+        Some(pdfcraft_edit::legacy_reflow_text(block, &lines))
+    }
+
     /// Advances when an XFA script removes an instance and may reassign SOM paths.
     pub fn xfa_removal_epoch(&self) -> u64 {
         self.xfa_removal_epoch

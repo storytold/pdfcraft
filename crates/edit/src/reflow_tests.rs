@@ -1,0 +1,142 @@
+//! Regression tests: a styled paragraph reflows when its box width changes.
+
+use super::*;
+
+#[test]
+fn resizing_a_mixed_style_paragraph_reflows_its_text_without_hard_row_breaks() {
+    let mut doc = mixed_region_page();
+    let source = text::text_blocks(&doc, 0).unwrap()[1].clone();
+    assert_eq!(source.rows.len(), 3);
+    // A caller that passes the paragraph's own text (rows joined with spaces) with a new width gets
+    // it reflowed, not the old rows kept as hard breaks.
+    let style = BlockStyle { width: Some(600.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 1, Some(&source.text), &style).unwrap();
+    let reopened = reopen(&doc);
+    let after = text::text_blocks(&reopened, 0).unwrap()[1].clone();
+    assert_eq!(after.rows.len(), 1, "widening joins the old rows: {:?}", after.editor_text);
+    assert_eq!(after.text, source.text);
+    let lines = text::text_lines(&reopened, 0).unwrap();
+    let bold = lines.iter().find(|l| l.text == "bold").unwrap();
+    assert_eq!(bold.base_font, source.base_font, "the styled run keeps its face");
+    let italic = lines.iter().find(|l| l.text == "Italic footer").unwrap();
+    assert_eq!((italic.base_font.as_str(), italic.size), ("Courier-Oblique", 8.0));
+}
+
+/// A width change keeps a typed line break.
+#[test]
+fn a_width_change_keeps_a_typed_break() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (One) Tj ET");
+    text::replace_block(&mut doc, 0, 0, "One\nTwo\nThree\nfour").unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    let width = (block.rect[2] - block.rect[0]) * 6.0;
+    // A style range takes the styled path, which reflows the text it is handed.
+    let style = text::BlockStyle {
+        width: Some(width.max(180.0)),
+        ranges: vec![text::RangeStyle {
+            range: 0..3,
+            family: None,
+            resource: None,
+            size: Some(12.0),
+            color: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        }],
+        ..Default::default()
+    };
+    text::rewrite_block(&mut doc, 0, 0, None, &style).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, "One\nTwo\nThree\nfour");
+}
+
+/// Replace the fixture's F5 font, which has no `/BaseFont`, with Times-Roman so a test can mix
+/// Helvetica 12 pt with a Times 9 pt word in the same paragraph.
+fn times_f5(mut doc: Document) -> Document {
+    let mut f = Dict::new();
+    f.set(b"Type".to_vec(), Object::name("Font"));
+    f.set(b"Subtype".to_vec(), Object::name("Type1"));
+    f.set(b"BaseFont".to_vec(), Object::name("Times-Roman"));
+    f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+    let font = doc.add(Object::Dict(f));
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut resources = doc.resolve(page.dict.get(b"Resources").unwrap()).as_dict().unwrap().clone();
+    let mut fonts = doc.resolve(resources.get(b"Font").unwrap()).as_dict().unwrap().clone();
+    fonts.set(b"F5".to_vec(), Object::Ref(font));
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(resources))).unwrap();
+    doc
+}
+
+/// A narrowed multi-row 12 pt paragraph whose 9 pt word of another family lands alone on a row,
+/// with rows above and below it, stays one paragraph: its rows are wrapped in one `/P` region, so
+/// the row-family and size difference does not split it into three paragraphs.
+#[test]
+fn a_narrowed_mixed_paragraph_keeps_a_small_word_row_in_one_paragraph() {
+    let mut doc = times_f5(text_page(
+        "BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Wonderful paragraph) Tj T* (Wonderful ) Tj /F5 9 Tf (tiny) Tj /F1 12 Tf ( Wonderful paragraph) Tj ET",
+    ));
+    let source = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(source.len(), 1, "the multi-row mixed paragraph is one block: {source:?}");
+    assert_eq!(source[0].rows.len(), 2, "the source paragraph has two rows: {source:?}");
+    // At 70 pt the 9 pt Times word cannot share a row with either long Helvetica word beside it.
+    let style = BlockStyle { width: Some(70.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some(&source[0].text), &style).unwrap();
+    let reopened = reopen(&doc);
+    let after = text::text_blocks(&reopened, 0).unwrap();
+    assert_eq!(after.len(), 1, "the small word's row stays in the paragraph: {:?}", after.iter().map(|b| b.editor_text.clone()).collect::<Vec<_>>());
+    let lines = text::text_lines(&reopened, 0).unwrap();
+    let tiny_row = after[0]
+        .rows
+        .iter()
+        .position(|row| row.iter().filter_map(|i| lines.get(*i)).any(|line| line.text.trim() == "tiny"))
+        .expect("the tiny word has its own row");
+    assert!(tiny_row > 0 && tiny_row + 1 < after[0].rows.len(), "the tiny row has rows above and below: {:?}", after[0].editor_text);
+    let tiny = lines.iter().find(|line| line.text.trim() == "tiny").unwrap();
+    assert!((tiny.size - 9.0).abs() < 0.01, "the tiny row stays 9 pt: {}", tiny.size);
+}
+
+/// A producer's `/P` marked-content region with incompatible row styles and no rewrite break
+/// markers must keep its rows as two paragraphs. Only the rewrite markers relax the row-style
+/// check; without them two rows in one `/P` scope would join into one paragraph.
+#[test]
+fn producer_marked_rows_with_incompatible_styles_stay_two_paragraphs() {
+    let doc = times_f5(text_page(
+        "/P << /MCID 0 >> BDC \
+         BT /F1 12 Tf 14.4 TL 1 0 0 1 72 700 Tm (Alpha row) Tj ET \
+         BT /F5 12 Tf 14.4 TL 1 0 0 1 72 685.6 Tm (Beta row) Tj ET \
+         EMC",
+    ));
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(
+        blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+        vec!["Alpha row", "Beta row"],
+        "rows in a producer's /P scope with incompatible styles stay separate: {blocks:?}"
+    );
+}
+
+/// A style-only change handed the paragraph's own joined text (what `text_edit` sends with no
+/// `text` or `width`) keeps its rows and typed breaks.
+#[test]
+fn a_style_only_change_with_the_paragraphs_own_text_keeps_its_rows() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (One) Tj ET");
+    // The first rows are short enough to share a row if the text were reflowed into the box,
+    // so losing the breaks changes the rows.
+    text::replace_block(&mut doc, 0, 0, "Hi\nYo\nThis row is long").unwrap();
+    let block = text::text_blocks(&doc, 0).unwrap().into_iter().next().unwrap();
+    let style = text::BlockStyle {
+        ranges: vec![text::RangeStyle {
+            range: 0..2,
+            family: None,
+            resource: None,
+            size: Some(12.0),
+            color: None,
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        }],
+        ..Default::default()
+    };
+    text::rewrite_block(&mut doc, 0, 0, Some(&block.text), &style).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, block.editor_text);
+}

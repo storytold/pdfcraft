@@ -67,6 +67,6 @@ impl TextSession {
         if !self.is_current(doc) {
             return Err(EditError::Invalid("the paragraph changed while it was being edited".into()));
         }
-        rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs)
+        rewrite_block_from(doc, self.page, self.lines.clone(), self.block, text, style, max_glyphs).map(|(edit, _)| edit)
     }
 }

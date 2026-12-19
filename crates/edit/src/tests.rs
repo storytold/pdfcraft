@@ -10,6 +10,8 @@ mod added_view_tests;
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
+#[path = "reflow_tests.rs"]
+mod reflow;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
@@ -5557,6 +5559,26 @@ fn a_wrapped_line_rejoins_when_widened_and_a_typed_break_stays() {
     text::rewrite_block(&mut typed, 0, 0, Some(&block.reflow_text), &text::BlockStyle { width: Some(width.max(180.0)), ..Default::default() })
         .unwrap();
     assert_eq!(text::text_blocks(&typed, 0).unwrap()[0].editor_text, "One\nTwo\nThree\nfour");
+}
+
+/// A width-only reflow keeps a typed break's row where its source row put it: the break is the
+/// source's, not a new paragraph, so no default paragraph gap is added (CodeRabbit, #9819).
+#[test]
+fn a_width_only_reflow_keeps_a_typed_break_without_a_paragraph_gap() {
+    let page = "BT /F1 12 Tf 0 g 72 100 Td (aa) Tj /PCSoft << /N 1 >> BDC EMC 1 0 0 rg 0 -18 Td (bb) Tj \
+                /PCHard BMC EMC 0 g 0 -18 Td (cc) Tj /PCSoft << /N 1 >> BDC EMC 1 0 0 rg 0 -18 Td (dd) Tj ET";
+    let block = text::text_blocks(&text_page(page), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, "aa\nbb\ncc\ndd");
+    assert_eq!(block.reflow_text, "aa bb\ncc dd");
+    assert!(block.spans.len() > 1, "the rows must be mixed-style: {:?}", block.spans);
+    for text in [None, Some(block.reflow_text.as_str())] {
+        let mut doc = text_page(page);
+        text::rewrite_block(&mut doc, 0, 0, text, &text::BlockStyle { width: Some(200.0), ..Default::default() }).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        let at = |t: &str| lines.iter().find(|l| l.text.contains(t)).map(|l| l.origin_baseline()).unwrap();
+        assert!((at("aa") - 100.0).abs() < 0.01, "{text:?}: first row moved to {}", at("aa"));
+        assert!((at("cc") - 82.0).abs() < 0.01, "{text:?}: the typed break's row is at {}, not 82", at("cc"));
+    }
 }
 
 /// #2529 (reviewer): a run of typed spaces that happens to fall at a wrap point is not the same
@@ -18848,6 +18870,103 @@ fn thai_paragraphs_break_the_row_on_unicode_row_breaks() {
         text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle::default())
             .unwrap_or_else(|e| panic!("matching U+{:04X}: {e}", u32::from(separator)));
         assert_eq!(rows(&doc), ["กข", "ค"], "matching U+{:04X}", u32::from(separator));
+    }
+}
+
+/// Two same-font Thai rows joined by a soft wrap reflow into one row and are shaped as one run: the
+/// source-row boundary is not a style boundary. A row that really mixes styles (here a red second
+/// row) is still refused.
+#[test]
+fn a_width_only_reflow_shapes_same_font_thai_rows_as_one_run() {
+    let build = |second_paint: &str| {
+        let src = format!("BT /F1 16 Tf 0 g 50 650 Td <00d60107> Tj /PCSoft << /N 1 >> BDC EMC {second_paint} 0 -19.2 Td <00d70107> Tj ET");
+        let mut doc = text_page(&src);
+        let font = legacy_thai_font(&mut doc, "ABCDEF+THSarabunPSK", &legacy_thai_program(), LEGACY_THAI_UNICODE);
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        // A registered full face, as after Load font: the styled path takes a no-text width change.
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| {
+            let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap_or_default();
+            let mut fonts = resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+            fonts.set(b"PCFull0".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(8, 0)));
+            resources.set(b"Font".to_vec(), Object::Dict(fonts));
+            d.set(b"Resources".to_vec(), Object::Dict(resources));
+        })
+        .unwrap();
+        doc
+    };
+    let style = BlockStyle { width: Some(200.0), ..Default::default() };
+    let block = text::text_blocks(&build("0 g"), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, "กา\nขา");
+    assert_eq!(block.reflow_text, "กา ขา");
+    assert_eq!(block.spans.len(), 2, "one run per source row: {:?}", block.spans);
+    for text in [None, Some(block.reflow_text.as_str())] {
+        let mut doc = build("0 g");
+        let edited = text::rewrite_block(&mut doc, 0, 0, text, &style).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert_eq!(edited.substituted, None, "{text:?}");
+        let reopened = reopen(&doc);
+        let joined = text::text_blocks(&reopened, 0).unwrap().into_iter().next().unwrap().editor_text;
+        assert!(!joined.contains('\n'), "{text:?}: the rows did not reflow into one: {joined:?}");
+        assert_eq!(joined.chars().filter(|c| !c.is_whitespace()).collect::<String>(), "กาขา", "{text:?}");
+        for line in text::text_lines(&reopened, 0).unwrap() {
+            assert!((line.origin_baseline() - 650.0).abs() < 0.01, "{text:?}: a second row at {}", line.origin_baseline());
+        }
+        let shown = shown_codes(&doc);
+        assert!(shown.iter().all(|(font, _)| font == "F1"), "{text:?}: drawn from the source face only: {shown:?}");
+        for code in [[0x00, 0xd6], [0x01, 0x07], [0x00, 0xd7]] {
+            assert!(shown.iter().any(|(_, c)| c == &code), "{text:?}: {code:02x?} missing from {shown:?}");
+        }
+    }
+    // Genuinely incompatible contextual styles still need a uniform row.
+    let mut mixed = build("1 0 0 rg");
+    let reflow = text::text_blocks(&mixed, 0).unwrap().into_iter().next().unwrap().reflow_text;
+    assert_eq!(reflow, "กา ขา", "the red row must group into the same paragraph");
+    let error = text::rewrite_block(&mut mixed, 0, 0, Some(&reflow), &style).unwrap_err().to_string();
+    assert!(error.contains("mixed contextual runs"), "{error}");
+}
+
+/// As above, with the second row placed by `0 -19.2 TD`, which also sets its leading: the leading
+/// is not a style, so a no-text width change still joins the rows.
+#[test]
+fn a_width_only_reflow_joins_thai_rows_placed_with_td() {
+    let build = |second_paint: &str| {
+        let src = format!("BT /F1 16 Tf 0 g 50 650 Td <00d60107> Tj /PCSoft << /N 1 >> BDC EMC {second_paint} 0 -19.2 TD <00d70107> Tj ET");
+        let mut doc = text_page(&src);
+        let font = legacy_thai_font(&mut doc, "ABCDEF+THSarabunPSK", &legacy_thai_program(), LEGACY_THAI_UNICODE);
+        doc.set(pdfcraft_cos::ObjRef::new(5, 0), Object::Dict(font));
+        // A registered full face, as after Load font: the styled path takes a no-text width change.
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| {
+            let mut resources = d.get(b"Resources").and_then(Object::as_dict).cloned().unwrap_or_default();
+            let mut fonts = resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+            fonts.set(b"PCFull0".to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(8, 0)));
+            resources.set(b"Font".to_vec(), Object::Dict(fonts));
+            d.set(b"Resources".to_vec(), Object::Dict(resources));
+        })
+        .unwrap();
+        doc
+    };
+    let style = BlockStyle { width: Some(200.0), ..Default::default() };
+    let block = text::text_blocks(&build("0 g"), 0).unwrap().into_iter().next().unwrap();
+    assert_eq!(block.editor_text, "กา\nขา");
+    assert_eq!(block.reflow_text, "กา ขา");
+    assert_eq!(block.spans.len(), 2, "one run per source row: {:?}", block.spans);
+    for text in [None, Some(block.reflow_text.as_str())] {
+        let mut doc = build("0 g");
+        let edited = text::rewrite_block(&mut doc, 0, 0, text, &style).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert_eq!(edited.substituted, None, "{text:?}");
+        let reopened = reopen(&doc);
+        let joined = text::text_blocks(&reopened, 0).unwrap().into_iter().next().unwrap().editor_text;
+        assert!(!joined.contains('\n'), "{text:?}: the rows did not reflow into one: {joined:?}");
+        assert_eq!(joined.chars().filter(|c| !c.is_whitespace()).collect::<String>(), "กาขา", "{text:?}");
+        for line in text::text_lines(&reopened, 0).unwrap() {
+            assert!((line.origin_baseline() - 650.0).abs() < 0.01, "{text:?}: a second row at {}", line.origin_baseline());
+        }
+        let shown = shown_codes(&doc);
+        assert!(shown.iter().all(|(font, _)| font == "F1"), "{text:?}: drawn from the source face only: {shown:?}");
+        for code in [[0x00, 0xd6], [0x01, 0x07], [0x00, 0xd7]] {
+            assert!(shown.iter().any(|(_, c)| c == &code), "{text:?}: {code:02x?} missing from {shown:?}");
+        }
     }
 }
 

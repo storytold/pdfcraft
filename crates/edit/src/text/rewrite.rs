@@ -11,7 +11,7 @@ use super::lines::{
 };
 use super::{
     Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
-    group_blocks, is_centred, parse, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
+    group_blocks, is_centred, parse, replacement_text, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -440,7 +440,7 @@ fn paragraph_gaps(
         })
         .collect();
     let explicit: Vec<bool> = (0..ranges.len()).map(|i| i > 0).collect();
-    let sources = row_sources(b, text, &ranges, &explicit);
+    let sources = row_sources(b, lines, text, &ranges, &explicit);
     let row_step = source_row_step(b, lines, size * k * 1.5);
     Ok(starts
         .iter()
@@ -1113,7 +1113,7 @@ pub(crate) fn rewrite_block_from(
     text: Option<&str>,
     style: &BlockStyle,
     max_glyphs: usize,
-) -> Result<LineEdit, EditError> {
+) -> Result<(LineEdit, String), EditError> {
     let blocks = group_blocks(&lines);
     let b = blocks.get(block).cloned().ok_or_else(|| EditError::Invalid(format!("page {} has no paragraph {}", page + 1, block + 1)))?;
     // Existing PDF paragraphs do not yet persist selected-row alignment intent. Refuse
@@ -1147,7 +1147,7 @@ pub(crate) fn rewrite_block_from(
         crate::check_on_top(doc, &p)?;
     }
     if let Some(edit) = text.and_then(|draft| rewrite_changed_words(doc, page, &b, &lines, draft, style, max_glyphs)) {
-        return Ok(edit);
+        return Ok((edit, text.unwrap_or(&b.text).to_owned()));
     }
     let mut res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut fonts_res = res.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
@@ -1156,13 +1156,18 @@ pub(crate) fn rewrite_block_from(
         return Err(EditError::Invalid("justification of mixed-style existing paragraphs is not supported".into()));
     }
     if dispatch.use_styled_path {
-        return rewrite_styled_block(doc, page, &b, &lines, text, style, max_glyphs);
+        let draft = replacement_text(&b, text, style)?.to_owned();
+        return rewrite_styled_block(doc, page, &b, &lines, Some(&draft), style, max_glyphs).map(|edit| (edit, draft));
     }
     let upright = dispatch.upright;
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
-    let text = paragraph_text(text.unwrap_or(&b.text));
+    let text = paragraph_text(text.unwrap_or(if style.width.is_some() && style.ranges.is_empty() && style.sources.is_empty() {
+        &b.reflow_text
+    } else {
+        &b.text
+    }));
     // The characters to show, for choosing fonts: the breaks are moves, not glyphs.
     let flat = text.replace('\n', " ");
     let o = &first.origin;
@@ -1354,7 +1359,7 @@ pub(crate) fn rewrite_block_from(
         }
     })?;
     crate::draw_on_top(doc, &p, emit.ctm, &on_top)?;
-    Ok(LineEdit { substituted: font.substituted })
+    Ok((LineEdit { substituted: font.substituted }, text))
 }
 
 /// The cover (when [`BlockStyle::cover`] asks for one) and visible rendering that start a

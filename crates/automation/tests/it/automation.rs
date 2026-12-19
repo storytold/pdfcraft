@@ -15452,6 +15452,32 @@ fn three_paragraph_pdf() -> Vec<u8> {
     write_full(&doc, &SaveOptions::default()).unwrap()
 }
 
+/// A one-page PDF with two identical single-row paragraphs, far enough apart to be two blocks.
+fn identical_paragraphs_pdf() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+    use std::sync::Arc;
+
+    let content = "BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm (Total) Tj ET \
+                   BT /F1 12 Tf 14.4 TL 1 0 0 1 10 200 Tm (Total) Tj ET";
+    let mut doc = Document::open(Arc::new(fixture(1))).unwrap();
+    doc.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// A one-page PDF whose first two paragraphs are identical and drawn over each other (two blocks
+/// with the same `BlockKey`), with a third identical paragraph below them.
+fn overlapping_identical_paragraphs_pdf() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+    use std::sync::Arc;
+
+    let content = "BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm (Total) Tj ET \
+                   BT /F1 12 Tf 14.4 TL 1 0 0 1 10 250 Tm (Total) Tj ET \
+                   BT /F1 12 Tf 14.4 TL 1 0 0 1 10 200 Tm (Total) Tj ET";
+    let mut doc = Document::open(Arc::new(fixture(1))).unwrap();
+    doc.set(ObjRef::new(5, 0), Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
 /// A one-page PDF whose second paragraph is drawn over the first one's box, as an OCR text layer
 /// or a stamp would be.
 fn overlaid_paragraph_pdf() -> Vec<u8> {
@@ -15617,6 +15643,88 @@ fn text_edit_numbers_survive_edits_that_do_not_regroup() {
     for want in ["Alpha again.", "Bravo paragraph, a single row.", "Charlie once more."] {
         assert!(text.contains(want), "{want}: {text}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Moving a third identical paragraph onto two identical paragraphs already drawn over each other
+/// must not report either unchanged neighbour as the edited paragraph: the page already held
+/// blocks with that key before the edit, so the duplicate count still grows while the edited
+/// block is indistinguishable from its twins.
+#[test]
+fn moving_an_identical_paragraph_onto_its_twin_does_not_report_the_neighbour() {
+    let dir = workdir("text-edit-identical-twin");
+    std::fs::write(dir.join("p.pdf"), overlapping_identical_paragraphs_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    assert_eq!(listed["count"], 3, "{listed}");
+    assert_eq!(
+        listed["paragraphs"].as_array().unwrap().iter().map(|p| p["text"].as_str()).collect::<Vec<_>>(),
+        vec![Some("Total"), Some("Total"), Some("Total")]
+    );
+    let first = ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":3,"dy":50.0}));
+    assert!(first.get("paragraph").is_none(), "the unchanged identical twins must not take the edited number: {first}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// When a number's key matches two blocks after an edit, `find_unique` reports it stale and the
+/// next edit by that number is refused; the old `key.find(after, *i)` line found one and kept it.
+#[test]
+fn a_number_whose_key_matches_two_blocks_is_stale_and_refused_after_one_edit() {
+    let dir = workdir("text-edit-twin-stale-number");
+    std::fs::write(dir.join("p.pdf"), identical_paragraphs_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    assert_eq!(listed["count"], 2, "{listed}");
+    let first = ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"dy":-50.0}));
+    assert_eq!(first["stale_paragraphs"], json!([1, 2]), "both keys now match two blocks: {first}");
+    let again = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":2,"text":"Other."}));
+    assert!(matches!(&again, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{again:?}");
+    assert!(!page_text(&mut a, doc).join(" ").contains("Other."), "the stale number rewrites nothing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undo must not rebind a listing to another physical page that a restore puts back at the same
+/// position with the same paragraph count: the old keys are kept and the number is refused.
+#[test]
+fn edit_undo_does_not_rebind_a_listing_to_another_page_with_the_same_count() {
+    let dir = workdir("text-edit-listing-undo-page-move");
+    std::fs::write(dir.join("p.pdf"), fixture(2)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    ok(&mut a, "page_move", json!({"doc":doc,"pages":[1],"to":2}));
+    assert_eq!(page_text(&mut a, doc), ["Page 2", "Page 1"]);
+    let listed = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    assert_eq!(listed["paragraphs"][0]["text"], "Page 2", "the listing names the page moved to position 1: {listed}");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2"]);
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":1,"text":"Changed."}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2"], "no page was rewritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Undo restores the PDF and the remembered listing keys, so the same paragraph number works again
+/// without relisting the page; redo refreshes them to the redone state too.
+#[test]
+fn edit_undo_restores_the_paragraph_listing_keys() {
+    let dir = workdir("text-edit-listing-undo");
+    std::fs::write(dir.join("p.pdf"), three_paragraph_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"p.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let first = ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":"Alpha edited."}));
+    assert_eq!(first["paragraph"]["text"], "Alpha edited.", "{first}");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    let undone = ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":"Alpha again."}));
+    assert_eq!(undone["paragraph"]["text"], "Alpha again.", "undo restored the listing key: {undone}");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    let redone = ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":1,"text":"Alpha once more."}));
+    assert_eq!(redone["paragraph"]["text"], "Alpha once more.", "redo restored the listing key: {redone}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

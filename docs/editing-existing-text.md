@@ -159,7 +159,19 @@ left-aligned.
 
 For headless editing, use `text_font_files` → `text_font_import` → `text_fonts` and pass a
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.
-`text_edit_layout` accepts resource/ranges too and measures a draft without applying it.
+`text_edit_layout` accepts resource/ranges too and measures a draft without applying it;
+its `draft_text` says which draft the ranges were measured against (when copying is allowed).
+An explicit `text` is used verbatim, including with `width`. Without `width`, a mixed-style
+paragraph's own joined text still keeps its `editor_text` rows, so ranges use those rows' offsets;
+`draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
+visual row coordinates, or omit `text` for the default draft. The same contract applies to
+`text_edit`. When `width` is given with `ranges`, no `text`, and no `aligns`, both
+`text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
+that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`
+alone without `ranges` uses the reflow draft. Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
+`editor_text` rows instead of the legacy range draft. Send the measured `draft_text` as `text` to measure or apply ranges
+against the draft you chose, and keep `width` when that draft was measured with it: without
+`width`, a mixed-style paragraph selects its `editor_text` rows, whose offsets can differ.
 All file inputs respect CLI root confinement; importing a font and applying text are undoable.
 
 On a scanned page, recognised text (Scan & OCR) is an invisible layer over the picture. Edit
