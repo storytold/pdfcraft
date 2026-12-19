@@ -284,10 +284,19 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
         } else if own_cmap {
             return Some(bytes);
         } else if let Ok(cmap) = face.cmap() {
+            let remap_mac = descriptor_flags(doc, &descriptor) & 32 != 0 && has_mac_roman(&cmap);
+            let charmap = face.charmap();
             for code in 0..=255 {
                 let Some(text) = metrics.unicode.text(code) else { continue };
                 let Some(ch) = only_char(&text) else { continue };
-                let Some(glyph) = cmap.map_codepoint(code).or_else(|| cmap.map_codepoint(code + 0xf000)) else { continue };
+                // ToUnicode names the editor key. The PDF encoding, not the extracted text,
+                // selects the outline, even when the two describe different characters.
+                let glyph = if remap_mac {
+                    simple_glyph(&charmap, Some(&cmap), &metrics.unicode.encoding, code, true)
+                } else {
+                    cmap.map_codepoint(code).or_else(|| cmap.map_codepoint(code + 0xf000))
+                };
+                let Some(glyph) = glyph else { continue };
                 let glyph = glyph.to_u32();
                 if glyph > 0 {
                     mappings.entry(u32::from(ch)).or_insert(glyph);
@@ -376,6 +385,7 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
     use skrifa::instance::{LocationRef, Size};
     use skrifa::{GlyphId, MetadataProvider as _, raw::TableProvider as _};
     let Some(descriptor) = dict(doc, font.get(b"FontDescriptor")) else { return };
+    let nonsymbolic = descriptor_flags(doc, &descriptor) & 32 != 0;
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
         let Some(object) = descriptor.get(key) else { continue };
         let object = doc.resolve(object);
@@ -388,9 +398,10 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         }
         let advances = face.glyph_metrics(Size::unscaled(), LocationRef::default());
         let (charmap, cmap) = (face.charmap(), face.cmap().ok());
+        let remap_mac = nonsymbolic && cmap.as_ref().is_some_and(has_mac_roman);
         m.widths = (0..=255u32)
             .map(|code| {
-                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code);
+                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code, remap_mac);
                 // A subset holds only the glyphs it draws: 0 keeps `has_glyph` false for the rest.
                 match glyph {
                     None if m.subset => 0.0,
@@ -403,18 +414,58 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
     }
 }
 
-/// The glyph a simple font's embedded sfnt program draws for `code`, looked up the way the
-/// renderer does: the encoding's character in the Unicode cmap, else the code itself (as in a
-/// symbolic cmap). `None` for `.notdef`.
+fn has_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap) -> bool {
+    use skrifa::raw::tables::cmap::PlatformId;
+    cmap.encoding_records().iter().any(|record| record.platform_id() == PlatformId::Macintosh && record.encoding_id() == 0)
+}
+
+/// Prefer the encoding's character in the Unicode cmap. In a non-symbolic font, the
+/// Macintosh Roman subtable takes the character's Mac Roman code, not the PDF byte:
+/// WinAnsi 0xE9 (é) is Mac Roman 0x8E, whereas Mac Roman 0xE9 is È.
 fn simple_glyph(
     charmap: &skrifa::charmap::Charmap,
     cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
     encoding: &HashMap<u32, String>,
     code: u32,
+    remap_mac: bool,
 ) -> Option<skrifa::GlyphId> {
     let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
-    found(encoding.get(&code).and_then(|t| only_char(t)).and_then(|c| charmap.map(c)))
-        .or_else(|| [0, 0xF000, 0xF100, 0xF200].into_iter().find_map(|o| found(cmap?.map_codepoint(code + o))))
+    let character = encoding.get(&code).and_then(|t| only_char(t));
+    if let Some(glyph) = found(character.and_then(|c| charmap.map(c))) {
+        return Some(glyph);
+    }
+    let cmap = cmap?;
+    let offsets = [0, 0xF000, 0xF100, 0xF200];
+    if remap_mac && let Some(c) = character {
+        return mac_roman_glyph(cmap, c).or_else(|| offsets.into_iter().find_map(|o| raw_glyph_without_mac_roman(cmap, code + o)));
+    }
+    offsets.into_iter().find_map(|o| found(cmap.map_codepoint(code + o)))
+}
+
+/// `code` mapped through the cmap's encoding records except the Macintosh Roman (1, 0) table,
+/// whose codes are Mac Roman bytes rather than the PDF font's raw codes.
+fn raw_glyph_without_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap, code: u32) -> Option<skrifa::GlyphId> {
+    use skrifa::raw::tables::cmap::PlatformId;
+    cmap.encoding_records().iter().find_map(|record| {
+        if record.platform_id() == PlatformId::Macintosh && record.encoding_id() == 0 {
+            return None;
+        }
+        record.subtable(cmap.offset_data()).ok()?.map_codepoint(code).filter(|g| *g != skrifa::GlyphId::NOTDEF)
+    })
+}
+
+/// `c`'s glyph in the cmap's Macintosh Roman (1, 0) subtable, at the code the repository's Mac
+/// Roman table gives it. Other non-Unicode subtables are not Mac Roman.
+fn mac_roman_glyph(cmap: &skrifa::raw::tables::cmap::Cmap, c: char) -> Option<skrifa::GlyphId> {
+    use skrifa::raw::tables::cmap::PlatformId;
+    let code = crate::encodings::MAC_ROMAN.iter().position(|&u| u == u32::from(c))?;
+    let code = u32::try_from(code).ok()?;
+    cmap.encoding_records().iter().find_map(|record| {
+        if record.platform_id() != PlatformId::Macintosh || record.encoding_id() != 0 {
+            return None;
+        }
+        record.subtable(cmap.offset_data()).ok()?.map_codepoint(code).filter(|g| *g != skrifa::GlyphId::NOTDEF)
+    })
 }
 
 /// The codes (0–255) of a subset simple font whose glyph its embedded sfnt program has: found
@@ -424,6 +475,7 @@ fn simple_glyph(
 fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String>, reads: &mut Reads<'_>) -> Option<[u64; 4]> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
     let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
+    let nonsymbolic = descriptor_flags(doc, &descriptor) & 32 != 0;
     for key in [b"FontFile2".as_slice(), b"FontFile3".as_slice()] {
         let Some(object) = descriptor.get(key) else { continue };
         let object = doc.resolve(object);
@@ -431,6 +483,7 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
         let Some(bytes) = reads.decode(stream, MAX_SFNT) else { continue };
         let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { continue };
         let (charmap, cmap, loca) = (face.charmap(), face.cmap().ok(), face.loca(None).ok());
+        let remap_mac = nonsymbolic && cmap.as_ref().is_some_and(has_mac_roman);
         let outlined = |gid: skrifa::GlyphId| {
             let gid = gid.to_u32() as usize;
             loca.as_ref().is_none_or(|loca| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start))
@@ -438,7 +491,7 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
         let mut bits = [0u64; 4];
         let mut resolved = false;
         for code in 0..=255u32 {
-            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code) else { continue };
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code, remap_mac) else { continue };
             resolved = true;
             let blank = encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
             if (blank || outlined(gid))
