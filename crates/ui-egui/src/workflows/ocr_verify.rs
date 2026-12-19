@@ -121,7 +121,7 @@ pub fn is_uncertain(page: &OcrPage, key: (usize, usize), review: &Review) -> boo
     if w.text.trim().is_empty() || review.dictionary.contains(&w.text.to_lowercase()) {
         return false;
     }
-    pdfcraft_engine::ocr::is_suspect(w.confidence)
+    pdfcraft_engine::ocr::is_suspect_word(&w.text, w.confidence)
 }
 
 /// Candidate corrections for `text`: dictionary words and the page's own words within edit
@@ -386,7 +386,7 @@ impl OcrVerify {
                         !self.review.removed.contains(&(p, *i))
                             && !w.text.trim().is_empty()
                             && !self.review.dictionary.contains(&w.text.to_lowercase())
-                            && pdfcraft_engine::ocr::is_suspect(w.confidence)
+                            && pdfcraft_engine::ocr::is_suspect_word(&w.text, w.confidence)
                     })
                     .count()
             })
