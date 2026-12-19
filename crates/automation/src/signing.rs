@@ -245,6 +245,10 @@ impl Automation {
             Some(g) if rect.is_none() && field.is_none() => return Err(bad(format!("graphic {g} needs a visible signature: pass rect or field"))),
             Some(g) => Some(self.signature_graphic(g)?),
         };
+        let graphic_ink = a.opt_str("graphic_ink")?.map(crate::comments::parse_color).transpose()?;
+        if graphic_ink.is_some() && !matches!(graphic.as_ref(), Some(sign::Graphic::Strokes(_) | sign::Graphic::Outlines(_))) {
+            return Err(bad("graphic_ink needs graphic.text or graphic.strokes"));
+        }
         let visible = rect.is_some() || field.is_some();
         let appearance = match a.get("appearance") {
             None | Some(Value::Null) => sign::Appearance::default(),
@@ -290,8 +294,20 @@ impl Automation {
         } else {
             Vec::new()
         };
-        let opts =
-            SignOptions { field, page, rect, reason, location, contact, certify, appearance, appearance_labels, graphic, ..SignOptions::default() };
+        let opts = SignOptions {
+            field,
+            page,
+            rect,
+            reason,
+            location,
+            contact,
+            certify,
+            appearance,
+            appearance_labels,
+            graphic,
+            graphic_ink,
+            ..SignOptions::default()
+        };
         let signed = self.session.sign(doc_id, &id, opts).map_err(|e| match e {
             // A graphic the signer refuses is the caller's to fix.
             pdfcraft_engine::EditError::Sign(m) if m.starts_with("the signature graphic") => bad(m),

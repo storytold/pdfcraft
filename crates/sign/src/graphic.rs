@@ -99,6 +99,39 @@ impl Graphic {
     /// content operators, and the image XObject added to `doc` that they name `/Im1`. An image
     /// is added once: `shared` keeps it, so later calls for the same graphic reuse it.
     pub(crate) fn draw(&self, doc: &mut Document, area: [f64; 4], shared: &mut Option<ObjRef>) -> Result<(String, Option<ObjRef>), SignError> {
+        self.draw_graphic(doc, area, shared, None)
+    }
+
+    /// An ink colour is meaningful for strokes and typed outlines only.
+    pub(crate) fn check_ink(&self, ink: [f64; 3]) -> Result<(), SignError> {
+        if matches!(self, Self::Image { .. }) {
+            return Err(bad("ink colour needs drawn strokes or typed outlines"));
+        }
+        if !ink.iter().all(|v| (0.0..=1.0).contains(v)) {
+            return Err(bad("ink colour must have three RGB components between 0 and 1"));
+        }
+        Ok(())
+    }
+
+    /// Draw a vector signature with the supplied DeviceRGB ink, keeping its geometry.
+    pub(crate) fn draw_in(
+        &self,
+        doc: &mut Document,
+        area: [f64; 4],
+        shared: &mut Option<ObjRef>,
+        ink: [f64; 3],
+    ) -> Result<(String, Option<ObjRef>), SignError> {
+        self.check_ink(ink)?;
+        self.draw_graphic(doc, area, shared, Some(ink))
+    }
+
+    fn draw_graphic(
+        &self,
+        doc: &mut Document,
+        area: [f64; 4],
+        shared: &mut Option<ObjRef>,
+        ink: Option<[f64; 3]>,
+    ) -> Result<(String, Option<ObjRef>), SignError> {
         self.check()?;
         let n = crate::pdf::fmt;
         match self {
@@ -114,7 +147,8 @@ impl Graphic {
                 let inset = [area[0] + width / 2.0, area[1] + width / 2.0, (area[2] - width).max(0.0), (area[3] - width).max(0.0)];
                 let (k, x, y) = fit(b, inset);
                 let at = |p: (f64, f64)| format!("{} {}", n(x + (p.0 - b[0]) * k), n(y + (p.1 - b[1]) * k));
-                let mut c = format!("q 0 G {} w 1 J 1 j\n", n(width));
+                let color = ink.map_or_else(|| "0 G".to_string(), |[r, g, b]| format!("{r:.6} {g:.6} {b:.6} RG"));
+                let mut c = format!("q {color} {} w 1 J 1 j\n", n(width));
                 for (s, segments) in strokes.iter().zip(&curves) {
                     let Some(first) = s.first() else { continue };
                     let start = at((first[0], first[1]));
@@ -135,7 +169,7 @@ impl Graphic {
                 let closed: Vec<&Vec<[f64; 2]>> = contours.iter().filter(|c| c.len() > 2).collect();
                 let b = bounds(closed.iter().copied().flatten())?;
                 let (k, x, y) = fit(b, area);
-                let mut c = String::from("q 0 g\n");
+                let mut c = ink.map_or_else(|| "q 0 g\n".to_string(), |[r, g, b]| format!("q {r:.6} {g:.6} {b:.6} rg\n"));
                 for contour in closed {
                     for (i, p) in contour.iter().enumerate() {
                         c.push_str(&format!("{} {} {}\n", n(x + (p[0] - b[0]) * k), n(y + (p[1] - b[1]) * k), if i == 0 { "m" } else { "l" }));
