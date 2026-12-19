@@ -258,7 +258,6 @@ impl Session {
             js::replace_runtime(&mut doc.js_runtime);
         }
         doc.edit_notices.clear();
-        let name = doc.name.clone();
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
@@ -294,7 +293,7 @@ impl Session {
         let comments_before = if imports_data(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
         let next = editor.cos.clone();
         if !js_off && uses_scripts(&edit) {
-            let mut runner = js::JsRunner::new(&next, &name, highlight);
+            let mut runner = js::JsRunner::for_document(&next, doc, highlight);
             runner.runtime = doc.js_runtime.clone();
             runner.doc.zoom = doc.js_zoom;
             runner.doc.page = doc.js_page;
