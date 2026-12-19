@@ -496,7 +496,8 @@ impl Automation {
                 ));
             }
         };
-        // A full recorder would refuse the job, so it is refused before the actions can change anything.
+        // A recorder already at its job or byte limit refuses before the actions can change anything.
+        // A job too big for the room left is only refused after them, once its size is known.
         if matches!(destination, Destination::Record(_)) && !self.recorder.has_room() {
             return Err(failed("the recording printer is full; save or clear its recordings with print_recordings"));
         }
@@ -528,6 +529,7 @@ impl Automation {
                 out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
             }
             Destination::Record(mut job) => {
+                keep_printer_chosen(&mut job, printer.is_some());
                 // The copy the spooler would get on this system; no driver is asked, so none is
                 // flattened for.
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, false);
@@ -600,6 +602,15 @@ fn paper_size(spec: &str) -> Option<(f64, f64)> {
     Some((w.min(h), w.max(h)))
 }
 
+/// A printer named for its paper and two-sided default counts as chosen in a recording, "default"
+/// too when the system has no default queue (which `spool_job` turns into no printer at all). The
+/// recorder never keeps the name.
+fn keep_printer_chosen(job: &mut spool::Job, named: bool) {
+    if named && job.printer.as_deref().is_none_or(str::is_empty) {
+        job.printer = Some("default".into());
+    }
+}
+
 /// Writes each job's PDF as `job-<n>.pdf` and every job's summary as `recording.json` in `dir`.
 /// A name already taken, by a file or a link, moves on to `job-<n> (2).pdf` and so on, so nothing
 /// is replaced or written through a link; `recording.json` names each PDF as written.
@@ -627,6 +638,22 @@ fn save_recordings(dir: &std::path::Path, jobs: &[std::sync::Arc<print::record::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A named printer is recorded as chosen whether or not the system has a default queue to
+    /// stand for "default"; an unnamed job stays unchosen.
+    #[test]
+    fn a_named_printer_is_chosen_with_or_without_a_default_queue() {
+        let job = |printer: Option<&str>| spool::Job { printer: printer.map(String::from), ..Default::default() };
+        let mut no_queue = job(None);
+        keep_printer_chosen(&mut no_queue, true);
+        assert!(no_queue.printer.is_some());
+        let mut queue = job(Some("Some Queue"));
+        keep_printer_chosen(&mut queue, true);
+        assert_eq!(queue.printer.as_deref(), Some("Some Queue"));
+        let mut unnamed = job(None);
+        keep_printer_chosen(&mut unnamed, false);
+        assert!(unnamed.printer.is_none());
+    }
 
     /// A job with Windows driver-dialog settings says so the same way in the recording returned at
     /// once, in the recorder's list and in the saved summary, and none of them keeps the bytes.

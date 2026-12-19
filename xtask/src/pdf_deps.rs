@@ -11,7 +11,7 @@ const SHARED_REV: &str = "3d597d241e1480be136940bfa5b5ec39f19d73ee";
 /// craft-libs tree at this rev, used only by `pdfcraft_print::record`, until craft-print's pin
 /// includes #9349. Its packages are left out of the checks below; the aliases and this exception go
 /// with that re-pin.
-const RECORD_ALIAS_REV: &str = "dddf52970a4b00b247798ac7fd7eca8418c8120a";
+const RECORD_ALIAS_REV: &str = "47b331aabddf5fb280d2cbadcf35821af3b66ac6";
 const PACKAGES: &[(&str, &str)] = &[
     ("craft-pdf", "0.1.0"),
     ("hayro", "0.7.1"),
