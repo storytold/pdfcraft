@@ -89,6 +89,9 @@ impl PdfCraftApp {
                 };
                 self.set_theme_preference(preference);
             }
+            ("remember_print_scale", _) => {
+                self.print_draft.remember_scale = value.parse::<bool>().map_err(|_| "remember_print_scale must be true or false")?;
+            }
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }
