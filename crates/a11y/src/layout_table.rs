@@ -4,7 +4,7 @@
 //! (Div when a cell holds tags of its own), keeping the content, its order and everything inside
 //! the cells, and drops the Table attributes (summary, scope, spans) they no longer have (#4105).
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object};
 
@@ -57,21 +57,33 @@ impl Retag<'_> {
     }
 
     /// Whether children `k` include structure elements (indirect or direct, also in an indirect
-    /// array of children). `seen`: the indirect arrays already looked at, which held none.
-    fn has_tags(&self, k: &Object, depth: usize, seen: &mut HashSet<ObjRef>) -> bool {
-        if depth > MAX_DEPTH {
-            return false;
+    /// array of children). Breadth-first so each indirect array is looked at once, at its
+    /// shallowest depth: a tag reachable within `MAX_DEPTH` is found even if the array was first
+    /// listed deeper.
+    fn has_tags(&self, k: &Object) -> bool {
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        queue.push_back((k.clone(), 0usize));
+        while let Some((obj, depth)) = queue.pop_front() {
+            if depth > MAX_DEPTH {
+                continue;
+            }
+            match obj {
+                Object::Array(items) => {
+                    for i in items {
+                        queue.push_back((i, depth + 1));
+                    }
+                }
+                Object::Ref(r) => match &*self.doc.get(r) {
+                    Object::Dict(d) if d.contains(b"S") => return true,
+                    array @ Object::Array(_) if seen.insert(r) => queue.push_back((array.clone(), depth + 1)),
+                    _ => {}
+                },
+                Object::Dict(d) if d.contains(b"S") => return true,
+                _ => {}
+            }
         }
-        match k {
-            Object::Array(items) => items.iter().any(|i| self.has_tags(i, depth + 1, seen)),
-            Object::Ref(r) => match &*self.doc.get(*r) {
-                Object::Dict(d) => d.contains(b"S"),
-                array @ Object::Array(_) => seen.insert(*r) && self.has_tags(array, depth + 1, seen),
-                _ => false,
-            },
-            Object::Dict(d) => d.contains(b"S"),
-            _ => false,
-        }
+        false
     }
 
     /// Element `d` as a block when it is a part of the table (`root`: the table itself), with its
@@ -83,7 +95,7 @@ impl Retag<'_> {
         let Some(ty) = self.standard(d) else { return Ok(None) };
         // As written: a single child is often a reference to it, which must stay one.
         let kids = d.get(b"K").cloned();
-        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k, 0, &mut HashSet::new()));
+        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k));
         let Some(block) = block_type(&ty, has_tags, root) else { return Ok(None) };
         let mut out = d.clone();
         out.set(b"S".to_vec(), Object::name(block));
@@ -110,6 +122,7 @@ impl Retag<'_> {
                     self.queue.push(*r);
                     k.clone()
                 }
+                Object::Array(_) if depth + 1 > MAX_DEPTH => return Err(LayoutTableError::TooLarge),
                 array @ Object::Array(_) if self.arrays.insert(*r) => {
                     let converted = self.convert_kids(array, depth + 1)?;
                     if converted == *array { k.clone() } else { converted }
@@ -383,5 +396,42 @@ mod tests {
         for (n, want) in [(4, "Div"), (row, "Div"), (row + 1, "P")] {
             assert_eq!(ty(&d, n), want.as_bytes(), "object {n}");
         }
+    }
+
+    #[test]
+    fn shared_array_revisited_shallower_still_finds_a_tag_and_keeps_depth_limit() {
+        // Cell /K [A1 R A128 R]: A1..A128 reaches A128 at depth 255 in has_tags (its Span child is
+        // at 257 > MAX_DEPTH), while the second listing reaches A128 at depth 1 (Span at 3).
+        let span = 7u32;
+        let first = 8u32;
+        let last = first + 127;
+        let mut objects = vec![
+            "<< /S /Document /K [4 0 R] >>".to_string(),
+            "<< /S /Table /K [5 0 R] >>".to_string(),
+            "<< /S /TR /K [6 0 R] >>".to_string(),
+            format!("<< /S /TD /K [{first} 0 R {last} 0 R] >>"),
+            "<< /S /Span /K 0 >>".to_string(),
+        ];
+        for n in first..last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{span} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
+        assert_eq!(ty(&d, 6), b"Div", "the cell holds a Span reachable within MAX_DEPTH");
+
+        // Table /K [A R B1 R]: A is already in `arrays` when B255 reaches it at depth 256, so the
+        // skipped listing still enforces MAX_DEPTH.
+        let empty = 5u32;
+        let b_first = 6u32;
+        let b_last = b_first + 254;
+        let mut objects =
+            vec!["<< /S /Document /K [4 0 R] >>".to_string(), format!("<< /S /Table /K [{empty} 0 R {b_first} 0 R] >>"), "[]".to_string()];
+        for n in b_first..b_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{empty} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
     }
 }
