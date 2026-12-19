@@ -785,6 +785,7 @@ impl Session {
                 Edit::AddText { .. }
                     | Edit::AddImage { .. }
                     | Edit::UpdateContent { .. }
+                    | Edit::MoveContent { .. }
                     | Edit::DeleteContent { .. }
                     | Edit::ReplaceImage { .. }
                     | Edit::PasteContent { .. }
