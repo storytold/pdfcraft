@@ -342,6 +342,36 @@ fn assert_trust_and_id_persist(h: &Harness<'static, PdfCraftApp>) {
     assert_eq!((fresh.digital_ids.len(), fresh.session.trusted_certificates().len()), (1, 1));
 }
 
+/// The picker greys an expired ID when it lists it. One that expires with the dialog open gets
+/// past that, so signing itself has to refuse it.
+#[test]
+fn an_id_that_expired_with_the_dialog_open_signs_nothing() {
+    use pdfcraft_engine::sign::{Certificate, DigitalId, Name, PrivateKey, Time, pkcs12};
+
+    let dir = dir().join("expired");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness(dir.clone());
+    let key = PrivateKey::generate_p256().unwrap();
+    let certificate = Certificate::self_signed(&Name::build("Old Signer", "", "", "", ""), &key, Time::from_unix(0), 1, &[1]).unwrap();
+    let id = DigitalId { key, certificate: certificate.clone(), chain: Vec::new(), friendly_name: None };
+    let p12 = dir.join("old.p12");
+    std::fs::write(&p12, pkcs12::write(&id, "secret12").unwrap()).unwrap();
+    assert!(h.execute("sign.certify_invisible"));
+    h.run_steps(2);
+    let entry = h.state_mut().add_digital_id(&p12.to_string_lossy(), &certificate);
+    {
+        let d = h.state_mut().sign_draft.as_mut().unwrap();
+        d.selected = Some(entry);
+        d.step = SignStep::SignAs;
+        d.password = "secret12".into();
+    }
+    h.run_steps(2);
+    support::outside_menus(&h, "Sign").click();
+    h.run_steps(6);
+    assert_eq!(h.state().sign_draft.as_ref().and_then(|d| d.error.as_deref()), Some("This digital ID has expired."));
+    assert!(!dir.join("contract_signed.pdf").exists());
+}
+
 #[test]
 fn certifying_without_a_visible_signature() {
     let dir = dir().join("certify");
@@ -802,6 +832,7 @@ fn os_store_identities_are_not_persisted() {
             issuer: "Test issuer".into(),
             email: String::new(),
             expires: "2030.01.01".into(),
+            expires_at: None,
             unusable: None,
         });
     }
@@ -831,6 +862,7 @@ fn windows_store_identity_does_not_ask_for_a_file_password() {
         issuer: "Test issuer".into(),
         email: String::new(),
         expires: "2030.01.01".into(),
+        expires_at: None,
         unusable: None,
     });
     let draft = h.state_mut().sign_draft.as_mut().unwrap();
@@ -848,6 +880,90 @@ fn windows_store_identity_does_not_ask_for_a_file_password() {
     assert!(h.state().sign_draft.as_ref().unwrap().error.as_ref().unwrap().contains("Windows certificate store"));
 }
 
+/// Digital ID files named `names`, in that order, and the picker open on them with the one at
+/// `selected` chosen.
+fn picker_with(names: &[&str], selected: usize) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(dir());
+    for name in names {
+        h.state_mut().digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
+            path: format!("/ids/{name}.p12"),
+            name: (*name).into(),
+            sign_name: (*name).into(),
+            issuer: "Test issuer".into(),
+            email: String::new(),
+            expires: "2030.01.01".into(),
+            expires_at: None,
+            unusable: None,
+        });
+    }
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
+    let draft = h.state_mut().sign_draft.as_mut().unwrap();
+    draft.step = SignStep::Choose;
+    draft.selected = Some(selected);
+    h.run_steps(3);
+    h
+}
+
+/// The name of the digital ID the picker has selected.
+fn chosen(h: &Harness<'static, PdfCraftApp>) -> Option<String> {
+    let state = h.state();
+    state.sign_draft.as_ref().and_then(|d| d.selected).map(|i| state.digital_ids[i].name.clone())
+}
+
+/// The picker lists the IDs by name, ignoring case and accents, whatever order they were added in.
+#[test]
+fn the_picker_lists_digital_ids_alphabetically() {
+    let h = picker_with(&["Zeca", "beto", "Ávila"], 0);
+    let top = |name: &str| h.get_by_label(name).rect().top();
+    assert!(top("Ávila") < top("beto") && top("beto") < top("Zeca"));
+    assert_eq!(chosen(&h).as_deref(), Some("Zeca"), "sorting moves no selection");
+}
+
+/// Typing a letter in the picker selects the next digital ID that starts with it, ignoring
+/// case and accents; the same letter again goes on to the next.
+#[test]
+fn typing_a_letter_moves_the_picker_selection() {
+    let mut h = picker_with(&["Zeca", "Nora", "Ana", "Nádia"], 2);
+    h.get_by_label("Ana").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("n".into()));
+    h.run_steps(3);
+    assert_eq!(chosen(&h).as_deref(), Some("Nádia"));
+    // "nn" is one letter repeated, which goes on to the next match.
+    h.event(egui::Event::Text("n".into()));
+    h.run_steps(3);
+    assert_eq!(chosen(&h).as_deref(), Some("Nora"));
+}
+
+/// With many IDs the picker shows a few rows and scrolls the rest, so the dialog's buttons stay
+/// on screen, and the ID a letter selects is scrolled into view.
+#[test]
+fn a_long_picker_scrolls_and_keeps_its_buttons_on_screen() {
+    let names: Vec<String> = ('a'..='z').map(|c| format!("{c} signer")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut h = picker_with(&names, 0);
+    let screen = h.ctx.content_rect();
+    let continue_button = h.get_by_label("Continue").rect();
+    assert!(screen.contains_rect(continue_button), "Continue at {continue_button:?} is off the screen {screen:?}");
+    // Rows past the list's fold are not laid out, or lie below where the list ends.
+    assert!(h.query_by_label("t signer").is_none_or(|row| row.rect().top() >= continue_button.top()), "the row starts below the list's fold");
+    h.get_by_label("a signer").click();
+    h.run_steps(3);
+    h.event(egui::Event::Text("t".into()));
+    h.run_steps(5);
+    assert_eq!(chosen(&h).as_deref(), Some("t signer"));
+    assert!(h.get_by_label("t signer").rect().bottom() <= h.get_by_label("Continue").rect().top(), "the list scrolled to it");
+}
+
+/// Refresh lists the OS key store again, so it only shows when one is in use.
+#[test]
+fn refresh_shows_only_with_an_os_key_store() {
+    let h = picker_with(&["Ana"], 0);
+    assert!(!h.state().os_key_store_ids);
+    assert_eq!(h.query_all_by_label("Refresh").count(), 0);
+}
+
 /// A store certificate that can't sign is shown with its reason (so the user learns why an
 /// identity Acrobat lists is missing, issue #179) but is never selected or chosen.
 #[test]
@@ -861,6 +977,7 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
         issuer: String::new(),
         email: String::new(),
         expires: String::new(),
+        expires_at: None,
         unusable: Some("its private key can't be opened: the key is missing from its key store (Windows error 0x80090016)".into()),
     });
     let ctx_h = h.ctx.clone();
@@ -883,6 +1000,7 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
         issuer: "Test issuer".into(),
         email: String::new(),
         expires: "2030.01.01".into(),
+        expires_at: None,
         unusable: None,
     });
     let ctx_h = h.ctx.clone();
