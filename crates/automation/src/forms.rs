@@ -100,6 +100,9 @@ fn validate_arg(v: &Value) -> Result<Validate> {
         return Ok(Validate::None);
     }
     let o = v.as_object().ok_or_else(|| bad("validate must be {\"min\": …, \"max\": …} or \"none\""))?;
+    if o.contains_key("script") {
+        return Err(bad("a custom validate script is set with form_set_script (event: validate)"));
+    }
     if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "min" | "max")) {
         return Err(bad(format!("unknown key {k:?} in validate (min, max)")));
     }
@@ -335,6 +338,8 @@ impl Automation {
                 }
                 if let Validate::Range { min, max } = &f.actions.validate {
                     o.insert("validate".into(), json!({ "min": min, "max": max }));
+                } else if let Some(script) = &f.actions.scripts.validate {
+                    o.insert("validate".into(), json!({ "script": script }));
                 }
                 if let Some(c) = calculate_json(f) {
                     o.insert("calculate".into(), c);
