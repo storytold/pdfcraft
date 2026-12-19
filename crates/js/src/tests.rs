@@ -1492,6 +1492,25 @@ mod formcalc {
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
     }
 
+    #[test]
+    fn unsupported_object_methods_report_the_call_and_stop_the_script() {
+        for (call, name) in [
+            ("$host.response(\"Question\")", "response"),
+            ("$layout.x($)", "x"),
+            ("$.execValidate()", "execValidate"),
+            ("xfa.unknownMethod()", "unknownMethod"),
+            ("table._row.moveInstance(0, 1)", "moveInstance"),
+            ("$event.reset()", "reset"),
+            ("$.border.unknownMethod()", "unknownMethod"),
+            ("table.row[*].unknownMethod()", "unknownMethod"),
+        ] {
+            let script = format!("qty = 6\n{call}\nqty = 7");
+            let o = go(&script, "form1[0].page1[0].total[0]", "calculate");
+            assert!(o.error.as_deref().is_some_and(|e| e.contains(name) && e.contains("not supported")), "{call}: {o:?}");
+            assert_eq!(o.effects, [XfaEffect::SetValue { som: "form1[0].page1[0].qty[0]".into(), value: "6".into() }], "{call}");
+        }
+    }
+
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
     #[test]
     fn the_sheet_is_the_page_on_screen() {
