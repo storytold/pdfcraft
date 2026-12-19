@@ -146,11 +146,11 @@ impl Automation {
 
     pub(crate) fn page(&self, a: &Args) -> Result<usize> {
         let n = self.doc(a)?.info.pages.len();
-        let p = a.int("page")?;
-        if p < 1 || p as usize > n {
-            return Err(ToolError::InvalidArgs(format!("page {p} is out of range: the document has {n} pages")));
-        }
-        Ok(p as usize - 1)
+        let raw = a.int("page")?;
+        let Some(p) = usize::try_from(raw).ok().filter(|&p| p >= 1 && p <= n) else {
+            return Err(ToolError::InvalidArgs(format!("page {raw} is out of range: the document has {n} pages")));
+        };
+        Ok(p - 1)
     }
 
     /// The text of `pages` (0-based), from the cache or extracted in parallel.

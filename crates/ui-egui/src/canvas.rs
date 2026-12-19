@@ -388,6 +388,9 @@ pub struct PageSession {
     /// The paragraph editor whose edit was just queued. It opens again with its typing if the
     /// edit fails, as a refused form field does.
     pub(crate) applied_editor: Option<crate::edit_text_ui::LineEditor>,
+    /// The added-text box whose edit was just queued: restored, with its selection and original
+    /// item identity, if the edit fails.
+    pub(crate) applied_draft: Option<(crate::content_ui::TextDraft, Option<(usize, usize)>, Option<pdfcraft_cos::ObjRef>)>,
     /// The box a click switched to while another paragraph was being edited: it opens once the
     /// queued edit has applied, so its index and geometry come from the document it now is (#2022).
     /// It is held as the paragraph's text and box, not an index: the edit can regroup the page.
@@ -487,6 +490,7 @@ impl PageSession {
             grouped_text_click: None,
             line_editor: None,
             applied_editor: None,
+            applied_draft: None,
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
@@ -1310,7 +1314,12 @@ fn route_press(
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
-        Owner::Paragraph { .. } | Owner::Added { .. } | Owner::Picture { .. } | Owner::Objects { .. } | Owner::Frame { .. } => {
+        Owner::Paragraph { .. }
+        | Owner::Added { .. }
+        | Owner::Picture { .. }
+        | Owner::Objects { .. }
+        | Owner::Graphic { .. }
+        | Owner::Frame { .. } => {
             if let Some(edit) = page_tools::edit_text_press(session, cx.doc, cx.info, press, body.pages, geo, cx.tool) {
                 session.pending_edit = Some(edit);
             }
@@ -1318,13 +1327,21 @@ fn route_press(
     }
 }
 
-/// Request the clipboard at a page-space menu point.
-fn request_paste_at_page(app: &PdfCraftApp, ctx: &egui::Context, index: usize, page: usize, at: [f64; 2]) {
-    let Some(view) = app.views.get(index) else { return };
-    let Some(info) = app.session.get(view.id).and_then(|doc| doc.info.pages.get(page)) else { return };
-    let Some(xf) = view.page_xform(page) else { return };
-    let point = info.user_to_view(at[0] as f32, at[1] as f32);
-    craft::ui::runtime::commands::request_paste_at(ctx, xf.norm_to_screen(point[0] / xf.pw, point[1] / xf.ph));
+/// Request the clipboard at a page-space menu point, recording its document target so the
+/// delayed clipboard delivery cannot paste into another tab that became active meanwhile.
+fn request_paste_at_page(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, page: usize, at: [f64; 2]) {
+    let request = (|| {
+        let view = app.views.get(index)?;
+        let doc = app.session.get(view.id)?;
+        let info = doc.info.pages.get(page)?;
+        let xf = view.page_xform(page)?;
+        let point = info.user_to_view(at[0] as f32, at[1] as f32);
+        Some((view.id, view.view_key(), doc.edit_generation(), xf.norm_to_screen(point[0] / xf.pw, point[1] / xf.ph)))
+    })();
+    let Some((doc, view_key, edit_generation, screen)) = request else { return };
+    craft::ui::runtime::commands::request_paste_at(ctx, screen);
+    app.pending_paste_target.clear();
+    app.pending_paste_target.push_back((doc, page, at, screen, view_key, edit_generation));
 }
 
 /// A right-click no part took, or the Menu key, at `at`. The page's menu is anchored on the page under it, the first
@@ -1596,12 +1613,32 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         };
         let edits = [
             crate::edit_text_ui::picture_controls(ui, body, session, cx.doc, cx.info, geo),
-            crate::object_ui::object_controls(ui, body, session, cx.info, parts_out.press.as_slice(), geo),
+            crate::object_ui::object_controls(
+                ui,
+                body,
+                session,
+                (cx.tool == QuickTool::EditText && cx.can_modify).then_some(cx.doc),
+                cx.info,
+                parts_out.press.as_slice(),
+                geo,
+            ),
             crate::content_ui::content_controls(ui, body, session, cx.doc, added_hovered, cx.view_key),
             crate::edit_text_ui::paragraph_controls(ui, body, session, cx.doc, parts_out, geo, cx.tool == QuickTool::AddText),
         ];
         // One edit per pass, the first control's that made one, as each control's own `or` keeps its first.
         if let Some(edit) = edits.into_iter().flatten().next() {
+            // A tool edit queued earlier this pass (an arrow nudge) is kept only when no control edit
+            // replaces it; a control edit takes precedence, and the dropped nudge is reported.
+            let dropped_move = session.pending_edit.as_ref().is_some_and(|queued| {
+                matches!(
+                    queued,
+                    pdfcraft_engine::Edit::MoveObjects { .. }
+                        | pdfcraft_engine::Edit::EditPageImage { change: pdfcraft_engine::ImageEdit::Move(_), .. }
+                )
+            });
+            if dropped_move {
+                session.objects.notice = Some(tl!("The arrow move was not applied: a resize edit replaced it.").into());
+            }
             session.pending_edit = Some(edit);
         }
         // Consume Done in the real pass, even when the pin keeps Add text active (#4863).
@@ -1824,6 +1861,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         && app.placed_signatures.contains(&doc_id)
         && doc.info.annotations.iter().any(|a| a.fill_sign)
         && !doc.is_signed();
+    let selecting_objects = matches!(app.quick_tool, QuickTool::EditText) && !app.views.get(index)?.organize;
     let view = &mut app.views[index];
     // Opened without the owner password and something is restricted. The notice says so unless
     // the user turned it off (#4035): the restrictions themselves, and Document Properties ▸
@@ -1836,7 +1874,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let notice = notices(
         view,
         doc,
-        bars::NoticeFlags { show_form_field_reminder: app.show_form_field_reminder, secured, repaired, lock_offer },
+        bars::NoticeFlags { show_form_field_reminder: app.show_form_field_reminder, secured, repaired, lock_offer, selecting_objects },
         crate::sign_ui::banner(&doc.signatures),
         ui,
     );
@@ -2161,7 +2199,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // The in-place editors and comment windows over the pages, in their old order, mapped through this pass's
     // placement.
     if let Some(e) = crate::comments::composer(ui, view, info, &app.comment_prefs) {
-        view.session.pending_edit = Some(e);
+        view.session.pending_edit = Some(match view.session.pending_edit.take() {
+            Some(first) => Edit::Batch { label: "Edit comment".into(), edits: vec![first, e] },
+            None => e,
+        });
     }
     let popups = crate::comments::note_popups(ui, view, info, &app.comment_prefs, doc.comments_hidden(), allowed, body_out.hovered_comment);
     if let Some(e) = popups {

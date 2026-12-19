@@ -181,6 +181,7 @@ impl PdfCraftApp {
         if let Ok(Some(flavor)) = self.clipboard.read(&[TEXT])
             && let Ok(text) = String::from_utf8(flavor.data)
             && !text.trim().is_empty()
+            && !crate::app::is_object_clip_marker(&text)
         {
             return Some(Clip::Text(text));
         }

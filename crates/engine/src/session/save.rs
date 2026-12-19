@@ -200,8 +200,8 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation, content_generation, reload_generation) =
-            (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation, doc.reload_generation);
+        let (name, path, generation, layer_visibility_generation, content_generation, reload_generation) =
+            (doc.name.clone(), doc.path.clone(), doc.generation, doc.layer_visibility_generation, doc.content_generation, doc.reload_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -218,6 +218,7 @@ impl Session {
         }
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
+        doc.layer_visibility_generation = layer_visibility_generation;
         doc.content_generation = content_generation + 1;
         doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.

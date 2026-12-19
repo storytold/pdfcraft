@@ -7,9 +7,9 @@ use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 
 use crate::history::Editor;
 use crate::{
-    CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, SecuritySummary,
-    SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password, signatures_of,
-    unrestricted,
+    CalculationOrder, CheckStyle, DocId, Edit, EditError, EditableObject, FormFieldKind, Hidden, InitialView, Label, MarkKind, ObjectInventory,
+    SecuritySummary, SignatureInfo, StatusCaptions, TabOrder, TrustStore, XfaLayout, a11y, form_appearance, js, measure, optimize, renderer_password,
+    signatures_of, unrestricted,
 };
 #[cfg(test)]
 use crate::{record_link_scan, record_marker_scan};
@@ -32,6 +32,8 @@ pub struct Document {
     pub dirty: bool,
     /// Bumped on every change to the working file (edit, undo, redo, save); autosave compares it.
     pub(crate) generation: u64,
+    /// Bumped by each layer visibility change; display-only, unlike the edit generation.
+    pub(crate) layer_visibility_generation: u64,
     pub(crate) xfa_removal_epoch: u64,
     pub(crate) xfa_recent_removals: std::collections::VecDeque<Vec<String>>,
     /// Bumped only when the pages' content may have changed (edit, undo, redo, revert, reload, signing), not
@@ -87,6 +89,9 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// The source edit and visibility generations, current edit generation and page of the last
+    /// successful move's verified graphic indexes.
+    pub(crate) moved_graphics: Option<(u64, u64, u64, usize, Vec<(usize, Option<usize>)>)>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
@@ -345,11 +350,27 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::image_opacities(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// Effective layer visibility for edit listings: the viewer's Layers panel state.
+    fn layer_visibility(&self) -> Vec<(pdfcraft_cos::ObjRef, bool)> {
+        self.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect()
+    }
+
+    /// Edit a PDF: the vector graphics `page` draws directly (0-based), in drawing order.
+    pub fn page_graphics(&self, page: usize) -> Vec<pdfcraft_edit::PageGraphic> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::page_graphics_with_layers(&e.cos, page, &self.layer_visibility()).ok()).unwrap_or_default()
+    }
+
     /// Mixed editable objects on one page. Source inventories are zero-based and added items
     /// appear once. Rectangles are user-space points, independent of the viewer's zoom.
     pub fn editable_objects(&self, page: usize) -> Result<Vec<EditableObject>, String> {
+        self.object_inventory(page).map(|inventory| inventory.objects)
+    }
+
+    /// [`Document::editable_objects`], and whether the page's vector graphics were left out
+    /// (they couldn't be read, or there are too many to list); its text and images are listed.
+    pub fn object_inventory(&self, page: usize) -> Result<ObjectInventory, String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-        pdfcraft_edit::editable_objects(&editor.cos, page).map_err(|e| e.to_string())
+        pdfcraft_edit::object_inventory_with_layers(&editor.cos, page, &self.layer_visibility()).map_err(|e| e.to_string())
     }
 
     /// Displayed top-left-origin motion to a user-space vector. Use the linear map only,
@@ -462,6 +483,25 @@ impl Document {
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Identifies the displayed object inventory: edits and layer visibility changes.
+    pub fn object_inventory_generation(&self) -> (u64, u64) {
+        (self.generation, self.layer_visibility_generation)
+    }
+
+    /// Changes whenever layer visibility changes, so every view of the document redraws.
+    pub fn layer_visibility_generation(&self) -> u64 {
+        self.layer_visibility_generation
+    }
+
+    /// The verified old-to-new graphic index mapping a move left on `page`, when it describes
+    /// `self.generation` and the pending references come from the same edit and visibility
+    /// generations.
+    pub fn moved_graphics(&self, page: usize, source_generation: u64, source_visibility: u64) -> Option<&[(usize, Option<usize>)]> {
+        let (source, visibility, generation, moved_page, map) = self.moved_graphics.as_ref()?;
+        (*source == source_generation && *visibility == source_visibility && *generation == self.generation && *moved_page == page)
+            .then_some(map.as_slice())
     }
 
     /// A counter that changes whenever the pages' content may have changed: an edit, undo, redo,

@@ -104,6 +104,9 @@ impl CanvasTool for EditTextTool<'_> {
                 if !self.has_selection() {
                     return false;
                 }
+                if self.button_held {
+                    return true;
+                }
                 let edit = object_ui::nudge(self.session, self.doc, *direction, mods.shift, self.geo);
                 self.queue(edit);
                 true

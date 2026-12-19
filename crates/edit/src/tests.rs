@@ -6,6 +6,8 @@ use super::*;
 
 #[path = "added_view_tests.rs"]
 mod added_view_tests;
+#[path = "graphic_tests.rs"]
+mod graphic_tests;
 #[path = "mark_transaction_tests.rs"]
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
@@ -9093,26 +9095,37 @@ fn an_image_whose_scope_closes_past_a_stream_not_read_whole_moves_alone() {
         for split in [false, true] {
             for clip in ["", "0 0 1 1 re W n ", "/PdfCraftImageCrop MP 0 0 1 1 re W n "] {
                 let what = format!("damaged: {damaged}, split: {split}, clip: {clip:?}");
+                let marked = clip.contains("PdfCraftImageCrop");
                 let mut doc = page(clip, damaged, split);
                 let later = later_streams(&doc);
-                images::change_image(&mut doc, 0, 0, &shift).unwrap();
-                assert_eq!(later_streams(&doc), later, "{what}: the streams after it as they were");
-                let first = first_stream(&doc);
-                assert!(first.contains("100 0 0 100 50 50 cm"), "{what}: the scope's cm stays: {first}");
-                assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, [60.0, 50.0, 160.0, 150.0]), "{what}: the image moved");
+                if marked {
+                    let listed = contents(&doc);
+                    let refused = images::change_image(&mut doc, 0, 0, &shift).unwrap_err();
+                    assert!(refused.to_string().contains("cannot be moved independently"), "{what}: {refused}");
+                    assert_eq!(contents(&doc), listed, "{what}: refused transform left contents unchanged");
+                } else {
+                    images::change_image(&mut doc, 0, 0, &shift).unwrap();
+                    assert_eq!(later_streams(&doc), later, "{what}: the streams after it as they were");
+                    let first = first_stream(&doc);
+                    assert!(first.contains("100 0 0 100 50 50 cm"), "{what}: the scope's cm stays: {first}");
+                    assert!(close(images::page_images(&doc, 0).unwrap()[0].rect, [60.0, 50.0, 160.0, 150.0]), "{what}: the image moved");
+                }
 
                 let mut doc = page(clip, damaged, split);
-                images::change_image(&mut doc, 0, 0, &images::ImageChange::Crop([60.0, 60.0, 140.0, 140.0])).unwrap();
-                assert_eq!(later_streams(&doc), later, "{what}: cropped, the streams after it as they were");
-                let first = first_stream(&doc);
-                assert!(first.starts_with("q 100 0 0 100 50 50 cm"), "{what}: nothing put at the scope's start: {first}");
-
-                if clip.contains("PdfCraftImageCrop") {
-                    let mut doc = page(clip, damaged, split);
+                if marked {
                     let listed = contents(&doc);
+                    let refused = images::change_image(&mut doc, 0, 0, &images::ImageChange::Crop([60.0, 60.0, 140.0, 140.0])).unwrap_err();
+                    assert!(refused.to_string().contains("crop"), "{what}: {refused}");
+                    assert_eq!(contents(&doc), listed, "{what}: refused crop left contents unchanged");
+                    let mut doc = page(clip, damaged, split);
                     let refused = images::change_image(&mut doc, 0, 0, &images::ImageChange::RemoveCrop).unwrap_err();
-                    assert!(refused.to_string().contains("may also clip"), "{what}: {refused}");
-                    assert_eq!(contents(&doc), listed, "{what}");
+                    assert!(refused.to_string().contains("crop"), "{what}: {refused}");
+                    assert_eq!(contents(&doc), listed, "{what}: refused removal left contents unchanged");
+                } else {
+                    images::change_image(&mut doc, 0, 0, &images::ImageChange::Crop([60.0, 60.0, 140.0, 140.0])).unwrap();
+                    assert_eq!(later_streams(&doc), later, "{what}: cropped, the streams after it as they were");
+                    let first = first_stream(&doc);
+                    assert!(first.starts_with("q 100 0 0 100 50 50 cm"), "{what}: nothing put at the scope's start: {first}");
                 }
             }
         }
@@ -15479,9 +15492,9 @@ startxref
 
 #[test]
 fn image_exclusive_scope_resets_path_on_scope_exit() {
-    // An earlier scope has a path operation closed by Q (with 'h' closepath).
+    // An earlier scope has a path operation explicitly ended (with 'h n') before Q.
     // The subsequent image in its own scope must cleanly extract and allow crop removal.
-    let content = "q 0 0 m 10 10 l h Q q 200 0 0 100 100 100 cm /Im0 Do Q";
+    let content = "q 0 0 m 10 10 l h n Q q 200 0 0 100 100 100 cm /Im0 Do Q";
     let mut doc = image_page_with(content);
     crop(&mut doc, 0, 0, [100.0, 100.0, 250.0, 180.0]).unwrap();
     let before = images::page_images(&doc, 0).unwrap();
