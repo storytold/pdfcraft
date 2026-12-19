@@ -686,6 +686,11 @@ impl Session {
         if scope == Scope::Links {
             return Self::refresh_links(doc);
         }
+        // 3D annotations' indexes are /Annots positions too. A comment edit (or its undo) that adds
+        // or removes a 3D annotation changes which models there are: inspect again.
+        if scope == Scope::Comments && doc.editor.as_ref().is_some_and(|e| !reindex_annots_3d(&mut doc.info.annots_3d, &e.cos)) {
+            return Self::refresh(doc);
+        }
         // Metadata edits keep the renderer, which holds the working file anyway.
         if scope != Scope::Metadata {
             Self::release_working(doc);
@@ -732,6 +737,7 @@ impl Session {
                 doc.info.annotations = comment_list(&editor.cos);
                 // Link indexes are positions in /Annots, so comment insertion/deletion can move them.
                 doc.links = OnceLock::new();
+                // So are 3D annotations' (reindexed above).
             }
             Scope::Form => {
                 // PERF: keystroke path, index once. A linear find per field is O(F^2);
@@ -958,6 +964,23 @@ impl Session {
         doc.bytes = bytes;
         Ok(())
     }
+}
+
+/// Moves each listed 3D annotation to its current `/Annots` position, after comments were added
+/// or removed around it. `false`, leaving `list` as it was, when the pages no longer show the
+/// same 3D annotations on the same pages (one was added, deleted, moved, or another put in its
+/// place, which its `/Rect` tells): the caller then inspects the file again. A model without a
+/// usable `/Rect` can't be told apart, so it too is inspected again.
+fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::Document) -> bool {
+    let Ok(now) = pdfcraft_annot::shown_model_3d_positions(cos) else { return false };
+    let same = |a: &pdfcraft_render::Annot3d, n: &pdfcraft_annot::Shown3d| a.page == n.page && n.rect.is_some_and(|r| r.map(|v| v as f32) == a.rect);
+    if now.len() != list.len() || !list.iter().zip(&now).all(|(a, n)| same(a, n)) {
+        return false;
+    }
+    for (a, n) in list.iter_mut().zip(&now) {
+        a.index = n.index;
+    }
+    true
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
