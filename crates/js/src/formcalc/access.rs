@@ -6,6 +6,7 @@ use super::{
     HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
     resolve_som,
 };
+use crate::xfa::inferred_sibling_index;
 
 impl Interp<'_> {
     pub(super) fn step(&mut self) -> R<()> {
@@ -353,7 +354,10 @@ impl Interp<'_> {
                 match found.as_slice() {
                     [] => Val::Null,
                     [one] => Val::Node(*one),
-                    many => Val::List(many.iter().map(|k| Val::Node(*k)).collect()),
+                    many => match inferred_sibling_index(self.h, many) {
+                        Some(index) => many.get(index).map_or(Val::Null, |k| Val::Node(*k)),
+                        None => Val::List(many.iter().map(|k| Val::Node(*k)).collect()),
+                    },
                 }
             }
         })
@@ -373,11 +377,11 @@ impl Interp<'_> {
                 Ok(all.get(n as usize).map_or(Val::Null, |i| Val::Node(*i)))
             }
             Idx::Rel(k) => {
-                // From the instance the script runs in (`row[-1]` in a row is the row above),
-                // else from the first.
-                let here = all.iter().position(|&i| self.encloses(i, self.h.current)).unwrap_or(0);
-                let at = (here as i64).saturating_add(*k);
-                Ok(usize::try_from(at).ok().and_then(|at| all.get(at)).map_or(Val::Null, |i| Val::Node(*i)))
+                // From the instance the script runs in, or from the index of its sibling
+                // at that level. Multi-parent lists retain their enclosing-instance lookup.
+                let here = inferred_sibling_index(self.h, &all).or_else(|| all.iter().position(|&i| self.encloses(i, self.h.current))).unwrap_or(0);
+                let at = isize::try_from(*k).ok().and_then(|delta| here.checked_add_signed(delta));
+                Ok(at.and_then(|at| all.get(at)).map_or(Val::Null, |i| Val::Node(*i)))
             }
         }
     }
