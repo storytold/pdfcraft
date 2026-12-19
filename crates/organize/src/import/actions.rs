@@ -12,10 +12,12 @@ use super::{Document, HashSet, MAX_COPY_DEPTH, ObjRef, Object};
 /// and a Rendition action's script (`/JS`), counted as JavaScript. A link to a page or a web
 /// address is not counted, nor are other types (such as rich media commands).
 ///
-/// The unit is the stored action: an action stored as an object of its own (by reference) counts
-/// once however many triggers or chains name it; one written inline counts once per place it is
-/// written, so an annotation or additional-actions dictionary that several places name counts
-/// its inline actions once, and a page inserted twice brings its inline actions twice.
+/// The unit is the stored action, as the copy stores it: an action stored as an object of its own
+/// (by reference) counts once however many triggers or chains name it; one written inline counts
+/// once per place it is written, so an annotation or additional-actions dictionary that several
+/// places name counts its inline actions once, and a page inserted twice brings its inline actions
+/// twice. An annotation's own action (`/A`) is copied into each annotation that names it, so it
+/// counts once per annotation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CarriedActions {
     /// `JavaScript` actions.
