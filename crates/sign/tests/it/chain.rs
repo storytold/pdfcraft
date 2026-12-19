@@ -579,3 +579,27 @@ fn a_list_vouches_for_a_signer_whose_file_carries_only_its_leaf_and_never_for_a_
     let s = check(&TrustStore { certs: vec![tsa.cert.clone()], lists: vec![list] });
     assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(stamped_at)), "{:?}", s.details);
 }
+
+/// A document timestamp lists its authority's chain, as a signature lists its signer's, so the
+/// Certificate Viewer sees the issuer that makes the authority trusted (#10477).
+#[test]
+fn a_document_timestamp_lists_its_authority_chain() {
+    let r = root();
+    let tsa = issue(
+        "Stamper Under Root",
+        Some(&r),
+        FOREVER,
+        &[basic_constraints(false, None), key_usage(DIGITAL_SIGNATURE), extended_key_usage(&["1.3.6.1.5.5.7.3.8"])],
+    );
+    let stamper = Stamper { key: tsa.key, cert: tsa.cert.clone(), time: time(2026) };
+    let stamped = pdfcraft_sign::timestamp_document(&Document::open(Arc::new(fixture())).unwrap(), &stamper, "D:20260601120000Z").unwrap();
+    let trust = TrustStore { certs: vec![r.cert.clone()], ..TrustStore::default() };
+    let s = signatures(&Document::open(Arc::new(stamped.clone())).unwrap(), &stamped, &trust).into_iter().find(|s| s.doc_timestamp).unwrap();
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    let raws: Vec<&[u8]> = s.chain.iter().map(|c| c.raw.as_slice()).collect();
+    assert!(
+        raws.contains(&tsa.cert.raw.as_slice()) && raws.contains(&r.cert.raw.as_slice()),
+        "the chain holds the authority and its root: {} certificates",
+        raws.len()
+    );
+}
