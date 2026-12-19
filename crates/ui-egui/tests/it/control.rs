@@ -196,10 +196,13 @@ fn click_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &s
 }
 
 /// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a
-/// user does: the list lays out only the rows in view, so an option further down has no widget yet.
+/// user does: the list lays out only the rows in view, so an option out of view has no widget yet.
+/// The list opens scrolled to the picked option, so the option sought may be above it (English is
+/// the second row, above 日本語): the wheel goes down first, then back up past the start.
 fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     use egui::accesskit::Role;
-    for _ in 0..40 {
+    for step in 0..80 {
+        let dy = if step < 40 { -60.0 } else { 60.0 };
         let shown = h.query_all_by_role_and_label(Role::ListBoxOption, label).next().map(|option| option.scroll_to_me()).is_some();
         if shown {
             h.run_steps(3);
@@ -209,7 +212,7 @@ fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
         h.event(egui::Event::PointerMoved(list.center()));
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -60.0),
+            delta: egui::vec2(0.0, dy),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::NONE,
             source: egui::MouseWheelSource::Unknown,
@@ -630,7 +633,13 @@ impl CanvasPosition {
     fn top(&self, h: &Harness<'static, PdfCraftApp>) -> f32 {
         match self.grid {
             Some((columns, row_pitch)) => {
-                let (page, top) = Self::grid_cells(h).into_iter().next().expect("a rendered grid cell");
+                let cells = Self::grid_cells(h);
+                // AccessKit bounds are clamped into the clip a node shows under, so a first row scrolled partly out
+                // of view reports the clip's top edge, not its own. A later rendered row is inside the view: measure
+                // from it and count back its rows.
+                let first_top = cells.iter().map(|(_, top)| *top).fold(f32::INFINITY, f32::min);
+                let (page, top) =
+                    cells.iter().copied().find(|(_, top)| *top > first_top + 1.0).or_else(|| cells.first().copied()).expect("a rendered grid cell");
                 top - ((page - 1) / columns) as f32 * row_pitch
             }
             None => h.state().views[0].page_screen_rect(0).expect("the zoomed viewer page remains visible").top(),
@@ -1258,6 +1267,20 @@ fn cover_page_command_needs_two_page_view() {
     assert_eq!(enabled(ok(&mut h, &c, "ui.commands", json!({}))), true);
     ok(&mut h, &c, "ui.command", json!({ "id": "view.layout.cover" }));
     assert!(h.state().views[0].view.cover);
+}
+
+#[test]
+fn watermark_text_accepts_only_strings_over_the_control_channel() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.command", json!({ "id": "edit.watermark" }));
+    let set = |value| json!({ "dialog": "top", "field": "wm.text", "value": value });
+    ok(&mut h, &c, "ui.dialog.set", set(json!("DRAFT\nFINAL")));
+    let err = call(&mut h, &c, "ui.dialog.set", set(json!(42))).unwrap_err();
+    assert!(err.contains("wm.text"), "{err}");
+    ok(&mut h, &c, "ui.dialog.confirm", json!({ "dialog": "top" }));
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().marks(), [pdfcraft_engine::MarkKind::Watermark]);
 }
 
 #[test]

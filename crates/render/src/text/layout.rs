@@ -400,7 +400,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let (segs, anchor) = segments(&glyphs);
     let mut segs = without_redrawn_runs(segs, &glyphs);
     mark_barcode_rows(&mut segs);
-    merge_segments(&mut segs);
+    merge_segments(&glyphs, &mut segs);
     let blocks = build_blocks(&segs);
     let block_order = block_order(&blocks, &segs);
     let (order, line_of, space_before) = emit(&glyphs, &segs, &blocks, &block_order, anchor);
@@ -577,12 +577,12 @@ fn redrawn(segs: &[Seg], glyphs: &[&TextGlyph], latest: &HashMap<(u64, i32, i32)
 /// Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach
 /// any remaining superscript or subscript segments to the closest host line segment they sit on, until
 /// neither joins anything.
-fn merge_segments(segs: &mut Vec<Seg>) {
+fn merge_segments(glyphs: &[&TextGlyph], segs: &mut Vec<Seg>) {
     let mut merged = true;
     while merged {
         merged = merge_touching(segs);
         if !merged {
-            merged = attach_scripts(segs);
+            merged = attach_scripts(glyphs, segs);
         }
     }
 }
@@ -615,7 +615,7 @@ fn merge_touching(segs: &mut Vec<Seg>) -> bool {
 
 /// Attach the remaining superscript and subscript segments to the closest host line segment they sit on.
 /// Returns whether one attached.
-fn attach_scripts(segs: &mut Vec<Seg>) -> bool {
+fn attach_scripts(glyphs: &[&TextGlyph], segs: &mut Vec<Seg>) -> bool {
     let mut merged = false;
     let mut b = 0;
     while b < segs.len() {
@@ -631,12 +631,14 @@ fn attach_scripts(segs: &mut Vec<Seg>) -> bool {
                     && gap < sa.h * 1.2
                     && sa.barcode == sb.barcode
                     && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
+                    // Last, as it scans the host's glyphs: only pairs that pass the geometry checks pay for it.
+                    && sa.covered(glyphs, sb.bbox[0], sb.bbox[2]) <= (sb.bbox[2] - sb.bbox[0]) * 0.5
             })
             .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
         if let Some(a) = best_host {
             let sb = segs.remove(b);
             let a = if b < a { a - 1 } else { a };
-            segs[a].merge(sb);
+            segs[a].attach(sb);
             merged = true;
         } else {
             b += 1;
