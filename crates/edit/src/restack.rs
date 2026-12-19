@@ -880,6 +880,10 @@ struct Sheet {
 
 impl Sheet {
     fn open(doc: &Document, index: usize) -> Result<Self, EditError> {
+        Self::open_with_limit(doc, index, MAX_OPERATIONS)
+    }
+
+    fn open_with_limit(doc: &Document, index: usize, max_ops: usize) -> Result<Self, EditError> {
         let page = pdfcraft_model::pages(doc).into_iter().nth(index).ok_or(EditError::NoSuchPage(index))?;
         let mut xobjects = BTreeMap::new();
         if let Some(resources) = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned())
@@ -955,12 +959,12 @@ impl Sheet {
             }
         }
         let streams = content_streams(doc, &page.dict)?;
-        if streams.len() > MAX_OPERATIONS {
+        if streams.len() > max_ops {
             return Err(EditError::Invalid("this page has too many content streams to restack an object".into()));
         }
         let pieces = crate::text::joined(&streams);
         let ops = pieces.parse().ops;
-        if ops.len() > MAX_OPERATIONS {
+        if ops.len() > max_ops {
             return Err(EditError::Invalid("this page has too many operators to restack an object".into()));
         }
         let entries: Vec<Object> = match page.dict.get(b"Contents") {
@@ -2143,6 +2147,20 @@ impl Sheet {
         positions
     }
 
+    /// Whether byte offset `at` in the joined original content lies inside an open `%` comment.
+    fn in_comment_at(&self, at: usize) -> bool {
+        in_comment_before(self.data(), at)
+    }
+
+    /// Whether the last part retained in `out` ends inside an open comment.
+    fn ends_in_comment(&self, out: &[Part]) -> bool {
+        match out.last() {
+            Some(Part::Bytes(bytes)) | Some(Part::OwnedBytes { bytes, .. }) => in_comment_before(bytes, bytes.len()),
+            Some(Part::Entry(e)) => self.streams.get(*e).is_some_and(|s| in_comment_before(&s.data, s.data.len())),
+            None => false,
+        }
+    }
+
     /// Rebuild the page with `levels` moved to `place`, removing them from where they were.
     fn rebuild(
         &self,
@@ -2174,10 +2192,11 @@ impl Sheet {
             }
         };
         // Streams are joined with a separator, so two entries' bytes must not run together
-        // (`re f` + `q` would read `re fq`).
-        let append = |buf: &mut Vec<u8>, bytes: &[u8]| {
+        // (`re f` + `q` would read `re fq`). A separator inside a comment must stay one: turning
+        // it into a line break would end the comment and reveal what it hid.
+        let append = |buf: &mut Vec<u8>, bytes: &[u8], in_comment: bool| {
             if !bytes.is_empty() && !buf.is_empty() && !buf.ends_with(b"\n") {
-                buf.push(b'\n');
+                buf.push(if in_comment { b' ' } else { b'\n' });
             }
             buf.extend_from_slice(bytes);
         };
@@ -2190,6 +2209,9 @@ impl Sheet {
                 && *at < self.entry_range(e).start
             {
                 flush(&mut buf, &mut out);
+                if self.ends_in_comment(&out) {
+                    out.push(Part::Bytes(b"\n".to_vec()));
+                }
                 out.extend(parts.iter().cloned());
                 pending = None;
             }
@@ -2199,6 +2221,9 @@ impl Sheet {
                 && *at == e
             {
                 flush(&mut buf, &mut out);
+                if self.ends_in_comment(&out) {
+                    out.push(Part::Bytes(b"\n".to_vec()));
+                }
                 out.extend(parts.iter().cloned());
                 pending = None;
             }
@@ -2246,22 +2271,28 @@ impl Sheet {
                         // clamp it here so removed bytes are not copied back before the group.
                         let at = (*at).max(seg.start);
                         if seg.start < at {
-                            append(&mut buf, &data[seg.start..at]);
+                            append(&mut buf, &data[seg.start..at], self.in_comment_at(seg.start));
                         }
                         flush(&mut buf, &mut out);
+                        if self.ends_in_comment(&out) {
+                            out.push(Part::Bytes(b"\n".to_vec()));
+                        }
                         out.extend(parts.iter().cloned());
                         pending = None;
                         if at < seg.end {
-                            append(&mut buf, &data[at..seg.end]);
+                            append(&mut buf, &data[at..seg.end], false);
                         }
                     }
-                    _ => append(&mut buf, &data[seg.start..seg.end]),
+                    _ => append(&mut buf, &data[seg.start..seg.end], self.in_comment_at(seg.start)),
                 }
             }
         }
         // An insertion after all content.
         if let Some((_, parts)) = pending.take() {
             flush(&mut buf, &mut out);
+            if self.ends_in_comment(&out) {
+                out.push(Part::Bytes(b"\n".to_vec()));
+            }
             out.extend(parts);
         }
         flush(&mut buf, &mut out);
@@ -2336,10 +2367,49 @@ impl Sheet {
     }
 }
 
+/// Whether byte `at` of `data` is inside a comment that started on the same line and has not
+/// reached a line break yet. String literals and hex strings are skipped.
+fn in_comment_before(data: &[u8], at: usize) -> bool {
+    let at = at.min(data.len());
+    let line_start = data[..at].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let mut depth = 0usize;
+    let mut hex = false;
+    let mut escape = false;
+    let mut i = line_start;
+    while i < at {
+        let b = data[i];
+        if depth > 0 {
+            if escape {
+                escape = false;
+            } else if b == b'\\' {
+                escape = true;
+            } else if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth -= 1;
+            }
+        } else if hex {
+            if b == b'>' {
+                hex = false;
+            }
+        } else if b == b'(' {
+            depth = 1;
+        } else if b == b'<' && data.get(i + 1) != Some(&b'<') {
+            hex = true;
+        } else if b == b'%' {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Replay header for an Added item's preview, reconstructed from the effective frame before its
 /// occurrence and applied from the page's initial state. `Some(empty)` means no header is needed.
 pub(crate) fn added_preview_opening(doc: &Document, page: usize, index: usize) -> Result<Option<Vec<u8>>, EditError> {
-    let sheet = Sheet::open(doc, page)?;
+    // Placement accepts up to a million operators; a preview must not fail at the lower restack
+    // limit on a page that never moves anything.
+    let sheet = Sheet::open_with_limit(doc, page, 1_000_000)?;
     let levels = sheet.levels(doc, page)?;
     let target = ObjectTarget { kind: ObjectKind::Added, index };
     let Some(level) = levels.iter().find(|level| level.target == target) else { return Ok(None) };
@@ -2862,6 +2932,9 @@ fn restack_inner(
         }
         if selected.iter().any(|old| old.target.kind == ObjectKind::Text && !matched.iter().any(|(from, _)| *from == old.target)) {
             return Err(EditError::Invalid("moving this paragraph would merge it with other text; it can't be restacked alone".into()));
+        }
+        if selected.iter().any(|old| old.target.kind == ObjectKind::Image && !matched.iter().any(|(from, _)| *from == old.target)) {
+            return Err(EditError::Invalid("moving this image would drop it from the page; it can't be restacked alone".into()));
         }
         if want_mapping {
             mapping = matched;

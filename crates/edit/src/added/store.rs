@@ -417,23 +417,32 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
             _ => None,
         })
         .collect();
-    let streams = crate::text::content_streams(doc, &p.dict)?;
-    let pieces = crate::text::joined(&streams);
-    let ops = pieces.parse().ops;
-    let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
-    let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = raw
-        .iter()
-        .enumerate()
-        .map(|(i, entry)| {
-            replay_wrapper(doc, entry, entry_path_open.get(i).copied().unwrap_or(false))
-                .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))
-        })
-        .collect();
+    // Decoding and parsing the page is only needed to recognise replay wrappers next to the
+    // deleted item. An item with no such neighbours is removed by reference alone.
+    let candidates: Vec<usize> = raw.iter().enumerate().filter_map(|(i, entry)| (entry.as_ref() == Some(a.obj)).then_some(i)).collect();
+    let has_wrapper = candidates.iter().any(|&i| {
+        [i.checked_sub(1), i.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .any(|j| raw.get(j).is_some_and(|entry| doc.resolve(entry).as_dict().is_some_and(|d| d.get(b"PCWrap").is_some())))
+    });
+    let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = if has_wrapper {
+        let streams = crate::text::content_streams(doc, &p.dict)?;
+        let pieces = crate::text::joined(&streams);
+        let ops = pieces.parse().ops;
+        let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
+        raw.iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                replay_wrapper(doc, entry, entry_path_open.get(i).copied().unwrap_or(false))
+                    .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))
+            })
+            .collect()
+    } else {
+        vec![None; raw.len()]
+    };
     let mut remove = std::collections::BTreeSet::new();
-    for (i, entry) in raw.iter().enumerate() {
-        if entry.as_ref() != Some(a.obj) {
-            continue;
-        }
+    for i in candidates {
         remove.insert(i);
         // Remove an opening/closing replay pair only when both wrappers are adjacent to the
         // deleted owner and owned by that occurrence, even when its saved index is stale.
