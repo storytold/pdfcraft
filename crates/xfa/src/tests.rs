@@ -987,9 +987,11 @@ fn legacy_plus_print_honours_the_original_version_and_explicit_overrides() {
     let off = with_pi("2.4", "LegacyPlusPrint:0");
     let new_on = with_pi("3.3", "unknown:1 LegacyPlusPrint:1");
     let nested = base.replacen("<pageSet>", "<?originalXFAVersion http://www.xfa.org/schema/xfa-template/2.1/?><pageSet>", 1);
+    let trailing = base.replacen("</template>", "<?originalXFAVersion http://www.xfa.org/schema/xfa-template/2.4/?></template>", 1);
     let screen = Views { screen: true, print: false };
     for (xml, legacy) in [
         (old.clone(), true),
+        (trailing, true),
         (off.clone(), false),
         (new_on.clone(), true),
         (with_config(&new_on, "LegacyPlusPrint:0"), false),

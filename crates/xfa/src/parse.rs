@@ -264,9 +264,11 @@ fn legacy_print_flag(flags: &str) -> Option<bool> {
     })
 }
 
-/// The shared DOM retains element ranges and leaves out processing instructions. Read only
-/// the leading events of the already validated template, before prototype expansion can remove
-/// its instruction. A similarly named instruction inside a subform or a data packet is unrelated.
+/// The shared DOM retains element ranges and leaves out processing instructions. Read the
+/// events of the already validated template, before prototype expansion can remove its
+/// instruction, and take the first one that is a direct child of the template, wherever it sits
+/// among the template's children. A similarly named instruction inside a subform or a data
+/// packet is unrelated.
 fn original_print_flag(template: &str) -> bool {
     use craft_xml::Event;
     let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..Default::default() };
@@ -274,9 +276,17 @@ fn original_print_flag(template: &str) -> bool {
     if !matches!(events.next(), Ok(Some(Event::Start { .. }))) {
         return false;
     }
+    let mut depth = 1usize;
     while let Ok(Some(event)) = events.next() {
         match event {
-            Event::Pi { target, data } if target == "originalXFAVersion" => {
+            Event::Start { .. } => depth += 1,
+            Event::End { .. } => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Pi { target, data } if depth == 1 && target == "originalXFAVersion" => {
                 let version = data.split_whitespace().next().unwrap_or_default();
                 let legacy = matches!(
                     version.strip_prefix("http://www.xfa.org/schema/xfa-template/").and_then(|v| v.strip_suffix('/')),
@@ -284,9 +294,7 @@ fn original_print_flag(template: &str) -> bool {
                 );
                 return legacy_print_flag(&data).unwrap_or(legacy);
             }
-            Event::Pi { .. } | Event::Comment(_) => {}
-            Event::Text(text) if text.trim().is_empty() => {}
-            _ => break,
+            _ => {}
         }
     }
     false
