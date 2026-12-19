@@ -11,9 +11,30 @@
 //! hit in any reading counts; where hits from different readings overlap, the one that starts
 //! first is kept (the longer on a tie). A soft hyphen needs no second reading: it draws nothing,
 //! and a line that ends in one always runs on.
-use super::device::ligature_letters;
-use super::{PageText, fold_case};
+use super::device::ligature;
+use super::{PageText, fold_char_into};
 use std::ops::Range;
+
+/// Appends `s` to `out` as find reads it: each Latin compatibility ligature as its letters
+/// ([`super::device::ligature_letters`]) and, unless `sensitive`, each character folded for case
+/// ([`super::fold_case`]). Both go character by character, so a page's glyph texts folded one
+/// after another into one string are the texts folded each on its own, end to end.
+fn fold_into(out: &mut String, s: &str, sensitive: bool) {
+    let mut push = |c: char| if sensitive { out.push(c) } else { fold_char_into(out, c) };
+    for c in s.chars() {
+        match ligature(c) {
+            Some(letters) => letters.chars().for_each(&mut push),
+            None => push(c),
+        }
+    }
+}
+
+/// `s` as find reads it ([`fold_into`]).
+fn folded(s: &str, sensitive: bool) -> String {
+    let mut out = String::with_capacity(s.len());
+    fold_into(&mut out, s, sensitive);
+    out
+}
 
 /// How a line ending in a hyphen between two letters is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,50 +58,124 @@ fn breaks_before(page: &PageText, i: usize) -> bool {
     i.checked_sub(1).and_then(|previous| page.line_of.get(previous)).zip(page.line_of.get(i)).is_some_and(|(a, b)| a != b)
 }
 
+/// `query` as the characters find looks for: folded as the page is ([`fold_into`]), without the
+/// invisible characters find skips, and each run of white space one space.
+fn needle(query: &str, sensitive: bool) -> Vec<char> {
+    let query: String = folded(query, sensitive).chars().filter(|&c| !is_invisible(c)).collect();
+    query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect()
+}
+
 pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
-    let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
-    let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    let needle = needle(query, sensitive);
     if needle.is_empty() {
         return Vec::new();
     }
-    let texts: Vec<String> = page.glyphs.iter().map(|g| fold(&g.text)).collect();
-    let divided: Vec<bool> = (0..texts.len()).map(|i| divides(page, &texts, i)).collect();
-    let readings: &[Hyphen] = if divided.contains(&true) { &[Hyphen::Written, Hyphen::Joined, Hyphen::Kept] } else { &[Hyphen::Written] };
-    let prefix = prefix_table(&needle);
-    let mut hits: Vec<(Range<usize>, usize)> = Vec::new();
-    for (r, &reading) in readings.iter().enumerate() {
-        let (chars, zero_width_space) = characters(page, &texts, &divided, reading);
-        let found = search(&chars, &zero_width_space, &needle, &prefix, whole_words, limit);
-        hits.extend(found.into_iter().map(|hit| (hit, r)));
+    SearchText::new(page, sensitive).find_needle(&needle, whole_words, limit)
+}
+
+/// A page's text as find reads it in one case mode ([`PageText::search_text`]): every glyph's text
+/// folded, and the page's characters in each reading of its line ends. [`PageText::find_opts`]
+/// makes one for each search. The find bar keeps one for each page it holds while a search is
+/// open, so a keystroke only runs the matcher over every page instead of reading each one again
+/// (#10487).
+#[derive(Debug)]
+pub struct SearchText {
+    sensitive: bool,
+    /// [`Hyphen::Written`] only, or all three readings when a line ends in a hyphen that divides a
+    /// word.
+    readings: Vec<Reading>,
+}
+
+/// The page's characters in one reading ([`characters`]).
+#[derive(Debug)]
+struct Reading {
+    /// Each character with the glyph it came from.
+    chars: Vec<(char, u32)>,
+    /// Whether a skipped ZERO WIDTH SPACE came right before each character.
+    zero_width_space: Vec<bool>,
+}
+
+impl SearchText {
+    pub(super) fn new(page: &PageText, sensitive: bool) -> Self {
+        // The glyphs' folded texts end to end in one string, so folding a page takes one
+        // allocation, not two for every glyph.
+        let mut all = String::new();
+        let ends: Vec<usize> = page
+            .glyphs
+            .iter()
+            .map(|g| {
+                fold_into(&mut all, &g.text, sensitive);
+                all.len()
+            })
+            .collect();
+        let mut start = 0;
+        let texts: Vec<&str> = ends
+            .iter()
+            .map(|&end| {
+                let text = all.get(start..end).unwrap_or_default();
+                start = end;
+                text
+            })
+            .collect();
+        let divided: Vec<bool> = (0..texts.len()).map(|i| divides(page, &texts, i)).collect();
+        let kinds: &[Hyphen] = if divided.contains(&true) { &[Hyphen::Written, Hyphen::Joined, Hyphen::Kept] } else { &[Hyphen::Written] };
+        let readings = kinds.iter().map(|&reading| characters(page, &texts, &divided, reading)).collect();
+        SearchText { sensitive, readings }
     }
-    if readings.len() == 1 {
-        return hits.into_iter().map(|(hit, _)| hit).collect();
+
+    /// Whether the text was folded for a case-sensitive search.
+    pub fn case_sensitive(&self) -> bool {
+        self.sensitive
     }
-    // Each reading's hits are in order and apart in its characters, though two can share a glyph
-    // ("f" twice in an "ffi" glyph); they are all kept. Across readings, the earliest start wins
-    // (the longer on a tie): a hit is left out where it overlaps one kept from another reading.
-    // The sort is stable, so the earlier reading wins an exact tie.
-    hits.sort_by(|a, b| a.0.start.cmp(&b.0.start).then(b.0.end.cmp(&a.0.end)));
-    // The furthest end of the hits kept from each reading. Hits come in order of start, so one
-    // overlaps an earlier kept hit exactly when it starts before that hit's end.
-    let mut ends = [0usize; 3];
-    let mut kept: Vec<Range<usize>> = Vec::new();
-    for (hit, r) in hits {
-        if ends.iter().enumerate().all(|(other, &end)| other == r || hit.start >= end) {
-            if let Some(end) = ends.get_mut(r) {
-                *end = (*end).max(hit.end);
-            }
-            kept.push(hit);
-            if kept.len() == limit {
-                break;
+
+    /// The glyph ranges of at most `limit` matches of `query`, in this text's case mode: what
+    /// [`PageText::find_opts_limited`] finds on the page it was made from.
+    pub fn find(&self, query: &str, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let needle = needle(query, self.sensitive);
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.find_needle(&needle, whole_words, limit)
+    }
+
+    fn find_needle(&self, needle: &[char], whole_words: bool, limit: usize) -> Vec<Range<usize>> {
+        let prefix = prefix_table(needle);
+        let mut hits: Vec<(Range<usize>, usize)> = Vec::new();
+        for (r, reading) in self.readings.iter().enumerate() {
+            let found = search(&reading.chars, &reading.zero_width_space, needle, &prefix, whole_words, limit);
+            hits.extend(found.into_iter().map(|hit| (hit, r)));
+        }
+        if self.readings.len() == 1 {
+            return hits.into_iter().map(|(hit, _)| hit).collect();
+        }
+        // Each reading's hits are in order and apart in its characters, though two can share a glyph
+        // ("f" twice in an "ffi" glyph); they are all kept. Across readings, the earliest start wins
+        // (the longer on a tie): a hit is left out where it overlaps one kept from another reading.
+        // The sort is stable, so the earlier reading wins an exact tie.
+        hits.sort_by(|a, b| a.0.start.cmp(&b.0.start).then(b.0.end.cmp(&a.0.end)));
+        // The furthest end of the hits kept from each reading. Hits come in order of start, so one
+        // overlaps an earlier kept hit exactly when it starts before that hit's end.
+        let mut ends = [0usize; 3];
+        let mut kept: Vec<Range<usize>> = Vec::new();
+        for (hit, r) in hits {
+            if ends.iter().enumerate().all(|(other, &end)| other == r || hit.start >= end) {
+                if let Some(end) = ends.get_mut(r) {
+                    *end = (*end).max(hit.end);
+                }
+                kept.push(hit);
+                if kept.len() == limit {
+                    break;
+                }
             }
         }
+        kept
     }
-    kept
 }
 
 /// [`super::find_in_text`]: the same search over a string (find and replace matches a paragraph's
@@ -90,18 +185,23 @@ pub(super) fn find_in_text(text: &str, query: &str, sensitive: bool, whole_words
     if limit == 0 {
         return Vec::new();
     }
-    let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
-    let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
-    let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    let needle = needle(query, sensitive);
     if needle.is_empty() {
         return Vec::new();
     }
     // Each character is owned by its index in the string, turned back into bytes at the end.
-    let mut chars: Vec<(char, usize)> = Vec::new();
+    let mut chars: Vec<(char, u32)> = Vec::new();
     let mut zero_width_space: Vec<bool> = Vec::new();
     let mut pending_zero_width_space = false;
+    // One character folded, reused for every character of the text.
+    let mut one = String::new();
     for (index, (_, c)) in text.char_indices().enumerate() {
-        for c in fold(c.encode_utf8(&mut [0; 4])).chars() {
+        // Characters are counted in 32 bits: a string of more is searched that far, and no
+        // paragraph comes near.
+        let Ok(index) = u32::try_from(index) else { break };
+        one.clear();
+        fold_into(&mut one, c.encode_utf8(&mut [0; 4]), sensitive);
+        for c in one.chars() {
             if is_invisible(c) {
                 pending_zero_width_space |= c == '\u{200B}';
                 continue;
@@ -156,7 +256,7 @@ fn prefix_table(needle: &[char]) -> Vec<usize> {
 /// Whether glyph `i` ends its line with a hyphen that follows a letter of its word, and the next
 /// line starts with a letter. `texts` are the glyphs' folded texts; the invisible characters find
 /// skips are passed over on both sides.
-fn divides(page: &PageText, texts: &[String], i: usize) -> bool {
+fn divides(page: &PageText, texts: &[&str], i: usize) -> bool {
     let Some(text) = texts.get(i) else { return false };
     let mut back = text.chars().rev().filter(|&c| !is_invisible(c));
     if !back.next().is_some_and(is_hyphen) {
@@ -180,14 +280,16 @@ fn divides(page: &PageText, texts: &[String], i: usize) -> bool {
 /// skipped ZERO WIDTH SPACE came right before each one: it draws nothing, but it is a word
 /// boundary (UAX #29 breaks on both sides of it), which Thai and Khmer write between words with
 /// no visible gap, so whole-word search still sees two words there.
-fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyphen) -> (Vec<(char, usize)>, Vec<bool>) {
-    let mut chars: Vec<(char, usize)> = Vec::new();
+fn characters(page: &PageText, texts: &[&str], divided: &[bool], reading: Hyphen) -> Reading {
+    let mut chars: Vec<(char, u32)> = Vec::new();
     let mut zero_width_space: Vec<bool> = Vec::new();
     let mut pending_zero_width_space = false;
     // The last character pushed other than a variation selector, kept as characters are pushed so
     // a long run of selectors costs no rescan.
     let mut last_base: Option<char> = None;
     for (i, text) in texts.iter().enumerate() {
+        // Glyphs are counted in 32 bits: no page holds that many, and one past them is not read.
+        let Ok(owner) = u32::try_from(i) else { break };
         let line_break = breaks_before(page, i);
         // A soft hyphen marks where a word may be divided at a line end (ISO 32000-2 §14.8.2.3), so
         // a line that ends in one runs on to the next with no word break between them.
@@ -201,7 +303,7 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
         let after_divide = reading != Hyphen::Written && i.checked_sub(1).and_then(|p| divided.get(p)).copied().unwrap_or(false);
         let gap = page.space_before.get(i).copied().unwrap_or(false) || (line_break && !(joined || soft_break || after_divide));
         if i > 0 && gap && chars.last().is_some_and(|c| c.0 != ' ') {
-            chars.push((' ', i));
+            chars.push((' ', owner));
             last_base = Some(' ');
             zero_width_space.push(false);
             pending_zero_width_space = false;
@@ -222,7 +324,7 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
             }
             let c = if c.is_whitespace() { ' ' } else { c };
             if c != ' ' || chars.last().is_none_or(|last| last.0 != ' ') {
-                chars.push((c, i));
+                chars.push((c, owner));
                 if !is_variation_selector(c) {
                     last_base = Some(c);
                 }
@@ -231,19 +333,12 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
             }
         }
     }
-    (chars, zero_width_space)
+    Reading { chars, zero_width_space }
 }
 
 /// Non-overlapping hits of `needle` (with its KMP `prefix` table) in `chars`, as glyph ranges.
 /// `zero_width_space` says which characters come right after a skipped zero width space.
-fn search(
-    chars: &[(char, usize)],
-    zero_width_space: &[bool],
-    needle: &[char],
-    prefix: &[usize],
-    whole_words: bool,
-    limit: usize,
-) -> Vec<Range<usize>> {
+fn search(chars: &[(char, u32)], zero_width_space: &[bool], needle: &[char], prefix: &[usize], whole_words: bool, limit: usize) -> Vec<Range<usize>> {
     if needle.len() > chars.len() {
         return Vec::new();
     }
@@ -265,10 +360,10 @@ fn search(
         let start = end.saturating_sub(needle.len());
         let bounded = !whole_words || ((after_break(start) || !word(start.checked_sub(1))) && (after_break(end) || !word(Some(end))));
         if bounded {
-            if let Some((_, first)) = chars.get(start)
-                && let Some(last) = owner.checked_add(1)
+            if let Some(&(_, first)) = chars.get(start)
+                && let Some(last) = (owner as usize).checked_add(1)
             {
-                hits.push(*first..last);
+                hits.push(first as usize..last);
                 if hits.len() == limit {
                     break;
                 }
