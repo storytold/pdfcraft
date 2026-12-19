@@ -212,6 +212,25 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn alignment_is_a_live_text_field_property() {
+    let o = go(
+        "var f = getField('price'); var before = f.alignment; f.alignment = 'center'; var middle = f.alignment; f.alignment = 'right'; [before,middle,f.alignment].join(',');",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("left,center,right"));
+    assert_eq!(o.changed.iter().find(|f| f.name == "price").unwrap().quadding, 2);
+    for (script, message) in [
+        ("getField('price').alignment = 'justify';", "alignment must be left, center or right"),
+        ("getField('agree').alignment = 'left';", "alignment applies to text fields"),
+    ] {
+        let out = go(script, &Event::doc("Console"));
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(message)), "{out:?}");
+        assert!(out.changed.is_empty());
+    }
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);
