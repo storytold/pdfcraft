@@ -483,7 +483,6 @@ fn the_signing_certificate_attribute_gives_the_issuer_as_a_name() {
 
 // ── delegated OCSP responders (RFC 6960 §4.2.2.2) ──────────────────────────────────────────────
 
-use pdfcraft_sign::keys::DigestAlg;
 use pdfcraft_sign::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
 
 fn day(month: u32) -> Time {
