@@ -241,6 +241,9 @@ pub struct Declared {
     /// Output intents' condition identifiers: every intent the document lists (each object
     /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
+    /// Whether the document declares PDF/X: an output intent of type `GTS_PDFX`, or a
+    /// `GTS_PDFXVersion` in its Info dictionary.
+    pub pdfx: bool,
 }
 
 const FORBIDDEN_ACTIONS: &[&[u8]] = &[
@@ -294,6 +297,7 @@ pub fn declared(doc: &Document) -> Declared {
         let mut seen = std::collections::HashSet::new();
         for oi in list.iter().filter(|oi| oi.as_ref().is_none_or(|r| seen.insert(r))) {
             if let Some(od) = doc.resolve(oi).as_dict() {
+                d.pdfx |= od.name(b"S") == Some(&b"GTS_PDFX"[..]);
                 let id = od
                     .get(b"OutputConditionIdentifier")
                     .and_then(|v| {
@@ -311,6 +315,7 @@ pub fn declared(doc: &Document) -> Declared {
             }
         }
     }
+    d.pdfx |= info(doc, "GTS_PDFXVersion").is_some_and(|v| !v.trim().is_empty());
     d
 }
 

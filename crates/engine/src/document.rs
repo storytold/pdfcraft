@@ -315,6 +315,13 @@ impl Document {
         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
     }
 
+    /// What Unembed fonts would do to each font, without changing the document; `ReadOnly` when
+    /// the document can't be read for editing, as the edit is refused.
+    pub fn unembed_fonts_plan(&self, request: &optimize::unembed::Request) -> Result<optimize::unembed::Plan, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        Ok(optimize::unembed::plan(&editor.cos, request))
+    }
+
     /// [`Self::audit_space`] as a job over a copy of the document's state, to run in the background.
     pub fn space_audit_job(&self) -> SpaceAuditJob {
         SpaceAuditJob { cos: self.editor.as_ref().map(|e| e.cos.clone()), size: self.bytes.len() as u64 }
