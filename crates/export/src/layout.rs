@@ -533,7 +533,7 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         ];
         out.push(Table { rect, cols: edges, rows: rows_out, ruled: frame });
     };
-    // Runs of consecutive multi-column rows are tables. Rows on either side of a run that
+    // Runs of consecutive multi-column rows are tables. Rows right on either side of a run that
     // hold a single cell wide enough to span two columns (a header band, a totals row) join
     // the table; other single-column rows (captions, following text) stay paragraphs.
     let spans_run = |edges: &[f64], bi: usize| -> bool {
@@ -546,6 +546,39 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
         es.sort_by(f64::total_cmp);
         es.dedup_by(|a, b| (*a - *b).abs() <= COL_TOL);
         es
+    };
+    // A row's vertical span [bottom, top].
+    let row_span = |row: &[(usize, usize)]| {
+        let bs = || row.iter().filter_map(|(_, i)| blocks.get(*i));
+        [bs().map(|b| b.rect[1]).fold(f64::INFINITY, f64::min), bs().map(|b| b.rect[3]).fold(f64::NEG_INFINITY, f64::max)]
+    };
+    // A run's top (its first row's top: rows are in order of their tops), bottom (the lowest of its
+    // rows' bottoms, as a tall cell in an earlier row can reach past the last row) and widest gap
+    // between neighbouring rows, in one pass over its rows. A gap is measured from the cells of
+    // the row above that end above the next row's top: a tall cell reaching past it would make
+    // the gap negative, and a run whose rows all overlap that way would measure none (#7305).
+    let run_spacing = |run: &[Vec<(usize, usize)>]| -> Option<[f64; 3]> {
+        let (first, rest) = run.split_first()?;
+        let [mut bottom, top] = row_span(first);
+        let mut widest = 0.0_f64;
+        for (prev, row) in run.iter().zip(rest) {
+            let [low, high] = row_span(row);
+            bottom = bottom.min(low);
+            let above = prev.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.rect[1]).filter(|&y| y >= high).fold(f64::INFINITY, f64::min);
+            if above.is_finite() {
+                widest = widest.max(above - high);
+            }
+        }
+        Some([top, bottom, widest])
+    };
+    // Whether a band row `band` (above the run, or under it) is as close to the run as its rows
+    // are to each other, up to half a line more: a paragraph a paragraph gap away is not a band
+    // that belongs to the table (#7304).
+    let near_run = |[top, bottom, widest]: [f64; 3], band: &[(usize, usize)], above: bool| -> bool {
+        let b = row_span(band);
+        let gap = if above { b[0] - top } else { bottom - b[1] };
+        let size = band.iter().filter_map(|(_, i)| blocks.get(*i)).map(|b| b.size).fold(0.0, f64::max);
+        gap <= widest + 0.5 * size
     };
     let cont = continuations(blocks);
     let qual: Vec<bool> = rows
@@ -574,12 +607,17 @@ pub(crate) fn tables(blocks: &[Block], rules: &[[f64; 4]]) -> (Vec<Table>, Vec<b
             i += 1;
         }
         let end = i; // run = rows[start..end]
+        let run = &rows[start..end];
         let mut pieces: Vec<Vec<(usize, usize)>> = Vec::new();
-        if start > 0 && rows[start - 1].len() == 1 && spans_run(&run_edges(&rows[start..end]), rows[start - 1][0].1) {
+        let header = start > 0 && rows[start - 1].len() == 1 && spans_run(&run_edges(run), rows[start - 1][0].1);
+        let footer = end < rows.len() && rows[end].len() == 1 && spans_run(&run_edges(run), rows[end][0].1);
+        // The header and footer checks share one measurement of the run's spacing.
+        let spacing = if header || footer { run_spacing(run) } else { None };
+        if header && spacing.is_some_and(|s| near_run(s, &rows[start - 1], true)) {
             pieces.push(rows[start - 1].clone());
         }
-        pieces.extend(rows[start..end].iter().cloned());
-        if end < rows.len() && rows[end].len() == 1 && spans_run(&run_edges(&rows[start..end]), rows[end][0].1) {
+        pieces.extend(run.iter().cloned());
+        if footer && spacing.is_some_and(|s| near_run(s, &rows[end], false)) {
             pieces.push(rows[end].clone());
         }
         flush(&mut pieces, &mut out, &mut consumed, &mut budget);
