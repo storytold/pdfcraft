@@ -184,7 +184,7 @@ pub(super) fn editor_job(
             job.halign = egui::Align::Center;
         }
         // An OCR phrase is set in one size, as the engine redraws it: each word's own is a guess
-        // from its box. Its words still keep their widths.
+        // from its box. Wider boxes can still add space between letters.
         let phrase = block.phrase_size();
         for (range, index) in block.edited_spans(text) {
             let Some(line) = lines.get(index) else { continue };
@@ -217,17 +217,28 @@ pub(super) fn editor_job(
             let native_width = ctx.fonts_mut(|f| f.layout_no_wrap(line.text.clone(), font.clone(), Color32::BLACK).size().x);
             let target_width = ((line.rect[2] - line.rect[0]) * look.size / base.max(0.01)) as f32 * scale;
             let spacing = if original_face { (target_width - native_width) / line.text.chars().count().saturating_sub(1).max(1) as f32 } else { 0.0 };
-            job.append(
-                text.get(range).unwrap_or_default(),
-                0.0,
-                egui::TextFormat {
-                    font_id: font,
-                    extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
-                    color: color32(look.color),
-                    italics: look.italic && !embedded,
-                    ..Default::default()
-                },
-            );
+            // A narrow OCR box describes scanned ink, not the metrics of the
+            // preview font. Negative tracking can make adjacent letters overlap.
+            // Apply explicit user spacing separately, including negative values.
+            let spacing = if block.invisible { spacing.max(0.0) } else { spacing };
+            let run = text.get(range).unwrap_or_default();
+            let format = egui::TextFormat {
+                font_id: font,
+                extra_letter_spacing: spacing + ed.extras.char_spacing as f32 * scale,
+                color: color32(look.color),
+                italics: look.italic && !embedded,
+                ..Default::default()
+            };
+            if block.invisible {
+                // Keep one section per OCR run even when adjacent words now have
+                // identical tracking. LayoutJob::append would coalesce them.
+                use egui::text::{ByteIndex, LayoutSection};
+                let start = ByteIndex(job.text.len());
+                job.text.push_str(run);
+                job.sections.push(LayoutSection { leading_space: 0.0, byte_range: start..ByteIndex(job.text.len()), format });
+            } else {
+                job.append(run, 0.0, format);
+            }
         }
     } else {
         job.append(
