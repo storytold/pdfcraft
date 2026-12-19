@@ -121,6 +121,22 @@ fn action_row(key: &str, label: &str, lead: Option<String>, actions: Vec<(String
     }))
 }
 
+/// The action id of Advanced ▸ Location's button.
+const REVEAL_ACTION: &str = "location.reveal";
+
+/// Advanced ▸ Location (#7210): the document's path, and a button that shows the file in the file
+/// manager with it selected, as the tab's menu does. A document with no file (unsaved, or opened
+/// from bytes) shows a dash, and the web build, which has no file manager, the path alone.
+fn location_row(path: Option<&str>) -> PropertyRow {
+    match path.filter(|p| !p.is_empty()) {
+        Some(path) if !cfg!(target_arch = "wasm32") => {
+            let reveal = if cfg!(target_os = "macos") { tl!("Reveal in Finder") } else { tl!("Reveal in File Explorer") };
+            action_row("location", "Location", Some(path.to_owned()), vec![(REVEAL_ACTION.to_owned(), reveal.to_string())])
+        }
+        _ => value("Location", path.map(str::to_owned).unwrap_or_default()),
+    }
+}
+
 /// The Custom tab's listed properties as a collection source: position is the key.
 struct PropRows(usize);
 
@@ -285,6 +301,14 @@ impl PdfCraftApp {
             return;
         };
         let (ok, action) = (dialog.take_ok().is_some(), dialog.take_action());
+        if action.as_deref() == Some(REVEAL_ACTION) {
+            // Showing the file in the file manager leaves Properties open, as the tab's Reveal
+            // leaves the tab; a failure (the file is gone) is shown as a notice.
+            if let Some(path) = self.active_ids().and_then(|(_, id)| self.session.get(id)).and_then(|d| d.path.clone()) {
+                crate::menus::tab_context::reveal_on_jobs(self, std::path::PathBuf::from(path));
+            }
+            return;
+        }
         if let Some(action) = action {
             // The action runs its own dialog or opens another document, so Properties closes first.
             self.close_properties(ctx);
@@ -372,7 +396,7 @@ impl PdfCraftApp {
         let i = &doc.info;
         let mut rows = vec![
             value("PDF version", i.pdf_version.clone()),
-            value("Location", doc.path.clone().unwrap_or_default()),
+            location_row(doc.path.as_deref()),
             value("File size", format!("{} ({})", crate::panels::human_size(i.file_size), crate::panels::byte_count(i.file_size))),
         ];
         if let Some(page) = i.pages.first() {
