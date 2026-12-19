@@ -312,6 +312,95 @@ fn quads(context: &AppearanceContext<'_>) -> Option<Vec<[f64; 8]>> {
     (!q.is_empty()).then_some(q)
 }
 
+/// A rectangle, oval, text box or typewriter text the user turned: PdfCraft's `/PCAngle` (degrees
+/// counterclockwise) and `/PCBox`, its own box before turning, about whose centre it turned.
+/// `/Rect` is the upright rectangle around the turned box. `None` when it isn't turned.
+///
+/// Another program that moves or resizes the comment changes `/Rect` alone: the box is then read
+/// from `/Rect` as [`rebased_turn`] says, so it is drawn, picked and turned where `/Rect` is.
+pub(crate) fn turned_box(d: &Dict) -> Option<(f64, [f64; 4])> {
+    let angle = d.get(b"PCAngle")?.as_f64()?;
+    let b = nums(d, b"PCBox").filter(|b| b.len() == 4 && b.iter().all(|x| x.is_finite()))?;
+    if !(angle.is_finite() && angle != 0.0 && matches!(d.name(b"Subtype"), Some(b"Square" | b"Circle" | b"FreeText")) && !d.contains(b"CL")) {
+        return None;
+    }
+    let own = [b[0].min(b[2]), b[1].min(b[3]), b[0].max(b[2]), b[1].max(b[3])];
+    match nums(d, b"Rect").filter(|r| r.len() == 4 && r.iter().all(|x| x.is_finite())) {
+        Some(r) => rebased_turn(own, angle, [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]).map(|own| (angle, own)),
+        None => Some((angle, own)),
+    }
+}
+
+/// How far `/Rect` may lie from the hull of the turned `/PCBox` and still be that hull: the
+/// rounding of a saved file.
+const HULL_SLACK: f64 = 0.5;
+
+/// The own box of a box turned by `angle`, for the upright rectangle `rect` that should be its
+/// hull: `own` while `rect` is that hull; `own` moved with `rect` when `rect` is a hull of the
+/// same size elsewhere (the comment was moved); `None` when its size changed (resized or
+/// replaced), so the comment reads as the upright box `rect` again.
+pub(crate) fn rebased_turn(own: [f64; 4], angle: f64, rect: [f64; 4]) -> Option<[f64; 4]> {
+    let hull = turned_hull(own, angle);
+    if hull.iter().zip(rect).all(|(h, r)| (h - r).abs() <= HULL_SLACK) {
+        return Some(own);
+    }
+    let same_size =
+        ((hull[2] - hull[0]) - (rect[2] - rect[0])).abs() <= HULL_SLACK && ((hull[3] - hull[1]) - (rect[3] - rect[1])).abs() <= HULL_SLACK;
+    same_size.then(|| {
+        let (dx, dy) = (rect[0] - hull[0], rect[1] - hull[1]);
+        [own[0] + dx, own[1] + dy, own[2] + dx, own[3] + dy]
+    })
+}
+
+/// The matrix that turns by `degrees` counterclockwise about `c` (PDF order: a point times it).
+/// Quarter turns are exact.
+pub(crate) fn turn_matrix(degrees: f64, c: [f64; 2]) -> [f64; 6] {
+    let (s, k) = match degrees.rem_euclid(360.0) {
+        0.0 => (0.0, 1.0),
+        90.0 => (1.0, 0.0),
+        180.0 => (0.0, -1.0),
+        270.0 => (-1.0, 0.0),
+        _ => degrees.to_radians().sin_cos(),
+    };
+    [k, s, -s, k, c[0] - c[0] * k + c[1] * s, c[1] - c[0] * s - c[1] * k]
+}
+
+/// `p` mapped by `m`.
+pub(crate) fn transform(m: [f64; 6], p: [f64; 2]) -> [f64; 2] {
+    [p[0] * m[0] + p[1] * m[2] + m[4], p[0] * m[1] + p[1] * m[3] + m[5]]
+}
+
+/// `a`, then `b`.
+fn concat(a: [f64; 6], b: [f64; 6]) -> [f64; 6] {
+    [
+        a[0] * b[0] + a[1] * b[2],
+        a[0] * b[1] + a[1] * b[3],
+        a[2] * b[0] + a[3] * b[2],
+        a[2] * b[1] + a[3] * b[3],
+        a[4] * b[0] + a[5] * b[2] + b[4],
+        a[4] * b[1] + a[5] * b[3] + b[5],
+    ]
+}
+
+/// The centre of a box.
+pub(crate) fn centre(b: [f64; 4]) -> [f64; 2] {
+    [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
+}
+
+/// The upright rectangle around box `b` turned by `degrees` about its centre: a turned comment's
+/// `/Rect`, onto which viewers map its appearance.
+pub fn turned_hull(b: [f64; 4], degrees: f64) -> [f64; 4] {
+    let m = turn_matrix(degrees, centre(b));
+    let corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| transform(m, p));
+    let (xs, ys) = (corners.map(|p| p[0]), corners.map(|p| p[1]));
+    [
+        xs.iter().copied().fold(f64::INFINITY, f64::min),
+        ys.iter().copied().fold(f64::INFINITY, f64::min),
+        xs.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        ys.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+    ]
+}
+
 /// `/C`-style colour arrays (ISO 32000-2 Table 166): none (transparent), gray, RGB or CMYK.
 /// The entries should all be numbers; a four-entry array with a non-number in it, such as
 /// `[1 0 0 null]`, is still read as CMYK with that entry 0, as PDFium, MuPDF and Poppler read it.
@@ -668,6 +757,23 @@ pub fn build(doc: &Document, d: &Dict) -> Option<Stream> {
 /// past its `/Rect` is drawn through them as far as the page shows ([`point_reach`]), and its
 /// appearance's `/BBox` says how far ([`widened_rect`]). Without a page it is drawn within `/Rect`.
 pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>) -> Option<Stream> {
+    // A turned box is drawn upright in its own box, and its `/Matrix` turns it about the box's
+    // centre: viewers map the turned `/BBox` (the turned box's upright hull) onto `/Rect`, which
+    // is that hull, so the drawing stays the size it was.
+    if let Some((angle, own)) = turned_box(d) {
+        let mut upright = d.clone();
+        upright.set(b"Rect".to_vec(), Object::Array(own.iter().map(|x| Object::Real(*x)).collect()));
+        upright.remove(b"PCAngle");
+        upright.remove(b"PCBox");
+        let mut stream = build_on_page(doc, &upright, page)?;
+        let inner = match stream.dict.get(b"Matrix").and_then(|m| m.as_array()).map(|m| m.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()) {
+            Some(m) if m.len() == 6 => [m[0], m[1], m[2], m[3], m[4], m[5]],
+            _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        };
+        let m = concat(inner, turn_matrix(angle, centre(own)));
+        stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().map(|x| Object::Real(*x)).collect()));
+        return Some(stream);
+    }
     let context = appearance_context(doc, d, page)?;
     let drawing = AppearanceDrawing::new(&context);
     match context.subtype {

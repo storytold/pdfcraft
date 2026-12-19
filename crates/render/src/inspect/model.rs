@@ -405,6 +405,14 @@ pub struct Annotation {
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`): where it sits and whether it is open.
     pub popup: Option<Popup>,
+    /// A turned rectangle, oval, text box or typewriter text (PdfCraft's `/PCAngle` and
+    /// `/PCBox`): degrees counterclockwise, and its own box before turning, about whose centre it
+    /// turned. `None` when it is upright.
+    pub turn: Option<(f32, [f32; 4])>,
+    /// Whether the comment can be turned (`pdfcraft_annot::turnable`): a rectangle, oval, text box
+    /// or typewriter text without a leader line (`/CL`), a line, connected lines, a polygon, a
+    /// cloud or a drawing, and not a measurement. A locked one can't be changed at all.
+    pub turnable: bool,
 }
 
 /// How far [`group_primaries`] follows `/IRT` from a group subordinate to its primary.
@@ -939,6 +947,8 @@ mod review_state_tests {
                 points: Vec::new(),
                 text_box: None,
                 popup: None,
+                turn: None,
+                turnable: false,
             })
             .collect();
         link_replies(&mut all);

@@ -13,10 +13,18 @@ pub(super) fn on_text(a: &Annotation) -> bool {
 
 /// Rectangles, ovals, text boxes, stamps and drawings (drawn signatures among them). A callout
 /// resizes its text box ([`frame`]); one whose box can't be read (no `/RD`) only moves, since its
-/// `/Rect` also holds its leader line.
+/// `/Rect` also holds its leader line. So does a turned box: handles would size its upright hull,
+/// not the box it turns.
 pub(super) fn resizable(a: &Annotation) -> bool {
     matches!(a.subtype.as_str(), "Square" | "Circle" | "FreeText" | "Stamp" | "Ink")
         && (a.intent.as_deref() != Some("FreeTextCallout") || a.text_box.is_some())
+        && a.turn.is_none()
+}
+
+/// What the engine turns (`pdfcraft_annot::turnable`, reported in the comment list), unless it is
+/// locked.
+pub(super) fn turnable(a: &Annotation) -> bool {
+    a.turnable && !a.locked
 }
 
 /// Lines, connected lines, polygons, clouds and callouts: their ends, corners, or a callout's

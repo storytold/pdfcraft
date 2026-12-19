@@ -1962,6 +1962,7 @@ fn comment_page(edit: &Edit) -> Option<usize> {
         | Edit::SetAnnotationPopup { page, .. }
         | Edit::SetMarkupRange { page, .. }
         | Edit::ResizeAnnotation { page, .. }
+        | Edit::RotateAnnotation { page, .. }
         | Edit::StyleAnnotation { page, .. }
         | Edit::FillAnnotation { page, .. }
         | Edit::PartOpacity { page, .. }

@@ -45,6 +45,11 @@ pub struct Summary {
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`), when it has one.
     pub popup: Option<PopupInfo>,
+    /// A turned rectangle, oval, text box or typewriter text: degrees counterclockwise, and its
+    /// own box before turning (see [`rotate_annotation`]). `None` when it is upright.
+    pub turn: Option<(f32, [f32; 4])>,
+    /// Whether [`crate::rotate_annotation`] turns it ([`crate::turnable`]).
+    pub turnable: bool,
 }
 
 impl Summary {
@@ -251,6 +256,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 points,
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
+                turn: appearance::turned_box(d).map(|(a, b)| (a as f32, b.map(|x| x as f32))),
+                turnable: crate::turnable(d),
             });
         }
     }
