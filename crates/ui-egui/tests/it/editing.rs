@@ -5302,11 +5302,19 @@ fn page_context_menu_disabled_rows_explain_security_restrictions() {
         h.get_by_label("Find text or tools");
     }
 
+    fn clear_tooltip(h: &mut Harness<'static, PdfCraftApp>) {
+        // Move the pointer off the last row so its tooltip cannot answer for the next row.
+        h.get_by_label("Find text or tools").hover();
+        h.run_steps(10);
+        assert!(h.query_by(|node| node.role() == Role::Tooltip).is_none(), "the previous tooltip clears from the tree");
+    }
+
     fn tooltip_shows(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
         h.query_by(|node| node.role() == Role::Tooltip && node.label().is_some_and(|label| label.contains(text))).is_some()
     }
 
     fn assert_reason(h: &mut Harness<'static, PdfCraftApp>, row: &str, reason: &str) {
+        clear_tooltip(h);
         {
             let node = h.get_by_label(row);
             assert!(node.accesskit_node().is_disabled(), "{row} is disabled");
@@ -5346,6 +5354,84 @@ fn page_context_menu_disabled_rows_explain_security_restrictions() {
     }
     h.run_steps(30);
     assert!(!tooltip_shows(&h, "security settings"), "Copy without a selection does not blame security");
+}
+
+/// A one-page PDF the editing parser refuses while the reader still opens it: an AES-128 file
+/// whose crypt filter names an unsupported `/CFM` (opened read-only, not editable).
+fn read_only_fixture() -> Vec<u8> {
+    use pdfcraft_cos::{Algorithm, Document, NewEncryption, SaveOptions, write_full};
+    let mut doc = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    doc.set_encryption_legacy(&NewEncryption {
+        algorithm: Algorithm::Aes128,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    })
+    .unwrap();
+    let mut bytes = write_full(&doc, &SaveOptions { object_streams: false, ..Default::default() }).unwrap();
+    let known = b"/CFM /AESV2";
+    let unknown = b"/CFM /FooXX";
+    let at = bytes.windows(known.len()).position(|window| window == known).expect("the encrypted fixture names its crypt filter");
+    assert_eq!(bytes.windows(known.len()).filter(|window| *window == known).count(), 1, "one crypt filter");
+    bytes[at..at + known.len()].copy_from_slice(unknown);
+    bytes
+}
+
+/// On a document the editing parser refused (opened read-only), disabled page menu rows say the
+/// document can't be edited before any security reason, and the tooltip clears when the pointer leaves.
+#[test]
+fn page_context_menu_on_read_only_document_says_it_cant_be_edited() {
+    const READ_ONLY: &str = "This document can't be edited";
+    let bytes = read_only_fixture();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "read-only.pdf", None, bytes.clone()).expect("opens read-only");
+            app
+        }
+    });
+    h.run_steps(4);
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(!doc.editable(), "the editing parser refused the file; it opened read-only");
+
+    let at = {
+        let view = &h.state().views[0];
+        let visible = view.page_screen_rect(0).expect("on screen").intersect(view.viewport_rect());
+        assert!(visible.is_positive());
+        visible.center()
+    };
+    h.hover_at(at);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+    h.get_by_label("Find text or tools");
+
+    let tooltip_shows = |h: &Harness<'static, PdfCraftApp>, text: &str| {
+        h.query_by(|node| node.role() == Role::Tooltip && node.label().is_some_and(|label| label.contains(text))).is_some()
+    };
+    for row in ["Paste", "Edit this PDF", "Add text", "Add image", "Delete page"] {
+        h.get_by_label("Find text or tools").hover();
+        h.run_steps(10);
+        assert!(h.query_by(|node| node.role() == Role::Tooltip).is_none(), "the previous tooltip clears before {row}");
+        {
+            let node = h.get_by_label(row);
+            assert!(node.accesskit_node().is_disabled(), "{row} is disabled on a read-only document");
+            node.hover();
+        }
+        h.run_steps(30);
+        assert!(tooltip_shows(&h, READ_ONLY), "hovering disabled {row} shows {READ_ONLY}");
+        assert!(!tooltip_shows(&h, "security settings"), "{row} does not blame security");
+        h.get_by_label("Find text or tools").hover();
+        h.run_steps(10);
+        assert!(!tooltip_shows(&h, READ_ONLY), "the tooltip clears when the pointer leaves {row}");
+    }
 }
 
 #[test]
