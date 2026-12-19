@@ -61,7 +61,7 @@ pub struct OptimizeJob {
     settings: optimize::Settings,
     discard: Vec<Hidden>,
     opts: SaveOptions,
-    /// The pages shown: the copy must show them all, or a page was lost on the way.
+    /// The pages shown, and the password the document was opened with (in `check`): the copy must show them all, or a page was lost on the way. The password also reads the copy back for newer content.
     shown: usize,
     check: CopyCheck,
 }
@@ -143,7 +143,10 @@ impl OptimizeJob {
     }
 
     fn work(self, progress: &mut dyn FnMut(OptimizeStage) -> bool) -> Result<Optimized, EditError> {
-        let OptimizeJob { mut cos, settings, discard, opts, shown, check } = self;
+        let OptimizeJob { mut cos, mut settings, discard, opts, shown, check } = self;
+        // Newer content is listed from the written copy, which holds only what the file keeps.
+        let listed = settings.listed_compatibility();
+        settings.list_newer_content = false;
         // Like every file written, without the values of Password-flag fields (#3926, #3944).
         pdfcraft_forms::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
         pdfcraft_xfa::clear_password_values(&mut cos).map_err(|e| EditError::Write(e.to_string()))?;
@@ -167,7 +170,7 @@ impl OptimizeJob {
                 r => r?,
             }
         };
-        let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
+        let mut report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {
                 optimize::Stage::Reading { done, total } => OptimizeStage::Reading { done, total },
                 optimize::Stage::Fragments => OptimizeStage::Fragments,
@@ -195,6 +198,9 @@ impl OptimizeJob {
                 )));
             }
             Ok(_) | Err(_) => {}
+        }
+        if let Ok(kept) = pdfcraft_cos::Document::open_with_password(bytes.clone(), check.render_password.as_deref()) {
+            (report.newer_content, report.newer_content_unread) = optimize::newer_content(&kept, listed);
         }
         Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
     }

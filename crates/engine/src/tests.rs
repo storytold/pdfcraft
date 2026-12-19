@@ -5190,6 +5190,28 @@ fn create_and_reduce() {
     assert_eq!(page_texts(&s3, r), ["Page 1", "Page 1"]);
 }
 
+/// The newer-content list of an optimization is read from the written copy: a page object nothing
+/// reaches is not written, so its `/UserUnit` is not listed, while one that is kept is.
+#[test]
+fn optimize_lists_newer_content_from_the_written_copy() {
+    let listed = |unit_on_orphan: bool| {
+        let (kept, orphan) = if unit_on_orphan { ("", " /UserUnit 2") } else { (" /UserUnit 2", "") };
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R{kept} >>"))
+            .obj(format!("<< /Type /Page /Parent 2 0 R{orphan} >>"))
+            .build();
+        let mut s = Session::new();
+        let id = s.open("n.pdf", None, Arc::new(pdf), None).unwrap();
+        let settings = optimize::Settings { compatibility: optimize::Compatibility::Pdf1_4, ..optimize::Settings::default() };
+        let (_, report) = s.optimized_bytes(id, &settings, &[]).unwrap();
+        report.optimize.newer_content.iter().any(|r| r.construct == "/UserUnit")
+    };
+    assert!(!listed(true), "an object the copy does not hold is not counted");
+    assert!(listed(false), "content the copy holds is");
+}
+
 /// Discarding a category that holds nothing discards nothing; it used to end the whole
 /// optimization with an error about redaction marks.
 #[test]
