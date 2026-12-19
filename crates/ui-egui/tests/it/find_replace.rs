@@ -147,3 +147,35 @@ fn replace_changes_the_highlighted_match() {
     let s = h.state();
     assert_eq!(s.session.get(s.views[0].id).unwrap().can_undo(), Some("Edit text"));
 }
+
+#[test]
+fn the_replace_bar_can_opt_in_to_fallback_fonts() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "cats.pdf", None, fixture()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.replace"));
+    h.run_steps(3);
+    h.query_by(|n| n.placeholder() == Some("Find text")).expect("find field").type_text("cat");
+    support::wait_until(&mut h, "all three matches", |app| app.views[0].find.as_ref().is_some_and(|f| f.matches.len() == 3));
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, REPLACE_WITH).type_text("čaj");
+    h.run_steps(3);
+    h.get_by_label(&replace_all()).click();
+    h.run_steps(4);
+    assert_eq!(texts(&h), ["cat and cat", "a cat"], "the checkbox is off by default");
+
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Allow fallback fonts").click();
+    h.run_steps(3);
+    h.get_by_label(&replace_all()).click();
+    h.run_steps(4);
+    assert_eq!(texts(&h), ["čaj and čaj", "a čaj"]);
+    assert!(support::shown_notice(&h).is_some_and(|notice| notice.contains("Fallback font used in 2 paragraphs")));
+    assert!(h.execute("edit.undo"));
+    assert_eq!(texts(&h), ["cat and cat", "a cat"]);
+}

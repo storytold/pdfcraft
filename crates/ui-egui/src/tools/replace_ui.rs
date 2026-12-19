@@ -20,6 +20,7 @@ impl PdfCraftApp {
             with: find.replacement.clone(),
             case_sensitive: find.options.match_case,
             whole_words: find.options.whole_word,
+            allow_fallback: find.allow_fallback,
         };
         let Some(doc) = self.session.get(view.id) else { return };
         let (pages, which, found) = if all {
@@ -59,8 +60,8 @@ impl PdfCraftApp {
     }
 }
 
-/// What to tell the user: the count and pages after Replace all, what was left and why. Nothing
-/// after one match replaced (the page shows it).
+/// What to tell the user: counts and pages after Replace all, what was left and why, and any font
+/// substitution. A single ordinary replacement is shown by the page itself.
 fn outcome(plan: &Replacement, all: bool) -> Option<String> {
     let skipped = plan.skipped_total();
     if plan.replaced == 0 && skipped == 0 {
@@ -72,10 +73,13 @@ fn outcome(plan: &Replacement, all: bool) -> Option<String> {
         .map(|(reason, n)| crate::i18n::fmt(tl!("{why} ({n})"), &[("why", crate::i18n::t(reason.wording())), ("n", &n.to_string())]))
         .collect::<Vec<_>>()
         .join(", ");
-    if !all {
-        return (skipped > 0).then(|| crate::i18n::fmt(tl!("Not replaced: {why}"), &[("why", &why)]));
-    }
     let lang = crate::i18n::current();
+    let fallback = (plan.fallback_paragraphs > 0).then(|| {
+        crate::i18n::trn(lang, plan.fallback_paragraphs as u64, "Fallback font used in {n} paragraph", "Fallback font used in {n} paragraphs")
+    });
+    if !all {
+        return if skipped > 0 { Some(crate::i18n::fmt(tl!("Not replaced: {why}"), &[("why", &why)])) } else { fallback };
+    }
     let pages = crate::i18n::trn(lang, plan.pages.len() as u64, "{n} page", "{n} pages");
     let mut message = if plan.replaced == 0 {
         tl!("Nothing replaced").to_string()
@@ -85,6 +89,10 @@ fn outcome(plan: &Replacement, all: bool) -> Option<String> {
     if skipped > 0 {
         message.push_str(". ");
         message.push_str(&crate::i18n::fmt(tl!("{k} skipped: {why}"), &[("k", &skipped.to_string()), ("why", &why)]));
+    }
+    if let Some(fallback) = fallback {
+        message.push_str(". ");
+        message.push_str(&fallback);
     }
     Some(message)
 }
