@@ -5,7 +5,7 @@
 //! Covered: expressions with FormCalc's operators and coercions, `var`, assignment to fields
 //! and properties, `if`/`elseif`/`else`, `while`, `for … upto/downto … step`, `foreach`,
 //! `func … endfunc`, `break`/`continue`/`return`/`exit`, accessors (`$`, `$host`, `$form`,
-//! `$record`, `$layout`, `$event`, `xfa.…`, `..name`, `[n]`, `[*]`, `_name` instance managers),
+//! `$record`, `$layout`, `$event`, `xfa.…`, `.*`, `..name`, `[n]`, `[*]`, `_name` instance managers),
 //! and the arithmetic, logical, string, date/time, financial and unit built-in functions.
 //! `Get`, `Post`, `Put` (network) refuse.
 

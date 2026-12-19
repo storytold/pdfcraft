@@ -1492,6 +1492,35 @@ mod formcalc {
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
     }
 
+    /// A wildcard step takes all direct children, including unnamed nodes, in document order.
+    /// A following step resolves from those children, not their parent.
+    #[test]
+    fn formcalc_wildcard_selects_all_direct_children() {
+        let mut root = form();
+        let table = root.children[0].children.iter_mut().find(|n| n.name == "table").unwrap();
+        table.children[0].children.push(super::xfa_model::field("", "form1[0].page1[0].table[0].row[0].#field[2]", "7", true));
+        let ev = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let run = |script: &str| run_formcalc(script, &ev, &XfaDoc::default(), &root, Limits::default());
+        for (script, expected) in [
+            ("Count(table.row[0].*)", "3"),
+            ("table.row[0].*[2].rawValue", "7"),
+            ("Count(table.row[0].*[*])", "3"),
+            ("Sum(table.*.amount)", "15"),
+            ("table.*[1].amount.rawValue", "5"),
+            ("Count(qty.*)", "0"),
+            ("Sum($xfa.resolveNodes(\"table.*.amount\"))", "15"),
+            ("table.resolveNode(\"*[1]\").amount.rawValue", "5"),
+            ("table._row.removeInstance(0)\nSum(table.*.amount)", "5"),
+            ("table.row[0].* = 9\nSum(table.row[0].*)", "27"),
+        ] {
+            let outcome = run(script);
+            assert_eq!(outcome.error, None, "{script}: {outcome:?}");
+            assert_eq!(outcome.result.as_deref(), Some(expected), "{script}: {outcome:?}");
+        }
+        let outcome = run("table.row[0].* = 9");
+        assert_eq!(outcome.effects.iter().filter(|e| matches!(e, XfaEffect::SetValue { value, .. } if value == "9")).count(), 3);
+    }
+
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
     #[test]
     fn the_sheet_is_the_page_on_screen() {
