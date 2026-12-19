@@ -222,10 +222,15 @@ fn a_soft_mask_group_without_resources_does_not_keep_the_original_through_the_co
 /// `masked_page` and a second page, both inheriting the font and the soft-mask state from the
 /// page tree; the second page paints through the mask too when `again`.
 fn two_pages_inheriting_the_mask(again: bool) -> Document {
-    let second: &[u8] = if again { b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q" } else { b"0 0 0.6 rg 0 0 10 10 re f" };
+    two_pages_sharing_the_mask(if again { b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q" } else { b"0 0 0.6 rg 0 0 10 10 re f" })
+}
+
+/// `masked_page` and a second page drawing `second`, both inheriting from the page tree the font,
+/// the soft-mask state /GS0, and /GS1, which sets no soft mask (`/None`).
+fn two_pages_sharing_the_mask(second: &[u8]) -> Document {
     pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> /GS1 << /SMask /None >> >> >> >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R >>".to_vec(),
         stream("", b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q"),
         FONT.replace("95 0 R", "6 0 R").into_bytes(),
@@ -857,14 +862,29 @@ fn a_fill_whose_rectangles_all_miss_the_mark_is_kept_as_written() {
 
 #[test]
 fn one_page_cuts_its_mask_rectangles_into_a_bounded_number_of_pieces() {
-    // 1,100 page-sized fills, each cut into four around the mark.
+    // 1,100 page-sized fills, each cut into four around the mark: 4,400 pieces, more than one page
+    // writes. Dropping the fills past that would change the mask outside the mark, so the page is
+    // refused, and the refusal says why.
     let paths = "1 g 0 0 300 300 re f ".repeat(1100);
     let mut doc = mask_paths(paths.as_bytes());
     mark(&mut doc, 0, &[MARK], "");
-    if apply(&mut doc, None).is_ok() {
-        let pieces = filled_rects(&saved_group(&doc)).len();
-        assert!(pieces <= 4096, "{pieces} pieces written for one page");
-    }
+    let err = apply(&mut doc, None).expect_err("the fills past the allowance went, or were written past it");
+    assert!(matches!(&err, RedactError::PageRefused { page: 1, reason } if reason.contains("soft mask")), "{err}");
+}
+
+/// Fills that the marks cover between them, though no one mark covers a fill, each cut around 600
+/// thin marks and then two that cover the rest: no piece is written, but each cut looks at
+/// thousands of pieces on the way. Past what one page may look at, the page is refused rather than
+/// the work go on with every fill.
+#[test]
+fn cutting_fills_the_marks_cover_between_them_is_bounded_for_a_page() {
+    let paths = "1 g 0 0 300 300 re f ".repeat(40);
+    let mut doc = mask_paths(paths.as_bytes());
+    let mut marks: Vec<[f64; 4]> = (0..600).map(|i| f64::from(i) * 0.5).map(|x| [x, -1.0, x + 0.1, 301.0]).collect();
+    marks.extend([[-1.0, -1.0, 150.0, 301.0], [150.0, -1.0, 301.0, 301.0]]);
+    mark(&mut doc, 0, &marks, "");
+    let err = apply(&mut doc, None).expect_err("every cut ran however much it looked at");
+    assert!(matches!(&err, RedactError::PageRefused { page: 1, reason } if reason.contains("soft mask")), "{err}");
 }
 
 #[test]
@@ -994,6 +1014,166 @@ fn a_form_the_page_lists_but_never_draws_does_not_keep_the_original_group() {
         Ok(_) => {
             let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
             assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "apply succeeded, and the original group's text survived the save");
+        }
+    }
+}
+
+/// The second page selects the mask's state but paints nothing through it: it restores the state
+/// first, or sets one with no soft mask. That keeps nothing of the original group: either it
+/// leaves the saved file, or Apply refuses and changes nothing (#7884).
+#[test]
+fn a_mask_selected_but_not_painted_through_does_not_keep_the_original_group() {
+    for second in [&b"q /GS0 gs Q 0 0 0.6 rg 0 0 10 10 re f"[..], b"q /GS0 gs /GS1 gs 0 0 0.6 rg 0 0 10 10 re f Q"] {
+        let case = String::from_utf8_lossy(second);
+        let mut doc = two_pages_sharing_the_mask(second);
+        mark(&mut doc, 0, &[MARK], "");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        match apply(&mut doc, None) {
+            Err(e) => {
+                assert!(matches!(&e, RedactError::Refused(_)), "{case}: {e}");
+                assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "{case}: a refused redaction changes nothing");
+            }
+            Ok(_) => {
+                let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+                assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "{case}: the original group's text survived the save");
+            }
+        }
+    }
+}
+
+/// `masked_page` and a second page whose own resources list the original group as the form /Fm
+/// and draw `second`.
+fn second_page_listing_the_group_as_a_form(second: &[u8]) -> Document {
+    pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >> >> >>".to_vec(),
+        stream("", b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+            b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+        ),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 9 0 R /Resources << /XObject << /Fm 7 0 R >> >> >>".to_vec(),
+        stream("", second),
+    ])
+}
+
+/// The second page draws the original group itself as a form (`Do`), clear of any mark: it still
+/// shows it, so the redaction keeps it for that page, as it does for a page that paints through
+/// it as a mask (#7884). One that only lists it, drawing nothing, keeps nothing.
+#[test]
+fn a_page_drawing_the_original_group_as_a_form_keeps_it() {
+    let mut doc = second_page_listing_the_group_as_a_form(b"q 1 0 0 1 100 100 cm /Fm Do Q");
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.glyphs, 11, "{r:?}");
+    assert!(content(&doc, 1).contains("/Fm Do"), "the second page no longer draws the form");
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(bytes.windows(11).any(|w| w == b"SMASKSECRET"), "the second page lost the form it draws");
+
+    let mut doc = second_page_listing_the_group_as_a_form(b"0 0 0.6 rg 0 0 10 10 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    match apply(&mut doc, None) {
+        Err(e) => {
+            assert!(matches!(&e, RedactError::Refused(_)), "{e}");
+            assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "a refused redaction changes nothing");
+        }
+        Ok(_) => {
+            let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+            assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "a form only listed kept the original group");
+        }
+    }
+}
+
+/// The second page selects a tiling pattern whose cell paints through the original group's mask,
+/// but paints nothing with the pattern: it sets another colour first, or restores the state. That
+/// keeps nothing of the group: either it leaves the saved file, or Apply refuses and changes
+/// nothing. Painting with the pattern keeps it (#7884).
+#[test]
+fn a_pattern_selected_but_not_painted_with_does_not_keep_the_original_group() {
+    let doc = |second: &[u8]| {
+        pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 9 0 R] /Count 2 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >> >> >>".to_vec(),
+            stream("", b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q"),
+            FONT.replace("95 0 R", "6 0 R").into_bytes(),
+            widths(),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+                b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+            ),
+            stream(
+                "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 5 5] /XStep 5 /YStep 5 /Resources << /ExtGState << /GSP << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>",
+                b"/GSP gs 0 0 5 5 re f",
+            ),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 10 0 R /Resources << /Pattern << /P0 8 0 R >> >> >>".to_vec(),
+            stream("", second),
+        ])
+    };
+    for second in [&b"/Pattern cs /P0 scn 0 g 200 200 20 20 re f"[..], b"q /Pattern cs /P0 scn Q 200 200 20 20 re f"] {
+        let case = String::from_utf8_lossy(second);
+        let mut doc = doc(second);
+        mark(&mut doc, 0, &[MARK], "");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        match apply(&mut doc, None) {
+            Err(e) => {
+                assert!(matches!(&e, RedactError::Refused(_)), "{case}: {e}");
+                assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "{case}: a refused redaction changes nothing");
+            }
+            Ok(_) => {
+                let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+                assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "{case}: the original group's text survived the save");
+            }
+        }
+    }
+    let mut doc = doc(b"/Pattern cs /P0 scn 200 200 20 20 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    apply(&mut doc, None).unwrap();
+    let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    assert!(bytes.windows(11).any(|w| w == b"SMASKSECRET"), "the pattern the second page paints with lost its mask's group");
+}
+
+/// The second page is listed under two /Pages nodes with resources, only the first listing the
+/// mask's state; the page names that one as its `/Parent` and paints through the mask with what it
+/// inherits from it. The page tree can't say which node's pages draw through which dictionary, so
+/// the node the page inherits from keeps the state it paints through, or the redaction refuses and
+/// changes nothing (#7884).
+#[test]
+fn a_page_listed_twice_keeps_the_mask_state_it_inherits() {
+    let state = "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >>";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 8 0 R 9 0 R] /Count 2 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {state} >> >>")
+            .into_bytes(),
+        stream("", b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+            b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+        ),
+        format!("<< /Type /Pages /Parent 2 0 R /Kids [10 0 R] /Count 1 /Resources << {state} >> >>").into_bytes(),
+        b"<< /Type /Pages /Parent 2 0 R /Kids [10 0 R] /Count 1 /Resources << /ExtGState << >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 8 0 R /MediaBox [0 0 300 300] /Contents 11 0 R >>".to_vec(),
+        stream("", b"q /GS0 gs 0 0 0.6 rg 200 200 20 20 re f Q"),
+    ]);
+    mark(&mut doc, 0, &[MARK], "");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    match apply(&mut doc, None) {
+        Err(e) => {
+            assert!(matches!(&e, RedactError::Refused(_) | RedactError::PageRefused { .. }), "{e}");
+            assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "a refused redaction changes nothing");
+        }
+        Ok(_) => {
+            let node = doc.get(ObjRef::new(8, 0));
+            let res = node.as_dict().and_then(|d| d.get(b"Resources")).map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+            let states = res.get(b"ExtGState").map(|s| doc.resolve(s)).and_then(|s| s.as_dict().cloned()).unwrap_or_default();
+            assert!(states.get(b"GS0").is_some(), "the node the second page inherits from lost the state it paints through");
         }
     }
 }

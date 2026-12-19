@@ -312,7 +312,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
     }
     let doomed = with_aliases(doc, doomed);
     let retired_properties = &with_property_aliases(doc, retired_properties);
-    let (holders, _) = resource_holders(doc);
+    let (holders, whole) = resource_holders(doc);
     let index: HashMap<ObjRef, usize> = pdfcraft_model::pages(doc).iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let holder_nodes: Vec<ObjRef> = holders.iter().map(|(node, _)| *node).collect();
     for (node, users) in holders {
@@ -365,7 +365,10 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
             res.set(b"XObject".to_vec(), Object::Dict(xo));
         }
         pruned |= prune_retired_properties(doc, &mut res, &property_names, &contents, &numbers)?;
-        if masks {
+        // With a page listed twice in the page tree, the pages counted for this dictionary may not
+        // be the ones that draw through it: its states stay, and the check that the original
+        // group is still drawn decides (#7884).
+        if masks && whole {
             let mut selected = HashSet::new();
             for content in &contents {
                 // Each page's content with the allowance of a page, as for the properties above.
@@ -719,15 +722,19 @@ pub(crate) fn masks_with(doc: &Document, state: &Object, groups: &HashSet<ObjRef
     soft_mask_group(doc, state).is_some_and(|g| groups.contains(&g))
 }
 
-/// The soft-mask groups the pages can still draw (#7884): each a `gs` in a page's content selects
-/// a soft mask's group with, or in the content of a form it draws with `Do`, a tiling pattern it
-/// paints with `scn`/`SCN`, or such a group, however deep, each read with its own /Resources or,
-/// without them, its caller's. Only what is drawn counts, not what is listed: a form a page lists
-/// but never draws may select the original group itself, and a full save would keep it. A Type 3
-/// font's glyphs are not followed, and a stream that doesn't decode within a page's allowance is
-/// not read, so a group drawn only through those counts as held from elsewhere (the redaction
-/// refuses), as does one held only from elsewhere -- a kept annotation's appearance, a private
-/// key. As object numbers.
+/// The soft-mask groups the pages can still draw (#7884): each a soft mask's group that something
+/// is painted through -- a path filled or stroked, text shown, a shading, an image or a form drawn
+/// while a `gs` has set that mask, in force across `q`/`Q` until another state sets a mask or
+/// `/None` -- in a page's content, in the content of a form it draws with `Do`, a tiling pattern
+/// something is painted with (set with `scn`/`SCN`, until another colour is set), or such a group,
+/// however deep, each read with its own /Resources or, without them, its caller's; and each form,
+/// a group included, a page draws with `Do`. A state or pattern selected and restored or replaced
+/// before anything is painted with it keeps nothing. Only what is drawn
+/// counts, not what is listed: a form a page lists but never draws may select the original group
+/// itself, and a full save would keep it. A Type 3 font's glyphs are not followed, and a stream
+/// that doesn't decode within a page's allowance is not read, so a group drawn only through those
+/// counts as held from elsewhere (the redaction refuses), as does one held only from elsewhere --
+/// a kept annotation's appearance, a private key. As object numbers.
 pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
     /// The most streams read with a given resource dictionary, all pages together.
     const MAX_WALKED: usize = 1_000_000;
@@ -744,44 +751,99 @@ pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
         scopes.push(scope_of(&res));
         let mut pending: Vec<(Vec<u8>, usize)> = vec![(Pieces::join(&data).data().to_vec(), scopes.len() - 1)];
         while let Some((data, scope)) = pending.pop() {
+            // What paint goes through as this stream draws: the soft mask's group a `gs` set and
+            // the tiling patterns `scn`/`SCN` set to fill and stroke with, and those `q` saved.
+            // Each stream starts with none of its own (what draws it is credited with its caller's).
+            let mut now = Paint::default();
+            let mut saved: Vec<Paint> = Vec::new();
             for op in pdfcraft_content::ops(&data) {
-                let Some(name) = op.last_name() else { continue };
                 let [xobjects, states, patterns] = &scopes[scope];
-                let drawn = match op.op.as_slice() {
-                    b"Do" => xobjects.get(name).and_then(Object::as_ref).and_then(|r| referent(doc, r)),
+                let name = op.last_name();
+                let pattern = || name.and_then(|n| patterns.get(n)).and_then(Object::as_ref).and_then(|r| referent(doc, r));
+                let mut drawn: Vec<(ObjRef, bool)> = Vec::new();
+                match op.op.as_slice() {
+                    b"q" => saved.push(now),
+                    b"Q" => now = saved.pop().unwrap_or(now),
+                    b"Do" => {
+                        drawn.extend(name.and_then(|n| xobjects.get(n)).and_then(Object::as_ref).and_then(|r| referent(doc, r)).map(|r| (r, false)))
+                    }
                     b"gs" => {
-                        let g = states.get(name).and_then(|state| soft_mask_group(doc, state));
-                        groups.extend(g.map(|g| g.num));
-                        g
+                        if let Some(change) = name.and_then(|n| states.get(n)).and_then(|state| mask_change(doc, state)) {
+                            now.mask = change;
+                        }
                     }
-                    b"scn" | b"SCN" => patterns.get(name).and_then(Object::as_ref).and_then(|r| referent(doc, r)),
-                    _ => None,
-                };
-                let Some(r) = drawn else { continue };
-                let obj = doc.get(r);
-                let Object::Stream(s) = &*obj else { continue };
-                // A group is read as a form whatever its /Subtype says; an image or a shading
-                // pattern draws no content.
-                if !op.is("gs") && !is_form(doc, &s.dict) && pattern_type(doc, &s.dict) != Some(1) {
-                    continue;
+                    b"scn" => now.fill = pattern(),
+                    b"SCN" => now.stroke = pattern(),
+                    b"cs" | b"sc" | b"g" | b"rg" | b"k" => now.fill = None,
+                    b"CS" | b"SC" | b"G" | b"RG" | b"K" => now.stroke = None,
+                    _ => {}
                 }
-                let own = s.dict.get(b"Resources").and_then(|o| doc.resolve(o).as_dict().cloned());
-                if seen.len() >= MAX_WALKED || !seen.insert((r, if own.is_some() { None } else { Some(scope) })) {
-                    continue;
+                // Painted with a pattern: its cell is drawn, and read for what it draws.
+                let paint = op.op.as_slice();
+                drawn.extend(now.fill.filter(|_| FILLS.contains(&paint)).map(|r| (r, false)));
+                drawn.extend(now.stroke.filter(|_| STROKES.contains(&paint)).map(|r| (r, false)));
+                // Painted through the mask: its group is drawn, and read for what it draws.
+                if (FILLS.contains(&paint) || STROKES.contains(&paint) || OTHER_PAINTS.contains(&paint))
+                    && let Some(g) = now.mask
+                {
+                    groups.insert(g.num);
+                    drawn.push((g, true));
                 }
-                let Ok(content) = budget.decode(&doc.with_direct_parms(s)) else { continue };
-                let inner = match own {
-                    Some(res) => {
-                        scopes.push(scope_of(&res));
-                        scopes.len() - 1
+                for (r, group) in drawn {
+                    let obj = doc.get(r);
+                    let Object::Stream(s) = &*obj else { continue };
+                    // A group is read as a form whatever its /Subtype says; an image or a shading
+                    // pattern draws no content.
+                    if !group && !is_form(doc, &s.dict) && pattern_type(doc, &s.dict) != Some(1) {
+                        continue;
                     }
-                    None => scope,
-                };
-                pending.push((content, inner));
+                    // A form a page places with `Do` is drawn, the original group too.
+                    if op.is("Do") && !group {
+                        groups.insert(r.num);
+                    }
+                    let own = s.dict.get(b"Resources").and_then(|o| doc.resolve(o).as_dict().cloned());
+                    if seen.len() >= MAX_WALKED || !seen.insert((r, if own.is_some() { None } else { Some(scope) })) {
+                        continue;
+                    }
+                    let Ok(content) = budget.decode(&doc.with_direct_parms(s)) else { continue };
+                    let inner = match own {
+                        Some(res) => {
+                            scopes.push(scope_of(&res));
+                            scopes.len() - 1
+                        }
+                        None => scope,
+                    };
+                    pending.push((content, inner));
+                }
             }
         }
     }
     groups
+}
+
+/// What paint goes through in [`groups_pages_draw`]: the group of the soft mask in force, and the
+/// tiling patterns set to fill and to stroke with.
+#[derive(Clone, Copy, Default)]
+struct Paint {
+    mask: Option<ObjRef>,
+    fill: Option<ObjRef>,
+    stroke: Option<ObjRef>,
+}
+
+/// The operators that fill with the fill colour: a path filled, or text shown (whose render mode
+/// isn't followed: it may fill, stroke or both).
+const FILLS: [&[u8]; 11] = [b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"Tj", b"TJ", b"'", b"\""];
+/// The operators that stroke with the stroke colour: a path stroked, or text shown.
+const STROKES: [&[u8]; 10] = [b"S", b"s", b"B", b"B*", b"b", b"b*", b"Tj", b"TJ", b"'", b"\""];
+/// The other operators that paint, in neither colour: a shading, an inline image, an XObject.
+const OTHER_PAINTS: [&[u8]; 3] = [b"sh", b"BI", b"Do"];
+
+/// How the graphics state `state` changes the soft mask: `None` when it doesn't set one (no
+/// `/SMask`), else the group of the mask it sets, `None` within for `/None` or a mask whose group
+/// can't be read.
+fn mask_change(doc: &Document, state: &Object) -> Option<Option<ObjRef>> {
+    doc.resolve(state).as_dict()?.get(b"SMask")?;
+    Some(soft_mask_group(doc, state))
 }
 
 /// Whether a stream's `/Subtype` is `/Form`, written in place or by reference: a reader follows

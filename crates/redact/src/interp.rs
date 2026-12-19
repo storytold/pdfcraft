@@ -248,8 +248,9 @@ pub(crate) struct Scope<'a> {
     /// Walking a soft mask's group: where what it draws can change what shows, the page's visible
     /// box within the group's `/BBox` (and those of the groups it is nested in), when known.
     mask_shows: Option<[f64; 4]>,
-    /// How many more pieces this walk may cut soft masks' rectangles into ([`MAX_CUT_PIECES`]).
-    cut_room: usize,
+    /// How many more pieces this walk may cut soft masks' rectangles into, and how much more work
+    /// it may spend cutting them ([`CutRoom`]).
+    cut_room: CutRoom,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
     /// level.
@@ -286,7 +287,7 @@ impl<'a> Scope<'a> {
             in_mask: false,
             page_box: None,
             mask_shows: None,
-            cut_room: MAX_CUT_PIECES,
+            cut_room: CutRoom { pieces: MAX_CUT_PIECES, work: MAX_CUT_WORK },
             budget,
         }
     }
@@ -864,7 +865,7 @@ impl Walk {
             let cut = if clips { None } else { cut_rectangles(&body, &op.op, &self.gs.ctm, scope.rects, &mut scope.cut_room) };
             let Some(cut) = cut else {
                 self.out.error.get_or_insert(RedactError::Refused(
-                    "a path in a soft mask's group reaches past a mark and isn't a filled rectangle that can be cut around it (or the page's cuts would make too many pieces, or pieces its operands can't write close enough to the mark); removing it would change the mask outside the mark".into(),
+                    "a path in a soft mask's group reaches past a mark and isn't a filled rectangle that can be cut around it (or the page's cuts would make too many pieces or take too much work, or pieces its operands can't write close enough to the mark); removing it would change the mask outside the mark".into(),
                 ));
                 piece.ops.extend(body);
                 piece.ops.extend(pending);
@@ -1574,6 +1575,18 @@ fn form_data(doc: &Document, scope: &mut Scope<'_>, s: &Stream, name: &[u8], r: 
 /// paths together, so the pieces written stay bounded however many paths a group fills.
 const MAX_CUT_PIECES: usize = 4096;
 
+/// The most pieces one page's walk looks at while cutting soft masks' paths ([`subtract`]), all
+/// its paths together: a fill the marks cover between them writes no piece, but cutting it around
+/// each mark in turn still takes work.
+const MAX_CUT_WORK: usize = 1 << 22;
+
+/// What one page's walk has left for cutting soft masks' paths: pieces to write
+/// ([`MAX_CUT_PIECES`]) and pieces to look at ([`MAX_CUT_WORK`]).
+struct CutRoom {
+    pieces: usize,
+    work: usize,
+}
+
 /// The widest margin, in points on the page, [`cut_rectangles`] grows the marks by on either axis
 /// to keep its rounded pieces out of them: a CTM that magnifies a rectangle's operands more than
 /// about 5,000 times would make it drop more than this of the fill outside the marks.
@@ -1592,9 +1605,9 @@ const MAX_CUT_MARGIN: f64 = 1.0;
 /// paint it as a hairline), one whose box isn't finite, a margin past [`MAX_CUT_MARGIN`], a
 /// piece that rounds to nothing as written, a piece that would still meet a mark, rectangles
 /// whose overlaps the fill would not paint once (an even-odd fill of more than one, or a nonzero
-/// fill of rectangles drawn opposite ways round, which cancel), or pieces past what `room` has
-/// left of [`MAX_CUT_PIECES`].
-fn cut_rectangles(body: &[Op], paint: &[u8], ctm: &Matrix, marks: &[[f64; 4]], room: &mut usize) -> Option<Option<Vec<Op>>> {
+/// fill of rectangles drawn opposite ways round, which cancel), or pieces or work past what `room`
+/// has left.
+fn cut_rectangles(body: &[Op], paint: &[u8], ctm: &Matrix, marks: &[[f64; 4]], room: &mut CutRoom) -> Option<Option<Vec<Op>>> {
     if !matches!(paint, b"f" | b"F" | b"f*") {
         return None;
     }
@@ -1642,7 +1655,7 @@ fn cut_rectangles(body: &[Op], paint: &[u8], ctm: &Matrix, marks: &[[f64; 4]], r
             return None;
         }
         cut = true;
-        for p in subtract(b, &grown, *room)? {
+        for p in subtract(b, &grown, room)? {
             let u = back.bbox(p);
             // Each edge rounded once, so neighbouring pieces write the same edge and no seam
             // opens between them.
@@ -1656,7 +1669,7 @@ fn cut_rectangles(body: &[Op], paint: &[u8], ctm: &Matrix, marks: &[[f64; 4]], r
             if marks.iter().any(|r| written[0].max(r[0]) < written[2].min(r[2]) && written[1].max(r[1]) < written[3].min(r[3])) {
                 return None;
             }
-            *room = room.checked_sub(1)?;
+            room.pieces = room.pieces.checked_sub(1)?;
             // The way round `re` drew it, so the nonzero rule counts the pieces as it did.
             let (y, h) = if w * h > 0.0 { (y0, y1 - y0) } else { (y1, y0 - y1) };
             out.push(Op::new("re", vec![num(x0), num(y), num(x1 - x0), num(h)]));
@@ -1668,13 +1681,15 @@ fn cut_rectangles(body: &[Op], paint: &[u8], ctm: &Matrix, marks: &[[f64; 4]], r
     Some(cut.then_some(out))
 }
 
-/// What of rectangle `r` lies outside every one of `marks`, as at most `limit` disjoint
-/// rectangles (`None` past it).
-fn subtract(r: [f64; 4], marks: &[[f64; 4]], limit: usize) -> Option<Vec<[f64; 4]>> {
+/// What of rectangle `r` lies outside every one of `marks`, as at most `room.pieces` disjoint
+/// rectangles, each piece looked at charged to `room.work` (`None` past either).
+fn subtract(r: [f64; 4], marks: &[[f64; 4]], room: &mut CutRoom) -> Option<Vec<[f64; 4]>> {
+    let limit = room.pieces;
     let mut left = vec![r];
     for m in marks {
         let mut next = Vec::with_capacity(left.len());
         for a in left {
+            room.work = room.work.checked_sub(1)?;
             if m[0] >= a[2] || m[2] <= a[0] || m[1] >= a[3] || m[3] <= a[1] {
                 next.push(a);
                 continue;
