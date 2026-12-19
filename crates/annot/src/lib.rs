@@ -38,6 +38,9 @@ pub use info::{PopupInfo, Props, Summary, is_comment_subtype, is_group_subordina
 #[cfg(test)]
 use lookup::{ANNOTS_ENTRIES_COPIED, PageWalk, annot_dict, annot_ref};
 use lookup::{annots, page_ref};
+pub fn is_locked(doc: &Document, d: &Dict) -> bool {
+    lookup::annotation_flags(doc, d) & types::FLAG_LOCKED != 0
+}
 pub use lookup::{
     has_visible_fill_sign, is_fill_sign, isolate_annotation, isolate_annotations, page_refs, picture_rotation, set_annots, signature_image,
 };
@@ -54,6 +57,7 @@ pub use types::{
     Shape, StampGroup, StampKind, Style, StyleChange, TextReplacement, rect_quad,
 };
 
+pub use appearance::MAX_LINE_EXTENT;
 pub mod appearance;
 pub mod links;
 pub mod text_style;
