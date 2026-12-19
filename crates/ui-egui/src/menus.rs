@@ -125,7 +125,8 @@ const CREATE: &[&str] =
     &["create.file", "create.images", "create.clipboard", SEP, "page.combine", "create.multiple", "create.multiple_separate", SEP, "create.blank"];
 /// File ▸ Export in Acrobat's order: Word, PowerPoint, image and HTML; the other formats; the
 /// document's images.
-const EXPORT: &[&str] = &["export.docx", "export.pptx", "export.image", "export.html", SEP, "export.rtf", "export.text", SEP, "export.all_images"];
+const EXPORT: &[&str] =
+    &["export.docx", "export.pptx", "export.image", "export.html", SEP, "export.rtf", "export.markdown", "export.text", SEP, "export.all_images"];
 const PROTECT: &[&str] = &["protect.password", "protect.remove", "protect.unlock", SEP, "protect.properties"];
 /// The Edit menu in Acrobat's sections: undo; Cut, Copy, Paste, Delete and Select all (then
 /// Pages); column select and snapshot, where Acrobat has Take a Snapshot; changing content; search;
@@ -725,7 +726,11 @@ mod tests {
         );
         assert_eq!(
             sections(submenu(file, "Export")),
-            [vec!["export.docx", "export.pptx", "export.image", "export.html"], vec!["export.rtf", "export.text"], vec!["export.all_images"]]
+            [
+                vec!["export.docx", "export.pptx", "export.image", "export.html"],
+                vec!["export.rtf", "export.markdown", "export.text"],
+                vec!["export.all_images"]
+            ]
         );
         assert_eq!(
             sections(&bar.menu(MenuRole::Edit).unwrap().children),
