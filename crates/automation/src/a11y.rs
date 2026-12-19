@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-use crate::{Args, Automation, Result, ToolError, child, failed, unused, write_atomic};
+use crate::{Args, Automation, Result, ToolError, child, failed, write_atomic};
 
 mod documents;
-mod form_tools;
+pub(crate) mod form_tools;
 mod ocr;
 
 fn status_id(s: Status) -> &'static str {
@@ -206,32 +206,47 @@ fn review_html(record: &Value) -> Result<String> {
     Ok(html)
 }
 
+/// Running headers and footers listed by `accessibility_autotag_apply`, at most.
+const MAX_RUNNING_LISTED: usize = 200;
+
 /// Tags in one page of `accessibility_tags`, by default and at most.
 const TAG_PAGE: usize = 200;
 const MAX_TAG_PAGE: usize = 1000;
 
 impl Automation {
     pub(crate) fn accessibility_autotag_apply(&mut self, a: &Args) -> Result<Value> {
-        let id = self.doc(a)?.id;
-        self.session.apply(id, pdfcraft_engine::Edit::AutoTagText).map_err(failed)?;
+        let doc = self.doc(a)?;
+        let id = doc.id;
+        // Read before applying: once tagged, the document is refused. A refusal here is Apply's too.
+        let running = doc.autotag_running_text().unwrap_or_default();
+        let mut warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagText)?;
         let tags = self.accessibility_tags(a)?;
-        Ok(json!({
-            "tags": tags["tags"], "count": tags["count"],
-            "note": "Text objects were tagged as paragraphs. Review heading roles, reading order and remaining accessibility findings manually.",
-        }))
+        if let Some(listing) = tags["warnings"].as_array() {
+            warnings.extend(listing.iter().filter_map(Value::as_str).map(String::from));
+        }
+        let listed: Vec<Value> =
+            running.iter().take(MAX_RUNNING_LISTED).map(|r| json!({ "page": r.page + 1, "subtype": r.subtype, "text": r.text })).collect();
+        let note = format!(
+            "Text objects were tagged as headings (H1-H6, by size and weight against the body text) or paragraphs. \
+             {} text objects repeating at the top or bottom of the pages were marked as running header or footer artifacts \
+             instead (listed in running_text{}). Review heading roles, the running text, reading order and remaining accessibility findings manually.",
+            running.len(),
+            if running.len() > MAX_RUNNING_LISTED { format!(", first {MAX_RUNNING_LISTED}") } else { String::new() },
+        );
+        let out = json!({ "tags": tags["tags"], "count": tags["count"], "truncated": tags["truncated"], "running_text": listed, "running_count": running.len(), "note": note });
+        Ok(with_warnings(out, warnings))
     }
 
     pub(crate) fn accessibility_autotag_form_fields(&mut self, a: &Args) -> Result<Value> {
         let id = self.doc(a)?.id;
-        self.session.apply(id, pdfcraft_engine::Edit::AutoTagFormFields).map_err(failed)?;
+        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::AutoTagFormFields)?;
         let report = self
             .doc(a)?
             .accessibility_check(&Options { rules: [Rule::TaggedFormFields].into(), pages: None })
             .ok_or_else(|| failed("the document can't be read"))?;
         let result = report.result(Rule::TaggedFormFields).ok_or_else(|| failed("the form field check is unavailable"))?;
-        Ok(
-            json!({ "status": status_id(result.status), "remaining_findings": result.findings.len(), "note": "Only form widgets were tagged. Review text, figures, links, reading order, and other document content separately." }),
-        )
+        let out = json!({ "status": status_id(result.status), "remaining_findings": result.findings.len(), "note": "Only form widgets were tagged. Review text, figures, links, reading order, and other document content separately." });
+        Ok(with_warnings(out, warnings))
     }
 
     pub(crate) fn accessibility_autotag_preview(&self, a: &Args) -> Result<Value> {
@@ -432,16 +447,18 @@ impl Automation {
         let rule = Rule::from_id(id).ok_or_else(|| ToolError::InvalidArgs(format!("unknown rule {id:?}")))?;
         let edit = self.doc(a)?.accessibility_fix(rule, a.opt_str("value")?).map_err(failed)?;
         let doc = self.doc(a)?.id;
-        self.session.apply(doc, edit).map_err(failed)?;
+        let warnings = self.apply_with_warnings(doc, edit)?;
         let r =
             self.doc(a)?.accessibility_check(&Options { rules: [rule].into(), pages: None }).ok_or_else(|| failed("the document can't be read"))?;
-        Ok(json!({ "rule": id, "status": status_id(r.results.iter().find(|x| x.rule == rule).map_or(Status::Skipped, |x| x.status)) }))
+        let out = json!({ "rule": id, "status": status_id(r.results.iter().find(|x| x.rule == rule).map_or(Status::Skipped, |x| x.status)) });
+        Ok(with_warnings(out, warnings))
     }
 
     pub(crate) fn accessibility_figures(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
-        let list: Vec<Value> = doc
-            .figures()
+        let listing = doc.figure_listing();
+        let list: Vec<Value> = listing
+            .items
             .iter()
             .map(|f| {
                 // Top-left-origin points on the displayed page.
@@ -454,7 +471,7 @@ impl Automation {
                 json!({ "figure": f.obj.num, "page": f.page.map(|p| p + 1), "alt": f.alt, "rect": rect })
             })
             .collect();
-        Ok(json!({ "count": list.len(), "figures": list }))
+        Ok(with_warnings(json!({ "count": list.len(), "figures": list, "truncated": listing.truncated }), truncation_warning(listing.truncated)))
     }
 
     pub(crate) fn accessibility_set_alt(&mut self, a: &Args) -> Result<Value> {
@@ -466,8 +483,8 @@ impl Automation {
             pdfcraft_engine::Edit::SetAltText { figure, alt: a.opt_str("alt")?.map(str::to_owned) }
         };
         let id = self.doc(a)?.id;
-        self.session.apply(id, edit).map_err(failed)?;
-        self.accessibility_figures(a)
+        let warnings = self.apply_with_warnings(id, edit)?;
+        Ok(with_warnings(self.accessibility_figures(a)?, warnings))
     }
 
     /// The structure tags, one page at a time (`offset`, `limit`), optionally only some types, pages
@@ -489,9 +506,9 @@ impl Automation {
             .opt_int("max_depth")?
             .map(|d| usize::try_from(d).map_err(|_| ToolError::InvalidArgs("max_depth must be 0 or more".into())))
             .transpose()?;
-        let matching: Vec<_> = self
-            .doc(a)?
-            .tags()
+        let listing = self.doc(a)?.tag_listing();
+        let matching: Vec<_> = listing
+            .items
             .into_iter()
             .filter(|t| types.as_ref().is_none_or(|ty| ty.contains(&t.kind.as_str())))
             .filter(|t| pages.as_ref().is_none_or(|p| t.page.is_some_and(|page| p.contains(&page))))
@@ -512,7 +529,10 @@ impl Automation {
                 })
             })
             .collect();
-        Ok(json!({ "count": count, "tags": tags, "next": next }))
+        Ok(with_warnings(
+            json!({ "count": count, "tags": tags, "next": next, "truncated": listing.truncated }),
+            truncation_warning(listing.truncated),
+        ))
     }
 
     pub(crate) fn accessibility_tag_content(&self, a: &Args) -> Result<Value> {
@@ -551,7 +571,36 @@ impl Automation {
         let generation = u16::try_from(a.int("generation")?)
             .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
         let id = self.doc(a)?.id;
-        self.session.apply(id, pdfcraft_engine::Edit::MarkTagArtifact { object: pdfcraft_cos::ObjRef::new(object, generation) }).map_err(failed)?;
+        let warnings =
+            self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkTagArtifact { object: pdfcraft_cos::ObjRef::new(object, generation) })?;
+        Ok(with_warnings(self.accessibility_tags(a)?, warnings))
+    }
+
+    /// Mark the untagged content of tagged pages as artifacts, in one undo step when anything
+    /// changes; reports what was marked, the pages skipped and what was left, with the
+    /// document's summary under `document`.
+    pub(crate) fn accessibility_mark_untagged_artifact(&mut self, a: &Args) -> Result<Value> {
+        let pages = a.opt_ints("pages")?.map(|_| self.pages(a, "pages")).transpose()?.unwrap_or_default();
+        let doc = self.doc(a)?;
+        let (id, plan) = (doc.id, doc.untagged_artifacts(&pages).map_err(|e| failed(e.to_string()))?);
+        let warnings =
+            if plan.sequences > 0 { self.apply_with_warnings(id, pdfcraft_engine::Edit::MarkUntaggedArtifact { pages })? } else { Vec::new() };
+        let mut out = untagged_json(&plan);
+        out["document"] = crate::summary(self.doc(a)?);
+        Ok(with_warnings(out, warnings))
+    }
+
+    pub(crate) fn accessibility_layout_table_to_blocks(&mut self, a: &Args) -> Result<Value> {
+        let object = u32::try_from(a.int("object")?).map_err(|_| ToolError::InvalidArgs("object must be a positive tag object number".into()))?;
+        if object == 0 {
+            return Err(ToolError::InvalidArgs("object must be a positive tag object number".into()));
+        }
+        let generation = u16::try_from(a.int("generation")?)
+            .map_err(|_| ToolError::InvalidArgs("generation must be a PDF object generation from accessibility_tags".into()))?;
+        let id = self.doc(a)?.id;
+        self.session
+            .apply(id, pdfcraft_engine::Edit::LayoutTableToBlocks { object: pdfcraft_cos::ObjRef::new(object, generation) })
+            .map_err(failed)?;
         self.accessibility_tags(a)
     }
 
@@ -573,9 +622,51 @@ impl Automation {
             other => return Err(ToolError::InvalidArgs(format!("placement must be before or after, not {other:?}"))),
         };
         let id = self.doc(a)?.id;
-        self.session.apply(id, pdfcraft_engine::Edit::MoveTag { object, anchor, placement }).map_err(failed)?;
-        self.accessibility_tags(a)
+        let warnings = self.apply_with_warnings(id, pdfcraft_engine::Edit::MoveTag { object, anchor, placement })?;
+        Ok(with_warnings(self.accessibility_tags(a)?, warnings))
     }
+
+    /// Apply `edit` to document `id` and take out the errors it added to the document's script
+    /// output, such as the values of an XFA form that could not be written to its data.
+    fn apply_with_warnings(&mut self, id: DocId, edit: pdfcraft_engine::Edit) -> Result<Vec<String>> {
+        let ((), out) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
+        Ok(out.errors)
+    }
+}
+
+/// The warning for a listing cut short at the structure tree's tag limit.
+fn truncation_warning(truncated: bool) -> Vec<String> {
+    let limit = pdfcraft_engine::a11y::MAX_STRUCTURE_ELEMENTS;
+    if truncated { vec![format!("the structure tree has more than {limit} tags; only the first {limit} were read")] } else { Vec::new() }
+}
+
+/// What marking untagged content as artifacts did, with 1-based pages.
+fn untagged_json(r: &pdfcraft_engine::a11y::UntaggedArtifacts) -> Value {
+    let page = |p: usize| p.saturating_add(1);
+    json!({
+        "changed": r.sequences > 0,
+        "sequences": r.sequences,
+        "items": r.items,
+        "pages": r.marked.iter().map(|m| json!({ "page": page(m.page), "sequences": m.sequences, "items": m.items })).collect::<Vec<_>>(),
+        "skipped": r.skipped.iter().map(|s| json!({ "page": page(s.page), "reason": s.reason })).collect::<Vec<_>>(),
+        "notes": r.notes,
+    })
+}
+
+/// `out` with `warnings` added to its `warnings` list (made when it has none).
+pub(crate) fn with_warnings(mut out: Value, warnings: Vec<String>) -> Value {
+    if warnings.is_empty() {
+        return out;
+    }
+    if let Some(map) = out.as_object_mut() {
+        match map.get_mut("warnings").and_then(Value::as_array_mut) {
+            Some(list) => list.extend(warnings.into_iter().map(Value::from)),
+            None => {
+                map.insert("warnings".into(), json!(warnings));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
