@@ -258,10 +258,12 @@ struct AppearancesRead {
 }
 
 /// Gives `found` the appearance streams of a page's annotations: each of /N, /R and /D, which is
-/// an appearance or a dictionary of them by state. With `drawn_only`, only those of annotations a
-/// viewer or printer draws ([`annotation_drawn`]). An `/Annots` array, annotation or dictionary of
-/// states that `read` holds already is passed over, so many pages or annotations sharing one are
-/// read once. Stops, with `None`, when `found` does.
+/// an appearance or a dictionary of them by state. With `drawn_only`, only those a viewer or
+/// printer draws: of annotations it draws ([`annotation_drawn`]), and of a dictionary of /N or /R
+/// states only the one the annotation's `/AS` names. A printer alone draws an annotation that is
+/// NoView with Print set, and only its /N, which a `/BBox` with no area places nowhere. An
+/// `/Annots` array, annotation or dictionary of states that `read` holds already is passed over,
+/// so many pages or annotations sharing one are read once. Stops, with `None`, when `found` does.
 fn appearances(doc: &Document, page: &Dict, drawn_only: bool, read: &mut AppearancesRead, mut found: impl FnMut(ObjRef) -> Option<()>) -> Option<()> {
     let Some(annots) = page.get(b"Annots") else { return Some(()) };
     if annots.as_ref().is_some_and(|r| !read.annots.insert(r)) {
@@ -279,11 +281,28 @@ fn appearances(doc: &Document, page: &Dict, drawn_only: bool, read: &mut Appeara
         }
         let Some(ap) = annot.get(b"AP").map(|ap| doc.resolve(ap)) else { continue };
         let Some(ap) = ap.as_dict() else { continue };
-        // Only these are shown; a private key holds nothing a viewer draws.
-        for look in [b"N".as_slice(), b"R", b"D"].iter().filter_map(|k| ap.get(k)) {
+        let printed_only = drawn_only && int_at(doc, annot, b"F").is_some_and(|f| f & NO_VIEW != 0);
+        // Only these are shown; a private key holds nothing a viewer draws. A printer draws /N.
+        let looks: &[&[u8]] = if printed_only { &[b"N"] } else { &[b"N", b"R", b"D"] };
+        for (key, look) in looks.iter().filter_map(|k| ap.get(k).map(|look| (*k, look))) {
             let held = doc.resolve(look);
             match (look.as_ref(), &*held) {
-                (Some(r), Object::Stream(_)) => found(r)?,
+                (Some(r), Object::Stream(_)) => {
+                    if !printed_only || placed_bbox(doc, r) {
+                        found(r)?;
+                    }
+                }
+                // Of /N or /R states the one `/AS` names is drawn, as the print path picks it;
+                // none when there is no `/AS`.
+                (_, Object::Dict(states)) if drawn_only && key != b"D" => {
+                    let state = annot.get(b"AS").and_then(|s| annotation_value(doc, s));
+                    let Some(r) = state.as_deref().and_then(Object::as_name).and_then(|s| states.get(s)).and_then(Object::as_ref) else {
+                        continue;
+                    };
+                    if !printed_only || placed_bbox(doc, r) {
+                        found(r)?;
+                    }
+                }
                 (r, Object::Dict(states)) => {
                     if r.is_some_and(|r| !read.states.insert(r)) {
                         continue;
@@ -309,7 +328,6 @@ fn annotation_drawn(doc: &Document, annot: &Dict) -> bool {
     const INVISIBLE: i64 = 1;
     const HIDDEN: i64 = 2;
     const PRINT: i64 = 4;
-    const NO_VIEW: i64 = 32;
     let flags = int_at(doc, annot, b"F").unwrap_or(0);
     let subtype = name_at(doc, annot, b"Subtype");
     let standard = subtype.as_deref().is_some_and(|s| crate::ANNOTATION_SUBTYPES.contains(&s));
@@ -318,6 +336,24 @@ fn annotation_drawn(doc: &Document, annot: &Dict) -> bool {
         && (flags & INVISIBLE == 0 || standard)
         && (flags & NO_VIEW == 0 || flags & PRINT != 0)
         && placed_rect(doc, annot).is_some_and(|[x0, y0, x1, y1]| x0 != x1 && y0 != y1)
+}
+
+/// An annotation flag (`/F`, bit 6): a viewer doesn't draw the annotation; a printer does, with
+/// Print (bit 3) set too.
+const NO_VIEW: i64 = 32;
+
+/// Whether the appearance stream `r`, through its `/Matrix`, has a `/BBox` with some area, as the
+/// print path reads it to place the stream on the annotation's rectangle: one with none, or none
+/// of four numbers, is printed nowhere.
+fn placed_bbox(doc: &Document, r: ObjRef) -> bool {
+    let form = doc.resolve(&Object::Ref(r));
+    let Some(form) = form.as_dict() else { return false };
+    let numbers =
+        |k: &[u8]| -> Option<Vec<f64>> { Some(doc.resolve(form.get(k)?).as_array()?.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()) };
+    let Some([x0, y0, x1, y1]) = numbers(b"BBox").and_then(|b| <[f64; 4]>::try_from(b).ok()) else { return false };
+    let m = numbers(b"Matrix").and_then(|m| <[f64; 6]>::try_from(m).ok()).map(Matrix).unwrap_or_default();
+    let [x0, y0, x1, y1] = m.bbox([x0, y0, x1, y1]);
+    x1 - x0 > 0.0 && y1 - y0 > 0.0
 }
 
 /// `annot`'s `/Rect` as the print path reads it: four finite numbers, the array and each number
@@ -354,7 +390,8 @@ pub(crate) struct FormsDrawn {
     /// Streams reached only through a tiling pattern, a soft mask's group or a Type 3 font's glyphs
     /// that some content selects (`scn`, `gs`, `Tf`). Selecting one paints nothing by itself, and
     /// what is painted with it isn't followed, so such a stream may or may not be shown. The
-    /// pattern cells and glyph procedures themselves are among them.
+    /// pattern cells and glyph procedures themselves are among them, and so is a stream drawn
+    /// with `Do` as an XObject other than a form (an image), whose bytes a page shows as samples.
     pub(crate) selected: HashSet<ObjRef>,
 }
 
@@ -388,7 +425,7 @@ pub(crate) fn forms_pages_draw(doc: &Document) -> Result<FormsDrawn, RedactError
     }
     let mut forms = FormsDrawn::default();
     for (res, users) in groups {
-        FormWalk::new(doc, &res, &mut forms).pages(&users, &index).ok_or_else(|| RedactError::Refused(CANT_TELL.into()))?;
+        FormWalk::new(doc, &res, &mut forms).pages(&users, &index).map_err(RedactError::Refused)?;
     }
     Ok(forms)
 }
@@ -512,20 +549,39 @@ struct FormWalk<'a> {
     queued: usize,
     budget: DecodeBudget,
     forms: &'a mut FormsDrawn,
+    /// The page (by its place in the document) whose drawing is being read, and the stream it
+    /// reaches that is, if any: what a refusal names.
+    at: (usize, Option<ObjRef>),
+    /// The first page each stream queued was reached from.
+    reached_from: HashMap<ObjRef, usize>,
 }
 
 impl<'a> FormWalk<'a> {
     fn new(doc: &'a Document, res: &Dict, forms: &'a mut FormsDrawn) -> Self {
-        let (owned, pending, visited, uses) = Default::default();
+        let (owned, pending, visited, uses, reached_from) = Default::default();
         let scopes = vec![Rc::new(ResourceLists::of(doc, res))];
-        Self { doc, scopes, owned, pending, visited, uses, queued: 0, budget: DecodeBudget::page(), forms }
+        Self { doc, scopes, owned, pending, visited, uses, queued: 0, budget: DecodeBudget::page(), forms, at: (0, None), reached_from }
     }
 
-    /// Walk what `pages` draw. `None` when that can't be told.
-    fn pages(mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Option<()> {
+    /// Walk what `pages` draw. When that can't be told, why, naming the page and the stream it
+    /// reaches that couldn't be read.
+    fn pages(mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Result<(), String> {
+        self.walk(pages, index).ok_or_else(|| {
+            let (page, stream) = self.at;
+            let what = stream.map_or_else(|| "its content".to_string(), |s| format!("object {} {} R, which it draws or selects,", s.num, s.generation));
+            format!(
+                "what page {} draws can't be told: {what} won't decode, can't all be read, or is past what one walk reads, so a redacted page's original content can't be proven gone",
+                page + 1
+            )
+        })
+    }
+
+    /// [`Self::pages`]: `None` when what they draw can't be told, with `at` where.
+    fn walk(&mut self, pages: &[ObjRef], index: &HashMap<ObjRef, usize>) -> Option<()> {
         let doc = self.doc;
         let mut read = AppearancesRead::default();
         for page in pages {
+            self.at = (index.get(page).copied().unwrap_or(0), None);
             let dict = doc.get(*page).as_dict().cloned().unwrap_or_default();
             let (_, content) = page_streams(doc, &dict, index.get(page).copied().unwrap_or(0)).ok()?;
             // One stream may end with a name its `Do` begins the next with: read them as one.
@@ -538,6 +594,7 @@ impl<'a> FormWalk<'a> {
             if !self.visited.insert((r, outer, selected)) {
                 continue;
             }
+            self.at = (self.reached_from.get(&r).copied().unwrap_or(self.at.0), Some(r));
             let obj = doc.resolve(&Object::Ref(r));
             let Object::Stream(s) = &*obj else { continue };
             if !self.budget.enter_form() {
@@ -571,6 +628,7 @@ impl<'a> FormWalk<'a> {
         let end = chain.last().copied().unwrap_or(r);
         let set = if selected { &mut self.forms.selected } else { &mut self.forms.painted };
         set.extend(chain);
+        self.reached_from.entry(end).or_insert(self.at.0);
         self.pending.push((end, scope, selected));
         Some(())
     }
@@ -601,6 +659,11 @@ impl<'a> FormWalk<'a> {
         for r in used.xobjects.iter().filter_map(|n| res.xobjects.get(n)).filter_map(Object::as_ref) {
             if stream_where(r, &|d| name_at(doc, d, b"Subtype").as_deref() == Some(b"Form")) {
                 self.reach(r, scope, selected)?;
+            } else if stream_where(r, &|_| true) {
+                // Another kind of XObject (an image) drawn from the same stream as an original
+                // would show the copy's bytes if pointed at it: count it as selected, which
+                // refuses rather than keep or repoint such an original. It draws nothing further.
+                self.forms.selected.extend(chain(doc, r));
             }
         }
         for r in used.patterns.iter().filter_map(|n| res.patterns.get(n)).filter_map(Object::as_ref) {

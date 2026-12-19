@@ -67,7 +67,7 @@ pub(crate) fn release(doc: &mut Document, replaced: &[(ObjRef, ObjRef)]) -> Resu
         // pointing it at the copy could change what that page shows. Refuse instead.
         if drawn.selected.iter().any(|f| copies.contains_key(&f.num) && !painted.contains(&f.num)) {
             return Err(RedactError::Refused(
-                "an original content stream of a redacted page is reached only through a pattern, soft mask or Type 3 font that some content selects, so whether a page shows it can't be told".into(),
+                "an original content stream of a redacted page is reached only through a pattern, soft mask or Type 3 font that some content selects, or drawn as an image, so whether a page shows it can't be told".into(),
             ));
         }
         copies.retain(|num, _| !painted.contains(num));

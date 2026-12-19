@@ -1606,13 +1606,13 @@ fn an_appearance_whose_rectangle_is_many_references_away_keeps_the_original_cont
     }
 }
 
-/// Many annotations share one dictionary of appearance states, so counted once for each of them
-/// its entries are more references than the walk queues: it is read once, and Apply goes ahead
-/// (#7922).
+/// Many annotations share one dictionary of appearance states, each showing the state its `/AS`
+/// names, so counted once for each of them its entries are more references than the walk queues:
+/// it is read once, and Apply goes ahead (#7922).
 #[test]
 fn annotations_sharing_one_large_dictionary_of_appearance_states_read_it_once() {
     let states: String = (0..1100).map(|i| format!("/S{i} 5 0 R ")).collect();
-    let annots: String = (0..1000).map(|_| "<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 9 0 R >> >> ").collect();
+    let annots: String = (0..1000).map(|_| "<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 9 0 R >> /AS /S0 >> ").collect();
     let mut doc = content_another_page_names("", &format!("/Annots [{annots}]"), b"", vec![format!("<< {states}>>").into_bytes()]);
     assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
     assert!(full_save_holds(&doc, b"SECRETTOKEN"), "the annotations lost the appearance they show");
@@ -1754,4 +1754,89 @@ fn a_removed_property_list_listed_under_its_other_accepted_generation_leaves_the
             );
         }
     }
+}
+
+/// Object 5, the marked page's original content, with `keys` set in its dictionary.
+fn with_original_keys(mut doc: Document, keys: &[(&[u8], Object)]) -> Document {
+    let original = ObjRef::new(5, 0);
+    let Object::Stream(mut s) = (*doc.get(original)).clone() else { panic!("no original stream") };
+    for (key, value) in keys {
+        s.dict.set(key.to_vec(), value.clone());
+    }
+    doc.set_existing(original, Object::Stream(s)).unwrap();
+    doc
+}
+
+/// An annotation keeps the original as its appearance only where a viewer or printer draws it
+/// (#7922): of /N or /R states, the one its `/AS` names; of an annotation only a printer draws
+/// (NoView with Print), its /N alone, and only with a `/BBox` that has some area through its
+/// `/Matrix`. An original only an appearance nothing draws names leaves the saved file.
+#[test]
+fn an_appearance_only_the_drawn_state_or_printed_look_keeps_the_original_content() {
+    let numbers = |v: &[f64]| Object::Array(v.iter().map(|n| Object::Real(*n)).collect());
+    let flat_box: Vec<(&[u8], Object)> = vec![(b"BBox", numbers(&[0.0, 0.0, 0.0, 300.0]))];
+    let flat_matrix: Vec<(&[u8], Object)> = vec![(b"Matrix", numbers(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))];
+    for (case, annot, keys, kept) in [
+        ("printed only, as its down look", "/F 36 /AP << /N 10 0 R /D 5 0 R >>", vec![], false),
+        ("printed only, as its rollover look", "/F 36 /AP << /N 10 0 R /R 5 0 R >>", vec![], false),
+        ("a normal state /AS doesn't name", "/F 4 /AP << /N << /On 5 0 R /Off 10 0 R >> >> /AS /Off", vec![], false),
+        ("a rollover state, with no /AS", "/F 4 /AP << /N 10 0 R /R << /On 5 0 R >> >>", vec![], false),
+        ("printed only, a box with no area", "/F 36 /AP << /N 5 0 R >>", flat_box, false),
+        ("printed only, a box its matrix flattens", "/F 36 /AP << /N 5 0 R >>", flat_matrix, false),
+        ("a normal state /AS names", "/F 4 /AP << /N << /On 5 0 R /Off 10 0 R >> >> /AS /On", vec![], true),
+        ("printed only, a normal state /AS names", "/F 36 /AP << /N << /On 5 0 R /Off 10 0 R >> >> /AS /On", vec![], true),
+    ] {
+        let doc = content_another_page_names(
+            "",
+            "/Annots [9 0 R]",
+            b"",
+            vec![
+                format!("<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] {annot} >>").into_bytes(),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"0 0 5 5 re f"),
+            ],
+        );
+        let mut doc = with_original_keys(doc, &keys);
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        assert_eq!(full_save_holds(&doc, b"SECRETTOKEN"), kept, "{case}: whether the original stays");
+    }
+}
+
+/// When what a page draws can't be read, the refusal names that page, and the stream it reaches
+/// that couldn't be read (#7922).
+#[test]
+fn a_refusal_for_what_a_page_draws_names_the_page_and_the_stream() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let nested = "/Resources << /XObject << /Outer 9 0 R >> >>";
+    let outer = vec![stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /S 5 0 R >> >>", b"/S Do )")];
+    for (case, mut doc, names) in [
+        ("its content", content_another_page_names("", own, b"/S Do )", vec![]), "its content"),
+        ("a form it draws", content_another_page_names("", nested, b"/Outer Do", outer), "object 9 0 R"),
+    ] {
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        let out = apply(&mut doc, None);
+        let Err(RedactError::Refused(reason)) = &out else { panic!("{case}: {out:?}") };
+        assert!(reason.contains("page 2") && reason.contains(names), "{case}: {reason}");
+        assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "{case}: a refused redaction changes nothing");
+    }
+}
+
+/// An unmarked page draws the marked page's original content stream as an image (`Do` of the same
+/// stream, its dictionary an image's). Pointing that at the redacted copy would change the image
+/// the page shows, and keeping it keeps the marked text's bytes: Apply refuses, and nothing changes.
+#[test]
+fn a_content_stream_another_page_draws_as_an_image_refuses_the_redaction() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let doc = content_another_page_names("", own, b"q 100 0 0 100 0 0 cm /S Do Q", vec![]);
+    let image: Vec<(&[u8], Object)> = vec![
+        (b"Subtype", Object::name("Image")),
+        (b"Width", Object::Int(8)),
+        (b"Height", Object::Int(1)),
+        (b"ColorSpace", Object::name("DeviceGray")),
+        (b"BitsPerComponent", Object::Int(8)),
+    ];
+    let mut doc = with_original_keys(doc, &image);
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let out = apply(&mut doc, None);
+    assert!(matches!(out, Err(RedactError::Refused(_))), "{out:?}");
+    assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "a refused redaction changes nothing");
 }
