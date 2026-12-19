@@ -42,6 +42,7 @@ impl<'a> SnapshotTool<'a> {
     /// page's size in view points.
     pub(crate) fn new(drag: &'a mut PageBoxDrag, placed: &[PlacedPage], rotation: u16, page_size_of: impl Fn(usize) -> (f32, f32)) -> Self {
         let sizes = placed.iter().map(|p| (p.page, page_size_of(p.page))).collect();
+        drag.follow_hidden(placed, rotation);
         Self { placed: placed.to_vec(), sizes, rotation, drag, done: None }
     }
 
@@ -54,7 +55,7 @@ impl<'a> SnapshotTool<'a> {
 impl CanvasTool for SnapshotTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
         match page_under(&self.placed, pointer.pos) {
-            Some(placed) if self.drag.press(placed, pointer.pos) => ToolAction::Claimed,
+            Some(placed) if self.drag.press(placed, pointer.pos, self.rotation) => ToolAction::Claimed,
             _ => ToolAction::Ignored,
         }
     }
