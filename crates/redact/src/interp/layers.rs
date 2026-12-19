@@ -3,6 +3,18 @@ use super::{Dict, Document, HashSet, ObjRef, Object, Op, Scope};
 /// Maximum nesting depth for visibility expressions (`/VE`), matching `hayro-interpret`.
 const MAX_VISIBILITY_EXPRESSION_DEPTH: usize = 32;
 
+/// Outcome of evaluating an optional-content visibility expression (`/VE`).
+enum VeEval {
+    /// Well-formed expression evaluated to this visibility state.
+    Visible(bool),
+    /// Malformed by the renderer's rules (depth > 32, bad operator/arity, unlisted reference, or
+    /// non-inline nested array): fall through to `/OCGs` and `/P`.
+    Malformed,
+    /// Hit a redaction-only resource limit (operand count or evaluation budget) that the renderer
+    /// does not enforce: fail closed rather than trust `/OCGs` and `/P`.
+    Exhausted,
+}
+
 impl<'a> Scope<'a> {
     /// Is this optional-content reference (an OCG or OCMD) hidden?
     fn layer_hidden(&mut self, doc: &Document, o: &Object) -> bool {
@@ -49,10 +61,12 @@ impl<'a> Scope<'a> {
             }
         };
         let hidden = if let Some(expression) = d.get(b"VE") {
-            let visible = self.visibility_expression(doc, expression, &mut 4096);
-            match visible {
-                Some(visible) => !visible,
-                None => policy_hidden().unwrap_or_else(|| fail_closed() || self.expression_mentions_hidden(doc, expression, 0, &mut 4096)),
+            match self.visibility_expression(doc, expression, &mut 4096) {
+                VeEval::Visible(visible) => !visible,
+                VeEval::Exhausted => true,
+                VeEval::Malformed => {
+                    policy_hidden().unwrap_or_else(|| fail_closed() || self.expression_mentions_hidden(doc, expression, 0, &mut 4096))
+                }
             }
         } else {
             policy_hidden().unwrap_or_else(|| {
@@ -153,53 +167,77 @@ impl<'a> Scope<'a> {
     }
 
     /// Evaluate an optional-content visibility expression (`/VE`) against the default config.
-    /// Malformed or excessive expressions return `None` so the caller can fall through to `/OCGs`
-    /// and `/P` (and fail closed where needed).
-    fn visibility_expression(&self, doc: &Document, expression: &Object, budget: &mut usize) -> Option<bool> {
+    /// Renderer-malformed expressions return [`VeEval::Malformed`] so the caller can fall through
+    /// to `/OCGs` and `/P`; redaction-only resource limits return [`VeEval::Exhausted`] so the
+    /// caller fails closed.
+    fn visibility_expression(&self, doc: &Document, expression: &Object, budget: &mut usize) -> VeEval {
         // A reference to a reference is no valid expression: the renderer rejects the alias.
         if expression.as_ref().is_some_and(|r| matches!(*doc.get(r), Object::Ref(_))) {
-            return None;
+            return VeEval::Malformed;
         }
         let resolved = doc.resolve(expression);
         match &*resolved {
             Object::Array(items) => self.visibility_expression_array(items, 0, budget),
-            _ => None,
+            _ => VeEval::Malformed,
         }
     }
 
-    fn visibility_expression_array(&self, items: &[Object], depth: usize, budget: &mut usize) -> Option<bool> {
-        if depth > MAX_VISIBILITY_EXPRESSION_DEPTH || *budget == 0 || !(2..=4097).contains(&items.len()) {
-            return None;
+    fn visibility_expression_array(&self, items: &[Object], depth: usize, budget: &mut usize) -> VeEval {
+        if depth > MAX_VISIBILITY_EXPRESSION_DEPTH {
+            return VeEval::Malformed;
+        }
+        if *budget == 0 {
+            return VeEval::Exhausted;
         }
         *budget -= 1;
         let operator = match items.first() {
             Some(Object::Name(n)) => n.as_slice(),
-            _ => return None,
+            _ => return VeEval::Malformed,
         };
+        if items.len() < 2 {
+            return VeEval::Malformed;
+        }
         let eval = |item: &Object, budget: &mut usize| match item {
             // Match the renderer: operands by reference must name a group listed in
             // /OCProperties /OCGs, and nested expressions must be written in place.
-            Object::Ref(r) => self.listed_layers.contains(r).then(|| !self.hidden_layers.contains(r)),
+            Object::Ref(r) => {
+                if self.listed_layers.contains(r) {
+                    VeEval::Visible(!self.hidden_layers.contains(r))
+                } else {
+                    VeEval::Malformed
+                }
+            }
             Object::Array(nested) => self.visibility_expression_array(nested, depth + 1, budget),
-            _ => None,
+            _ => VeEval::Malformed,
         };
         match operator {
+            b"And" if items.len() > 4097 => VeEval::Exhausted,
             b"And" => {
                 let mut visible = true;
                 for item in items.iter().skip(1) {
-                    visible &= eval(item, budget)?;
+                    match eval(item, budget) {
+                        VeEval::Visible(v) => visible &= v,
+                        other => return other,
+                    }
                 }
-                Some(visible)
+                VeEval::Visible(visible)
             }
+            b"Or" if items.len() > 4097 => VeEval::Exhausted,
             b"Or" => {
                 let mut visible = false;
                 for item in items.iter().skip(1) {
-                    visible |= eval(item, budget)?;
+                    match eval(item, budget) {
+                        VeEval::Visible(v) => visible |= v,
+                        other => return other,
+                    }
                 }
-                Some(visible)
+                VeEval::Visible(visible)
             }
-            b"Not" if items.len() == 2 => Some(!eval(&items[1], budget)?),
-            _ => None,
+            b"Not" if items.len() == 2 => match eval(&items[1], budget) {
+                VeEval::Visible(v) => VeEval::Visible(!v),
+                other => other,
+            },
+            _ => VeEval::Malformed,
         }
     }
 

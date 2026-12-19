@@ -4866,6 +4866,57 @@ fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
 }
 
 #[test]
+fn hidden_ocmd_oversized_ve_fails_closed_instead_of_policy_fallback() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    // Object 7: listed G_on (ON), Object 8: listed G_off (OFF).
+    // Object 9: /OCGs [7 0 R] /P /AnyOn /VE [/And <4096 x 7 0 R> 8 0 R] (4098 items > 4097).
+    // The renderer has no operand-count cap and hides this block; redaction must fail closed
+    // rather than fall back to the visible /AnyOn policy.
+    let mut doc = one_page(
+        concat!("BT /F1 12 Tf 72 720 Td (VISIBLE-CONTROL) Tj ET\n", "/OC /MC0 BDC BT /F1 12 Tf 72 640 Td (SECRET-OVERSIZED-AND) Tj ET EMC\n",)
+            .as_bytes(),
+        "/Properties << /MC0 9 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+        ],
+    );
+    let mut expr = Vec::with_capacity(4098);
+    expr.push(Object::name("And"));
+    expr.extend(std::iter::repeat_n(Object::Ref(ObjRef::new(7, 0)), 4096));
+    expr.push(Object::Ref(ObjRef::new(8, 0)));
+    doc.update_dict(ObjRef::new(9, 0), |d| {
+        d.set(b"VE".to_vec(), Object::Array(expr));
+    })
+    .unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-CONTROL"), "control text must survive: {text}");
+    assert!(!text.contains("SECRET-OVERSIZED-AND"), "oversized /And must fail closed and be removed: {text}");
+}
+
+#[test]
 fn redacting_an_xfa_field_drops_the_xfa_packet_so_its_value_cannot_survive() {
     // A static AcroForm+XFA form whose field value lives both in the widget /V and in the XFA
     // datasets packet (Designer-style /XFA array). Redacting the widget must delete the field and
