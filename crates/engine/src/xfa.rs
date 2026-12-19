@@ -920,7 +920,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        let report = pdfcraft_xfa::rerender_keeping(self.doc, self.tpl, &crate::xfa_form::xfa_field_data(self.doc)).map_err(|e| e.to_string())?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -1424,7 +1424,7 @@ pub(crate) fn relayout_changed_text(
     if !reflow {
         return Ok(None);
     }
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let report = pdfcraft_xfa::rerender_keeping(doc, &template, &crate::xfa_form::xfa_field_data(doc)).map_err(|e| e.to_string())?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
 }

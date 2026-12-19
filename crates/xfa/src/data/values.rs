@@ -205,9 +205,27 @@ fn unbound(tpl: Option<&Template>, som: &str) -> bool {
     tpl.and_then(|t| template_field(t, som)).is_some_and(|f| !f.binds_data())
 }
 
+/// The names of those of `fields` that take no part in data binding (`<bind match="none"/>`):
+/// no data is their value, so data replaced leaves them as they are. `None` parses the
+/// document's template.
+pub fn unbound_fields(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> std::collections::HashSet<String> {
+    with_template(doc, tpl, |t| fields.iter().filter(|f| unbound(t, &som_of(doc, f))).map(|f| f.name.clone()).collect())
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
+    wanted_of(doc, fields, tpl, false)
+}
+
+/// What each of `fields` holds by SOM path, in the form the datasets hold it ([`wanted`]),
+/// including the fields that take no part in data binding: a layout made again shows the value
+/// typed into such a field, which no data holds (`<bind match="none"/>`).
+pub(crate) fn typed_values(doc: &Document, fields: &[FieldDatum], tpl: &Template) -> std::collections::HashMap<String, String> {
+    wanted_of(doc, fields, Some(tpl), true).into_iter().map(|w| (w.som, w.text)).collect()
+}
+
+fn wanted_of(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>, unbound_too: bool) -> Vec<Want> {
     let mut out = Vec::new();
     // The datasets as they are, read once and only for a time field.
     let data = std::cell::OnceCell::new();
@@ -215,7 +233,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
-        if path.is_empty() || unbound(tpl, &som) {
+        if path.is_empty() || (!unbound_too && unbound(tpl, &som)) {
             continue;
         }
         let text = match &f.data {

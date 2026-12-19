@@ -1853,8 +1853,8 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
-/// An interactive `match="none"` field's widget still shows the same-named data, so it grows
-/// to hold those lines, not only the template's default.
+/// An interactive `match="none"` field's widget holds the template's value, not the same-named
+/// data, so it is measured by what it holds: shorter than a bound field showing the data's lines.
 #[test]
 fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
     let height = |bind: &str| {
@@ -1867,7 +1867,7 @@ fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
         form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").rect.h
     };
     let (unbound, bound) = (height(r#"<bind match="none"/>"#), height(""));
-    assert!((unbound - bound).abs() < 0.01, "as tall as a bound field showing the same lines: {unbound} vs {bound}");
+    assert!(unbound < bound, "not grown for data it does not hold: {unbound} vs {bound}");
 }
 
 /// A fillable `match="none"` field takes no part in data binding: its widget holds the
