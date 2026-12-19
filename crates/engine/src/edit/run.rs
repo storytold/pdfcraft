@@ -360,6 +360,9 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_answers: xfa::XfaAnswers,
     /// The form's scripts or new data laid it out again: its pages and widgets were replaced.
     pub(crate) xfa_relaid: bool,
+    /// A reset changed a drawn or embedded non-widget XFA field: lay the form out again once
+    /// calculations have run.
+    pub(crate) xfa_needs_relayout: bool,
     pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
@@ -437,6 +440,7 @@ impl EditCtx {
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
+            xfa_needs_relayout: false,
             xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
             pages: 0,
@@ -671,6 +675,29 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
         js.invalidate_calculations();
         js.invalidate_field_snapshots();
     }
+}
+
+/// Reset form widgets and, for a laid-out XFA form, any non-widget drawn or embedded fields
+/// back to their template defaults.
+fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &mut EditCtx) -> Result<(), EditError> {
+    let xfa_laid_out = pdfcraft_xfa::existing_layout(doc).is_some();
+    let res = if let Some(js) = cx.js.as_mut() {
+        pdfcraft_forms::reset_with_formatting(doc, names, js, !cx.defer_reset_callbacks).map(|_| ())
+    } else {
+        pdfcraft_forms::reset(doc, names).map(|_| ())
+    };
+    match res {
+        Ok(()) => {}
+        // A laid-out XFA form whose fields are all drawn (no widgets) still clears its
+        // XFA data on a whole-form reset.
+        Err(pdfcraft_forms::FormError::NoForm) if names.is_none() && xfa_laid_out => {}
+        Err(e) => return Err(e.into()),
+    }
+    if xfa_laid_out {
+        cx.xfa_needs_relayout |=
+            xfa::reset_unshown(doc, cx.xfa.as_deref(), names, &mut cx.xfa_datasets, &mut cx.xfa_out.console).map_err(EditError::Write)?;
+    }
+    Ok(())
 }
 
 /// Perform an edit on a working copy (the caller discards it on error).
@@ -1024,13 +1051,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 pdfcraft_forms::set_button_icon_target(doc, name, object, img, px)?;
             }
         }
-        Edit::ResetForm { names } => {
-            if let Some(js) = cx.js.as_mut() {
-                pdfcraft_forms::reset_with_formatting(doc, names.as_deref(), js, !cx.defer_reset_callbacks)?;
-            } else {
-                pdfcraft_forms::reset(doc, names.as_deref())?;
-            }
-        }
+        Edit::ResetForm { names } => reset_form(doc, names.as_deref(), cx)?,
         Edit::AddField { page, rect, kind, name } => {
             pdfcraft_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
             invalidate_form_script_snapshot(cx);
