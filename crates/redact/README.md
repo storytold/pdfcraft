@@ -81,11 +81,14 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   the axes) is cut around the marks instead (just clear of them, into at most 4,096 pieces a page), and an image or path that lies under the marks
   wherever it can show is removed. Apply refuses the page (`RedactError::PageRefused`, saying
   why) for anything else in a group under a mark that it can't remove without that change: a
-  path that isn't such a rectangle, an image it can't clear, an XObject it can't read, text shown
-  before the group selects a font, or a group named through too many references. The original
-  group stays only while a page can still draw it; held from anywhere else (a kept annotation's
-  appearance that lists its state, or a Type 3 font listed only inside another group or pattern,
-  say), Apply fails with `RedactError::Refused`, saying so;
+  path that isn't such a rectangle, a rectangle whose cut its rounded operands can't write within
+  a point of the marks, an image it can't clear or whose cleared samples reach past a mark, an
+  XObject it can't read, text shown before the group selects a font, or a group named through too
+  many references. A clip in a group whose visible part is under a mark becomes an empty clip, so
+  it still hides what it hid. The original group stays only while a page still draws it (a `gs`
+  in the page's content, or in a form, tiling pattern or group it draws); held from anywhere
+  else (a form the page lists but never draws, a kept annotation's appearance that lists its
+  state, or a Type 3 font, say), Apply fails with `RedactError::Refused`, saying so;
 - **annotations** whose rectangle overlaps (with their pop-ups and their replies, `/IRT`), and **form fields** with a
   widget under a mark. On a selected page, a non-popup annotation with no readable `/Rect`
   (exactly four finite numbers, including referenced coordinates) refuses the entire operation

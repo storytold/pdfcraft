@@ -841,10 +841,8 @@ fn a_rectangle_whose_box_overflows_refuses_the_page() {
     let paths = format!("1 g {big} 0 0 1 0 0 cm 0 0 {big} 300 re f");
     let mut doc = mask_paths(paths.as_bytes());
     mark(&mut doc, 0, &[MARK], "");
-    if apply(&mut doc, None).is_ok() {
-        let rects = filled_rects(&saved_group(&doc));
-        assert!(rects.iter().all(|r| r.iter().all(|v| v.is_finite()) && r[2] > r[0]), "the fill was written as nothing: {rects:?}");
-    }
+    let err = apply(&mut doc, None).expect_err("a box that isn't finite can't be cut");
+    assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("soft mask")), "{err}");
 }
 
 #[test]
@@ -866,5 +864,136 @@ fn one_page_cuts_its_mask_rectangles_into_a_bounded_number_of_pieces() {
     if apply(&mut doc, None).is_ok() {
         let pieces = filled_rects(&saved_group(&doc)).len();
         assert!(pieces <= 4096, "{pieces} pieces written for one page");
+    }
+}
+
+#[test]
+fn a_clip_in_a_soft_mask_group_whose_visible_part_is_under_a_mark_still_clips() {
+    // The first path is the clip, and fills only where it can show, which is under the mark; it
+    // reaches off the page to the left. The clip hides the second fill, far from the mark, so the
+    // mask stays black there and the stroke doesn't show.
+    let paths = b"1 g -20 97 70 10 re W f 150 150 150 150 re f";
+    let before = write_full(&mask_paths(paths), &SaveOptions::default()).unwrap();
+    assert!(!dark_at(before, 240, 240), "the clip hides the second fill before apply");
+    let mut doc = mask_paths(paths);
+    mark(&mut doc, 0, &[[0.0, 95.0, 70.0, 110.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.paths_removed > 0, "{r:?}");
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(!dark_at(bytes, 240, 240), "the clip went with its path, and the second fill now shapes the mask outside the mark");
+}
+
+#[test]
+fn a_cut_along_an_axis_the_ctm_does_not_scale_stays_close_to_the_mark() {
+    // Only y is magnified (1,000 times): the rounding of y operands is worth 0.1 pt, of x ones a
+    // ten-thousandth. Along x, the pieces must reach the mark's edges as closely as for an
+    // unscaled fill.
+    let mut doc = mask_paths(b"1 g 1 0 0 1000 0 0 cm 0 0 300 0.3 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    apply(&mut doc, None).unwrap();
+    let ctm = pdfcraft_content::Matrix([1.0, 0.0, 0.0, 1000.0, 0.0, 0.0]);
+    let pieces: Vec<[f64; 4]> = filled_rects(&saved_group(&doc)).into_iter().map(|r| ctm.bbox(r)).collect();
+    // The pieces beside the mark, within its height.
+    let beside = |p: &&[f64; 4]| p[1] < MARK[3] && p[3] > MARK[1];
+    let left = pieces.iter().filter(beside).map(|p| p[2]).filter(|x| *x <= MARK[0]).fold(f64::MIN, f64::max);
+    let right = pieces.iter().filter(beside).map(|p| p[0]).filter(|x| *x >= MARK[2]).fold(f64::MAX, f64::min);
+    assert!(
+        MARK[0] - left < 0.01 && right - MARK[2] < 0.01,
+        "the x margin grew with the y scale: pieces end at {left} and start at {right}: {pieces:?}"
+    );
+}
+
+#[test]
+fn a_cut_whose_operands_cant_come_near_the_mark_refuses_the_page() {
+    // A million times along y, a y operand's rounding is worth 100 pt: a cut can only clear the
+    // mark by dropping that much of the fill outside it.
+    let mut doc = mask_paths(b"1 g 1 0 0 1000000 0 0 cm 0 0 300 0.0003 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    let err = apply(&mut doc, None).expect_err("the cut would drop the fill far from the mark");
+    assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("soft mask")), "{err}");
+}
+
+#[test]
+fn a_cut_piece_its_operands_cant_hold_refuses_the_page() {
+    // 4,000 times along x, the strip of the fill right of the mark (about 0.15 pt) rounds to no
+    // width as written: dropping it would change the mask outside the mark.
+    let mut doc = mask_paths(b"1 g 4000 0 0 1 0 0 cm 0 0 0.01773775 300 re f");
+    mark(&mut doc, 0, &[MARK], "");
+    let err = apply(&mut doc, None).expect_err("the strip right of the mark would go");
+    assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("soft mask")), "{err}");
+}
+
+#[test]
+fn an_image_sample_reaching_past_a_mark_in_a_soft_mask_group_refuses_the_page() {
+    // One white sample fills the page: clearing it, because the mark meets it, would make the mask
+    // black everywhere and hide the stroke far from the mark.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /XObject << /Im0 8 0 R >> >>",
+        b"q 300 0 0 300 0 0 cm /Im0 Do Q",
+    );
+    let image = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\xff");
+    let mut doc = one_page(
+        b"q /GS1 gs 0 0 0 RG 2 w 200 200 m 280 280 l S Q",
+        "/ExtGState << /GS1 << /SMask << /S /Luminosity /BC [0] /G 7 0 R >> >> >>",
+        vec![group, image],
+    );
+    mark(&mut doc, 0, &[MARK], "");
+    let err = apply(&mut doc, None).expect_err("the cleared sample would hide the stroke");
+    assert!(matches!(&err, RedactError::PageRefused { reason, .. } if reason.contains("soft mask")), "{err}");
+
+    // On the page, outside a mask, the sample is still cleared as before.
+    let image = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\xff");
+    let mut doc = one_page(b"q 300 0 0 300 0 0 cm /Im0 Do Q", "/XObject << /Im0 7 0 R >>", vec![image]);
+    mark(&mut doc, 0, &[MARK], "");
+    assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1);
+}
+
+#[test]
+fn an_image_a_mask_group_with_its_subtype_by_reference_draws_elsewhere_keeps_its_page_resource() {
+    // As `an_image_a_resourceless_mask_group_draws_elsewhere_keeps_its_page_resource`, with the
+    // group's /Subtype given by reference (object 9), which a reader follows.
+    let group = stream(
+        "/Type /XObject /Subtype 9 0 R /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >>",
+        b"q 50 0 0 50 200 200 cm /Im1 Do Q",
+    );
+    let image = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", b"\xff");
+    let mut doc = one_page(
+        b"q 10 0 0 10 10 97 cm /Im1 Do Q q /GS1 gs 0 0 0 RG 2 w 200 200 m 280 280 l S Q",
+        "/XObject << /Im1 8 0 R >> /ExtGState << /GS1 << /SMask << /S /Luminosity /BC [0] /G 7 0 R >> >> >>",
+        vec![group, image, b"/Form".to_vec()],
+    );
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(dark_at(before, 240, 240), "the stroke shows where the group draws the image");
+    mark(&mut doc, 0, &[MARK], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert!(r.images_removed > 0, "{r:?}");
+    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(dark_at(bytes, 240, 240), "the group lost the image it draws outside the mark");
+}
+
+#[test]
+fn a_form_the_page_lists_but_never_draws_does_not_keep_the_original_group() {
+    // As `a_form_naming_the_mask(true)`, but the page never draws the form (object 8): its state,
+    // which it selects itself, names the original group, which no page then shows.
+    let group = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F1 5 0 R >> >>",
+        b"1 g BT /F1 10 Tf 10 100 Td (SMASKSECRET) Tj ET",
+    );
+    let form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /ExtGState << /GSF << /SMask << /S /Luminosity /G 7 0 R >> >> >> >>",
+        b"q /GSF gs 0 0 0.6 rg 200 200 20 20 re f Q",
+    );
+    let mut doc = one_page(
+        b"q /GS0 gs 0 0 0.6 rg 0 0 300 300 re f Q",
+        "/ExtGState << /GS0 << /SMask << /S /Luminosity /G 7 0 R >> >> >> /XObject << /Fm1 8 0 R >>",
+        vec![group, form],
+    );
+    mark(&mut doc, 0, &[MARK], "");
+    match apply(&mut doc, None) {
+        Err(e) => assert!(matches!(&e, RedactError::Refused(reason) if reason.contains("soft mask")), "{e}"),
+        Ok(_) => {
+            let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+            assert!(!bytes.windows(11).any(|w| w == b"SMASKSECRET"), "apply succeeded, and the original group's text survived the save");
+        }
     }
 }

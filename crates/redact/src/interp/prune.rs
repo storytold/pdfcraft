@@ -83,10 +83,7 @@ fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict, states: &
             let Object::Stream(s) = &*obj else { continue };
             // A /Resources that isn't a dictionary (null, or a missing object) is no resources of
             // its own, as for `resource_ops` and the interpreter.
-            if s.dict.name(b"Subtype") != Some(b"Form")
-                || s.dict.get(b"Resources").is_some_and(|r| doc.resolve(r).as_dict().is_some())
-                || !seen.insert(r)
-            {
+            if !is_form(doc, &s.dict) || s.dict.get(b"Resources").is_some_and(|r| doc.resolve(r).as_dict().is_some()) || !seen.insert(r) {
                 continue;
             }
             if depth < MAX_DEPTH {
@@ -274,10 +271,10 @@ fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
     let mut found: Vec<ObjRef> = Vec::new();
     let mut fonts: Vec<Dict> = Vec::new();
     for (_, x) in res_dict(doc, res, b"XObject").iter() {
-        found.extend(x.as_ref().filter(|_| matches!(&*doc.resolve(x), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form"))));
+        found.extend(x.as_ref().filter(|_| matches!(&*doc.resolve(x), Object::Stream(s) if is_form(doc, &s.dict))));
     }
     for (_, p) in res_dict(doc, res, b"Pattern").iter() {
-        found.extend(p.as_ref().filter(|_| matches!(&*doc.resolve(p), Object::Stream(s) if s.dict.int(b"PatternType") == Some(1))));
+        found.extend(p.as_ref().filter(|_| matches!(&*doc.resolve(p), Object::Stream(s) if pattern_type(doc, &s.dict) == Some(1))));
     }
     for (_, f) in res_dict(doc, res, b"Font").iter() {
         let font = doc.resolve(f);
@@ -490,7 +487,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
             // A tiling pattern's own /Resources can name a doomed group as a form's can.
-            if form.dict.name(b"Subtype") != Some(b"Form") && form.dict.int(b"PatternType") != Some(1) {
+            if !is_form(doc, &form.dict) && pattern_type(doc, &form.dict) != Some(1) {
                 continue;
             }
             let Some(mut res) = form.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()) else { continue };
@@ -630,7 +627,7 @@ fn read_resource_ops(doc: &Document, budget: &mut DecodeBudget, res: &Dict, cont
         if let Some(r) = drawn
             && seen.insert(r)
             && let Object::Stream(s) = &*doc.get(r)
-            && s.dict.name(b"Subtype") == Some(b"Form")
+            && is_form(doc, &s.dict)
             && s.dict.get(b"Resources").is_none_or(|r| doc.resolve(r).as_dict().is_none())
         {
             // Past what the page may read where the budget refused it; a form that doesn't decode
@@ -722,43 +719,80 @@ pub(crate) fn masks_with(doc: &Document, state: &Object, groups: &HashSet<ObjRef
     soft_mask_group(doc, state).is_some_and(|g| groups.contains(&g))
 }
 
-/// The soft-mask groups the pages can still draw (#7884): each that a graphics state names as its
-/// soft mask's group, in a page's resources (inherited ones included), or in the /Resources of a
-/// form, tiling pattern or group those list, however deep. [`unlink_doomed`] has taken from those
-/// what nothing selects any more. A Type 3 font's /Resources are not followed: the cleanup doesn't
-/// reach a font listed only under a group or pattern, so a state listed there may be one nothing
-/// took out, and the group it names counts as held from elsewhere (the redaction refuses). A group
-/// held only from elsewhere -- a kept annotation's appearance, a private key -- is not among
-/// them, as object numbers.
+/// The soft-mask groups the pages can still draw (#7884): each a `gs` in a page's content selects
+/// a soft mask's group with, or in the content of a form it draws with `Do`, a tiling pattern it
+/// paints with `scn`/`SCN`, or such a group, however deep, each read with its own /Resources or,
+/// without them, its caller's. Only what is drawn counts, not what is listed: a form a page lists
+/// but never draws may select the original group itself, and a full save would keep it. A Type 3
+/// font's glyphs are not followed, and a stream that doesn't decode within a page's allowance is
+/// not read, so a group drawn only through those counts as held from elsewhere (the redaction
+/// refuses), as does one held only from elsewhere -- a kept annotation's appearance, a private
+/// key. As object numbers.
 pub(crate) fn groups_pages_draw(doc: &Document) -> HashSet<u32> {
+    /// The most streams read with a given resource dictionary, all pages together.
+    const MAX_WALKED: usize = 1_000_000;
     let mut groups = HashSet::new();
-    let mut seen = HashSet::new();
-    let mut pending: Vec<Dict> =
-        pdfcraft_model::pages(doc).iter().filter_map(|p| p.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned())).collect();
-    while let Some(res) = pending.pop() {
-        let mut holders: Vec<ObjRef> = Vec::new();
-        for (_, state) in res_dict(doc, &res, b"ExtGState").iter() {
-            if let Some(g) = soft_mask_group(doc, state) {
-                groups.insert(g.num);
-                holders.push(g);
+    // Each resource dictionary content is read with: its form XObjects, ExtGStates and patterns.
+    let mut scopes: Vec<[Dict; 3]> = Vec::new();
+    let scope_of = |res: &Dict| [res_dict(doc, res, b"XObject"), res_dict(doc, res, b"ExtGState"), res_dict(doc, res, b"Pattern")];
+    // A stream with /Resources of its own is read once; one without, once for each caller's.
+    let mut seen: HashSet<(ObjRef, Option<usize>)> = HashSet::new();
+    for (index, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let mut budget = DecodeBudget::page();
+        let Ok((_, data)) = crate::page_streams_within(doc, &page.dict, index, &mut budget) else { continue };
+        let res = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+        scopes.push(scope_of(&res));
+        let mut pending: Vec<(Vec<u8>, usize)> = vec![(Pieces::join(&data).data().to_vec(), scopes.len() - 1)];
+        while let Some((data, scope)) = pending.pop() {
+            for op in pdfcraft_content::ops(&data) {
+                let Some(name) = op.last_name() else { continue };
+                let [xobjects, states, patterns] = &scopes[scope];
+                let drawn = match op.op.as_slice() {
+                    b"Do" => xobjects.get(name).and_then(Object::as_ref).and_then(|r| referent(doc, r)),
+                    b"gs" => {
+                        let g = states.get(name).and_then(|state| soft_mask_group(doc, state));
+                        groups.extend(g.map(|g| g.num));
+                        g
+                    }
+                    b"scn" | b"SCN" => patterns.get(name).and_then(Object::as_ref).and_then(|r| referent(doc, r)),
+                    _ => None,
+                };
+                let Some(r) = drawn else { continue };
+                let obj = doc.get(r);
+                let Object::Stream(s) = &*obj else { continue };
+                // A group is read as a form whatever its /Subtype says; an image or a shading
+                // pattern draws no content.
+                if !op.is("gs") && !is_form(doc, &s.dict) && pattern_type(doc, &s.dict) != Some(1) {
+                    continue;
+                }
+                let own = s.dict.get(b"Resources").and_then(|o| doc.resolve(o).as_dict().cloned());
+                if seen.len() >= MAX_WALKED || !seen.insert((r, if own.is_some() { None } else { Some(scope) })) {
+                    continue;
+                }
+                let Ok(content) = budget.decode(&doc.with_direct_parms(s)) else { continue };
+                let inner = match own {
+                    Some(res) => {
+                        scopes.push(scope_of(&res));
+                        scopes.len() - 1
+                    }
+                    None => scope,
+                };
+                pending.push((content, inner));
             }
-        }
-        holders.extend(res_dict(doc, &res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()));
-        holders.extend(res_dict(doc, &res, b"Pattern").iter().filter_map(|(_, v)| v.as_ref()));
-        for r in holders {
-            if !seen.insert(r.num) {
-                continue;
-            }
-            let held = doc.resolve(&Object::Ref(r));
-            let dict = match &*held {
-                Object::Stream(s) => &s.dict,
-                Object::Dict(d) => d,
-                _ => continue,
-            };
-            pending.extend(dict.get(b"Resources").and_then(|o| doc.resolve(o).as_dict().cloned()));
         }
     }
     groups
+}
+
+/// Whether a stream's `/Subtype` is `/Form`, written in place or by reference: a reader follows
+/// the reference, so a soft mask's group or a form named that way draws all the same (#7884).
+fn is_form(doc: &Document, dict: &Dict) -> bool {
+    dict.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Form".as_slice()))
+}
+
+/// A stream's `/PatternType`, written in place or by reference.
+fn pattern_type(doc: &Document, dict: &Dict) -> Option<i64> {
+    dict.get(b"PatternType").and_then(|t| doc.resolve(t).as_int())
 }
 
 /// The group of the soft mask a graphics state sets, when it names one by reference, through any

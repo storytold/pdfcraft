@@ -241,6 +241,33 @@ pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
 }
 
+/// Whether every sample of image `s`, drawn at `ctm`, that [`clear`] clears (one whose box meets
+/// one of `rects`) lies where `within` holds for its box. In a soft mask's group a cleared sample
+/// changes the mask everywhere it reaches, so one that reaches past a mark changes it outside the
+/// mark too (#7884). `false` when the image's size can't be read.
+pub(crate) fn cleared_samples_within(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], within: impl Fn([f64; 4]) -> bool) -> bool {
+    let (Some(w), Some(h)) = (int_entry(doc, &s.dict, b"Width"), int_entry(doc, &s.dict, b"Height")) else { return false };
+    if w <= 0 || h <= 0 || (w as u64).checked_mul(h as u64).is_none_or(|n| n > MAX_PIXELS) {
+        return false;
+    }
+    let (w, h) = (w as usize, h as usize);
+    for j in 0..h {
+        // As `decode_and_clear` places them: row 0 at the top.
+        let v0 = 1.0 - (j + 1) as f64 / h as f64;
+        let v1 = 1.0 - j as f64 / h as f64;
+        if !rects.iter().any(|r| overlaps(*r, ctm.bbox([0.0, v0, 1.0, v1]), 0.0)) {
+            continue;
+        }
+        for i in 0..w {
+            let pixel_box = ctm.bbox([i as f64 / w as f64, v0, (i + 1) as f64 / w as f64, v1]);
+            if rects.iter().any(|r| overlaps(*r, pixel_box, 0.0)) && !within(pixel_box) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// What the stream's filter chain says about the codecs this path can clear. `None` when the
 /// image cannot be decoded at all, which the caller answers by removing it whole. A fax or JBIG2
 /// codec must be the last filter; a DCT codec must be the only one, since its decoder reads the
