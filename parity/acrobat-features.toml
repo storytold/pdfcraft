@@ -8240,11 +8240,11 @@ title = "PDF/E"
 area = "K"
 tier = "P2"
 milestone = "M11"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["standards.pdfa"]
+tools = ["pdfa_verify"]
+evidence = ["crates/preflight/src/tests.rs::standards_identification_reads_pdfe1_by_namespace", "crates/preflight/src/tests.rs::pdfe_identification_requires_a_valid_exact_declaration", "apps/pdfcraft-cli/tests/it/info_standards.rs::info_names_the_declared_pdfe_level", "crates/automation/tests/it/automation.rs::pdfe_declaration_through_tools", "crates/ui-egui/tests/it/compare.rs::pdfa_dialog_shows_a_declared_pdfe"]
+notes = "PDF/E-1 declaration/identification only: the exact XMP declaration is read and exposed through the existing standards surfaces; no PDF/E verifier or converter. compliant remains PDF/A-only."
 
 [[feature]]
 id = "optimize.pdfvt"
@@ -8279,8 +8279,8 @@ milestone = "M11"
 status = "partial"
 commands = ["standards.pdfa"]
 tools = ["pdfa_verify"]
-evidence = ["crates/automation/tests/it/automation.rs::pdfa_through_tools", "crates/ui-egui/tests/it/compare.rs::pdfa_dialog_verifies_and_converts"]
-notes = "Declared PDF/A, PDF/UA and output intents shown in the PDF/A dialog and returned by pdfa_verify."
+evidence = ["crates/automation/tests/it/automation.rs::pdfa_through_tools", "crates/ui-egui/tests/it/compare.rs::pdfa_dialog_verifies_and_converts", "apps/pdfcraft-cli/tests/it/info_standards.rs::info_names_the_declared_pdfe_level", "crates/automation/tests/it/automation.rs::pdfe_declaration_through_tools", "crates/ui-egui/tests/it/compare.rs::pdfa_dialog_shows_a_declared_pdfe"]
+notes = "Declared PDF/A, PDF/UA, PDF/E-1 and output intents shown in the PDF/A dialog and returned by pdfa_verify; PDF/E-1 declaration/identification only, with no verifier or converter. compliant remains PDF/A-only."
 
 [[feature]]
 id = "optimize.remove-standards-id"
