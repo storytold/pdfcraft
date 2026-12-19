@@ -24,12 +24,13 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   CC-BY-SA-4.0, fetched by `cargo xtask models`; found via `$PDFCRAFT_MODELS` or `models/`
   beside the executable — see ATTRIBUTION.toml), and — off the web build —
   `tesseract::TesseractCli`, which drives an installed `tesseract` binary as an external
-  process: never linked, bundled or downloaded. Implementations are shared across threads
+  process. An opt-in [Windows x64 package](../../packaging/windows/OFFLINE-OCR.md) can
+  supply the executable and models. Implementations are shared across threads
   (`Send + Sync`); nothing spawns on wasm32.
-- **The tesseract process is fenced in.** The program comes from a user-configured location or
-  the PATH, never from document data (the engine validates a configured path as an absolute
+- **The tesseract process is fenced in.** The program comes from a user-configured location,
+  the offline package or the PATH, never from document data (the engine validates a configured path as an absolute
   path to an existing executable file before it is used). The language code is allow-listed
-  (`tesseract::language_code`, 12 codes) before anything reaches a process; the page image
+  (`tesseract::language_code`) before anything reaches a process; the page image
   goes to a private temp file (a fresh 0700 directory holding a 0600 file on Unix) that is
   deleted afterwards; the run has a 120 s timeout, a 64 MiB output cap and a 50 000-word
   reading cap (an incomplete reading is rejected rather than applied); every failure comes back through `OcrError` with its cause named. A configured
