@@ -501,28 +501,35 @@ impl DisplayOrder<usize> for AuditRows<'_> {
 
 impl ItemSource<usize> for AuditRows<'_> {}
 
-/// The audit's explanation over its table, read from `rows` each pass. While `pending`, the table is empty and says it is measuring,
-/// so no other document's or earlier edit's figures pass for the active document's.
+/// The audit's explanation and result, read each pass. A pending or unavailable measurement
+/// shows its status instead of figures from another document or a previous edit.
 fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>, pending: Arc<AtomicBool>) -> Param {
     Param::custom("space-audit", tl!("Space Audit"), move |ui, _fields, _cx| {
         let pending = pending.load(Ordering::Acquire);
-        let lines = if pending { Vec::new() } else { audit_lines(&rows.read().unwrap_or_else(PoisonError::into_inner)) };
+        let lines = if pending {
+            None
+        } else {
+            let rows = rows.read().unwrap_or_else(PoisonError::into_inner);
+            (!rows.is_empty()).then(|| audit_lines(&rows))
+        };
         let shown = Stack::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("What takes up the space in this file, by kind of content.")).show(ui);
-            if pending {
-                Text::new(tl!("Measuring…")).show(ui);
-            }
+            let Some(lines) = lines.as_deref() else {
+                let status = if pending { tl!("Measuring…") } else { tl!("Space usage is unavailable for this file.") };
+                Text::new(status).show(ui);
+                return None;
+            };
             let columns = vec![
                 ColumnSpec::new(DESCRIPTION, tl!("Description"), ColumnWidth::Content),
                 ColumnSpec::new(BYTES, tl!("Bytes"), ColumnWidth::Content).numeric(),
                 ColumnSpec::new(PERCENTAGE, tl!("Percentage"), ColumnWidth::Content).numeric(),
             ];
-            Table::<usize>::new(tl!("Space Audit"), columns)
+            let table = Table::<usize>::new(tl!("Space Audit"), columns)
                 .select(SelectMode::None)
                 .sizing(Sizing::Content)
                 .natural_height(true)
                 .striped(true)
-                .show_items(ui, &AuditRows(&lines), &mut |at, icx| {
+                .show_items(ui, &AuditRows(lines), &mut |at, icx| {
                     let Some(line) = lines.get(*at) else { return ListRow::new("") };
                     ListRow::new(line.description.clone())
                         .cells(icx.cells())
@@ -530,9 +537,10 @@ fn audit_row(rows: Arc<RwLock<Vec<SpaceUse>>>, pending: Arc<AtomicBool>) -> Para
                         .cell(BYTES, line.bytes.clone())
                         .cell(PERCENTAGE, line.percentage.clone())
                 })
-                .response
+                .response;
+            Some(table)
         });
-        shown.inner.unwrap_or(shown.output)
+        shown.inner.flatten().unwrap_or(shown.output)
     })
     .full_width()
 }
@@ -872,6 +880,33 @@ mod tests {
         pass(&mut app, &ctx);
         assert!(app.space_audit_of.is_some_and(|(id, _)| id == second));
         assert!(!app.space_audit_pending.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn an_unavailable_space_audit_does_not_report_zero_bytes() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
+            crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+            let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+            app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+            app.open_bytes(&cc.egui_ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
+            let (_, id) = app.active_ids().unwrap();
+            let key = (id, app.session.get(id).unwrap().edit_generation());
+            // An unavailable document's audit job reports an empty result. Submit that result
+            // through the real queue, so the dialog goes from pending to completed normally.
+            app.space_audit_jobs.submit(key, Priority::BACKGROUND, |_| Vec::new());
+            open_space_audit(&mut app, &cc.egui_ctx, false);
+            app
+        });
+        h.run_steps(2);
+        h.get_by_label("Measuring…");
+        assert!(h.query_by_label("Space usage is unavailable for this file.").is_none());
+        jobs.run_all();
+        h.run_steps(3);
+        h.get_by_label("Space usage is unavailable for this file.");
+        assert!(h.query_by_label("Measuring…").is_none());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none());
     }
 
     /// Cancelling while a queued optimization is waiting must reach its worker before it saves a copy.

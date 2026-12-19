@@ -14,13 +14,13 @@
 //! The packet is edited as text, touching only the property that changed: everything else in it
 //! (other schemas, padding, unknown properties) stays byte for byte. A file without XMP gets
 //! none, and a packet this can't edit safely (not UTF-8, no `rdf:RDF`, too large to decode) is
-//! left as it was, unless Title or Author changes: then it would go on showing the old value, so
-//! it is dropped (see [`would_go_stale`]).
+//! left as it was. Title or Author changes are refused when the packet cannot keep them in step
+//! (see [`would_go_stale`]).
 
 use std::cell::RefCell;
 use std::sync::{Arc, Weak};
 
-use pdfcraft_cos::{Document, Object, PdfString, Stream};
+use pdfcraft_cos::{Document, Object, Stream};
 
 use crate::OrganizeError;
 use crate::pdfx::esc;
@@ -89,18 +89,9 @@ pub(crate) fn sync_info(doc: &mut Document, key: &str, value: &str) -> Result<()
     .map(|_| ())
 }
 
-/// Whether setting the information entry `key` to `value` would leave the catalog's XMP packet
-/// stating the old value, so it must go ([`drop_packet`]): Title or Author changes, and
-/// [`sync_info`] can't keep the packet right. It leaves a packet it can't read (not UTF-8, a
-/// filter it can't decode, past [`MAX_XMP`]) as it was, and a property it can't rewrite in place
-/// (an attribute with no `rdf:RDF` end tag to add an element before), and adds the new `dc:`
-/// property beside the old one where the packet declares Dublin Core under another prefix. A
-/// packet that binds `dc` to another namespace anywhere goes too: its first `dc:title` may be that
-/// schema's, with Dublin Core's further on. Asked before the change, while the old value can still
-/// be read.
-///
-/// Only Title and Author: they are what viewers that read XMP first show in their title bar and
-/// file lists, and dropping the packet also drops everything else it states.
+/// Whether changing Title or Author would leave the existing packet out of sync. Refuse before
+/// changing anything when the packet cannot be read or rewritten, or when its Dublin Core
+/// prefixes prevent the editor from safely replacing the relevant property.
 pub(crate) fn would_go_stale(doc: &Document, key: &str, value: &str) -> bool {
     let Some((name, ns, shape)) = property(key).filter(|_| matches!(key, "Title" | "Author")) else { return false };
     if crate::info(doc, key).unwrap_or_default().trim() == value {
@@ -113,23 +104,8 @@ pub(crate) fn would_go_stale(doc: &Document, key: &str, value: &str) -> bool {
         && decoded_packet(&obj).is_none_or(|xmp| {
             binds_namespace_elsewhere(&xmp, DC, name)
                 || binds_prefix_elsewhere(&xmp, "dc", DC)
-                || (has_property(&xmp, name) && set_property(&xmp, name, ns, shape, value).is_none())
+                || ((!value.is_empty() || has_property(&xmp, name)) && set_property(&xmp, name, ns, shape, value).is_none())
         })
-}
-
-/// Remove the catalog's XMP packet (see [`would_go_stale`]), after `key` changed in `/Info`. What
-/// [`crate::info`] reads from the packet for the other keys it mirrors moves to `/Info` first, so
-/// it isn't lost; the values `/Info` has of its own stay as they are.
-pub(crate) fn drop_packet(doc: &mut Document, key: &str) -> Result<(), OrganizeError> {
-    for k in crate::STANDARD_INFO_KEYS.into_iter().filter(|k| *k != key) {
-        let Some(v) = info_value(doc, k).filter(|_| crate::info_entry(doc, k).is_none()) else { continue };
-        crate::set_info_entry(doc, k.as_bytes(), Some(Object::String(PdfString::text(&v))))?;
-    }
-    let Some(root) = doc.root() else { return Ok(()) };
-    doc.update_dict(root, |c| {
-        c.remove(b"Metadata");
-    })?;
-    Ok(())
 }
 
 /// Remove the `pdfx:` copies of the custom properties `keys` (see [`sync_info`]), unless the packet

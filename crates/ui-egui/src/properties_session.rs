@@ -387,6 +387,49 @@ mod tests {
     }
 
     #[test]
+    fn an_unsupported_xmp_packet_refuses_the_properties_batch_and_keeps_the_draft() {
+        // Original synthetic metadata in ordinary UTF-16 XML (not an encoding our editor writes).
+        let xml = concat!(
+            "<x:xmpmeta xmlns:x='adobe:ns:meta/'>",
+            "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>",
+            "<rdf:Description rdf:about='' xmlns:dc='http://purl.org/dc/elements/1.1/'>",
+            "<dc:title><rdf:Alt><rdf:li xml:lang='x-default'>Original</rdf:li></rdf:Alt></dc:title>",
+            "<dc:rights><rdf:Alt><rdf:li xml:lang='x-default'>Example rights note</rdf:li></rdf:Alt></dc:rights>",
+            "</rdf:Description></rdf:RDF></x:xmpmeta>"
+        );
+        let packet: Vec<u8> = [0xff, 0xfe].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let bytes = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>")
+            .stream("/Type /Metadata /Subtype /XML", packet)
+            .obj("<< /Title (Original) /Subject (Original subject) >>")
+            .trailer_entry("/Info 5 0 R")
+            .build();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "properties.pdf", None, bytes).unwrap();
+        let (_, id) = app.active_ids().unwrap();
+        let original = app.session.get(id).unwrap().bytes.clone();
+        let generation = app.session.get(id).unwrap().edit_generation();
+        app.open_properties(&ctx, PropsTab::Description);
+        assert!(app.prepare_properties(&ctx));
+        set_field(&mut app, &ctx, "title", json!("Draft title"));
+        set_field(&mut app, &ctx, "subject", json!("Draft subject"));
+        assert!(!app.finish_properties(&ctx));
+        assert!(app.last_edit_refusal.as_deref().is_some_and(|notice| notice.contains("XMP metadata")));
+        let doc = app.session.get(id).unwrap();
+        assert_eq!(doc.bytes, original);
+        assert_eq!(doc.edit_generation(), generation);
+        assert_eq!(doc.info_value("Title").as_deref(), Some("Original"));
+        assert_eq!(doc.info_value("Subject").as_deref(), Some("Original subject"));
+        assert!(!doc.dirty && doc.can_undo().is_none());
+        let (fields, _) = app.properties_fields().unwrap();
+        assert_eq!(fields.text("title"), Some("Draft title"));
+        assert_eq!(fields.text("subject"), Some("Draft subject"));
+    }
+
+    #[test]
     /// A session opened on another document cannot commit while that document is the active one.
     fn buffers_from_another_document_cannot_commit() {
         let (mut app, ctx) = app();
