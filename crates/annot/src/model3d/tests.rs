@@ -112,8 +112,19 @@ fn shown_positions_follow_the_inspectors_rules() {
             b"<< /Type /Annot /Subtype /3D /Rect [0 0 1 1] >>".to_vec(),
         ],
     );
-    assert_eq!(shown_model_3d_positions(&d), Ok(vec![(0, 1), (0, 4)]));
+    assert_eq!(positions(&d), vec![(0, 1), (0, 4)]);
     assert_eq!(model_3d_annotations(&d, 0), Ok(vec![1, 2, 3, 4]));
+}
+
+#[test]
+fn a_type_other_than_annot_is_not_a_3d_annotation_as_in_the_inspector() {
+    // A `/Type /Font` with a 3D subtype is skipped; a null or dangling `/Type` is absent.
+    let d = doc(
+        "[<< /Type /Font /Subtype /3D /Rect [0 0 1 1] >> << /Type null /Subtype /3D /Rect [0 0 1 1] >> << /Type 99 0 R /Subtype /3D /Rect [0 0 1 1] >> << /Subtype /3D /Rect [0 0 1 1] >>]",
+        &[],
+    );
+    assert_eq!(model_3d_annotations(&d, 0), Ok(vec![1, 2, 3]));
+    assert_eq!(positions(&d), vec![(0, 1), (0, 2), (0, 3)]);
 }
 
 #[test]
@@ -127,7 +138,24 @@ fn an_annots_array_two_pages_share_is_counted_on_the_first() {
         b"[<< /Type /Annot /Subtype /3D /Rect [0 0 1 1] >>]".to_vec(),
         b"<< /Type /Annot /Subtype /3D /Rect [0 0 1 1] >>".to_vec(),
     ]);
-    assert_eq!(shown_model_3d_positions(&d), Ok(vec![(0, 0), (2, 0), (2, 1)]));
+    assert_eq!(positions(&d), vec![(0, 0), (2, 0), (2, 1)]);
+}
+
+/// The `(page, position)` of each shown 3D annotation, without its rectangle.
+fn positions(d: &Document) -> Vec<(usize, usize)> {
+    shown_model_3d_positions(d).expect("lists").into_iter().map(|s| (s.page, s.index)).collect()
+}
+
+#[test]
+fn shown_models_carry_their_rect_and_a_reference_chain_is_one_model() {
+    // 4 0 R is listed directly and through 5 0 R, a reference to it: one model, counted where first
+    // listed. Its /Rect is normalized; one without four numbers has none.
+    let d = doc(
+        "[4 0 R 5 0 R << /Type /Annot /Subtype /3D /Rect [0 0 1] >>]",
+        &[b"<< /Type /Annot /Subtype /3D /Rect [30 40 10 20] >>".to_vec(), b"4 0 R".to_vec()],
+    );
+    let shown = shown_model_3d_positions(&d).expect("lists");
+    assert_eq!(shown, [Shown3d { page: 0, index: 0, rect: Some([10.0, 20.0, 30.0, 40.0]) }, Shown3d { page: 0, index: 2, rect: None }]);
 }
 
 #[test]
@@ -136,5 +164,5 @@ fn at_most_1024_shown_3d_annotations_are_listed() {
     let d = doc(&format!("[{}]", one.repeat(MAX_SHOWN_3D + 1)), &[]);
     let shown = shown_model_3d_positions(&d).expect("lists");
     assert_eq!(shown.len(), MAX_SHOWN_3D);
-    assert_eq!(shown.last(), Some(&(0, MAX_SHOWN_3D - 1)));
+    assert_eq!(shown.last(), Some(&Shown3d { page: 0, index: MAX_SHOWN_3D - 1, rect: Some([0.0, 0.0, 1.0, 1.0]) }));
 }

@@ -43,6 +43,7 @@ impl Automation {
         let prc = PrcFile::parse(&model.data).map_err(|e| failed(format!("the 3D model could not be read: {e}")))?;
         let meshes = assemble(&prc).map_err(failed)?;
         let annot = doc.info.annots_3d.iter().find(|m| m.page == page && m.index == index);
+        let centre = Bounds::of(&meshes).map_or([0.0; 3], |b| b.centre());
         let framing = ["direction", "perspective", "orbit"].iter().any(|k| a.get(k).is_some());
         let chosen = match a.opt_str("view")? {
             // A saved view has its own camera and projection: framing arguments would be ignored.
@@ -52,7 +53,12 @@ impl Automation {
             Some("saved") => Some(annot.and_then(|m| m.view).ok_or_else(|| failed("this 3D model has no saved view; use view \"fit\""))?),
             Some("fit") => None,
             Some(_) => return Err(Args::wrong("view", "\"saved\" or \"fit\"")),
-            None if !framing => annot.and_then(|m| m.view),
+            // The saved view is only the default: one whose camera can't be built (a /CO so
+            // small the eye and the target coincide, say) falls back to the fitted view, as
+            // before saved views were read. Asked for by name, the same view is an error.
+            None if !framing => annot
+                .and_then(|m| m.view)
+                .filter(|view| Camera::from_view(view.camera_to_world, view.center_of_orbit, lens(view.projection), [1.0, 1.0], centre).is_ok()),
             None => None,
         };
         let saved = chosen.zip(annot);
@@ -63,7 +69,6 @@ impl Automation {
         let mut options = RenderOptions { width, height, ..RenderOptions::default() };
         let camera = match (saved, a.get("orbit")) {
             (Some((view, _)), _) => {
-                let centre = Bounds::of(&meshes).map_or([0.0; 3], |b| b.centre());
                 // The lens is converted for the image's own sides, so the view's scaled side
                 // shows what it says even when the image is not the annotation's shape.
                 let size = [f64::from(width), f64::from(height)];

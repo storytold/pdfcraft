@@ -250,6 +250,11 @@ pub enum Projection3d {
     Perspective { fov: f64, scaled: Dimension3d },
     /// Orthographic: `scale` (`/OS`) is points per world unit across the annotation's `scaled`
     /// dimension (`/OB`), relative to that dimension's length.
+    ///
+    /// Not spec behaviour: ISO 32000-2 Table 316 defaults `/OB` to `/Absolute` (the scale in
+    /// default user space units, whatever the annotation's size), which is not supported yet.
+    /// A missing `/OB`, and `/Absolute`, are read as `/W`, so such a view can come out at a
+    /// different scale than other viewers show.
     Orthographic { scale: f64, scaled: Dimension3d },
 }
 

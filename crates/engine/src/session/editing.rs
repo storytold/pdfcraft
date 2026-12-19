@@ -965,15 +965,17 @@ impl Session {
 
 /// Moves each listed 3D annotation to its current `/Annots` position, after comments were added
 /// or removed around it. `false`, leaving `list` as it was, when the pages no longer show the
-/// same 3D annotations on the same pages (one was added, deleted or moved): the caller then
-/// inspects the file again.
+/// same 3D annotations on the same pages (one was added, deleted, moved, or another put in its
+/// place, which its `/Rect` tells): the caller then inspects the file again. A model without a
+/// usable `/Rect` can't be told apart, so it too is inspected again.
 fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::Document) -> bool {
     let Ok(now) = pdfcraft_annot::shown_model_3d_positions(cos) else { return false };
-    if now.len() != list.len() || list.iter().zip(&now).any(|(a, &(page, _))| a.page != page) {
+    let same = |a: &pdfcraft_render::Annot3d, n: &pdfcraft_annot::Shown3d| a.page == n.page && n.rect.is_some_and(|r| r.map(|v| v as f32) == a.rect);
+    if now.len() != list.len() || !list.iter().zip(&now).all(|(a, n)| same(a, n)) {
         return false;
     }
-    for (a, &(_, index)) in list.iter_mut().zip(&now) {
-        a.index = index;
+    for (a, n) in list.iter_mut().zip(&now) {
+        a.index = n.index;
     }
     true
 }

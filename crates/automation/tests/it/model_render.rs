@@ -123,6 +123,23 @@ fn a_model_is_drawn_as_its_saved_view_shows_it_unless_asked_to_fit() {
 }
 
 #[test]
+fn a_saved_view_whose_camera_cant_be_built_falls_back_to_fit_unless_asked_for() {
+    let (dir, mut a) = setup("view-tiny-co");
+    // A centre of orbit so small that the eye and the target coincide.
+    let view = "/3DV << /Type /3DView /XN (Top) /C2W [1 0 0 0 1 0 0 0 -1 0 0 10] /CO 1e-20 \
+                /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0 0 1] >> >>";
+    std::fs::write(dir.join("in/tiny.pdf"), pdf_with("PRC", TRIANGLE_PRC_HEX, view)).unwrap();
+    let doc = open(&mut a, "tiny.pdf");
+    // Not asked for, the saved view gives way to the fitted one: white, not the view's blue.
+    let out = a.call("model_render", &json!({ "doc": doc, "page": 1, "width": 64, "height": 64 })).unwrap();
+    let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
+    assert_eq!(rgb(data, 1, 1), [255, 255, 255], "the fitted view's background");
+    // Asked for by name, the same view is still an error.
+    let err = a.call("model_render", &json!({ "doc": doc, "page": 1, "view": "saved" })).unwrap_err().to_string();
+    assert!(err.contains("coincide"), "{err}");
+}
+
+#[test]
 fn a_compressed_prc_model_is_rebuilt_and_drawn() {
     let (dir, mut a) = setup("prc-compressed");
     std::fs::write(dir.join("in/compressed.pdf"), pdf("PRC", COMPRESSED_TRIANGLE_PRC_HEX)).unwrap();

@@ -217,10 +217,14 @@ impl<'a> Inspector<'a> {
             // costly.
             Object::String(s, _) if s.len() <= MAX_VIEW_NAME_BYTES => {
                 let wanted = text_string(s);
-                let named = |d: &Dictionary| {
-                    let key: &[u8] = if d.has(b"IN") { b"IN" } else { b"XN" };
-                    matches!(d.get(key).map(|o| self.resolve(o)), Ok(Object::String(n, _)) if n.len() <= MAX_VIEW_NAME_BYTES && text_string(n) == wanted)
+                // Only a string `/IN` counts: a null one, or one of another type, is absent
+                // (§7.3.9), and the view is matched by `/XN`.
+                // `Some(matches)` when `key` holds a string, `None` when it is absent.
+                let matches = |d: &Dictionary, key: &[u8]| match d.get(key).map(|o| self.resolve(o)) {
+                    Ok(Object::String(n, _)) => Some(n.len() <= MAX_VIEW_NAME_BYTES && text_string(n) == wanted),
+                    _ => None,
                 };
+                let named = |d: &Dictionary| matches(d, b"IN").or_else(|| matches(d, b"XN")).unwrap_or(false);
                 views.iter().take(MAX_VIEWS_SEARCHED).filter_map(|v| self.dict(v)).find(|d| named(d))
             }
             _ => None,
@@ -261,6 +265,8 @@ impl<'a> Inspector<'a> {
         let projection = match p {
             Some(p) if self.name(p, b"Subtype").as_deref() == Some("O") => Projection3d::Orthographic {
                 scale: p.get(b"OS").ok().and_then(num).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0),
+                // The spec's default, `/Absolute`, is not supported: it and a missing `/OB` are
+                // read as `/W` (see `Projection3d::Orthographic`).
                 scaled: dimension(p.get(b"OB").ok(), Dimension3d::Width),
             },
             Some(p) => Projection3d::Perspective {
