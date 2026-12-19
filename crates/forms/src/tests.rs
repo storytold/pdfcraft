@@ -8491,6 +8491,70 @@ fn page_actions_fixture() -> Document {
 }
 
 #[test]
+fn page_script_authoring_preserves_other_actions_and_promotes_continuations() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /AA << /O 4 0 R /C << /S /JavaScript /JS (close) >> >> >>".into(),
+        "<< /S /GoTo /D [3 0 R /Fit] /Next [5 0 R 6 0 R] >>".into(),
+        "<< /S /Named /N /NextPage /Next 7 0 R >>".into(),
+        "<< /S /JavaScript /JS (tail) >>".into(),
+        "<< /S /JavaScript /JS (first-tail) >>".into(),
+    ]);
+    let page = ObjRef::new(3, 0);
+    let primary = |doc: &Document| {
+        let element = doc.get(page);
+        let aa = doc.resolve(element.as_dict().unwrap().get(b"AA").unwrap());
+        aa.as_dict().unwrap().get(b"O").unwrap().clone()
+    };
+    let read = |doc: &Document| page_action_script(doc, 0, PageEvent::Open).unwrap();
+    assert_eq!(read(&doc).action_type.as_deref(), Some("GoTo"));
+    assert_eq!(read(&doc).chained_actions, Some(3));
+    set_page_action_script(&mut doc, 0, PageEvent::Open, Some("event.value = 'ž';")).unwrap();
+    assert_eq!(read(&doc).script.as_deref(), Some("event.value = 'ž';"));
+    assert_eq!(read(&doc).chained_actions, Some(4));
+    let action = doc.resolve(&primary(&doc));
+    assert_eq!(action.as_dict().unwrap().get(b"Next").and_then(Object::as_ref), Some(ObjRef::new(4, 0)));
+    set_page_action_script(&mut doc, 0, PageEvent::Open, Some("console.println('new');")).unwrap();
+    assert_eq!(read(&doc).script.as_deref(), Some("console.println('new');"));
+    assert_eq!(read(&doc).chained_actions, Some(4));
+    set_page_action_script(&mut doc, 0, PageEvent::Open, None).unwrap();
+    assert_eq!(primary(&doc).as_ref(), Some(ObjRef::new(4, 0)));
+    assert_eq!(page_action_script(&doc, 0, PageEvent::Close).unwrap().script.as_deref(), Some("close"));
+
+    // Removing a primary script with multiple continuations promotes its first continuation,
+    // keeping that action's own chain before the remaining siblings. Do not edit object 5 itself.
+    let mut aa = doc.get(page).as_dict().unwrap().get(b"AA").and_then(|a| doc.resolve(a).as_dict().cloned()).unwrap();
+    let mut script = Dict::new();
+    script.set(b"S".to_vec(), Object::name("JavaScript"));
+    script.set(b"JS".to_vec(), PdfString::text("old"));
+    script.set(b"Next".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(5, 0)), Object::Ref(ObjRef::new(6, 0))]));
+    aa.set(b"O".to_vec(), Object::Dict(script));
+    doc.update_dict(page, |d| d.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+    set_page_action_script(&mut doc, 0, PageEvent::Open, None).unwrap();
+    assert_eq!(read(&doc).action_type.as_deref(), Some("Named"));
+    assert_eq!(crate::scripting::chained_scripts(&doc, Some(primary(&doc))), ["first-tail", "tail"]);
+    assert_eq!(doc.get(ObjRef::new(5, 0)).as_dict().unwrap().get(b"Next").and_then(Object::as_ref), Some(ObjRef::new(7, 0)));
+
+    // A continuation that leads back to the old primary would execute the removed source.
+    let mut aa = doc.get(page).as_dict().unwrap().get(b"AA").and_then(|a| doc.resolve(a).as_dict().cloned()).unwrap();
+    let primary_ref = ObjRef::new(4, 0);
+    doc.update_dict(primary_ref, |d| {
+        d.set(b"S".to_vec(), Object::name("JavaScript"));
+        d.set(b"JS".to_vec(), PdfString::text("old"));
+        d.set(b"Next".to_vec(), Object::Ref(primary_ref));
+    })
+    .unwrap();
+    aa.set(b"O".to_vec(), Object::Ref(primary_ref));
+    doc.update_dict(page, |d| d.set(b"AA".to_vec(), Object::Dict(aa))).unwrap();
+    assert!(read(&doc).chained_actions.is_none());
+    assert!(set_page_action_script(&mut doc, 0, PageEvent::Open, Some("new")).is_err());
+    assert!(set_page_action_script(&mut doc, 0, PageEvent::Open, None).is_err());
+    assert_eq!(primary(&doc).as_ref(), Some(primary_ref));
+    assert_eq!(read(&doc).script.as_deref(), Some("old"));
+}
+
+#[test]
 fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
     let doc = page_actions_fixture();
     let open = page_scripts(&doc, 0, PageEvent::Open);

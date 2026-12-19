@@ -39,6 +39,33 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn page_action_tools_edit_run_remove_and_undo_page_scripts() {
+    let mut a = Automation::new();
+    let id = search_document(&mut a, 2);
+    let page = json!({"doc": id.0, "page":2});
+    let original = json(&mut a, "js_page_actions", page.clone());
+    assert!(original["open"]["script"].is_null());
+    let open = "console.println('opened ž');";
+    let close = "console.println('closed');";
+    let set = json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":2,"event":"open","script":open}));
+    assert_eq!(set["open"]["script"], open);
+    let set = json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":2,"event":"close","script":close}));
+    assert_eq!(set["open"]["script"], open);
+    assert_eq!(set["close"]["script"], close);
+    assert!(json(&mut a, "js_page_actions", json!({"doc":id.0,"page":1}))["open"]["script"].is_null());
+    json(&mut a, "js_page", json!({"doc":id.0,"page":1}));
+    assert_eq!(json(&mut a, "js_page", page.clone())["console"], json!(["opened ž"]));
+    assert_eq!(json(&mut a, "js_page", json!({"doc":id.0,"page":1}))["console"], json!(["closed"]));
+    let removed = json(&mut a, "js_set_page_action", json!({"doc":id.0,"page":2,"event":"open"}));
+    assert!(removed["open"]["script"].is_null());
+    assert_eq!(removed["close"]["script"], close);
+    json(&mut a, "edit_undo", json!({"doc":id.0}));
+    assert_eq!(json(&mut a, "js_page_actions", page)["open"]["script"], open);
+    assert!(a.call("js_set_page_action", &json!({"doc":id.0,"page":2,"event":"bad","script":open})).is_err());
+    assert!(a.call("js_page_actions", &json!({"doc":id.0,"page":3})).is_err());
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

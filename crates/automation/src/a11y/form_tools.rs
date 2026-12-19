@@ -174,6 +174,28 @@ impl Automation {
         Ok(json!({ "scripts": list }))
     }
 
+    pub(crate) fn js_page_actions(&self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let doc = self.doc(a)?;
+        let action = |event| -> Result<Value> {
+            let state = doc.page_action_script(page, event).map_err(|e| failed(e.to_string()))?;
+            Ok(json!({ "type": state.action_type, "script": state.script, "chained_actions": state.chained_actions }))
+        };
+        Ok(json!({ "page": page + 1, "open": action(pdfcraft_engine::PageEvent::Open)?, "close": action(pdfcraft_engine::PageEvent::Close)? }))
+    }
+
+    pub(crate) fn js_set_page_action(&mut self, a: &Args) -> Result<Value> {
+        let event = match a.str("event")? {
+            "open" => pdfcraft_engine::PageEvent::Open,
+            "close" => pdfcraft_engine::PageEvent::Close,
+            _ => return Err(ToolError::InvalidArgs("event must be open or close".into())),
+        };
+        let edit = pdfcraft_engine::Edit::SetPageActionScript { page: self.page(a)?, event, script: a.opt_str("script")?.map(str::to_string) };
+        let id = self.doc(a)?.id;
+        let warnings = self.apply_with_warnings(id, edit)?;
+        Ok(with_warnings(self.js_page_actions(a)?, warnings))
+    }
+
     /// `js_set_document_script`: set the document-level script `name` to `script`, or remove it
     /// when `script` is left out, as one undoable edit; returns the document's scripts.
     pub(crate) fn js_set_document_script(&mut self, a: &Args) -> Result<Value> {

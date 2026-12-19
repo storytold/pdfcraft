@@ -504,6 +504,12 @@ pub enum Edit {
         name: String,
         script: Option<String>,
     },
+    /// Author a page's own open or close JavaScript, preserving its other actions.
+    SetPageActionScript {
+        page: usize,
+        event: pdfcraft_forms::PageEvent,
+        script: Option<String>,
+    },
     /// Field Properties ▸ a custom script: set or remove field `name`'s JavaScript for `event`
     /// (keystroke, format, validate, calculate or mouse_up).
     SetFieldScript {

@@ -893,6 +893,8 @@ impl Automation {
             "js_run" => self.js_run(&a)?,
             "js_event" => self.js_event(&a)?,
             "js_page" => self.js_page(&a)?,
+            "js_page_actions" => self.js_page_actions(&a)?,
+            "js_set_page_action" => self.js_set_page_action(&a)?,
             "js_advance" => self.js_advance(&a)?,
             "js_document_scripts" => self.js_document_scripts(&a)?,
             "js_set_document_script" => self.js_set_document_script(&a)?,
