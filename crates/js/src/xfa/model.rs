@@ -70,6 +70,9 @@ pub struct XfaEvent {
     /// a message asks the user when the viewer can ask ([`crate::xfa_session::XfaSession::with_prompts`]),
     /// and otherwise gets its buttons' safe default.
     pub answers: Vec<Option<String>>,
+    /// The modifier keys held when the user made the event happen (`xfa.event.shift`,
+    /// `xfa.event.modifier`).
+    pub keys: crate::Keys,
 }
 
 /// About the document.
