@@ -1360,10 +1360,10 @@ fn withheld_covered_text_is_not_assembled() {
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
     let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
+    let withheld = budget.hidden_text(&lines, false, &[PAGE], None, |_| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
-    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false).expect("within the budget"), None);
-    let copied = budget.hidden_text(&lines, true, &[PAGE], |_| true).expect("within the budget");
+    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], None, |_| false).expect("within the budget"), None);
+    let copied = budget.hidden_text(&lines, true, &[PAGE], None, |_| true).expect("within the budget");
     assert_eq!(copied.as_deref(), Some("SECRET DATA 123"));
 }
 
@@ -2080,4 +2080,33 @@ fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
         format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n[/Indexed /DeviceRGB 1 <{oversized_hex}>] cs\n{q_ops}0 sc\n98 688 94 32 re f\n{q_tail}");
     let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
     assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+#[test]
+fn box_between_runs_in_same_line_only_covers_earlier_runs() {
+    // Repro for #10585: BBB is drawn after the black box, so it sits on top of it.
+    let repro = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n0 0 0 rg 150 690 46 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(one_page(repro, ""))).expect("audit must run");
+    assert!(findings.is_empty(), "BBB painted after the box must not be flagged: {findings:?}");
+
+    // Control: the same box drawn after BBB still covers BBB.
+    let after_bbb = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n1 0 0 1 148 700 Tm (BBB) Tj\n0 0 0 rg 150 690 46 34 re f ET\n";
+    let findings = audit_redactions(&open(one_page(after_bbb, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "BBB");
+
+    // Control: a box drawn after AAA (before BBB) covering AAA still reports AAA.
+    let cover_aaa = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n0 0 0 rg 98 690 52 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(one_page(cover_aaa, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA");
+
+    // Control: a wide box drawn after AAA (before BBB) overlapping both only reports AAA.
+    let wide_between = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n0 0 0 rg 98 690 100 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(one_page(wide_between, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA");
 }
