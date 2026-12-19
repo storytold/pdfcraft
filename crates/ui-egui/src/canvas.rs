@@ -1860,6 +1860,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
     let chosen = app.quick_tool;
+    let point_factor = app.scroll_speed.touchpad_gain();
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
     let allowed = doc.allows_annotation();
@@ -2263,6 +2264,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         generation: app.session.get(doc_id).map_or(0, |d| d.edit_generation()),
     };
     apply_frame_requests(app, ui.ctx(), index, requests);
+    if unobstructed && !calc_order && !presenting {
+        let settled_tool = page_tools::seen_tool(&app.views[index].session, app.quick_tool);
+        let touch_mode = if matches!(settled_tool, QuickTool::Select | QuickTool::Hand) {
+            crate::touch::CanvasTouchMode::Scroll
+        } else {
+            crate::touch::CanvasTouchMode::Draw
+        };
+        crate::touch::add_canvas_target(ui.ctx(), rect, touch_mode, point_factor);
+    }
     Some(out)
 }
 
