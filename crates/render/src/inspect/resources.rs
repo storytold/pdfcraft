@@ -12,6 +12,13 @@ const MAX_XFA_CONFIG_BYTES: usize = 16 << 20;
 /// At most this many layers are read from all of `/RBGroups` together.
 const MAX_LAYER_GROUP_ENTRIES: usize = 4096;
 
+// Intent arrays usually contain one or two names. Bound both an individual query's result
+// and the total metadata retained across all groups, including repeated indirect arrays.
+const MAX_INTENTS_PER_LAYER: usize = 256;
+const MAX_LAYER_INTENT_NAMES: usize = 4096;
+const MAX_LAYER_INTENT_NAME_BYTES: usize = 1024;
+const MAX_LAYER_INTENT_BYTES: usize = 1 << 20;
+
 /// The configuration's auto state (`/AS`): at most this many usage application dictionaries,
 /// `/OCGs` entries across them, and `/Category` names in each are read. The renderer's
 /// (vendored hayro-interpret patch (103)) have the same values.
@@ -122,6 +129,8 @@ impl<'a> Inspector<'a> {
         let auto = config.map(|c| self.view_auto_state(c)).unwrap_or_default();
         let Ok(Object::Array(ocgs)) = props.get(b"OCGs").map(|o| self.resolve(o)) else { return };
         let mut seen = HashSet::new();
+        let default_intents: std::sync::Arc<[String]> = ["View".into()].into();
+        let (mut intent_names_left, mut intent_bytes_left) = (MAX_LAYER_INTENT_NAMES, MAX_LAYER_INTENT_BYTES);
         for g in ocgs {
             let Some(d) = self.dict(g) else { continue };
             let id = g.as_reference().ok();
@@ -137,8 +146,38 @@ impl<'a> Inspector<'a> {
                 _ => !base_off,
             };
             let Some(id) = id else { continue };
-            out.push(Layer { id, name: self.field_text(d, b"Name").unwrap_or_else(|| "Layer".into()), visible, initial: visible });
+            let intents = match d.get(b"Intent").map(|intent| self.resolve(intent)) {
+                Err(_) | Ok(Object::Null) => Some(default_intents.clone()),
+                Ok(intent) => self.layer_intents(intent, &mut intent_names_left, &mut intent_bytes_left),
+            };
+            out.push(Layer { id, name: self.field_text(d, b"Name").unwrap_or_else(|| "Layer".into()), visible, initial: visible, intents });
         }
+    }
+
+    /// ISO 32000-2 Table 98: an OCG's Intent is a name or an array of names. Preserve their
+    /// order and custom names, refusing the entire value when it is malformed or too large.
+    fn layer_intents(&self, intent: &'a Object, names_left: &mut usize, bytes_left: &mut usize) -> Option<std::sync::Arc<[String]>> {
+        let names = match intent {
+            Object::Name(_) => std::slice::from_ref(intent),
+            Object::Array(names) => names.as_slice(),
+            _ => return None,
+        };
+        if names.len() > MAX_INTENTS_PER_LAYER {
+            return None;
+        }
+        *names_left = names_left.checked_sub(names.len())?;
+        names
+            .iter()
+            .map(|name| {
+                let bytes = self.resolve(name).as_name().ok()?;
+                if bytes.len() > MAX_LAYER_INTENT_NAME_BYTES {
+                    return None;
+                }
+                *bytes_left = bytes_left.checked_sub(bytes.len())?;
+                Some(String::from_utf8_lossy(bytes).into_owned())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Into::into)
     }
 
     /// The state the configuration's auto state (`/AS`) gives each group it manages for the View
