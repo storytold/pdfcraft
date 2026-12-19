@@ -382,6 +382,9 @@ pub struct PageSession {
     /// The paragraph editor whose edit was just queued. It opens again with its typing if the
     /// edit fails, as a refused form field does.
     pub(crate) applied_editor: Option<crate::edit_text_ui::LineEditor>,
+    /// The added-text box whose edit was just queued: restored, with its selection, if the edit
+    /// fails.
+    pub(crate) applied_draft: Option<(crate::content_ui::TextDraft, Option<(usize, usize)>)>,
     /// The box a click switched to while another paragraph was being edited: it opens once the
     /// queued edit has applied, so its index and geometry come from the document it now is (#2022).
     /// It is held as the paragraph's text and box, not an index: the edit can regroup the page.
@@ -481,6 +484,7 @@ impl PageSession {
             grouped_text_click: None,
             line_editor: None,
             applied_editor: None,
+            applied_draft: None,
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
@@ -1298,7 +1302,12 @@ fn route_press(
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
-        Owner::Paragraph { .. } | Owner::Added { .. } | Owner::Picture { .. } | Owner::Objects { .. } | Owner::Frame { .. } => {
+        Owner::Paragraph { .. }
+        | Owner::Added { .. }
+        | Owner::Picture { .. }
+        | Owner::Objects { .. }
+        | Owner::Graphic { .. }
+        | Owner::Frame { .. } => {
             if let Some(edit) = page_tools::edit_text_press(session, cx.doc, cx.info, press, body.pages, geo, cx.tool) {
                 session.pending_edit = Some(edit);
             }
@@ -1584,7 +1593,15 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         };
         let edits = [
             crate::edit_text_ui::picture_controls(ui, body, session, cx.doc, cx.info, geo),
-            crate::object_ui::object_controls(ui, body, session, cx.info, parts_out.press.as_slice(), geo),
+            crate::object_ui::object_controls(
+                ui,
+                body,
+                session,
+                (cx.tool == QuickTool::EditText && cx.can_modify).then_some(cx.doc),
+                cx.info,
+                parts_out.press.as_slice(),
+                geo,
+            ),
             crate::content_ui::content_controls(ui, body, session, cx.doc, added_hovered, cx.view_key),
             crate::edit_text_ui::paragraph_controls(ui, body, session, cx.doc, parts_out, geo, cx.tool == QuickTool::AddText),
         ];

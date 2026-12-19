@@ -74,7 +74,8 @@ impl Document {
     pub fn copy_objects(&self, page: usize, targets: &[ObjectTarget]) -> Result<ObjectClip, EditError> {
         self.check_copying()?;
         let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly("the document can't be read".into()))?;
-        let copied = pdfcraft_edit::copy_objects(&editor.cos, page, targets)?;
+        let layers: Vec<_> = self.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect();
+        let copied = pdfcraft_edit::copy_objects_with_layers(&editor.cos, page, targets, &layers)?;
         Ok(ObjectClip { copied, source: editor.cos.clone(), doc: self.id, page })
     }
 
@@ -149,6 +150,7 @@ fn delete_one(page: usize, t: ObjectTarget) -> Edit {
     match t.kind {
         ObjectKind::Text => Edit::EditTextBlock { page, block: t.index, text: String::new(), style: crate::BlockStyle::default() },
         ObjectKind::Image => Edit::EditPageImage { page, index: t.index, change: crate::ImageEdit::Delete },
+        ObjectKind::Graphic => Edit::DeletePageGraphic { page, index: t.index },
         ObjectKind::Added => Edit::DeleteContent { page, index: t.index },
     }
 }
@@ -166,16 +168,70 @@ pub(crate) fn delete(
 ) -> Result<(), EditError> {
     use crate::ObjectKind;
     let mut targets = objects.to_vec();
-    targets.sort_by_key(|t| (t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
+    // Graphics go before text and images: removing the text from a shared scope can regroup its
+    // paths, which would move the graphic index the selection still names.
+    targets.sort_by_key(|t| (t.kind != ObjectKind::Graphic, t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
     targets.dedup();
+    // Paragraph identities are captured before any deletion: removing a graphic can regroup the
+    // text around it, so an index or box read afterwards may name another block.
     let blocks = pdfcraft_edit::text_blocks(doc, page)?;
-    for t in targets {
+    let mut keys = std::collections::BTreeMap::new();
+    for t in targets.iter().filter(|t| t.kind == ObjectKind::Text) {
+        let block = blocks.get(t.index).ok_or_else(|| {
+            EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
+        })?;
+        let key = crate::BlockKey::of(block);
+        let unique = blocks.iter().filter(|b| key.matches(b)).count() == 1;
+        keys.insert(t.index, (key, unique, block.text.trim().to_owned(), block.rect));
+    }
+    // All graphics together in one rewrite, resolved against the original content before any
+    // removal: deleting them one at a time lets regrouping move the next index.
+    let graphics: Vec<usize> = targets.iter().filter(|t| t.kind == ObjectKind::Graphic).map(|t| t.index).collect();
+    if !graphics.is_empty() {
+        run(doc, &Edit::DeletePageGraphics { page, indexes: graphics })?;
+    }
+    let mut removed_keys = Vec::new();
+    let mut removed_blocks: Vec<(String, [f64; 4])> = Vec::new();
+    for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Graphic) {
         let edit = match t.kind {
             ObjectKind::Text => {
-                let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {
+                let (key, unique, text, rect) = keys.remove(&t.index).ok_or_else(|| {
                     EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected paragraph no longer exists; select the objects again".into()))
                 })?;
-                let Some(block) = key.find(&pdfcraft_edit::text_blocks(doc, page)?, t.index) else { continue };
+                let blocks = pdfcraft_edit::text_blocks(doc, page)?;
+                let hint_matches = blocks.get(t.index).is_some_and(|b| key.matches(b));
+                let matches: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| key.matches(b)).map(|(i, _)| i).collect();
+                let block = if hint_matches {
+                    Some(t.index)
+                } else if matches.len() == 1 && unique {
+                    Some(matches[0])
+                } else {
+                    None
+                };
+                let Some(block) = block else {
+                    // A paragraph drawn over another may already be gone with it, also when the
+                    // other is offset by under a point (the same coincidence rule); a regrouped
+                    // block or an ambiguous duplicate refuses the whole deletion.
+                    let coincident = removed_blocks.iter().any(|(removed_text, removed_rect)| {
+                        if removed_text.trim() != text.trim() {
+                            return false;
+                        }
+                        let area = |r: [f64; 4]| ((r[2] - r[0]) * (r[3] - r[1])).max(0.0);
+                        let ix = (removed_rect[2].min(rect[2]) - removed_rect[0].max(rect[0])).max(0.0);
+                        let iy = (removed_rect[3].min(rect[3]) - removed_rect[1].max(rect[1])).max(0.0);
+                        let small = area(*removed_rect).min(area(rect));
+                        let height = (removed_rect[3] - removed_rect[1]).abs().min((rect[3] - rect[1]).abs()).max(1.0);
+                        small > 0.0 && ix * iy / small > 0.5 && (removed_rect[1] - rect[1]).abs() < 0.3 * height
+                    });
+                    if matches.is_empty() && (removed_keys.iter().any(|removed| *removed == key) || coincident) {
+                        continue;
+                    }
+                    return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
+                        "a selected paragraph changed while deleting; nothing was deleted".into(),
+                    )));
+                };
+                removed_blocks.push((text, rect));
+                removed_keys.push(key);
                 delete_one(page, ObjectTarget { kind: t.kind, index: block })
             }
             _ => delete_one(page, t),
@@ -186,7 +242,13 @@ pub(crate) fn delete(
 }
 
 /// [`Edit::PasteObjects`]: the copy's resources as `doc` holds them, then the paste.
-pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &ObjectClip, offset: [f64; 2]) -> Result<(), EditError> {
+pub(crate) fn paste(
+    doc: &mut pdfcraft_cos::Document,
+    page: usize,
+    clip: &ObjectClip,
+    offset: [f64; 2],
+    layers: &[(pdfcraft_cos::ObjRef, bool)],
+) -> Result<(), EditError> {
     let resources = Object::Dict(clip.copied.resources.clone());
     let refused =
         |e: pdfcraft_organize::OrganizeError| EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("the copied objects can't be pasted: {e}")));
@@ -202,7 +264,7 @@ pub(crate) fn paste(doc: &mut pdfcraft_cos::Document, page: usize, clip: &Object
         return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("the copied objects' resources could not be copied".into())));
     };
     let copied = pdfcraft_edit::CopiedObjects { resources, ..clip.copied.clone() };
-    pdfcraft_edit::paste_objects(doc, page, &copied, offset)?;
+    pdfcraft_edit::paste_objects_with_layers(doc, page, &copied, offset, layers)?;
     Ok(())
 }
 

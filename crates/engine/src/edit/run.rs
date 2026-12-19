@@ -193,6 +193,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::PrepareText { .. }
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
+        | Edit::DeletePageGraphic { .. }
+        | Edit::DeletePageGraphics { .. }
+        | Edit::ResizePageGraphic { .. }
         | Edit::Flatten { .. }
         | Edit::FlattenFillSign
         // It changes the pages' content, not only which pages there are (Table 22, bit 4).
@@ -396,6 +399,10 @@ pub(crate) struct EditCtx {
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
+    /// Viewer layer visibility, so graphic indexes resolve as listed in the inventory.
+    pub(crate) layers: Vec<(pdfcraft_cos::ObjRef, bool)>,
+    /// Verified graphic index mapping from a successful [`Edit::MoveObjects`] on a page.
+    pub(crate) moved_graphics: Option<(usize, Vec<(usize, Option<usize>)>)>,
 }
 
 impl EditCtx {
@@ -453,6 +460,8 @@ impl EditCtx {
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
             permissions: None,
+            layers: Vec::new(),
+            moved_graphics: None,
         }
     }
 
@@ -1113,9 +1122,25 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
-        Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
+        Edit::DeletePageGraphic { page, index } => {
+            pdfcraft_edit::delete_graphic_with_layers(doc, *page, *index, &cx.layers)?;
+        }
+        Edit::DeletePageGraphics { page, indexes } => {
+            if indexes.is_empty() {
+                return Err(EditError::Invalid("select between 1 and 1000 graphics to delete".into()));
+            }
+            pdfcraft_edit::delete_graphics_with_layers(doc, *page, indexes, &cx.layers)?;
+        }
+        Edit::ResizePageGraphic { page, index, rect } => {
+            pdfcraft_edit::resize_graphic_with_layers(doc, *page, *index, *rect, &cx.layers)?;
+            cx.moved_graphics = Some((*page, vec![(*index, Some(*index))]));
+        }
+        Edit::MoveObjects { page, objects, offset } => {
+            let moved = pdfcraft_edit::move_objects_with_layers(doc, *page, objects, *offset, &cx.layers)?;
+            cx.moved_graphics = Some((*page, moved));
+        }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
-        Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
+        Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset, &cx.layers)?,
         Edit::EditTextBlock { page, block, text, style } => {
             pdfcraft_edit::rewrite_block(doc, *page, *block, Some(text), style)?;
         }
@@ -1406,6 +1431,9 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
     let deferred = cx.defer_reset_callbacks;
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        // A later batch edit can change graphic indexes or page content, so an earlier move's
+        // mapping is no longer verified for the final document.
+        cx.moved_graphics = None;
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
         result?;

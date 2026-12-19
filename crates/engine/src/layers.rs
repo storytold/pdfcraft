@@ -135,6 +135,13 @@ pub(crate) fn use_layer_choices(doc: &mut Document) {
     doc.renderer = RenderPool::new(doc.display.clone(), render_threads(), crate::live_scripts::screen_config(doc));
 }
 
+/// Apply the layer visibility choices and advance the generation, so caches keyed by it (object
+/// inventories, selected graphic references) see the change.
+pub(crate) fn apply_layer_visibility(doc: &mut Document) {
+    use_layer_choices(doc);
+    doc.generation += 1;
+}
+
 /// The layer overrides a print preview draws with (`RenderConfig::print_layers`): the layers as
 /// they print ([`print_layer_states`]), so the preview shows the page as it prints. `None` when
 /// the document has no auto state for printing (or no structure to read it from).

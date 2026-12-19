@@ -10,7 +10,7 @@ use crate::text::ContentStream;
 use crate::{Content, EditError};
 
 mod clip;
-pub use clip::{CopiedObjects, copy_objects, paste_objects};
+pub use clip::{CopiedObjects, copy_objects, copy_objects_with_layers, paste_objects, paste_objects_with_layers};
 
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
 const MAX_PAGE_OBJECTS: usize = 10_000;
@@ -23,6 +23,7 @@ pub enum ObjectKind {
     Added,
     Text,
     Image,
+    Graphic,
 }
 
 impl ObjectKind {
@@ -31,6 +32,7 @@ impl ObjectKind {
             Self::Added => "added",
             Self::Text => "text",
             Self::Image => "image",
+            Self::Graphic => "graphic",
         }
     }
 }
@@ -56,6 +58,133 @@ fn valid_rect(rect: [f64; 4]) -> bool {
 }
 
 pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObject>, EditError> {
+    object_inventory(doc, page).map(|inventory| inventory.objects)
+}
+
+/// How many pasted graphics did not become visible, selectable objects on the destination page.
+/// A pasted graphic is found by the new or changed graphics it produces after `before`, so valid
+/// grouping of several pasted graphics does not count as a loss and bounding-box overlap alone
+/// does not hide one clipped away or classified as page background.
+pub struct PastedGraphicsLoss {
+    /// Pasted graphics whose moved rectangle lies wholly outside the destination crop.
+    pub placement: usize,
+    /// Pasted graphics that are not selectable on the destination page: outside the crop, or
+    /// classified as page background instead of listed.
+    pub selection: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pasted_graphics_loss(
+    before: &[EditableObject],
+    after: &[EditableObject],
+    graphics: &[[f64; 4]],
+    offset: [f64; 2],
+    crop: Option<[f64; 4]>,
+) -> PastedGraphicsLoss {
+    let approx = |a: [f64; 4], b: [f64; 4]| (0..4).all(|i| (a[i] - b[i]).abs() <= 1e-6);
+    let mut old: Vec<[f64; 4]> = before.iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.rect).collect();
+    let mut fresh = Vec::new();
+    for rect in after.iter().filter(|o| o.target.kind == ObjectKind::Graphic).map(|o| o.rect) {
+        if let Some(pos) = old.iter().position(|r| approx(*r, rect)) {
+            old.remove(pos);
+        } else {
+            fresh.push((rect, false));
+        }
+    }
+    let mut loss = PastedGraphicsLoss { placement: 0, selection: 0 };
+    let mut placed: Vec<Option<[f64; 4]>> = Vec::with_capacity(graphics.len());
+    for r in graphics {
+        let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+        let visible = match crop {
+            Some(crop) => [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])],
+            None => moved,
+        };
+        if visible[2] <= visible[0] || visible[3] <= visible[1] {
+            loss.placement += 1;
+            loss.selection += 1;
+            placed.push(None);
+        } else {
+            placed.push(Some(visible));
+        }
+    }
+    // A listed graphic represents a pasted rectangle only when it is that rectangle, or when the
+    // paste merged several pasted rectangles into exactly their union. Plain overlap does not
+    // make a background rectangle selectable through another graphic.
+    let mut matched = vec![false; placed.len()];
+    for (rect, used) in &mut fresh {
+        if let Some(i) = placed.iter().enumerate().find_map(|(i, visible)| (!matched[i] && visible.is_some_and(|v| approx(*rect, v))).then_some(i)) {
+            matched[i] = true;
+            *used = true;
+        }
+    }
+    for (rect, used) in &mut fresh {
+        if *used {
+            continue;
+        }
+        let inside: Vec<usize> = placed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, visible)| {
+                (!matched[i]
+                    && visible.is_some_and(|v| v[0] >= rect[0] - 1e-6 && v[1] >= rect[1] - 1e-6 && v[2] <= rect[2] + 1e-6 && v[3] <= rect[3] + 1e-6))
+                .then_some(i)
+            })
+            .collect();
+        if inside.is_empty() {
+            continue;
+        }
+        let union = inside.iter().fold([f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], |mut u, &i| {
+            let v = placed[i].unwrap_or(*rect);
+            u[0] = u[0].min(v[0]);
+            u[1] = u[1].min(v[1]);
+            u[2] = u[2].max(v[2]);
+            u[3] = u[3].max(v[3]);
+            u
+        });
+        if approx(union, *rect) {
+            for i in inside {
+                matched[i] = true;
+            }
+            *used = true;
+        }
+    }
+    loss.selection += placed.iter().enumerate().filter(|(i, visible)| visible.is_some() && !matched[*i]).count();
+    loss
+}
+
+/// How many pasted graphics are not selectable on the destination page.
+#[allow(clippy::too_many_arguments)]
+pub fn pasted_graphics_lost(
+    before: &[EditableObject],
+    after: &[EditableObject],
+    graphics: &[[f64; 4]],
+    offset: [f64; 2],
+    crop: Option<[f64; 4]>,
+) -> usize {
+    pasted_graphics_loss(before, after, graphics, offset, crop).selection
+}
+
+/// [`editable_objects`] with viewer layer visibility overrides for vector graphics.
+pub fn editable_objects_with_layers(doc: &Document, page: usize, layers: &[(pdfcraft_cos::ObjRef, bool)]) -> Result<Vec<EditableObject>, EditError> {
+    object_inventory_with_layers(doc, page, layers).map(|inventory| inventory.objects)
+}
+
+/// What [`object_inventory`] lists on a page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectInventory {
+    pub objects: Vec<EditableObject>,
+    /// The page's vector graphics are not listed: reading them failed, or there were more than
+    /// the inventory takes. Its text and images are still listed and selectable.
+    pub graphics_omitted: bool,
+}
+
+/// [`editable_objects`], and whether the page's vector graphics had to be left out.
+pub fn object_inventory(doc: &Document, page: usize) -> Result<ObjectInventory, EditError> {
+    object_inventory_with_layers(doc, page, &[])
+}
+
+/// [`object_inventory`] with viewer layer visibility overrides for the vector graphic listing.
+pub fn object_inventory_with_layers(doc: &Document, page: usize, layers: &[(pdfcraft_cos::ObjRef, bool)]) -> Result<ObjectInventory, EditError> {
     checked_streams(doc, page)?;
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.len() > MAX_PAGE_OBJECTS {
@@ -96,22 +225,58 @@ pub fn editable_objects(doc: &Document, page: usize) -> Result<Vec<EditableObjec
     if objects.len() > MAX_PAGE_OBJECTS {
         return Err(EditError::Invalid("this page has too many objects to select together".into()));
     }
+    // Artwork that can't be read, or that is more than the inventory takes, must not take the
+    // page's text and images with it.
+    let mut graphics_omitted = false;
+    match crate::graphics::page_graphics_with_layers(doc, page, layers) {
+        Ok(graphics) if objects.len().saturating_add(graphics.len()) <= MAX_PAGE_OBJECTS => {
+            // One unlistable graphic must not take the page's text and images with it: leave the
+            // graphics out (and say so) while keeping the rest.
+            if graphics.iter().all(|g| valid_rect(g.rect)) {
+                for (index, graphic) in graphics.into_iter().enumerate() {
+                    objects.push(EditableObject {
+                        target: ObjectTarget { kind: ObjectKind::Graphic, index },
+                        rect: graphic.rect,
+                        content_type: "graphic",
+                        text: None,
+                    });
+                }
+            } else {
+                graphics_omitted = true;
+            }
+        }
+        _ => graphics_omitted = true,
+    }
     if objects.iter().any(|o| !valid_rect(o.rect)) {
         return Err(EditError::Invalid("an object has invalid geometry".into()));
     }
-    Ok(objects)
+    Ok(ObjectInventory { objects, graphics_omitted })
 }
 
 /// Move selected mixed objects by a user-space vector as one atomic operation. All targets
 /// refer to the original inventories. A refusal leaves the graph, including overlay, untouched.
-pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], offset: [f64; 2]) -> Result<(), EditError> {
+/// Returns each moved graphic index with its verified new index (None when it is no longer listed).
+pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], offset: [f64; 2]) -> Result<Vec<(usize, Option<usize>)>, EditError> {
+    move_objects_with_layers(doc, page, targets, offset, &[])
+}
+
+/// [`move_objects`] resolving targets and graphics with the same layer visibility as the listing.
+pub fn move_objects_with_layers(
+    doc: &mut Document,
+    page: usize,
+    targets: &[ObjectTarget],
+    offset: [f64; 2],
+    layers: &[(pdfcraft_cos::ObjRef, bool)],
+) -> Result<Vec<(usize, Option<usize>)>, EditError> {
     if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
         return Err(EditError::Invalid("select between 1 and 1000 objects to move".into()));
     }
     if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || offset == [0.0, 0.0] {
         return Err(EditError::Invalid("the move must be finite and non-zero".into()));
     }
-    let inventory: BTreeMap<_, _> = editable_objects(doc, page)?.into_iter().map(|o| (o.target, o)).collect();
+    let before = object_inventory_with_layers(doc, page, layers)?;
+    let graphics_listed = !before.graphics_omitted;
+    let inventory: BTreeMap<_, _> = before.objects.into_iter().map(|o| (o.target, o)).collect();
     let mut unique = BTreeSet::new();
     for target in targets {
         if !unique.insert(*target) {
@@ -125,15 +290,76 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
         }
     }
     let indexes = |kind| targets.iter().filter(|t| t.kind == kind).map(|t| t.index).collect::<Vec<_>>();
+    let graphic_indexes = indexes(ObjectKind::Graphic);
+    let old_graphics =
+        if graphics_listed && !graphic_indexes.is_empty() { Some(crate::graphics::page_graphics_with_layers(doc, page, layers)?) } else { None };
     let mut work = doc.clone();
     crate::text::translate_blocks(&mut work, page, &indexes(ObjectKind::Text), offset)?;
     crate::images::translate_images(&mut work, page, &indexes(ObjectKind::Image), offset)?;
     translate_added(&mut work, page, &indexes(ObjectKind::Added), offset)?;
+    crate::graphics::translate_graphics_with_layers(&mut work, page, &graphic_indexes, offset, layers)?;
     // Placement operators add to size/depth/work budgets, and moving paragraphs can change
     // their grouping. Keep the resulting inventory usable; refuse before swapping otherwise.
-    editable_objects(&work, page)?;
+    let after = object_inventory_with_layers(&work, page, layers)?;
+    // The graphics were listed and the move would leave them out: they could no longer be selected.
+    if graphics_listed && after.graphics_omitted {
+        return Err(EditError::Invalid("after this move the page's graphics could no longer be listed as objects".into()));
+    }
+    let moved_graphics = if let Some(old) = old_graphics {
+        let new = crate::graphics::page_graphics_with_layers(&work, page, layers)?;
+        map_moved_graphics(&old, &new, &graphic_indexes, offset)
+    } else {
+        graphic_indexes.iter().map(|index| (*index, None)).collect()
+    };
     *doc = work;
-    Ok(())
+    Ok(moved_graphics)
+}
+
+/// Verify each moved graphic against the new inventory, preserving drawing order. A graphic that
+/// no longer matches any listed drawing (hidden, split or merged) maps to None.
+fn map_moved_graphics(
+    old: &[crate::graphics::PageGraphic],
+    new: &[crate::graphics::PageGraphic],
+    moved: &[usize],
+    offset: [f64; 2],
+) -> Vec<(usize, Option<usize>)> {
+    let moved: BTreeSet<usize> = moved.iter().copied().collect();
+    let (n, m) = (old.len(), new.len());
+    // Bound the alignment table: on very large inventories an unverifiable selection is cleared
+    // rather than allocating a quadratic table; the post-move inventory is still checked above.
+    const MAX_ALIGNMENT_CELLS: usize = 1_000_000;
+    if n.saturating_add(1).saturating_mul(m.saturating_add(1)) > MAX_ALIGNMENT_CELLS {
+        return moved.into_iter().map(|index| (index, None)).collect();
+    }
+    let mut best = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let shift = if moved.contains(&i) { offset } else { [0.0, 0.0] };
+            let mut value = best[i + 1][j].max(best[i][j + 1]);
+            if new[j].matches_move_of(&old[i], shift) {
+                value = value.max(1 + best[i + 1][j + 1]);
+            }
+            best[i][j] = value;
+        }
+    }
+    let mut mapped = vec![None; n];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        let shift = if moved.contains(&i) { offset } else { [0.0, 0.0] };
+        let matched = 1 + best[i + 1][j + 1];
+        // A match that ties with skipping either side is ambiguous: a similar unmoved graphic
+        // must not be selected in place of a moved one that left the page.
+        if new[j].matches_move_of(&old[i], shift) && best[i][j] == matched && matched > best[i + 1][j] && matched > best[i][j + 1] {
+            mapped[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if best[i + 1][j] >= best[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    moved.into_iter().map(|index| (index, mapped.get(index).copied().flatten())).collect()
 }
 
 struct AddedGeometry {

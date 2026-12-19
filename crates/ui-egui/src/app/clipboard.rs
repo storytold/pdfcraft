@@ -19,6 +19,12 @@ pub(super) fn web_clipboard(ctx: &egui::Context) -> craft::platform::clipboard::
     let events = EventClipboard::new(
         move || pass.cumulative_pass_nr(),
         move |flavors: &[Flavor]| {
+            if flavors.is_empty() {
+                // An empty write is a real clear: issue it so old system content cannot be mistaken
+                // for this internal object transfer on the next paste.
+                out.copy_text(String::new());
+                return Ok(0);
+            }
             let (index, text) = flavors.iter().enumerate().find(|(_, f)| f.mime == TEXT).ok_or(ClipboardError::NoFormat)?;
             out.copy_text(String::from_utf8_lossy(&text.data).into_owned());
             Ok(index)
@@ -45,15 +51,33 @@ pub(crate) fn print_refused() -> &'static str {
 pub(crate) enum ObjectClipMark {
     Text(String),
     Picture(u64),
+    /// The system clipboard holds a hidden marker for graphic-only copied objects, unique per
+    /// copy so another tab's copy does not match it.
+    Marker(String),
     #[default]
     None,
 }
+
+/// Hidden text written for copied objects that have no text or picture of their own, so a paste
+/// event still arrives; a later external copy replaces it and no longer matches.
+pub(crate) const OBJECT_CLIP_MARKER: &str = "\u{200B}\u{2060}\u{200B}";
 
 fn picture_hash(width: usize, height: usize, rgba: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (width, height, rgba).hash(&mut h);
     h.finish()
+}
+
+/// A fresh nonempty hidden marker for one graphic-only copy: the fixed zero-width base keeps
+/// browser paste events arriving, and the per-copy suffix tells this app instance's copy apart
+/// from another tab's.
+fn unique_object_clip_marker() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let nanos = crate::platform::wall_time().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{OBJECT_CLIP_MARKER}{nanos:x}-{sequence:x}")
 }
 
 /// The pixels of `image` for egui; `None` when its buffer isn't `width × height × 4` bytes.
@@ -335,7 +359,14 @@ impl PdfCraftApp {
         {
             ObjectClipMark::Picture(picture_hash(*w as usize, *h as usize, rgba))
         } else {
-            ObjectClipMark::None
+            // Nothing text or image-based goes to the system clipboard: write a hidden marker so a
+            // later paste event is delivered and can still recognize this object transfer. If
+            // writing fails, report failure without storing the new clipboard state or cutting.
+            let marker = unique_object_clip_marker();
+            if self.clipboard.write_text(&marker).is_err() {
+                return false;
+            }
+            ObjectClipMark::Marker(marker)
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
         if cut && let Some(delete) = pdfcraft_engine::Edit::delete_objects(page, targets) {
@@ -347,17 +378,15 @@ impl PdfCraftApp {
     /// Whether Paste's `text` and `image` (what the clipboard holds, if anything) are the objects
     /// copied in Edit a PDF, rather than something copied since, here or in another application.
     fn pastes_objects(&self, text: Option<&str>, image: Option<&ClipboardImage>) -> bool {
-        let text_is_ours = text.is_none_or(|text| match &self.object_clip_mark {
-            ObjectClipMark::Text(copied) => text.replace("\r\n", "\n").trim_end() == copied.trim_end(),
-            ObjectClipMark::None => !pdfcraft_engine::is_xfdf_comments(text),
-            ObjectClipMark::Picture(_) => false,
-        });
-        let image_is_ours = image.is_none_or(|image| match &self.object_clip_mark {
-            ObjectClipMark::Picture(hash) => picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash,
-            ObjectClipMark::None => true,
-            ObjectClipMark::Text(_) => false,
-        });
-        text_is_ours && image_is_ours
+        match &self.object_clip_mark {
+            ObjectClipMark::Text(copied) => image.is_none() && text.is_some_and(|text| text.replace("\r\n", "\n").trim_end() == copied.trim_end()),
+            ObjectClipMark::Picture(hash) => {
+                text.is_none_or(str::is_empty)
+                    && image.is_some_and(|image| picture_hash(image.width as usize, image.height as usize, &image.rgba) == *hash)
+            }
+            ObjectClipMark::Marker(marker) => text.is_some_and(|text| text == marker) && image.is_none(),
+            ObjectClipMark::None => false,
+        }
     }
 
     /// Paste in Edit a PDF: the copied objects onto the current page of tab `i`, as page content
@@ -369,7 +398,12 @@ impl PdfCraftApp {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;
         }
+        let pasted_graphics: Vec<[f64; 4]> =
+            clipboard.clip().objects().iter().filter_map(|o| (o.target.kind == pdfcraft_engine::ObjectKind::Graphic).then_some(o.rect)).collect();
+        let contains_graphic = !pasted_graphics.is_empty();
+        let page_crop = doc.info.pages.get(page).map(|p| p.crop.map(f64::from));
         let before = doc.editable_objects(page).unwrap_or_default();
+        let backup = clipboard.clone();
         let edit = match clipboard.paste(doc, page) {
             Ok(edit) => edit,
             Err(e) => {
@@ -377,11 +411,34 @@ impl PdfCraftApp {
                 return false;
             }
         };
+        let offset = match &edit {
+            pdfcraft_engine::Edit::PasteObjects { offset, .. } => *offset,
+            _ => [0.0, 0.0],
+        };
         if !self.apply_edit(ctx, edit) {
+            self.object_clipboard = Some(backup);
             return false;
         }
-        if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
-            view.session.objects.select_pasted(page, &before, after);
+        let graphics_listed = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
+        let after_generation = self.session.get(id).map(|d| d.edit_generation());
+        let after = self.session.get(id).map(|d| d.editable_objects(page));
+        let lost_graphics = match (&after, graphics_listed) {
+            (Some(Ok(after)), true) => pdfcraft_engine::pasted_graphics_loss(&before, after, &pasted_graphics, offset, page_crop),
+            _ => pdfcraft_engine::PastedGraphicsLoss { placement: 0, selection: 0 },
+        };
+        if let (Some(Ok(after)), Some(view), Some(generation)) = (after, self.views.get_mut(i), after_generation) {
+            view.session.objects.select_pasted(page, &before, after, generation);
+        }
+        if contains_graphic && !graphics_listed {
+            self.notify(
+                tl!("The objects were pasted, but this page's vector graphics can't be listed, so the pasted artwork can't be selected.").to_string(),
+            );
+        } else if lost_graphics.selection > 0 {
+            if lost_graphics.placement > 0 {
+                self.notify(tl!("The objects were pasted, but some pasted vector graphics lie outside the page and can't be selected.").to_string());
+            } else {
+                self.notify(tl!("The objects were pasted, but some pasted vector graphics can't be selected.").to_string());
+            }
         }
         true
     }

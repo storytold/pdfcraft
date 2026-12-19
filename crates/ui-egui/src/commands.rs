@@ -157,6 +157,8 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
+            // Always ask the platform for the current clipboard first: the paste event then decides
+            // whether it still holds PdfCraft's own objects or external content.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             return;
         }
