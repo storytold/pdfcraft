@@ -14634,6 +14634,16 @@ fn doc_print_puts_a_footer_on_the_paper_only() {
     // A footer with no text prints nothing, so it doesn't stop a print as pictures.
     let empty = json!({ "doc": doc, "pages": "1", "as_image": true, "dpi": 72, "header_footer": { "footer_left": "" }, "path": "empty.pdf" });
     ok(&mut a, "doc_print", empty);
+    // No text means nothing to print, whatever else the object holds.
+    let blank = json!({ "doc": doc, "pages": "1", "header_footer": { "footer_left": "", "colour": "red", "font": "Comic", "margins": "wide" }, "path": "blank.pdf" });
+    ok(&mut a, "doc_print", blank);
+    // doc_header_footer keeps correcting what doc_print refuses.
+    let lenient = json!({ "doc": doc, "pages": [1], "footer_left": "L", "start_number": 0, "margins": "wide" });
+    ok(&mut a, "doc_header_footer", lenient);
+    let lenient = json!({ "doc": doc, "pages": [1], "footer_left": "L", "margins": [1, 2] });
+    assert!(matches!(a.call("doc_header_footer", &lenient), Err(ToolError::InvalidArgs(m)) if m.contains("4 numbers")), "a short list is refused");
+    let lenient = json!({ "doc": doc, "pages": [1], "footer_left": "L", "start_number": 5_000_000_000_u64, "margins": ["bad", 36, 36, 72, 20] });
+    ok(&mut a, "doc_header_footer", lenient);
     for (bad, why) in [
         (json!({ "header_footer": { "footer_left": "x" }, "as_image": true }), "as_image"),
         (json!({ "header_footer": { "footer_left": "x" }, "black_only": true }), "black_only"),

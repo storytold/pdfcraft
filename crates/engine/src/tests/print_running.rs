@@ -72,6 +72,16 @@ fn the_footer_check_follows_form_fields_only() {
     assert!(s.check_header_footer(id, &[0], &running, print::Content::FormFieldsOnly).is_ok(), "the fields alone are not");
 }
 
+/// A header and footer with no text prints nothing, so the check passes it as the print does.
+#[test]
+fn the_footer_check_passes_a_blank_header_and_footer() {
+    let mut s = Session::new();
+    let id = s.open("a.pdf", None, Arc::new(print_content_pdf()), None).unwrap();
+    let blank = HeaderFooter::default();
+    assert!(s.check_header_footer(id, &[0], &blank, print::Content::Document).is_ok());
+    assert!(s.print_pdf_with(id, &actual(vec![0]), None, Some(&blank)).is_ok());
+}
+
 /// A line that would run off a narrow page is refused, by the check and the print alike, before
 /// the document changes: the preview doesn't show the text, so a clipped line would be found
 /// only on paper. The same footer fits a page wide enough for it.
