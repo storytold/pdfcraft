@@ -5,8 +5,8 @@ use super::state::{OpenOutcome, OpenRequest, PendingRemoteLink};
 use super::{APP_INFO, PendingDestination, PendingOpen, UPDATE_APP, open_worker, recovery};
 use super::{
     CommentClip, DocId, DocView, PdfCraftApp, PrintDraft, PropsTab, RedactPrefs, RedactSearchDraft, Session, a11y_ui, actions_ui, canvas, chrome,
-    combine_ui, comments, content_ui, dialogs, edit_text_ui, export_ui, fill_sign, i18n, measure_ui, object_ui, ocr_ui, ocr_verify, panes, persist,
-    prepare, print_paper, print_ui, rename_ui, scan_clean_ui, scroll_speed, side_panels, sign_ui, stamps_ui, ui_scale, workflows,
+    combine_ui, comments, content_ui, dialogs, edit_text_ui, export_ui, fill_sign, i18n, measure_ui, middle_button, object_ui, ocr_ui, ocr_verify,
+    panes, persist, prepare, print_paper, print_ui, rename_ui, scan_clean_ui, scroll_speed, side_panels, sign_ui, stamps_ui, ui_scale, workflows,
 };
 
 use std::hash::Hash;
@@ -345,6 +345,7 @@ impl PdfCraftApp {
             show_page_edge_shadows: true,
             show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
+            middle_button_action: middle_button::MiddleButtonAction::default(),
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,
             full_screen_escape_exits: true,

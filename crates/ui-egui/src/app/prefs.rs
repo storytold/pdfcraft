@@ -57,10 +57,12 @@ impl PdfCraftApp {
         options.invert_middle = self.invert_middle_drag;
         // PdfCraft's Hand stops at release; it does not coast after a drag.
         options.flick_panning = false;
-        // Linux latches a middle-click auto-scroll; the other platforms drag the view.
-        if cfg!(target_os = "linux") {
-            options.middle_button = craft::behavior::MiddleButton::AutoScroll;
-        }
+        // Linux latches a middle-click auto-scroll; the other platforms drag the view. When Zoom is
+        // chosen, canvas intercepts the middle press before PageView sees it.
+        options.middle_button = match self.middle_button_action {
+            crate::middle_button::MiddleButtonAction::AutoScroll => craft::behavior::MiddleButton::AutoScroll,
+            crate::middle_button::MiddleButtonAction::Pan | crate::middle_button::MiddleButtonAction::Zoom => craft::behavior::MiddleButton::Pan,
+        };
         // Production's autoscroll: the speed grows with the pointer's whole distance from the mark, a release inside a
         // short hold keeps it running, and it ends when the page view loses the keys.
         options.middle_autoscroll = craft::ui::canvas::MiddleAutoscrollFeel::Reader;
@@ -157,6 +159,7 @@ impl PdfCraftApp {
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
             scroll_speed: Some(self.scroll_speed),
+            middle_button_action: Some(self.middle_button_action),
             invert_middle_drag: Some(self.invert_middle_drag),
             animation_effects: Some(self.animation_effects),
             default_mode: Some(self.default_mode),
@@ -402,6 +405,9 @@ impl PdfCraftApp {
         }
         if let Some(speed) = s.scroll_speed {
             self.scroll_speed = speed;
+        }
+        if let Some(action) = s.middle_button_action {
+            self.middle_button_action = action;
         }
         if let Some(invert) = s.invert_middle_drag {
             self.invert_middle_drag = invert;

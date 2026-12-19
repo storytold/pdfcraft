@@ -2329,3 +2329,61 @@ fn find_escape_cancels_composition_before_closing_the_bar() {
     h.run_steps(3);
     assert!(h.state().views[0].find.is_none(), "the next Escape closes Find");
 }
+
+#[test]
+fn middle_button_drag_zooms_when_configured() {
+    let (mut h, c) = harness();
+
+    let err = call(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "bogus" })).unwrap_err();
+    assert_eq!(err, "middle_button_action must be pan, autoscroll, or zoom");
+
+    ok(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "zoom" }));
+    h.run_steps(2);
+
+    let start_zoom = h.state().views[0].zoom();
+    let center = h.state().views[0].viewport_rect().center();
+
+    // Press middle button at center and drag up -> zoom in.
+    h.input_mut().events.push(egui::Event::PointerMoved(center));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Middle,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+
+    let up = egui::pos2(center.x, center.y - 100.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(up));
+    h.run_steps(2);
+    let zoomed_in = h.state().views[0].zoom();
+    assert!(zoomed_in > start_zoom, "dragging middle button up should zoom in: {start_zoom} -> {zoomed_in}");
+    assert!(!h.state().views[0].auto_scrolling(), "zoom drag must not trigger auto-scroll");
+
+    // Drag down past the anchor -> zoom out.
+    let down = egui::pos2(center.x, center.y + 100.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(down));
+    h.run_steps(2);
+    let zoomed_out = h.state().views[0].zoom();
+    assert!(zoomed_out < start_zoom, "dragging middle button down should zoom out: {start_zoom} -> {zoomed_out}");
+
+    // Release middle button.
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: down,
+        button: egui::PointerButton::Middle,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+
+    // Moving after release must not change zoom.
+    h.input_mut().events.push(egui::Event::PointerMoved(up));
+    h.run_steps(2);
+    assert!((h.state().views[0].zoom() - zoomed_out).abs() < 1e-6, "zoom must stay fixed after release");
+
+    // Existing modes remain selectable.
+    ok(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "pan" }));
+    assert_eq!(h.state().middle_button_action, pdfcraft_ui_egui::middle_button::MiddleButtonAction::Pan);
+    ok(&mut h, &c, "ui.set", json!({ "key": "middle_button_action", "value": "autoscroll" }));
+    assert_eq!(h.state().middle_button_action, pdfcraft_ui_egui::middle_button::MiddleButtonAction::AutoScroll);
+}

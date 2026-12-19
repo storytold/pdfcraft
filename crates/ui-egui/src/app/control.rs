@@ -1,6 +1,6 @@
 use super::{
     DocView, Mode, PdfCraftApp, PropsTab, QuickTool, RightPanel, canvas, combine_ui, comments, dialogs, export_ui, fill_sign, i18n, measure_ui,
-    prepare, scroll_speed, ui_scale,
+    middle_button, prepare, scroll_speed, ui_scale,
 };
 
 /// The agent folders an agent's request leaves in force while the input it queued is handled.
@@ -104,6 +104,10 @@ impl PdfCraftApp {
             }
             ("scroll_speed", _) => {
                 self.scroll_speed = scroll_speed::ScrollSpeed::parse(value).ok_or("scroll_speed must be slow, normal, or fast")?;
+            }
+            ("middle_button_action", _) => {
+                self.middle_button_action =
+                    middle_button::MiddleButtonAction::parse(value).ok_or("middle_button_action must be pan, autoscroll, or zoom")?;
             }
             ("invert_middle_drag", _) => {
                 self.invert_middle_drag = value.parse::<bool>().map_err(|_| "invert_middle_drag must be true or false")?;

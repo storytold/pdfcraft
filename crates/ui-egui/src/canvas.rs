@@ -41,6 +41,7 @@ mod navigation;
 pub(crate) mod organize;
 // PLAN: no sheet assigns the `mod` lines of the four new page-body files (pdf-canvas-w9 `page_parts.rs`,
 // `page_tools.rs`; pdf-canvas-w10 `pictures.rs`; pdf-canvas-w15 `page_overlays.rs`); the host writes them here.
+pub mod middle_button;
 pub(crate) mod page_overlays;
 pub(crate) mod page_parts;
 pub(crate) mod page_tools;
@@ -191,6 +192,8 @@ pub struct DocView {
     canvas: Option<CanvasView>,
     /// A latched or held middle-button scroll ran in the last pass (written by [`document_area_at`]).
     middle_scrolling: bool,
+    /// Active middle-button drag-to-zoom state when [`middle_button::MiddleButtonAction::Zoom`] is selected.
+    middle_zoom: middle_button::MiddleZoomDrag,
     pub organize: bool,
     pub page_input: String,
     /// Text was typed into the page box since it last showed a page's label: while the box keeps the focus,
@@ -599,6 +602,7 @@ impl DocView {
     /// production's scroll did when the active view changed.
     pub(crate) fn left_screen(&mut self) {
         self.middle_scrolling = false;
+        self.middle_zoom.cancel();
     }
 
     /// Whether a held middle-button pan is active, outside Linux (tests and automation).
@@ -669,6 +673,7 @@ impl DocView {
             viewport: Rect::NOTHING,
             canvas: None,
             middle_scrolling: false,
+            middle_zoom: middle_button::MiddleZoomDrag::default(),
             organize: false,
             page_input: "1".into(),
             page_input_draft: false,
@@ -1883,7 +1888,13 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
     let surround = if app.full_screen_document() { PasteboardColor::Black } else { PasteboardColor::Default };
+    let middle_action = app.middle_button_action;
     let view = &mut app.views[index];
+    if middle_action == middle_button::MiddleButtonAction::Zoom {
+        view.middle_zoom.handle_input(ui.ctx(), rect, unobstructed, navigation.invert_middle, &mut view.view);
+    } else {
+        view.middle_zoom.cancel();
+    }
     // PLAN: assumed `page_tools::seen_tool(&PageSession, QuickTool) -> QuickTool`, the placing rule `page_tool`
     // applies (copied comments on the pointer make the page see Select), so the parts gate on the same tool.
     let tool = page_tools::seen_tool(&view.session, chosen);
@@ -2117,7 +2128,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.spacing = Some(out.spacing);
     view.viewport = rect;
     view.canvas = body_out.shown;
-    view.middle_scrolling = out.canvas.auto_scrolling;
+    if view.middle_zoom.is_active() {
+        craft::ui::primitives::cancel_press_of(ui.ctx(), out.canvas.response.id);
+        view.middle_scrolling = false;
+    } else {
+        view.middle_scrolling = out.canvas.auto_scrolling;
+    }
     if let Some(outer) = ruler_outer {
         let pointer =
             if unobstructed && ui.rect_contains_pointer(rect) { ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p)) } else { None };
