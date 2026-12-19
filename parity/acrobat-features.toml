@@ -1510,11 +1510,11 @@ title = "Boolean, proximity and stemming search"
 area = "B"
 tier = "P2"
 milestone = "M12"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["text_find"]
+evidence = ["crates/automation/tests/it/find_text.rs::text_find_match_mode_phrase_any_word_all_words", "crates/render/tests/it/search.rs::all_words_needs_every_word_on_the_page"]
+notes = "text_find match_mode reads the query as one phrase (default), any of its words, or all of its words on a page (at most 32 words). No GUI control yet, and no NOT, proximity or stemming"
 
 [[feature]]
 id = "view.search-index"

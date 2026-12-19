@@ -101,6 +101,26 @@ pub fn fold_case(s: &str) -> String {
     out
 }
 
+/// The most words [`PageText::find_mode`] searches for in a query read as separate words.
+pub const MAX_QUERY_WORDS: usize = 32;
+
+/// The whitespace-separated words searched in word modes, skipping invisible-only tokens.
+pub fn query_words(query: &str) -> impl Iterator<Item = &str> {
+    query.split_whitespace().filter(|word| !word.chars().all(search::is_invisible))
+}
+
+/// How [`PageText::find_mode`] reads a query.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MatchMode {
+    /// The whole query as one phrase.
+    #[default]
+    Phrase,
+    /// Any of the query's words.
+    AnyWord,
+    /// Every one of the query's words, on the same page.
+    AllWords,
+}
+
 /// Byte ranges in `text` where `needle` occurs, with the find bar's rules ([`PageText::find_opts`]):
 /// case folded unless `case_sensitive`, any run of whitespace matching one space, and with
 /// `whole_words` only where no letter or digit adjoins the match. At most `limit` ranges, in order
@@ -184,6 +204,21 @@ impl PageText {
     /// Search with Acrobat's find options, returning at most `limit` glyph ranges.
     pub fn find_opts_limited(&self, needle: &str, case_sensitive: bool, whole_words: bool, limit: usize) -> Vec<std::ops::Range<usize>> {
         search::find(self, needle, case_sensitive, whole_words, limit)
+    }
+
+    /// [`Self::find_opts_limited`] for a query read by `mode`. `Phrase` is that search. The other
+    /// modes search each word from [`query_words`] as a phrase. `AnyWord` returns the matches of
+    /// every word. `AllWords` returns them only if each word has a match on this page.
+    /// In word modes, matches are in page order, none twice, at most `limit`, and at most
+    /// [`MAX_QUERY_WORDS`] words are searched.
+    pub fn find_mode(&self, needle: &str, case_sensitive: bool, whole_words: bool, mode: MatchMode, limit: usize) -> Vec<std::ops::Range<usize>> {
+        if mode == MatchMode::Phrase {
+            return self.find_opts_limited(needle, case_sensitive, whole_words, limit);
+        }
+        let mut words: Vec<&str> = query_words(needle).take(MAX_QUERY_WORDS).collect();
+        words.sort_unstable();
+        words.dedup();
+        search::find_words(self, &words, case_sensitive, whole_words, mode == MatchMode::AllWords, limit)
     }
 
     /// Glyph ranges of the matches a character matcher finds in the page text (words and lines
