@@ -204,6 +204,30 @@ fn push_crop(out: &mut Vec<Op>, ctm: Matrix, ctm_ok: bool, crop: [f64; 4]) -> Re
     Ok(())
 }
 
+/// Convert buffered path operators to the coordinates of the current transform `ctm`, keeping
+/// each operator's construction-time geometry when a transform intervened before its paint.
+fn path_in_ctm(path: &[(Op, Option<Matrix>)], ctm: Option<Matrix>) -> Vec<Op> {
+    let path_operator = |op: &Op| matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h");
+    let mut out = Vec::with_capacity(path.len());
+    for (op, from) in path {
+        if path_operator(op)
+            && let (Some(from), Some(to)) = (from, &ctm)
+            && from.0 != to.0
+            && let Some(inverse) = to.invert()
+        {
+            let local = from.then(&inverse);
+            if local.0.iter().all(|v| v.is_finite())
+                && let Some(transformed) = crate::graphics::transform_path_op(op, &local)
+            {
+                out.extend(transformed);
+                continue;
+            }
+        }
+        out.push(op.clone());
+    }
+    out
+}
+
 /// The page's operators up to the last of `keep`, painting only `keep` (see the module docs).
 /// `shows`: where each text-showing operator starts ([`crate::text::show_starts`]).
 fn replay(
@@ -276,7 +300,7 @@ fn replay(
     }
     let mut out = Vec::new();
     let (mut depth, mut crop_open, mut in_text) = (0usize, 0, false);
-    let (mut path, mut clips) = (Vec::new(), false);
+    let (mut path, mut clips): (Vec<(Op, Option<Matrix>)>, bool) = (Vec::new(), false);
     let mut matrix_stack = Vec::new();
     let mut ctm = Matrix::IDENTITY;
     let mut ctm_ok = true;
@@ -334,19 +358,20 @@ fn replay(
                 out.push(op.clone());
             }
             b"Q" | b"BT" | b"ET" => {}
-            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => path.push(op.clone()),
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => path.push((op.clone(), ctm_ok.then_some(ctm))),
             b"W" | b"W*" => {
                 clips = true;
-                path.push(op.clone());
+                path.push((op.clone(), None));
             }
             b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                 if kept || clips {
+                    let mut emitted = path_in_ctm(&path, ctm_ok.then_some(ctm));
                     // A clip set by copied artwork may outlive the graphic's crop wrapper: replay
                     // it again after the wrapper when its original graphics-state scope still holds.
                     if kept && clips && !in_scope_ranges.iter().any(|r| r.contains(&i)) && wrapped_ranges.iter().any(|r| r.contains(&i)) {
-                        surviving_clips.push((path.clone(), depth));
+                        surviving_clips.push((emitted.clone(), depth));
                     }
-                    out.append(&mut path);
+                    out.append(&mut emitted);
                     out.push(if kept { op.clone() } else { Op::new("n", Vec::new()) });
                 }
                 path.clear();

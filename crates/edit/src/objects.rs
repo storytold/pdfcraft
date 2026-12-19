@@ -346,7 +346,10 @@ fn map_moved_graphics(
     let (mut i, mut j) = (0, 0);
     while i < n && j < m {
         let shift = if moved.contains(&i) { offset } else { [0.0, 0.0] };
-        if new[j].matches_move_of(&old[i], shift) && best[i][j] == 1 + best[i + 1][j + 1] {
+        let matched = 1 + best[i + 1][j + 1];
+        // A match that ties with skipping either side is ambiguous: a similar unmoved graphic
+        // must not be selected in place of a moved one that left the page.
+        if new[j].matches_move_of(&old[i], shift) && best[i][j] == matched && matched > best[i + 1][j] && matched > best[i][j + 1] {
             mapped[i] = Some(j);
             i += 1;
             j += 1;

@@ -178,6 +178,8 @@ struct Run {
     matrix: Matrix,
     /// The clip in effect where the path is painted.
     clip: [f64; 4],
+    /// The operator that set the clip in effect where the path is painted.
+    clip_origin: Option<usize>,
     /// A filled rectangle covering the page: background artwork, not an object to click.
     background: bool,
     /// A non-rectangular clip is in effect: its box is not the visible region's bounds.
@@ -218,6 +220,7 @@ struct Saved {
     matrix: Matrix,
     matrix_ok: bool,
     clip: [f64; 4],
+    clip_origin: Option<usize>,
     stroke_width: f64,
     dash: Arc<[f64]>,
     dash_phase: f64,
@@ -1407,7 +1410,7 @@ fn stroke_meets(
     let mut on = initial_on;
     let mut current: Option<P> = None;
     let mut start: Option<P> = None;
-    let mut edge = |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize| -> Option<bool> {
+    let edge = |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize| -> Option<bool> {
         let (la, lb) = (inverse.apply(from.0, from.1), inverse.apply(to.0, to.1));
         let length = (lb.0 - la.0).hypot(lb.1 - la.1);
         if !length.is_finite() || length <= 0.0 {
@@ -1600,52 +1603,51 @@ fn dashed_stroke_bounds(
         });
         true
     };
-    let mut edge =
-        |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize, bounds: &mut Option<[f64; 4]>| -> Option<()> {
-            let (la, lb) = (inverse.apply(from.0, from.1), inverse.apply(to.0, to.1));
-            let length = (lb.0 - la.0).hypot(lb.1 - la.1);
-            if !length.is_finite() || length <= 0.0 {
-                return Some(());
+    let edge = |from: P, to: P, idx: &mut usize, remaining: &mut f64, on: &mut bool, work: &mut usize, bounds: &mut Option<[f64; 4]>| -> Option<()> {
+        let (la, lb) = (inverse.apply(from.0, from.1), inverse.apply(to.0, to.1));
+        let length = (lb.0 - la.0).hypot(lb.1 - la.1);
+        if !length.is_finite() || length <= 0.0 {
+            return Some(());
+        }
+        let dir = ((lb.0 - la.0) / length, (lb.1 - la.1) / length);
+        let mut used = 0.0;
+        while used < length - 1e-12 {
+            *work = work.saturating_add(1);
+            if *work > MAX_CLIP_WORK {
+                return None;
             }
-            let dir = ((lb.0 - la.0) / length, (lb.1 - la.1) / length);
-            let mut used = 0.0;
-            while used < length - 1e-12 {
-                *work = work.saturating_add(1);
-                if *work > MAX_CLIP_WORK {
+            let step = remaining.min(length - used).max(0.0);
+            if step <= 1e-12 && *remaining > 1e-12 {
+                return None;
+            }
+            if *on && step > 1e-12 {
+                let a = (la.0 + dir.0 * used, la.1 + dir.1 * used);
+                let b = (la.0 + dir.0 * (used + step), la.1 + dir.1 * (used + step));
+                if !include(a, b, bounds) {
                     return None;
                 }
-                let step = remaining.min(length - used).max(0.0);
-                if step <= 1e-12 && *remaining > 1e-12 {
-                    return None;
-                }
-                if *on && step > 1e-12 {
-                    let a = (la.0 + dir.0 * used, la.1 + dir.1 * used);
-                    let b = (la.0 + dir.0 * (used + step), la.1 + dir.1 * (used + step));
-                    if !include(a, b, bounds) {
+            }
+            used += step;
+            *remaining -= step;
+            if *remaining <= 1e-12 {
+                let mut moved = 0;
+                loop {
+                    *work = work.saturating_add(1);
+                    if *work > MAX_CLIP_WORK {
                         return None;
                     }
-                }
-                used += step;
-                *remaining -= step;
-                if *remaining <= 1e-12 {
-                    let mut moved = 0;
-                    loop {
-                        *work = work.saturating_add(1);
-                        if *work > MAX_CLIP_WORK {
-                            return None;
-                        }
-                        *idx = (*idx + 1) % n;
-                        *on = *idx % 2 == 0;
-                        *remaining = dash[*idx].max(0.0);
-                        moved += 1;
-                        if *remaining > 1e-12 || moved > n {
-                            break;
-                        }
+                    *idx = (*idx + 1) % n;
+                    *on = *idx % 2 == 0;
+                    *remaining = dash[*idx].max(0.0);
+                    moved += 1;
+                    if *remaining > 1e-12 || moved > n {
+                        break;
                     }
                 }
             }
-            Some(())
-        };
+        }
+        Some(())
+    };
     let mut current: Option<P> = None;
     let mut start: Option<P> = None;
     let mut curve_points = 0usize;
@@ -1791,6 +1793,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut matrix = Matrix::IDENTITY;
     let mut matrix_ok = true;
     let mut clip = crop;
+    let mut clip_origin: Option<usize> = None;
     let mut stroke_width = 1.0f64;
     let mut dash: Arc<[f64]> = Arc::from([]);
     let mut dash_phase = 0.0f64;
@@ -1857,6 +1860,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     matrix,
                     matrix_ok,
                     clip,
+                    clip_origin,
                     stroke_width,
                     dash: Arc::clone(&dash),
                     dash_phase,
@@ -1873,6 +1877,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     matrix = s.matrix;
                     matrix_ok = s.matrix_ok;
                     clip = s.clip;
+                    clip_origin = s.clip_origin;
                     stroke_width = s.stroke_width;
                     dash = s.dash;
                     dash_phase = s.dash_phase;
@@ -2168,6 +2173,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                                 scope,
                                 matrix: path_matrix,
                                 clip,
+                                clip_origin,
                                 background,
                                 outline: shape_head.is_some(),
                             });
@@ -2189,6 +2195,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                             scope,
                             matrix: path_matrix,
                             clip,
+                            clip_origin,
                             background,
                             outline: shape_head.is_some(),
                         });
@@ -2239,6 +2246,9 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                 }
                 clip = [0.0; 4];
             }
+            if pending_clip {
+                clip_origin = Some(index);
+            }
             pending_clip = false;
             path = Bounds::new();
             path_start = None;
@@ -2278,6 +2288,7 @@ fn collect_graphics(
     crop: [f64; 4],
     all_paths: &[(usize, usize, Matrix, usize, [f64; 4])],
 ) -> Vec<PageGraphic> {
+    let ctms = ctm_states(ops);
     // all_paths is recorded in operator order, so its path ranges are already sorted: a scope's
     // members are the painted paths whose start lies between the scope's own start and end.
     let scope_members = |scope: usize| -> Vec<(usize, usize, Matrix)> {
@@ -2357,8 +2368,8 @@ fn collect_graphics(
                 run_boxes,
                 matrix: s.matrix,
                 outline: members.iter().any(|i| runs[*i].outline),
-                own_clip: ops.get(s.start..s.end).is_some_and(|slice| slice.iter().any(|op| op.is("W") || op.is("W*")))
-                    || transformed_own_clip(ops, s.start, rect, Matrix::IDENTITY).is_some(),
+                own_clip: runs[members[0]].clip_origin.is_some_and(|origin| s.start <= origin && origin < s.end)
+                    || transformed_own_clip(ops, s.start, rect, Matrix::IDENTITY, &ctms).is_some(),
                 members_cut: scope_members_cut(scope),
             });
         }
@@ -2588,29 +2599,33 @@ pub fn delete_graphics_with_layers(doc: &mut Document, page: usize, indexes: &[u
     Ok(())
 }
 
-/// The transform in effect just before operation `at`, from the stream's `q`, `Q` and `cm`.
-fn ctm_at(ops: &[Op], at: usize) -> Option<Matrix> {
+/// The transform in effect just before each operation, from the stream's `q`, `Q` and `cm`.
+fn ctm_states(ops: &[Op]) -> Vec<Option<Matrix>> {
+    let mut out = Vec::with_capacity(ops.len());
     let mut stack = Vec::new();
-    let mut matrix = Matrix::IDENTITY;
-    for op in ops.iter().take(at) {
+    let mut state = Some(Matrix::IDENTITY);
+    for op in ops {
+        out.push(state);
         match op.op.as_slice() {
-            b"q" => stack.push(matrix),
+            b"q" => stack.push(state),
             b"Q" => {
-                if let Some(state) = stack.pop() {
-                    matrix = state;
+                if let Some(saved) = stack.pop() {
+                    state = saved;
                 }
             }
             b"cm" => {
-                let m = op.nums::<6>()?;
-                if !m.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
-                    return None;
-                }
-                matrix = Matrix(m).then(&matrix);
+                state = state.and_then(|matrix| {
+                    let m = op.nums::<6>()?;
+                    if !m.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+                        return None;
+                    }
+                    Some(Matrix(m).then(&matrix))
+                });
             }
             _ => {}
         }
     }
-    Some(matrix)
+    out
 }
 
 /// The box of a clip path in page space, with its curve control points (a close bound).
@@ -2653,7 +2668,7 @@ fn path_bounds(ops: &[Op], matrix: &Matrix) -> Option<[f64; 4]> {
 /// A path operator with its points moved by `local` (the transform of the path's own
 /// coordinates). A rectangle becomes its four corners, for a transformed one is not
 /// necessarily axis-aligned. `None` for an operator that is not a path operator or is malformed.
-fn transform_path_op(op: &Op, local: &Matrix) -> Option<Vec<Op>> {
+pub(crate) fn transform_path_op(op: &Op, local: &Matrix) -> Option<Vec<Op>> {
     let point = |x: f64, y: f64| {
         let (x, y) = local.apply(x, y);
         vec![Object::Real(x), Object::Real(y)]
@@ -2735,7 +2750,7 @@ fn clip_serves_only(ops: &[Op], start: usize) -> bool {
 /// same box as the artwork; moving or scaling only the paths would leave that clip behind, so
 /// the object would be cut off, or vanish when moved out of it. A section or page clip is much
 /// larger than the graphic and is left alone.
-fn transformed_own_clip(ops: &[Op], start: usize, rect: [f64; 4], change: Matrix) -> Option<(usize, usize, Vec<Op>)> {
+fn transformed_own_clip(ops: &[Op], start: usize, rect: [f64; 4], change: Matrix, ctms: &[Option<Matrix>]) -> Option<(usize, usize, Vec<Op>)> {
     if !ops.get(start).is_some_and(|op| op.is("q")) {
         return None;
     }
@@ -2756,7 +2771,7 @@ fn transformed_own_clip(ops: &[Op], start: usize, rect: [f64; 4], change: Matrix
     if !clip_serves_only(ops, start) {
         return None;
     }
-    let ctm = ctm_at(ops, first)?;
+    let ctm = ctms.get(first)?.clone()?;
     let clip = path_bounds(&ops[first..end], &ctm)?;
     // The clip may be a little larger than the painted paths (a box with a margin), but not a
     // section or page clip shared with other content.
@@ -2834,6 +2849,7 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
     let mut drops: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     let mut scope_opens: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
     let mut scope_closes: BTreeMap<usize, Vec<Op>> = BTreeMap::new();
+    let ctms = if targets.scopes.is_empty() { Vec::new() } else { ctm_states(&ops) };
     for &(start, end, matrix, rect) in &targets.scopes {
         let local = conjugated(&matrix, &change)?;
         let leading = ops.get(start + 1).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>());
@@ -2850,7 +2866,7 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
             open.push(cm(local));
             scope_closes.entry(end).or_default().push(Op::new("Q", vec![]));
         }
-        if let Some((first, clip_end, path)) = transformed_own_clip(&ops, start, rect, change) {
+        if let Some((first, clip_end, path)) = transformed_own_clip(&ops, start, rect, change, &ctms) {
             replaces.insert(first, path);
             drops.extend(first + 1..clip_end);
         }
@@ -2935,12 +2951,6 @@ fn transform_runs(doc: &mut Document, page: usize, targets: &Targets, change: Ma
     let contents = crate::text::rewritten_contents(doc, &all, data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(())
-}
-
-/// Move the graphics `indexes` (from [`page_graphics`]) by the user-space `offset` as one
-/// content rewrite. Part of mixed-object group movement ([`crate::move_objects`]).
-pub(crate) fn translate_graphics(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
-    translate_graphics_with_layers(doc, page, indexes, offset, &[])
 }
 
 pub(crate) fn translate_graphics_with_layers(
@@ -3046,8 +3056,9 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
         // The transform moves the whole painted geometry, not the part fixed boundaries show:
         // where the crop or a clip that stays put cuts the graphic, fit its painted edge. A clip
         // that moves with the artwork, like the scope's own clip, keeps using its visible edge.
+        let ctms = ctm_states(&ops);
         let moving_clip =
-            graphic.whole_scope && transformed_own_clip(&ops, graphic.start, graphic.rect, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])).is_some();
+            graphic.whole_scope && transformed_own_clip(&ops, graphic.start, graphic.rect, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), &ctms).is_some();
         let mut fit = graphic.rect;
         if !moving_clip {
             for i in 0..4 {
