@@ -1187,19 +1187,20 @@ fn end_of_chain(doc: &Document, o: &Object) -> Option<ObjRef> {
 fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
     let mut out = HashMap::new();
     let kids = doc.get(pages).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k))).and_then(|k| k.as_array().cloned()).unwrap_or_default();
-    // A page, resource or XObject dictionary listed again is read once, and every entry read
-    // counts, whether or not it is a reusable image.
-    let mut seen = std::collections::HashSet::new();
+    // A page, resource or XObject dictionary listed again in the same role is read once, and
+    // every entry read counts, whether or not it is a reusable image. One dictionary can serve
+    // as one page's resources and another's XObjects, so each role keeps its own set.
+    let (mut seen_pages, mut seen_resources, mut seen_xobjects) = (HashSet::new(), HashSet::new(), HashSet::new());
     let mut examined = 0usize;
     for page in kids.iter().filter_map(Object::as_ref).take(MAX_PAGES_SEARCHED) {
-        if !seen.insert(page) {
+        if !seen_pages.insert(page) {
             continue;
         }
         let page = doc.get(page);
         let Some(res_entry) = page.as_dict().and_then(|p| p.get(b"Resources")) else { continue };
         // A dictionary reached through a different alias is the same dictionary: the end of the
         // reference chain is what is recorded. A direct one is borrowed, not copied.
-        if end_of_chain(doc, res_entry).is_some_and(|r| !seen.insert(r)) {
+        if end_of_chain(doc, res_entry).is_some_and(|r| !seen_resources.insert(r)) {
             continue;
         }
         let resolved;
@@ -1212,7 +1213,7 @@ fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
             }
         };
         let Some(xo_entry) = resources.get(b"XObject") else { continue };
-        if end_of_chain(doc, xo_entry).is_some_and(|r| !seen.insert(r)) {
+        if end_of_chain(doc, xo_entry).is_some_and(|r| !seen_xobjects.insert(r)) {
             continue;
         }
         let xo_resolved;
@@ -1224,11 +1225,12 @@ fn earlier_images(doc: &Document, pages: ObjRef) -> HashMap<[u8; 32], ObjRef> {
                 d
             }
         };
-        for r in xobjects.iter().filter_map(|(_, v)| v.as_ref()) {
+        for (_, v) in xobjects.iter() {
             examined += 1;
             if out.len() >= MAX_REMEMBERED_IMAGES || examined > MAX_IMAGES_EXAMINED {
                 return out;
             }
+            let Some(r) = v.as_ref() else { continue };
             if let Object::Stream(s) = &*doc.get(r)
                 && s.dict.name(b"Subtype") == Some(b"Image")
                 && let Some(hash) = s.dict.get(IMAGE_SHA_KEY).and_then(Object::as_string).and_then(|h| parse_hex32(&h.bytes))
@@ -2041,6 +2043,38 @@ mod tests {
             .collect();
         kids.push(image_page(&mut doc));
         let root = pages(&mut doc, kids);
+        assert!(earlier_images(&doc, root).is_empty());
+    }
+
+    #[test]
+    fn a_dictionary_used_as_resources_and_as_xobjects_is_read_in_both_roles() {
+        // One dictionary holds only the image: page A uses it as its resources (no XObject
+        // category there), page B as its XObject dictionary, where the image is found.
+        let mut doc = Document::new_empty();
+        let img_page = image_page(&mut doc);
+        let shared = doc.get(img_page).as_dict().and_then(|p| p.get(b"Resources")).and_then(|r| r.as_dict()).and_then(|r| r.get(b"XObject")).cloned();
+        let shared = doc.add(shared.expect("image page lists its XObjects"));
+        let mut page_a = Dict::new();
+        page_a.set(b"Resources".to_vec(), Object::Ref(shared));
+        let page_a = doc.add(Object::Dict(page_a));
+        let page_b = page_with(&mut doc, Object::Ref(shared));
+        let root = pages(&mut doc, vec![page_a, page_b]);
+        assert!(earlier_images(&doc, root).contains_key(&[7; 32]));
+    }
+
+    #[test]
+    fn direct_entries_that_are_not_references_count_toward_the_limit() {
+        // Past `MAX_IMAGES_EXAMINED` direct (non-reference) entries, the last page's image is
+        // not looked at.
+        let mut doc = Document::new_empty();
+        let mut xo = Dict::new();
+        for i in 0..=MAX_IMAGES_EXAMINED {
+            xo.set(format!("X{i}").into_bytes(), Object::Null);
+        }
+        let xo = doc.add(Object::Dict(xo));
+        let first = page_with(&mut doc, Object::Ref(xo));
+        let last = image_page(&mut doc);
+        let root = pages(&mut doc, vec![first, last]);
         assert!(earlier_images(&doc, root).is_empty());
     }
 
