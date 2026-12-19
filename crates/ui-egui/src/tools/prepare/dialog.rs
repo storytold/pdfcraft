@@ -258,6 +258,7 @@ impl StackDialog for FieldPropsDialog {
             "validate": format!("{:?}", d.validate),
             "calculate": format!("{:?}", d.calculate),
             "script_refused": d.script_refused,
+            "validate_script_refused": d.validate_script_refused,
             "actions": d.actions.iter().map(|(t, a)| json!({ "trigger": t.label(), "action": a.describe() })).collect::<Vec<_>>(),
         }))
     }

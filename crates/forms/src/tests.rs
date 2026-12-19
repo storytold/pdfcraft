@@ -2580,6 +2580,57 @@ fn a_sum_and_a_notation_are_written_as_their_af_calls() {
     }
 }
 
+#[test]
+fn custom_validation_properties_preserve_legacy_widget_scripts_and_unicode() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [50 700 250 720] /P 3 0 R /AA << /F << /S /JavaScript /JS (event.value = event.value;) >> /V << /S /JavaScript /JS (event.rc = true;) /Next << /S /JavaScript /JS (event.rc = true;) >> >> >> >>".into(),
+        "<< /FT /Tx /T (amount) /Kids [5 0 R] /V (5) >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ]);
+    let script = "event.rc = event.value !== 'ž';";
+    assert_eq!(field(&fields(&doc), "amount").actions.scripts.validate.as_deref(), Some("event.rc = true;"));
+    set_props(&mut doc, "amount", &FieldProps { validate: Some(af::Validate::Custom(script.into())), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let f = field(&fields(&doc), "amount").clone();
+    assert_eq!(f.actions.scripts.validate.as_deref(), Some(script));
+    assert_eq!(f.actions.scripts.format.as_deref(), Some("event.value = event.value;"));
+    let widget = doc.get(f.widgets[0].obj);
+    let aa = doc.resolve(widget.as_dict().unwrap().get(b"AA").unwrap());
+    let v = doc.resolve(aa.as_dict().unwrap().get(b"V").unwrap());
+    assert!(v.as_dict().unwrap().contains(b"Next"));
+
+    let mut doc = doc;
+    set_props(&mut doc, "amount", &FieldProps { validate: Some(af::Validate::None), ..Default::default() }).unwrap();
+    let all = fields(&doc);
+    let actions = &field(&all, "amount").actions;
+    assert_eq!(actions.scripts.validate, None);
+    assert_eq!(actions.scripts.format.as_deref(), Some("event.value = event.value;"));
+
+    // A field's own additional actions can shadow old widget actions. Removing the field's
+    // validation must not expose the widget's old validation or its formatting script.
+    let action = |js: &str| {
+        let mut a = Dict::new();
+        a.set(b"S".to_vec(), Object::name("JavaScript"));
+        a.set(b"JS".to_vec(), PdfString::text(js));
+        Object::Dict(a)
+    };
+    let mut widget_aa = doc.get(f.widgets[0].obj).as_dict().unwrap().get(b"AA").and_then(|a| doc.resolve(a).as_dict().cloned()).unwrap();
+    widget_aa.set(b"V".to_vec(), action("event.rc = false;"));
+    doc.update_dict(f.widgets[0].obj, |d| d.set(b"AA".to_vec(), Object::Dict(widget_aa))).unwrap();
+    let mut field_aa = Dict::new();
+    field_aa.set(b"V".to_vec(), action("event.rc = true;"));
+    doc.update_dict(f.obj, |d| d.set(b"AA".to_vec(), Object::Dict(field_aa))).unwrap();
+    set_props(&mut doc, "amount", &FieldProps { validate: Some(af::Validate::None), ..Default::default() }).unwrap();
+    let all = fields(&doc);
+    let actions = &field(&all, "amount").actions;
+    assert_eq!(actions.scripts.validate, None);
+    assert_eq!(actions.scripts.format, None);
+}
+
 /// An unsupported first AF call keeps the entire script and reaches the caller's interpreter.
 #[test]
 fn unsupported_first_validation_call_preserves_custom_script_dispatch() {

@@ -174,24 +174,44 @@ fn special_row(ui: &mut egui::Ui, idx: &mut usize) {
 }
 
 pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
-    let mut ranged = matches!(d.validate, Validate::Range { .. });
-    let options = [(false, tl!("Field value is not validated")), (true, tl!("Field value is in range:"))];
-    radios(ui, tl!("Validation"), &mut ranged, &options, |_, _| {});
-    if !ranged {
-        d.validate = Validate::None;
-        return;
+    #[derive(PartialEq, Clone, Copy)]
+    enum Mode {
+        None,
+        Range,
+        Custom,
     }
-    if d.validate == Validate::None {
-        d.validate = Validate::Range { min: Some(0.0), max: Some(100.0) };
+    let mode = match d.validate {
+        Validate::None => Mode::None,
+        Validate::Range { .. } => Mode::Range,
+        Validate::Custom(_) => Mode::Custom,
+    };
+    let label = tl!("Run a custom validation script:");
+    let mut selected = mode;
+    let options = [(Mode::None, tl!("Field value is not validated")), (Mode::Range, tl!("Field value is in range:")), (Mode::Custom, label)];
+    radios(ui, tl!("Validation"), &mut selected, &options, |_, _| {});
+    if selected != mode {
+        d.validate = match selected {
+            Mode::None => Validate::None,
+            Mode::Range => Validate::Range { min: Some(0.0), max: Some(100.0) },
+            Mode::Custom => match d.original.as_ref().as_ref().map(|o| &o.validate) {
+                Some(Validate::Custom(js)) => Validate::Custom(js.clone()),
+                _ => Validate::Custom(String::new()),
+            },
+        };
+        d.validate_script_refused = false;
     }
-    if let Validate::Range { min, max } = &mut d.validate {
-        for (salt, label, bound, fallback) in [("min", tl!("From:"), min, 0.0), ("max", tl!("To:"), max, 100.0)] {
-            let mut has = bound.is_some();
-            check(ui, label, &mut has, true);
-            let mut v = bound.unwrap_or(fallback);
-            super::properties::number_row(ui, salt, label, &mut v, f64::MIN..=f64::MAX, None, has);
-            *bound = has.then_some(v);
+    match &mut d.validate {
+        Validate::None => {}
+        Validate::Range { min, max } => {
+            for (salt, label, bound, fallback) in [("min", tl!("From:"), min, 0.0), ("max", tl!("To:"), max, 100.0)] {
+                let mut has = bound.is_some();
+                check(ui, label, &mut has, true);
+                let mut v = bound.unwrap_or(fallback);
+                super::properties::number_row(ui, salt, label, &mut v, f64::MIN..=f64::MAX, None, has);
+                *bound = has.then_some(v);
+            }
         }
+        Validate::Custom(js) => custom_script(ui, js, &mut d.validate_script_refused, label, "validate-script", "event.rc = …;"),
     }
 }
 
@@ -355,7 +375,7 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
             });
             note(ui, tl!("Field names with + - * / and parentheses; put \\ before spaces in names."));
         }
-        (Mode::Custom, Calculate::Custom(js)) => custom_script(ui, js, refused),
+        (Mode::Custom, Calculate::Custom(js)) => custom_script(ui, js, refused, tl!("Custom calculation script:"), "calc-script", "event.value = …;"),
         _ => {}
     });
     if m != mode {
@@ -375,16 +395,15 @@ pub(super) fn calculate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
 /// stopped at. Without it a long script would grow the box past what any layout can show.
 const SCRIPT_LINES: usize = 10;
 
-/// The custom calculation script's box, with the 256 KiB rule on what it edits.
-fn custom_script(ui: &mut egui::Ui, js: &mut String, refused: &mut bool) {
-    let label = tl!("Custom calculation script:");
+/// The custom script box shared by Calculate and Validate, with the edit size limit.
+fn custom_script(ui: &mut egui::Ui, js: &mut String, refused: &mut bool, label: &'static str, salt: &'static str, placeholder: &'static str) {
     if js.len() > MAX_EDITED_SCRIPT {
         // Too long to edit: its start is shown, read-only (selectable, so it can be copied).
         let kib = (js.len() / 1024).to_string();
         let note_text =
             crate::i18n::fmt(tl!("This script is too long to edit here ({kib} KiB); its start is shown. It is kept as it is."), &[("kib", &kib)]);
         let start = js.get(..js.floor_char_boundary(MAX_EDITED_SCRIPT)).unwrap_or_default().to_string();
-        Field::new(label).id_salt("calc-script").help(Help::Text(note_text.into())).show(ui, |ui, _| {
+        Field::new(label).id_salt(salt).help(Help::Text(note_text.into())).show(ui, |ui, _| {
             TextField::new(label, Bind::given(start.clone())).lines(6).max_lines(SCRIPT_LINES).mono().read_only(true).show(ui);
         });
         return;
@@ -394,18 +413,12 @@ fn custom_script(ui: &mut egui::Ui, js: &mut String, refused: &mut bool) {
     // engine's is, so `TextField::limit`, which counts characters, is not used.
     // The refusal is the box's help line, under it and in its description, until an edit is taken.
     let mut draft = js.clone();
-    let mut field = Field::new(label).id_salt("calc-script");
+    let mut field = Field::new(label).id_salt(salt);
     if *refused {
         field = field.help(Help::Status(Tone::Bad, tl!("A script edited here can be at most 256 KiB long; that change wasn't made.").into()));
     }
     field.show(ui, |ui, _| {
-        TextField::new(label, Bind::bound(&mut draft))
-            .lines(6)
-            .max_lines(SCRIPT_LINES)
-            .mono()
-            .tab_inserts(true)
-            .placeholder("event.value = …;")
-            .show(ui);
+        TextField::new(label, Bind::bound(&mut draft)).lines(6).max_lines(SCRIPT_LINES).mono().tab_inserts(true).placeholder(placeholder).show(ui);
     });
     if draft != *js {
         *refused = draft.len() > MAX_EDITED_SCRIPT;
