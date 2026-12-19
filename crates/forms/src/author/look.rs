@@ -343,6 +343,81 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
     Ok(())
 }
 
+/// Which signature fields of a form are signed, for [`redraw_fields`] to leave alone: a signed
+/// signature keeps the picture its signer's application drew. "Signed" is the effective `/V`,
+/// the field's own or the nearest ancestor's, because `/V` inherits down the field tree, and an
+/// explicit `/V null` is no value.
+///
+/// [`SignedSignatures::read`] walks the AcroForm `/Fields`/`/Kids` tree once, the way the form
+/// read does (kids that are dictionaries with a `/T` are field children; `/Parent` is never
+/// read), so asking about every signature of a redraw costs one walk, not one per signature.
+/// A field reached by more than one path counts as signed when any path reaches it signed. Only
+/// a field the tree can't reach (a page-only annotation) falls back to its `/Parent` chain, and
+/// a dead edge there reads as no value.
+#[derive(Debug, Default)]
+pub struct SignedSignatures {
+    tree: std::collections::HashMap<ObjRef, bool>,
+}
+
+/// How deep the walks below go, as the form read's own walk is bounded.
+const SIGNED_DEPTH: usize = 64;
+
+impl SignedSignatures {
+    /// Walk `doc`'s field tree once, recording each field's effective value.
+    pub fn read(doc: &Document) -> Self {
+        let mut tree = std::collections::HashMap::new();
+        let roots =
+            crate::acroform(doc).and_then(|af| af.get(b"Fields").map(|o| doc.resolve(o))).and_then(|o| o.as_array().cloned()).unwrap_or_default();
+        let mut stack: Vec<(ObjRef, Option<bool>, usize)> = roots.iter().filter_map(Object::as_ref).map(|r| (r, None, 0)).rev().collect();
+        while let Some((r, above, depth)) = stack.pop() {
+            let obj = doc.get(r);
+            let Some(d) = obj.as_dict() else { continue };
+            let value = d.get(b"V").map(|v| !matches!(&*doc.resolve(v), Object::Null)).or(above);
+            let signed = value == Some(true);
+            // A node is walked again only when another path reaches it signed: so each is walked
+            // at most twice, and a cycle in `/Kids` stops.
+            match tree.get(&r) {
+                Some(&was) if was || !signed => continue,
+                _ => {}
+            }
+            tree.insert(r, signed);
+            if depth >= SIGNED_DEPTH {
+                continue;
+            }
+            let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
+            for k in kids.iter().filter_map(Object::as_ref).rev() {
+                if doc.get(k).as_dict().is_some_and(|kd| kd.contains(b"T")) {
+                    stack.push((k, value, depth + 1));
+                }
+            }
+        }
+        SignedSignatures { tree }
+    }
+
+    /// Whether `f` is a signature field with a value.
+    pub fn contains(&self, doc: &Document, f: &Field) -> bool {
+        if f.kind != FieldKind::Signature {
+            return false;
+        }
+        if let Some(&signed) = self.tree.get(&f.obj) {
+            return signed;
+        }
+        // Page-only: the tree never reached this field, so its `/Parent` chain decides.
+        let mut probe = doc.get(f.obj);
+        for _ in 0..SIGNED_DEPTH {
+            let Some(d) = probe.as_dict() else { return false };
+            if let Some(v) = d.get(b"V") {
+                return !matches!(&*doc.resolve(v), Object::Null);
+            }
+            match d.get(b"Parent") {
+                Some(p) => probe = doc.resolve(p),
+                None => return false,
+            }
+        }
+        false
+    }
+}
+
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
 fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Result<(), FormError> {
     let mut undrawn = false;
