@@ -1047,6 +1047,13 @@ impl PdfCraftApp {
         }
         self.ocr_run = None;
         if cancelled_auto {
+            // Discarding a cancelled automatic run lets Edit recognize the page later if the user
+            // returns to it (completed recognition and Undo keep it in `auto_ocr_tried`).
+            if let Some(a) = auto
+                && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
+            {
+                view.auto_ocr_tried.remove(&a.page);
+            }
             return;
         }
         // A run the user asked for: after any edit, undo or reload the page numbers and positions no
@@ -1450,6 +1457,7 @@ mod tests {
         let doc = app.active_ids().unwrap().1;
         let auto_run = run_of(&app, true, false);
         let auto_count = auto_run.count.clone();
+        app.views[0].auto_ocr_tried.insert(0);
         app.ocr_run = Some(auto_run);
 
         app.open_recognize_text(&ctx);
@@ -1465,6 +1473,7 @@ mod tests {
         app.poll_ocr(&ctx);
         assert!(app.ocr_run.is_none(), "cancelled automatic run is drained");
         assert!(label(&app).is_none(), "cancelled automatic run must not edit the document");
+        assert!(!app.views[0].auto_ocr_tried.contains(&0), "the cancelled page may be recognized again later");
 
         app.recognize_text_pass(&ctx);
         assert!(!app.ocr_pending_start, "pending start is cleared");

@@ -2732,10 +2732,8 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     assert_eq!(png.into_raw(), vec![255, 0, 0, 255, 0, 0, 255, 255]);
 }
 
-/// A picture in Edit text & images, right-clicked so its menu is open (in a tall window, so the
-/// whole menu is on screen).
-fn picture_menu() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
-    let (px, mut h) = picture_harness_sized(egui::vec2(1400.0, 1500.0));
+/// Right-clicks the picture in Edit text & images so its menu is open.
+fn open_picture_menu(h: &mut Harness<'static, PdfCraftApp>) {
     h.set_option("quick", "edit-text").unwrap();
     h.run_steps(3);
     let i = h.state().active.unwrap();
@@ -2745,6 +2743,13 @@ fn picture_menu() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
     h.run_steps(3);
+}
+
+/// A picture in Edit text & images, right-clicked so its menu is open (in a tall window, so the
+/// whole menu is on screen).
+fn picture_menu() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
+    let (px, mut h) = picture_harness_sized(egui::vec2(1400.0, 1500.0));
+    open_picture_menu(&mut h);
     (px, h)
 }
 
@@ -2814,11 +2819,14 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
 fn the_picture_menu_opens_recognize_text_while_automatic_ocr_runs() {
     use pdfcraft_ui_egui::{AutoOcr, OcrRun};
 
-    let (_, mut h) = picture_menu();
+    // Install the synthetic run before opening Edit text & images, so `auto_ocr_scanned_page`
+    // (`self.ocr_run.is_some()`) cannot start a real background OCR run when OCR models are installed.
+    let (_, mut h) = picture_harness_sized(egui::vec2(1400.0, 1500.0));
     {
         let s = h.state_mut();
         let doc = s.active_ids().unwrap().1;
         let generation = s.session.get(doc).unwrap().edit_generation();
+        assert!(s.ocr_run.is_none(), "no real background OCR run started");
         s.ocr_run = Some(OcrRun {
             doc,
             count: Arc::default(),
@@ -2828,6 +2836,7 @@ fn the_picture_menu_opens_recognize_text_while_automatic_ocr_runs() {
             editable: false,
         });
     }
+    open_picture_menu(&mut h);
     h.get_by_label("Recognize Text…").click();
     h.run_steps(3);
     let dialogs = h.state().dialogs.open_dialogs();
@@ -2837,10 +2846,11 @@ fn the_picture_menu_opens_recognize_text_while_automatic_ocr_runs() {
     assert_eq!((format!("{:?}", d.pages), d.from, d.to), ("Range".to_string(), 1, 1));
 
     // A user-started run still refuses opening a second Recognize Text dialog.
-    let (_, mut h) = picture_menu();
+    let (_, mut h) = picture_harness_sized(egui::vec2(1400.0, 1500.0));
     {
         let s = h.state_mut();
         let doc = s.active_ids().unwrap().1;
+        assert!(s.ocr_run.is_none(), "no real background OCR run started");
         s.ocr_run = Some(OcrRun {
             doc,
             count: Arc::default(),
@@ -2850,6 +2860,7 @@ fn the_picture_menu_opens_recognize_text_while_automatic_ocr_runs() {
             editable: false,
         });
     }
+    open_picture_menu(&mut h);
     h.get_by_label("Recognize Text…").click();
     h.run_steps(3);
     assert!(h.state().dialogs.open_dialogs().is_empty(), "a manual OCR run still blocks opening Recognize Text");
