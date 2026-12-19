@@ -277,7 +277,14 @@ fn target(pdf: &Pdf, req: &RenderRequest) -> Result<Target, (String, bool)> {
     Ok(match req.tile {
         Some(t) => {
             let scale = req.scale.clamp(0.01, 400.0);
-            Target { width: t.w.clamp(1, 4096), height: t.h.clamp(1, 4096), offset: [t.x as f32, t.y as f32], page: [w * scale, h * scale], points: [w, h], scale }
+            Target {
+                width: t.w.clamp(1, 4096),
+                height: t.h.clamp(1, 4096),
+                offset: [t.x as f32, t.y as f32],
+                page: [w * scale, h * scale],
+                points: [w, h],
+                scale,
+            }
         }
         None => {
             let scale = effective_scale(w, h, req.scale);
