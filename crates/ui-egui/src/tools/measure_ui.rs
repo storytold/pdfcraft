@@ -491,10 +491,13 @@ impl CanvasTool for MeasureTool<'_> {
                 self.refresh_reading();
                 popped
             }
+            // Escape drops the measurement in progress (or the reading it left); with none, it goes on to the
+            // window, whose Escape arm leaves the tool for Select.
             ToolKey::Cancel => {
+                let busy = !self.view.points.is_empty() || self.view.page.is_some() || self.view.reading.is_some();
                 self.view.cancel();
                 self.view.hover = None;
-                true
+                busy
             }
             _ => false,
         }
