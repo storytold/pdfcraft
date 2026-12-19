@@ -184,7 +184,7 @@ fn guarded(a: &mut Automation, tool: &str, args: &Value) -> std::result::Result<
     match result {
         Ok(Ok(_)) => Ok(()),
         // Any ToolError is a good outcome: the agent is told what was wrong.
-        Ok(Err(ToolError::UnknownTool(_) | ToolError::InvalidArgs(_) | ToolError::Failed(_))) => Ok(()),
+        Ok(Err(ToolError::UnknownTool(_) | ToolError::InvalidArgs(_) | ToolError::Failed(_) | ToolError::FailedWithPartial { .. })) => Ok(()),
         Err(panic) => {
             let what = panic
                 .downcast_ref::<&str>()
@@ -672,7 +672,7 @@ fn hostile_source_widgets_are_refused_without_a_panic() {
             json!({"doc": doc, "page": 1, "rect": rect, "rows": 2, "source_widget": value}),
         ] {
             match catch_unwind(AssertUnwindSafe(|| a.call("form_add_field_table", &args))) {
-                Ok(Err(ToolError::InvalidArgs(_) | ToolError::Failed(_))) => {}
+                Ok(Err(ToolError::InvalidArgs(_) | ToolError::Failed(_) | ToolError::FailedWithPartial { .. })) => {}
                 Ok(Ok(_)) => failures.push(format!("{args} was accepted")),
                 Ok(Err(e)) => failures.push(format!("{args}: {e:?}")),
                 Err(_) => failures.push(format!("{args} panicked")),

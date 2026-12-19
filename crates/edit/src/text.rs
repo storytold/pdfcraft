@@ -77,6 +77,9 @@ pub(crate) use rewrite::{paragraph_ops, reveal_ops, selectable_blocks, show_star
 #[cfg(test)]
 pub(crate) use rewrite::{replace_line_with_limit, rewrite_block_with_limit};
 
+/// A run's text, end index in the word boxes, joining space, font resource and paint position.
+type TextRun = (String, usize, bool, String, (usize, usize));
+
 /// One line of existing text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLine {
@@ -114,6 +117,7 @@ pub struct TextLine {
     /// streams parsed joined).
     stream: usize,
     ops: Vec<usize>,
+    last_paint: (usize, usize),
     /// Where the line starts: text matrix (text space), the state there, and its `BT`.
     origin: Origin,
     /// Explicit marked-content scope (when present); distinct scopes must not be guessed into one paragraph.
@@ -140,9 +144,9 @@ pub struct TextLine {
     /// The runs the line joins, in content order: each one's text, the end of its words in
     /// `ink`, whether joining put a space before it, and its font resource (a line may join
     /// several resources of one font, #3661). The resource is for the edit's width calibration
-    /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
+    /// only: [`TextLine::runs`] does not yield it. Each run also records its paint position. Empty when the line's text was put into another
     /// order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool, String)>,
+    runs: Vec<TextRun>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).

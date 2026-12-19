@@ -50,12 +50,22 @@ impl TextLine {
     /// can span runs). None when the line's text was reordered for reading (right-to-left or
     /// visual-order Indic text): then only the line's text as a whole says what it reads.
     pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
+        self.painted_runs().map(|(_, text, ink, spaced)| (text, ink, spaced))
+    }
+
+    /// The line's text runs and word boxes, with each run's own stream and operator index.
+    pub fn painted_runs(&self) -> impl Iterator<Item = ((usize, usize), &str, &[[f64; 4]], bool)> {
         let mut start = 0;
-        self.runs.iter().map(move |(text, end, spaced, _)| {
+        self.runs.iter().map(move |(text, end, spaced, _, pos)| {
             let ink = self.ink.get(start..*end).unwrap_or_default();
             start = *end;
-            (text.as_str(), ink, *spaced)
+            (*pos, text.as_str(), ink, *spaced)
         })
+    }
+
+    /// Paint position of the last text-showing operator contributing to this line.
+    pub fn last_paint_pos(&self) -> (usize, usize) {
+        self.last_paint
     }
 
     pub(crate) fn rotation(&self) -> f64 {
@@ -550,7 +560,8 @@ fn text_lines_in(
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
-            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned(), (si, s.op)));
+            l.last_paint = l.last_paint.max((si, s.op));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
@@ -588,7 +599,8 @@ fn text_lines_in(
                 clips: s.state.render_mode >= 4,
                 hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned(), (si, s.op))],
+                last_paint: (si, s.op),
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
@@ -674,7 +686,8 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
-        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned(), (stream, s.op)));
+        l.last_paint = l.last_paint.max((stream, s.op));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
@@ -711,7 +724,8 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             clips: s.state.render_mode >= 4,
             hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned(), (stream, s.op))],
+            last_paint: (stream, s.op),
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,

@@ -39,6 +39,7 @@ use pdfcraft_cos::{Dict, Document};
 use pdfcraft_edit::TextLine;
 
 mod cover;
+mod image;
 
 #[cfg(test)]
 mod tests;
@@ -88,6 +89,13 @@ pub struct AuditFinding {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuditError {
+    #[error("image audit incomplete: {0}")]
+    Image(String),
+    /// The audit was incomplete, but it established these findings.
+    #[error("image audit incomplete: {reason}")]
+    PartialImages { reason: String, findings: Vec<AuditFinding> },
+    #[error("the document can't be read")]
+    UnreadableDocument,
     #[error("page {0}: {1}")]
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
@@ -127,7 +135,8 @@ const TEXT_BYTES_PER_COMPARISON: usize = 16;
 
 /// Audit every page for faux redactions and unapplied redaction marks. Fails closed: any
 /// content that cannot be decoded, or that needs more work or report than the audit's bounds, is
-/// returned as an error, never as an empty finding list.
+/// returned as an error, never as an empty finding list. An incomplete image audit can
+/// carry established findings (see [`AuditError::PartialImages`]).
 ///
 /// When the document's permissions withhold copying (ISO 32000-2 Table 22, bit 5), findings are
 /// still reported but their `covered_text` is empty: the audit hands out no text that copying
@@ -182,6 +191,7 @@ impl Budget {
         copying: bool,
         areas: &[[f64; 4]],
         hides: impl Fn(&TextLine) -> bool,
+        collect: impl Fn(&TextLine, &mut String),
     ) -> Result<Option<String>, AuditError> {
         self.spend(self.page_cost.saturating_mul(areas.len()))?;
         if !copying {
@@ -201,10 +211,15 @@ impl Budget {
             // Copying and trimming the line walks its text once per cover: a long padded
             // line under many covers would otherwise be read far more than its runs suggest.
             self.spend(line.text.len() / TEXT_BYTES_PER_COMPARISON)?;
-            if !covered.is_empty() {
+            let previous = covered.len();
+            if previous > 0 {
                 covered.push(' ');
             }
-            covered_words(areas, line, &mut covered);
+            let start = covered.len();
+            collect(line, &mut covered);
+            if covered.len() == start {
+                covered.truncate(previous);
+            }
         }
         Ok((!covered.trim().is_empty()).then_some(covered))
     }
@@ -231,10 +246,20 @@ impl Budget {
     }
 }
 
+/// Keep established findings when image work participates in exhausting the shared page allowance.
+fn comparison_error(error: AuditError, image_work: bool, findings: &mut Vec<AuditFinding>) -> AuditError {
+    if image_work && matches!(error, AuditError::TooManyComparisons) && !findings.is_empty() {
+        AuditError::PartialImages { reason: error.to_string(), findings: std::mem::take(findings) }
+    } else {
+        error
+    }
+}
+
 fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
     let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
     let mut out = Vec::new();
+    let mut image_error = None;
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
         let crop = page.crop(doc);
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
@@ -242,9 +267,47 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         let mut blank_clips = std::collections::HashSet::new();
         let lines = pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
         budget.start_page(&lines);
+        let mut image_work = false;
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
-        for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
-            if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |line| hides(&r, line))? {
+        let (painted_covers, page_error) = match cover::filled_rects(doc, &page.dict, &blank_clips, crop) {
+            Err(AuditError::Image(reason)) if !out.is_empty() => return Err(AuditError::PartialImages { reason, findings: out }),
+            result => result?,
+        };
+        image_error = image_error.or(page_error);
+        for r in painted_covers {
+            if let Some(image) = &r.image {
+                let cost = budget.page_cost.saturating_mul(image.cost()).saturating_mul(4);
+                image_work |= cost != 0;
+                budget.spend(cost).map_err(|error| comparison_error(error, image_work, &mut out))?;
+                if lines.iter().any(|l| l.rect.iter().chain(l.ink.iter().flatten()).any(|v| !v.is_finite() || v.abs() > image::MAX_COORD)) {
+                    image_error.get_or_insert_with(|| "text geometry exceeds the image audit range".into());
+                    continue;
+                }
+                if lines
+                    .iter()
+                    .any(|l| l.painted_runs().next().is_none() && l.first_paint_pos() < r.pos && l.last_paint_pos() >= r.pos && covers(&r.rect, l))
+                {
+                    image_error.get_or_insert_with(|| "interleaved reordered text requires further analysis".into());
+                    continue;
+                }
+            }
+            let areas = std::slice::from_ref(&r.rect);
+            let covered = budget
+                .hidden_text(
+                    &lines,
+                    copying,
+                    areas,
+                    |line| hides(&r, line),
+                    |line, out| {
+                        if let Some(image) = &r.image {
+                            covered_image_words(line, r.pos, |word| image.hidden_area(word, line.color) > 0.0, out);
+                        } else {
+                            covered_words(areas, line, out);
+                        }
+                    },
+                )
+                .map_err(|error| comparison_error(error, image_work, &mut out))?;
+            if let Some(covered) = covered {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
@@ -258,15 +321,26 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 Mark::Square(rgb) if luminance(rgb) >= WHITE_LUMINANCE => (FindingKind::HiddenUnderWhite, None),
                 Mark::Highlight(rgb) | Mark::Square(rgb) => (FindingKind::CoveredText, Some(rgb)),
             };
-            if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, |line| {
-                mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST)
-            })? {
+            if let Some(covered) = budget
+                .hidden_text(
+                    &lines,
+                    copying,
+                    &mark.areas,
+                    |line| mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST),
+                    |line, out| covered_words(&mark.areas, line, out),
+                )
+                .map_err(|error| comparison_error(error, image_work, &mut out))?
+            {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind, rect: mark.rect, covered_text });
             }
         }
     }
-    Ok(out)
+    match image_error {
+        None => Ok(out),
+        Some(reason) if out.is_empty() => Err(AuditError::Image(reason)),
+        Some(reason) => Err(AuditError::PartialImages { reason, findings: out }),
+    }
 }
 
 /// The rectangle a finding reports for a cover at `rect`: an edge that overflowed to infinity (a fill under a huge
@@ -308,13 +382,17 @@ fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
 /// cover; the later ones are drawn on it in the same low-contrast color, so they are unreadable
 /// too.
 fn is_cover(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    rect.pos > line.first_paint_pos() && covers(&rect.rect, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
+    rect.pos > line.first_paint_pos()
+        && rect
+            .image
+            .as_ref()
+            .map_or_else(|| covers(&rect.rect, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST, |image| image.covers(line, rect.pos))
 }
 
 /// What a painted rectangle does to the text under it: white or nearly so, it whites the text out
 /// whatever its color; otherwise it is a cover, and only hides text it is dark enough against.
 fn rect_kind(rect: &cover::FilledRect) -> FindingKind {
-    if luminance(rect.rgb) >= WHITE_LUMINANCE { FindingKind::HiddenUnderWhite } else { FindingKind::CoveredText }
+    if rect.image.is_none() && luminance(rect.rgb) >= WHITE_LUMINANCE { FindingKind::HiddenUnderWhite } else { FindingKind::CoveredText }
 }
 
 /// Does `rect` hide `line`: painted after the start of the line and over it, and white or a cover
@@ -369,10 +447,31 @@ fn covers(cover: &[f64; 4], line: &TextLine) -> bool {
 /// a cover that overlaps the line's box but none of its words.
 fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
     let overlaps = |w: &[f64; 4]| areas.iter().any(|c| area(&[c[0].max(w[0]), c[1].max(w[1]), c[2].min(w[2]), c[3].min(w[3])]) > 0.0);
+    if line.runs().nth(1).is_none() || !append_covered_runs(line.runs().map(|(text, ink, spaced)| (text, spaced, ink.iter().any(overlaps))), out) {
+        out.push_str(line.text.trim());
+    }
+}
+
+fn covered_image_words(line: &TextLine, image_pos: (usize, usize), overlaps: impl Fn([f64; 4]) -> bool, out: &mut String) {
+    if line.painted_runs().next().is_none() {
+        out.push_str(line.text.trim());
+        return;
+    }
+    let selected = append_covered_runs(
+        line.painted_runs().map(|(pos, text, ink, spaced)| (text, spaced, pos < image_pos && ink.iter().copied().any(&overlaps))),
+        out,
+    );
+    if !selected && line.ink.is_empty() {
+        // Line-box coverage can be valid without word boxes. Never include later paint.
+        append_covered_runs(line.painted_runs().map(|(pos, text, _, spaced)| (text, spaced, pos < image_pos)), out);
+    }
+}
+
+fn append_covered_runs<'a>(runs: impl Iterator<Item = (&'a str, bool, bool)>, out: &mut String) -> bool {
     let mut words = String::new();
     let mut last = None;
-    for (i, (text, ink, spaced)) in line.runs().enumerate() {
-        if text.trim().is_empty() || !ink.iter().any(overlaps) {
+    for (i, (text, spaced, covered)) in runs.enumerate() {
+        if !covered || text.trim().is_empty() {
             continue;
         }
         let apart = last.is_some_and(|l: usize| l.saturating_add(1) != i || spaced);
@@ -382,11 +481,8 @@ fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
         words.push_str(text);
         last = Some(i);
     }
-    if line.runs().nth(1).is_none() || last.is_none() {
-        out.push_str(line.text.trim());
-    } else {
-        out.push_str(words.trim());
-    }
+    out.push_str(words.trim());
+    last.is_some()
 }
 
 /// The area of a rectangle, 0 when it is empty or inverted.
