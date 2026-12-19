@@ -1,7 +1,8 @@
-//! Select tool: click a picture on the page to select it, then ⌘C / Ctrl+C (or the right-click
-//! menu) copies it in its original format: a JPEG image as the JPEG file stored in the PDF, any
-//! other image as a lossless PNG (with its transparency). The clipboard gets the file, as when a
-//! file is copied in Finder or Explorer; Copy Image copies the pixels instead.
+//! Select tool: click a picture on the page to select it, then ⌘C / Ctrl+C copies its pixels to
+//! the clipboard as an image. The right-click menu also offers Copy Image in Original Format:
+//! a JPEG image as the JPEG file stored in the PDF, any other image as a lossless PNG (with its
+//! transparency). That option puts the file on the clipboard, as when a file is copied in Finder
+//! or Explorer.
 
 use std::sync::Arc;
 
@@ -412,14 +413,14 @@ fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
 }
 
 impl PdfCraftApp {
-    /// ⌘C / Ctrl+C with a picture picked and no text selected: copies the picture in its original format. The document
-    /// may have changed since the click: the same picture must still be there, else it is let go. Returns whether
-    /// there was a picked picture to copy.
+    /// ⌘C / Ctrl+C with a picture picked and no text selected: copies the picture's pixels as an
+    /// image to the clipboard. The document may have changed since the click: the same picture
+    /// must still be there, else it is let go. Returns whether there was a picked picture to copy.
     pub(crate) fn copy_picked_image(&mut self, i: usize) -> bool {
         let Some((id, picked)) = self.views.get(i).and_then(|v| Some((v.id, v.session.picked_image?))) else { return false };
         let current = self.session.get(id).and_then(|d| d.page_images(picked.page).get(picked.index).map(crate::canvas::image_selectable_bounds));
         if current == Some(picked.rect) {
-            self.copy_page_image_file(picked.page, picked.index);
+            self.copy_page_image(picked.page, picked.index);
         } else {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.picked_image = None;
