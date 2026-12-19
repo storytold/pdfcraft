@@ -35,7 +35,11 @@ jobs:
       # Linux only; Windows has its own job below, because it saves its cache differently.
       # No macOS on PRs or main: the org's 5 macOS slots are kept for release builds, and
       # release.yml builds macOS (nightly-macos.yml tests it each night).
-      os: '["ubuntu-24.04"]'
+      # Main pushes run on the cluster runner, which reads and writes the shared WebDAV sccache
+      # that every app reads; PR runs stay on hosted runners, which can't reach it, so they leave
+      # sccache off.
+      os: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && '["artcraft-k8s-main"]' || '["ubuntu-24.04"]' }}
+      sccache: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
       # Same craft-fonts commit as release.yml and freebsd.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       # egui/winit/rfd, and the independent oracles (crates/oracle).
