@@ -264,6 +264,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     // ⌘V pastes the copies onto the current page; the strip's Copy/Paste in the menus too.
     c("comment.copy", "Copy comments", EDIT, None, Document, "copy"),
     c("comment.paste", "Paste comments", EDIT, None, Annotate, "clipboard-paste"),
+    c("comment.duplicate", "Duplicate comments", EDIT, None, Annotate, "copy-plus"),
     c("edit.column_select", "Column select", EDIT, None, Document, "text-select"),
     c("edit.snapshot", "Take a snapshot", EDIT, None, Copying, "camera"),
     c("view.full_screen", "Full screen mode", VIEW, Some(Shortcut::cmd("L")), Document, "maximize"),

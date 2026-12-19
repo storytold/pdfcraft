@@ -142,6 +142,7 @@ const EDIT: &[&str] = &[
     SEP,
     "comment.copy",
     "comment.paste",
+    "comment.duplicate",
     SEP,
     "edit.column_select",
     "edit.snapshot",
@@ -732,7 +733,7 @@ mod tests {
             [
                 vec!["edit.undo", "edit.redo"],
                 vec![CUT, "edit.copy", PASTE, DELETE, SELECT_ALL, ">Pages"],
-                vec!["comment.copy", "comment.paste"],
+                vec!["comment.copy", "comment.paste", "comment.duplicate"],
                 vec!["edit.column_select", "edit.snapshot"],
                 vec!["edit.attach", "form.clear"],
                 vec!["edit.find", "edit.replace", "edit.advanced_search"],
