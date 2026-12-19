@@ -212,10 +212,12 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
-/// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
-fn push_button_caption_methods_read_write_and_reject_other_faces() {
+/// Captions read existing faces; only normal-face writes are supported.
+fn push_button_caption_methods_read_faces_and_reject_unsupported_writes() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);
     button.caption = Some("Old".into());
+    button.alternate_captions = [Some("Down".into()), None];
+    button.alternate_icons = [Some(18), Some(19)];
     let fields = vec![button, FieldState::new("text", FieldType::Text, vec![])];
     let run = |script: &str| run(script, &Event::field("Mouse Up", "go", ""), &doc(), &fields, &[], Limits::default());
     let got = run("event.value = getField('go').buttonGetCaption();");
@@ -224,8 +226,25 @@ fn push_button_caption_methods_read_write_and_reject_other_faces() {
     assert_eq!(set.value, "New");
     assert_eq!(set.changed[0].caption.as_deref(), Some("New"));
     assert!(got.changed.is_empty(), "a getter must not change the form");
-    for face in ["1", "2", "-1", "0.5", "NaN", "Infinity"] {
-        for method in [format!("getField('go').buttonGetCaption({face});"), format!("getField('go').buttonSetCaption('Bad', {face});")] {
+    let faces = run(
+        "let b=getField('go'); event.value=[b.buttonGetCaption(1), b.buttonGetCaption(2), b.buttonGetIcon(1)===b.buttonGetIcon(1), b.buttonGetIcon(1)!==b.buttonGetIcon(2)].join('|');",
+    );
+    assert_eq!(faces.value, "Down||true|true");
+    assert!(faces.changed.is_empty());
+    for face in ["1", "2"] {
+        let rejected = run(&format!("getField('go').buttonSetCaption('Bad', {face});"));
+        assert!(rejected.error.is_some());
+        assert!(rejected.changed.is_empty());
+        let rejected = run(&format!("getField('go').buttonSetIcon(null, {face});"));
+        assert!(rejected.error.is_some());
+        assert!(rejected.changed.is_empty());
+    }
+    for face in ["3", "-1", "0.5", "NaN", "Infinity"] {
+        for method in [
+            format!("getField('go').buttonGetCaption({face});"),
+            format!("getField('go').buttonSetCaption('Bad', {face});"),
+            format!("getField('go').buttonGetIcon({face});"),
+        ] {
             let rejected = run(&method);
             assert!(rejected.error.is_some(), "{method}");
             assert!(rejected.changed.is_empty(), "an invalid face must not mutate the caption");
