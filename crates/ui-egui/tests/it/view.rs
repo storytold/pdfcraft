@@ -614,8 +614,8 @@ fn the_rail_zoom_field_sets_a_typed_zoom() {
     assert_eq!(h.state().views[0].zoom(), 64.0);
     h.state_mut().views[0].view.zoom = 2.0;
     h.run_steps(2);
-    // The number field paints the percent unit separately from its accessible text value.
-    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Zoom").value().as_deref(), Some("200"));
+    // The number field's accessible value reads the percent unit it paints after the number.
+    assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Zoom").value().as_deref(), Some("200 %"));
 }
 
 /// A long document whose first twelve pages are numbered i, ii, …: the rail shows a label and a "page/count" position.
@@ -1419,6 +1419,79 @@ fn page_actions_and_timers_wait_while_the_browser_tab_is_hidden() {
     assert_eq!(count(&mut h), before, "the running interval pauses");
     frame(&mut h, 5.0, false);
     assert_eq!(count(&mut h).as_deref(), Some("1"), "one overdue callback on return");
+}
+
+fn timer_web_view(bytes: &[u8]) -> Harness<'static, PdfCraftApp> {
+    use craft::host::target::{Runtime, ShellInfo};
+    let mut h = Harness::builder().build_eframe(|cc| {
+        let spec = craft::ui::InstallSpec::new(ShellInfo::default().runtime(Runtime::Web), std::sync::Arc::new(craft::window::system::NoWindows));
+        craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
+        crate::control::new_app()
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+    h
+}
+
+/// A hidden web tab keeps asking for frames so the page's timers resume when it is shown again.
+#[test]
+fn hidden_web_tab_keeps_polling_so_timers_resume_on_return() {
+    let mut h = timer_web_view(PAGE_TIMER);
+    let id = h.state().views[0].id;
+    let frame = |h: &mut Harness<'static, PdfCraftApp>, time, hidden| {
+        h.input_mut().time = Some(time);
+        // No focus transition to wake the canvas when the tab becomes visible again.
+        h.input_mut().focused = false;
+        let viewport = h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.focused = Some(false);
+        viewport.occluded = Some(hidden);
+        h.step();
+    };
+    let count =
+        |h: &mut Harness<'static, PdfCraftApp>| h.state_mut().session.run_javascript(id, "n", None).unwrap().result.unwrap().parse::<u32>().unwrap();
+    for n in 0..10 {
+        frame(&mut h, 0.05 * f64::from(n), false);
+    }
+    let before = count(&mut h);
+    let due = h.state_mut().session.next_timer(id).expect("the visible page set an interval");
+    frame(&mut h, 0.6, true);
+    let first = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    frame(&mut h, 0.7, true);
+    let second = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(
+        first > std::time::Duration::ZERO && first <= std::time::Duration::from_millis(500),
+        "the hidden web tab asks for a short poll so timers can resume: first={first:?} second={second:?}"
+    );
+    assert!(
+        second > std::time::Duration::ZERO && second <= std::time::Duration::from_millis(500),
+        "the hidden poll continues on later hidden frames: first={first:?} second={second:?}"
+    );
+    assert_eq!(h.state_mut().session.next_timer(id), Some(due), "hidden polls leave the deadline alone");
+    assert_eq!(count(&mut h), before, "no timer runs while hidden");
+    frame(&mut h, 2.0, false);
+    assert_eq!(count(&mut h), before + 1, "one overdue tick runs on the first visible frame");
+}
+
+/// An idle hidden web tab has no timer to poll for.
+#[test]
+fn idle_hidden_web_tab_does_not_poll() {
+    const PLAIN_PAGE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut h = timer_web_view(PLAIN_PAGE);
+    for n in 0..10 {
+        h.input_mut().time = Some(0.05 * f64::from(n));
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().occluded = Some(false);
+        h.step();
+    }
+    h.input_mut().time = Some(0.6);
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().occluded = Some(true);
+    h.step();
+    let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay > std::time::Duration::from_millis(500), "an idle hidden tab schedules no poll: {delay:?}");
 }
 
 /// Under a dialog nothing acts on the document: the page's open action waits until it closes.
