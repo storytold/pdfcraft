@@ -700,53 +700,61 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     } = applying;
 
     // 2b. Replies and pop-ups of a removed annotation can be listed on another page than their
-    // parent: their `/IRT` or `/Parent` would keep the removed comment reachable.
-    loop {
-        let mut grew = false;
-        for p in pdfcraft_model::pages(doc) {
-            let annots = annots_of(doc, &p.dict);
-            let mut kept = Vec::with_capacity(annots.len());
-            for a in &annots {
-                // An entry written in place is read as one listed by reference: its `/IRT` or
-                // `/Parent` keeps a removed comment reachable all the same, and it has its own text.
-                let obj = doc.resolve(a);
-                let Some(d) = obj.as_dict() else {
-                    kept.push(a.clone());
-                    continue;
-                };
-                let is_reply = d.reference(b"IRT").is_some_and(|x| removed_everywhere.contains(&x)) && subtype(doc, d).as_deref() != Some(b"Widget");
-                let is_popup = d.reference(b"Parent").is_some_and(|x| removed_everywhere.contains(&x));
-                let Some(r) = a.as_ref() else {
-                    if is_reply || is_popup {
-                        grew = true;
-                        if is_reply {
-                            report.annotations += 1;
-                        }
-                        // Its appearance can be shared with an annotation that stays elsewhere.
-                        if !appearance_scan_limit {
-                            match appearance_refs(doc, d) {
-                                Some(references) => removed_appearances.extend(references),
-                                None => appearance_scan_limit = true,
-                            }
-                            if removed_appearances.len() > 16_384 {
-                                appearance_scan_limit = true;
-                                removed_appearances.clear();
-                            }
-                        }
-                        // It has no reference to remove elsewhere; the pop-up it names has.
-                        if let Some(p) = named_popup(doc, d) {
-                            removed_everywhere.insert(p);
-                        }
-                    } else {
-                        kept.push(a.clone());
+    // parent: their `/IRT` or `/Parent` would keep the removed comment reachable. What hangs off
+    // each annotation is indexed once and walked from the removed ones, so every link is followed
+    // once, however the pages order a chain of replies.
+    let pages = pdfcraft_model::pages(doc);
+    let page_annots: Vec<Vec<Object>> = pages.iter().map(|p| annots_of(doc, &p.dict)).collect();
+    let hanging = hanging_annotations(doc, &page_annots);
+    let mut todo: Vec<ObjRef> = removed_everywhere.iter().copied().collect();
+    // (a reply is counted once, by whichever link reaches it: one with both `/IRT` and `/Parent`
+    // is a reply however the walk orders them)
+    let (mut reached, mut counted) = (HashSet::new(), HashSet::new());
+    let mut inline_removed: HashSet<(usize, usize)> = HashSet::new();
+    while let Some(parent) = todo.pop() {
+        for &(target, reply) in hanging.get(&parent).into_iter().flatten() {
+            match target {
+                HangingTarget::Ref(r) => {
+                    if removed_everywhere.insert(r) {
+                        reached.insert(target);
+                        todo.push(r);
                     }
-                    continue;
-                };
-                if removed_everywhere.contains(&r) || is_reply || is_popup {
-                    // A reply or pop-up removed here can share its appearance with an annotation
-                    // that stays on an unselected page, like one removed under a mark: the
-                    // all-pages pattern check must see it.
-                    if !appearance_scan_limit {
+                }
+                HangingTarget::Inline(pi, ai) => {
+                    if inline_removed.insert((pi, ai)) {
+                        // It has no reference to remove elsewhere; the pop-up it names has.
+                        if let Some(obj) = page_annots.get(pi).and_then(|a| a.get(ai)).map(|a| doc.resolve(a))
+                            && let Some(d) = obj.as_dict()
+                            && let Some(p) = named_popup(doc, d)
+                            && removed_everywhere.insert(p)
+                        {
+                            // Reached by this walk: a later `/IRT` edge to it still counts it.
+                            reached.insert(HangingTarget::Ref(p));
+                            todo.push(p);
+                        }
+                        reached.insert(target);
+                    }
+                }
+            }
+            if reply && reached.contains(&target) && counted.insert(target) {
+                report.annotations += 1;
+            }
+        }
+    }
+    for (pi, (p, annots)) in pages.iter().zip(page_annots.iter()).enumerate() {
+        let mut kept = Vec::with_capacity(annots.len());
+        for (ai, a) in annots.iter().enumerate() {
+            let drop = match a.as_ref() {
+                Some(r) => removed_everywhere.contains(&r),
+                None => inline_removed.contains(&(pi, ai)),
+            };
+            if drop {
+                // A reply or pop-up removed here can share its appearance with an annotation that
+                // stays on an unselected page, like one removed under a mark: the all-pages
+                // pattern check must see it.
+                if !appearance_scan_limit {
+                    let obj = doc.resolve(a);
+                    if let Some(d) = obj.as_dict() {
                         match appearance_refs(doc, d) {
                             Some(references) => removed_appearances.extend(references),
                             None => appearance_scan_limit = true,
@@ -756,28 +764,19 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
                             removed_appearances.clear();
                         }
                     }
-                    if removed_everywhere.insert(r) {
-                        grew = true;
-                        if is_reply {
-                            report.annotations += 1;
-                        }
-                    }
-                } else {
-                    kept.push(a.clone());
                 }
-            }
-            if kept.len() != annots.len() {
-                doc.update_dict(p.obj, |d| {
-                    if kept.is_empty() {
-                        d.remove(b"Annots");
-                    } else {
-                        d.set(b"Annots".to_vec(), Object::Array(kept));
-                    }
-                })?;
+            } else {
+                kept.push(a.clone());
             }
         }
-        if !grew {
-            break;
+        if kept.len() != annots.len() {
+            doc.update_dict(p.obj, |d| {
+                if kept.is_empty() {
+                    d.remove(b"Annots");
+                } else {
+                    d.set(b"Annots".to_vec(), Object::Array(kept));
+                }
+            })?;
         }
     }
 
@@ -1123,7 +1122,7 @@ fn remove_page_annotations(
             })
         })
         .collect();
-    let mut removed: Vec<ObjRef> = Vec::new();
+    let mut removed: HashSet<ObjRef> = HashSet::new();
     // Entries written in place that go, by position in `/Annots`.
     let mut inline_gone = vec![false; annots.len()];
     for (i, a) in annots.iter().enumerate() {
@@ -1136,7 +1135,7 @@ fn remove_page_annotations(
             if let Some(r) = r
                 && page_marks.iter().any(|m| m.obj == r)
             {
-                removed.push(r);
+                removed.insert(r);
             }
             continue;
         }
@@ -1153,7 +1152,9 @@ fn remove_page_annotations(
         let bounds = rect_of(doc, d.get(b"Rect")).ok_or(RedactError::UnreadableAnnotation { page: pi + 1, annotation: i + 1 })?;
         if rects.iter().any(|x| pdfcraft_content::overlaps(*x, bounds, 0.0)) {
             match r {
-                Some(r) => removed.push(r),
+                Some(r) => {
+                    removed.insert(r);
+                }
                 None => inline_gone[i] = true,
             }
             if kind == b"Widget" {
@@ -1173,27 +1174,12 @@ fn remove_page_annotations(
     }
     // Replies (`/IRT`, ISO 32000-2 §12.5.6.2) to a removed annotation go too, and replies to
     // those: a reply placed elsewhere would keep its parent — the comment and the QuadPoints
-    // of the redacted words — in the file through its `/IRT` (#2659). Each pass removes at
-    // least one more annotation of this page or stops, so it ends.
-    loop {
-        let mut grew = false;
-        for (i, e) in entries.iter().enumerate() {
-            let Some(e) = e else { continue };
-            let gone = e.r.map_or(inline_gone[i], |r| removed.contains(&r));
-            if gone || e.widget || !e.irt.is_some_and(|p| removed.contains(&p)) {
-                continue;
-            }
-            match e.r {
-                Some(r) => removed.push(r),
-                None => inline_gone[i] = true,
-            }
-            report.annotations += 1;
-            grew = true;
-        }
-        if !grew {
-            break;
-        }
-    }
+    // of the redacted words — in the file through its `/IRT` (#2659).
+    let links = entries.iter().enumerate().filter_map(|(i, e)| {
+        let e = e.as_ref().filter(|e| !e.widget)?;
+        Some((i, e.r, e.irt?))
+    });
+    report.annotations += remove_replies(links, &mut removed, &mut inline_gone);
     // A removed annotation's appearance streams can be shared with a kept one on another page,
     // which would keep a pruned pattern's cell reachable: remember them for the pattern guard.
     for reference in &removed {
@@ -1269,6 +1255,67 @@ fn remove_page_annotations(
         }
     })?;
     Ok(())
+}
+
+/// Removes the replies among `links` (`(slot, reference, /IRT)` of a page's non-widget entries)
+/// that answer a removed annotation, and replies to those, adding them to `removed` or, for an
+/// entry written in place, `inline_gone`. The replies are indexed by parent once and walked from
+/// the removed annotations, each visited once. Returns how many went.
+fn remove_replies(links: impl Iterator<Item = (usize, Option<ObjRef>, ObjRef)>, removed: &mut HashSet<ObjRef>, inline_gone: &mut [bool]) -> usize {
+    let mut replies: HashMap<ObjRef, Vec<(usize, Option<ObjRef>)>> = HashMap::new();
+    for (i, r, parent) in links {
+        replies.entry(parent).or_default().push((i, r));
+    }
+    let mut count = 0;
+    let mut todo: Vec<ObjRef> = removed.iter().copied().collect();
+    while let Some(parent) = todo.pop() {
+        for &(i, r) in replies.get(&parent).into_iter().flatten() {
+            match r {
+                Some(r) if removed.insert(r) => {
+                    count += 1;
+                    todo.push(r);
+                }
+                None if !inline_gone[i] => {
+                    inline_gone[i] = true;
+                    count += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    count
+}
+
+/// An annotation listed on a page that hangs off another annotation through `/IRT` or `/Parent`.
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+enum HangingTarget {
+    /// Listed by object reference.
+    Ref(ObjRef),
+    /// Written in place as a dictionary in `/Annots` at `(page_index, slot)`.
+    Inline(usize, usize),
+}
+
+/// What hangs off each annotation among `page_annots` (one `/Annots` slice per page): its replies
+/// (`/IRT`, not widgets), marked `true`, and its pop-ups (`/Parent`), marked `false`. Entries
+/// written in place (dictionaries in `/Annots`, not references) are indexed by `(page, slot)`.
+fn hanging_annotations(doc: &Document, page_annots: &[Vec<Object>]) -> HashMap<ObjRef, Vec<(HangingTarget, bool)>> {
+    let mut hanging: HashMap<ObjRef, Vec<(HangingTarget, bool)>> = HashMap::new();
+    for (pi, annots) in page_annots.iter().enumerate() {
+        for (ai, a) in annots.iter().enumerate() {
+            let obj = doc.resolve(a);
+            let Some(d) = obj.as_dict() else { continue };
+            let target = a.as_ref().map_or(HangingTarget::Inline(pi, ai), HangingTarget::Ref);
+            if subtype(doc, d).as_deref() != Some(b"Widget")
+                && let Some(parent) = d.reference(b"IRT")
+            {
+                hanging.entry(parent).or_default().push((target, true));
+            }
+            if let Some(parent) = d.reference(b"Parent") {
+                hanging.entry(parent).or_default().push((target, false));
+            }
+        }
+    }
+    hanging
 }
 
 /// Remove redaction marks without applying them (`None` = all), with their replies and pop-ups as
