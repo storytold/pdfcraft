@@ -83,7 +83,9 @@ that warning and keeps the existing layout and accepted widget values.
   containers alike), up to its `occur max` and at
   most 1 000 (`MAX_INSTANCES`, a work bound; the rows past it are left out with a layout
   warning). `write_datasets` merges the
-  AcroForm fields' values (by `/PCSom`, or by the Designer field names of a static form) into
+  AcroForm fields' values (by `/PCSom`, or by the field names of a static form, which are SOM
+  expressions: Designer's `form1[0].page1[0].name[0]`, or the spec's `form.PurchaseOrder.name`,
+  where a leading `form`, `xfa.form` or `$form` is the Form DOM and `\.` a period in a name) into
   the existing `xfa:data`: only the bound nodes' text changes and missing nodes are added, so
   unbound data, other namespaces, attributes and comments stay byte for byte. Values it can't
   write (a node holding structured content, absurd SOM indices, a packet that is neither UTF-8
