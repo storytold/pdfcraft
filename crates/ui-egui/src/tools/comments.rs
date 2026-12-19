@@ -377,6 +377,8 @@ pub struct CommentPrefs {
     pub group_tool: [CommentTool; 3],
     /// Hide hover previews on highlight annotations when they contain no comment text beyond the author.
     pub hide_empty_highlight_hover: bool,
+    /// Seed new text markup comments with the selected words when the document allows copying.
+    pub copy_marked_text: bool,
 }
 
 impl Default for CommentPrefs {
@@ -388,6 +390,7 @@ impl Default for CommentPrefs {
             pinned: false,
             group_tool: [CommentTool::Note, CommentTool::Highlight, CommentTool::Ink],
             hide_empty_highlight_hover: false,
+            copy_marked_text: false,
         }
     }
 }
