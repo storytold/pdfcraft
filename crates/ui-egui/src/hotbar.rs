@@ -577,9 +577,11 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
     {
         app.fill_selection(ui.ctx(), fill, |a| comments::made_by(a, tool));
     }
+    // A colour from the picker does what a swatch's does: the colour of new comments and of the selected ones (#10500).
     if let Some(request) = pick.colour_request {
         open_picker(app, request, move |app: &mut PdfCraftApp, ctx: &egui::Context, picked_colour: Srgba| {
             let color = from_srgba(picked_colour);
+            app.comment_prefs.set_color(tool, color);
             if may_comment(app) {
                 app.colour_selection(ctx, color, |a| comments::made_by(a, tool));
             }

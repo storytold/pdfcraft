@@ -429,6 +429,28 @@ fn the_quick_bar_other_fill_colour_fills_the_selected_text_box() {
     assert_eq!(then.1, now.1, "and leaves its fill");
 }
 
+/// #10500: Colour ▸ Other colour… sets the colour new comments get, as a colour swatch does, also with nothing selected.
+#[test]
+fn the_quick_bar_other_colour_sets_the_colour_new_comments_get() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "freetext").unwrap());
+    h.run_steps(3);
+    let before = h.state().comment_prefs.style(CommentTool::TextBox).color;
+    h.get_by_label("Colour").click();
+    h.run_steps(2);
+    h.get_by_label("Other colour…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Hex color").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "Hex color").type_text("FF00FF");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let after = h.state().comment_prefs.style(CommentTool::TextBox).color;
+    assert_ne!(after, before, "the picked colour is the one new text boxes take");
+    assert!((after[0] - 1.0).abs() < 0.01 && after[1].abs() < 0.01 && (after[2] - 1.0).abs() < 0.01, "{after:?}");
+}
+
 #[test]
 fn the_quick_bar_colour_changes_the_selected_arrow() {
     use pdfcraft_ui_egui::comments::CommentTool;
