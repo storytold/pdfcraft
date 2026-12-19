@@ -112,9 +112,8 @@ mod state;
 mod tools;
 mod workflows;
 
-pub(crate) use app::same_file;
 pub use app::settings;
-pub(crate) use app::{MAX_AUTHOR_CHARS, copy_refused, date_text_for_pdf, print_refused};
+pub(crate) use app::{MAX_AUTHOR_CHARS, copy_refused, date_text_for_pdf, dedup_recent, print_refused, same_file};
 use canvas::image_pick;
 pub use canvas::scroll_speed;
 use canvas::signature_drag;
