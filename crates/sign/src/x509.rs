@@ -172,7 +172,7 @@ fn prepared(raw: &[u8]) -> Option<PreparedName> {
             };
             let value = match text {
                 // RFC 4518 §2.3 case folding and §2.6.1 insignificant space handling.
-                Some(s) => Prepared::Text(s.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")),
+                Some(s) => Prepared::Text(s.split_whitespace().map(fold_case).collect::<Vec<_>>().join(" ")),
                 None => Prepared::Other(v.tag, v.value.to_vec()),
             };
             atvs.push((o.raw.to_vec(), value));
@@ -181,6 +181,23 @@ fn prepared(raw: &[u8]) -> Option<PreparedName> {
         rdns.push(atvs);
     }
     Some(rdns)
+}
+
+/// `s` case folded (RFC 4518 §2.3): two strings fold alike exactly when Unicode full case folding
+/// makes them equal. Not `str::to_lowercase`, which keeps σ and ς, ß and "ss", and ſ and s apart,
+/// and writes a final Σ as ς. Each character goes to lowercase, uppercase and lowercase again, so
+/// all the forms of a letter meet; the dotless ı, which case folding keeps apart from i though both
+/// uppercase to I, stays as it is. (Checked against Unicode 17's case folding for every code point.)
+fn fold_case(s: &str) -> String {
+    let mut folded = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c == 'ı' {
+            folded.push(c);
+        } else {
+            folded.extend(c.to_lowercase().flat_map(char::to_uppercase).flat_map(char::to_lowercase));
+        }
+    }
+    folded
 }
 
 /// A parsed certificate.

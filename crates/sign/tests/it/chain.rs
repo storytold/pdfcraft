@@ -481,6 +481,32 @@ fn the_signing_certificate_attribute_gives_the_issuer_as_a_name() {
     assert!(!named_by(&[&cn, &o, &c]).names(&cert), "the same RDNs in reverse order");
 }
 
+/// The issuer's text is compared after case folding, not lowercasing (review of #8044): a final ς
+/// is the σ an uppercase Σ folds to, and ß is "ss". The dotless ı is not i, which folding keeps
+/// apart.
+#[test]
+fn the_issuers_name_compares_after_case_folding() {
+    let issued_by = |root_cn: &str, written_as: &str| {
+        let r = issue(root_cn, None, FOREVER, &[basic_constraints(true, None), key_usage(KEY_CERT_SIGN)]);
+        let cert = end_entity("Leaf", &r).cert;
+        let rdn = |oid: &str, value: Vec<u8>| der::set_of(&[&der::seq(&[&der::oid(oid), &value])]);
+        let issuer =
+            der::seq(&[&rdn("2.5.4.6", der::printable("US")), &rdn("2.5.4.10", der::utf8("Chain Tests")), &rdn("2.5.4.3", der::utf8(written_as))]);
+        EssCertId {
+            digest: DigestAlg::Sha256,
+            hash: DigestAlg::Sha256.digest(&[cert.raw.as_slice()]),
+            issuer: Some(issuer.into()),
+            serial: Some(cert.serial.clone()),
+        }
+        .names(&cert)
+    };
+    assert!(issued_by("ΟΔΟΣ Root", "οδοσ root"), "a final Σ and σ fold alike");
+    assert!(issued_by("οδος Root", "ΟΔΟΣ ROOT"), "ς and Σ fold alike");
+    assert!(issued_by("Straße Root", "STRASSE ROOT"), "ß folds to ss");
+    assert!(!issued_by("Kırıkkale Root", "KIRIKKALE ROOT"), "the dotless ı is not i");
+    assert!(!issued_by("Kırıkkale Root", "Kirikkale Root"), "the dotless ı is not i");
+}
+
 // ── delegated OCSP responders (RFC 6960 §4.2.2.2) ──────────────────────────────────────────────
 
 use pdfcraft_sign::revocation::{CertificateList, OcspResponse, ResponderCrls, RevocationStatus};
