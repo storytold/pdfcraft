@@ -372,8 +372,12 @@ impl Parser {
                 self.link()?;
             }
             if self.eat_op(".") {
-                let Tok::Ident(name) = self.next() else { return Err(format!("line {}: expected a name after .", self.line())) };
-                e = Expr::Member(Box::new(e), name);
+                e = if self.eat_op("*") {
+                    Expr::Wildcard(Box::new(e))
+                } else {
+                    let Tok::Ident(name) = self.next() else { return Err(format!("line {}: expected a name after .", self.line())) };
+                    Expr::Member(Box::new(e), name)
+                };
             } else if self.eat_op("..") {
                 let Tok::Ident(name) = self.next() else { return Err(format!("line {}: expected a name after ..", self.line())) };
                 e = Expr::Descend(Box::new(e), name);

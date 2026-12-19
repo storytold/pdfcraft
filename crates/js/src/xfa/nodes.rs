@@ -95,7 +95,7 @@ pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Ite
 }
 
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
-/// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
+/// `parent`, `.*` (direct children), `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     let expr = expr.trim();
     if expr.is_empty() {
@@ -143,6 +143,16 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         for &c in &cur {
             match name {
                 "" => {}
+                // XFA 3.3 pp. 100–101: all direct children, irrespective of name. A later
+                // step continues from each of these, and an empty parent has no wildcard match.
+                "*" if !descend => {
+                    let mut children =
+                        h.nodes.get(c).into_iter().flat_map(|n| n.children.iter().copied()).filter(|&i| h.nodes.get(i).is_some_and(|n| !n.gone));
+                    match index.as_deref() {
+                        None | Some("*") => next.extend(children),
+                        Some(i) => next.extend(i.parse::<usize>().ok().and_then(|i| children.nth(i))),
+                    }
+                }
                 "parent" => {
                     if let Some(p) = h.nodes.get(c).and_then(|n| n.parent) {
                         next.push(p);

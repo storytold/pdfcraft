@@ -37,6 +37,18 @@ impl Interp<'_> {
                 let b = self.eval(base)?;
                 self.member(b, name)?
             }
+            Expr::Wildcard(base) => {
+                let b = self.eval(base)?;
+                let mut out = Vec::new();
+                let mut seen = HashSet::new();
+                for i in self.nodes_list(&b) {
+                    let Some(node) = self.node(i) else { continue };
+                    // The SOM walk visits removed children too, even though it doesn't keep them.
+                    self.charge(node.children.len() as u64)?;
+                    self.gather(&mut out, &mut seen, resolve_som(self.h, i, "$.*"))?;
+                }
+                Val::List(out.into_iter().map(Val::Node).collect())
+            }
             Expr::Index(base, idx) => self.index(base, idx)?,
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
@@ -407,7 +419,7 @@ impl Interp<'_> {
                 let b = self.eval(base)?;
                 self.assign_to(b, prop, v)
             }
-            Expr::Index(..) | Expr::Descend(..) => {
+            Expr::Wildcard(..) | Expr::Index(..) | Expr::Descend(..) => {
                 let t = self.eval(target)?;
                 self.assign_to(t, "rawValue", v)
             }
