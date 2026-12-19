@@ -47,7 +47,7 @@ impl Automation {
             "level": level.label(),
             "compliant": issues.is_empty(),
             "issues": issues,
-            "declared": { "pdfa": d.pdfa.map(|(p, c)| format!("PDF/A-{p}{}", c.to_lowercase())), "pdfua": d.pdfua, "output_intents": d.output_intents },
+            "declared": { "pdfa": d.pdfa.map(|(p, c)| format!("PDF/A-{p}{}", c.to_lowercase())), "pdfua": d.pdfua, "pdfe": d.pdfe, "output_intents": d.output_intents },
         }))
     }
 
