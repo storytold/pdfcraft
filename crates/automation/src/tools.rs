@@ -1160,6 +1160,15 @@ pub fn tools() -> Vec<ToolDef> {
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
+        t("view_overprint_preview", "Overprint preview", "Show or hide overprint preview for a document: page_render draws its pages ink by ink and combines the inks with the same CMYK conversion as the usual view, so inks set to overprint mix as they print instead of knocking out what is under them, and a process ink that overlaps nothing keeps its usual colour (spot inks are mixed from their Lab alternates, so they can differ slightly; RGB colours become inks through the page's output intent, else a standard press profile, so they can shift slightly). It does not simulate the document's output intent or a press profile, and printing is unaffected. The inks are drawn at about 4 megapixels at most, so a larger render is resampled from them, and text in fonts the file doesn't embed may look different from the usual view. A view setting: the file doesn't change. A page the preview can't draw (a password-protected file, hidden layers or comments, reading colours, an explicit JBIG2 allowance, too slow) is drawn the usual way and page_render's warnings say so. render_preview and the embedder's render_pixels follow the same setting. default sets which documents open with the preview on from now on: pdfx (files with a PDF/X output intent, the default), always or never. Returns whether the preview is on, whether the file declares PDF/X, and the default.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "on": { "type": "boolean", "description": "Turn the preview on or off. Omit to only read it." },
+                    "default": { "type": "string", "enum": ["pdfx", "always", "never"], "description": "Which documents open with the preview on from now on." },
+                }),
+                &["doc"],
+            )),
         t("view_reading_colors", "Set reading colours", "Set the document's reading colours (Acrobat's Replace Document Colors, in the Reading Options): solid text and line-art paints are remapped for readability and the page clears to the background colour in page_render. A view setting: the file doesn't change. mode is one of: off, black-on-white, white-on-black, yellow-on-black, green-on-black, or custom (which takes text and background as #RRGGBB). only_black maps only near-black paints (default false) and line_art also maps line-art paints (default true); both override the mode's preset. A flag that differs from the mode's preset default makes the returned mode read custom, because the resulting params no longer match any preset. Returns the resulting setting.")
             .cmd("a11y.reading_options")
             .with(schema(
@@ -1978,7 +1987,7 @@ pub fn tools() -> Vec<ToolDef> {
             .destructive().with(schema(json!({"steps":{"type":"array","items":schema(json!({"id":{"type":"string"},"params":{"type":"object"}}), &["id"])},"stop_on_error":{"type":"boolean"}}), &["steps"])),
         t("doc_inspect", "Inspect open documents", "With doc, return doc_info; otherwise return information for every open document (empty documents array when none are open).")
             .ro().with(schema(json!({"doc":doc()}), &[])),
-        t("render_preview", "Render a preview", "Render a PNG bounded by max_side (default 1024), without changing or saving the document. Page defaults to 1; doc may be omitted when exactly one document is open. Render warnings follow the image as page_render gives them.")
+        t("render_preview", "Render a preview", "Render a PNG bounded by max_side (default 1024), without changing or saving the document. Page defaults to 1; doc may be omitted when exactly one document is open. Render warnings follow the image as page_render gives them. Like page_render, it follows the document's overprint preview setting (see view_overprint_preview), so a file with the preview on is drawn ink by ink.")
             .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},"max_side":{"type":"integer","minimum":1,"maximum":4096}}), &[])),
     ]
 }

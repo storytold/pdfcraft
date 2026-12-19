@@ -10765,6 +10765,9 @@ mod tiff_predicted_images;
 // patch 27).
 mod isolated_cmyk_groups;
 
+// Overprint preview: viewer rasters drawn ink by ink through craft-prepress.
+mod overprint_preview;
+
 /// The generation-0 stand-in a rebuilt table files an object under must not make the object a
 /// second object: enumeration yielded it once per key, so a document recovered without a readable
 /// page tree reported the page twice (noted in review of #5580).
