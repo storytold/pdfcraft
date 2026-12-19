@@ -162,7 +162,8 @@ claude mcp add pdfcraft -- pdfcraft-cli mcp --root <dir>
 ## Moving several page objects
 
 `object_list {doc, page}` inventories recognised paragraphs, Image/Form artwork and added items
-with generation-scoped kind/index references. `object_move {doc, page, objects, offset, generation?}`
+with generation-scoped kind/index references (each one's `text` is left out when the document's
+security doesn't allow copying). `object_move {doc, page, objects, offset, generation?}`
 moves 1–1000 references atomically in displayed points (right/down), preserving source glyph bytes
 and fonts. A refusal changes nothing; success is one undo step. `all: true` takes every object on the
 page instead, as ⌘A does. `object_copy {doc, page, objects | all, cut?}` copies them with every
