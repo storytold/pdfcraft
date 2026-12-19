@@ -10049,6 +10049,26 @@ fn page_with_forms(content: &str, forms: &[(String, String)]) -> Document {
     build(&objs.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
+/// #3218 review: the audit's form reading does no form work past its operator limit, the
+/// page's and the forms' operators together. Once past it, no further form is decoded or parsed;
+/// a page whose own operators are past it enters no form at all. Reading has no limit.
+#[test]
+fn the_audits_form_reading_stops_entering_forms_at_its_operator_limit() {
+    // 1 005 operators on the page ("Secret" is five, then a thousand `Do`s), five in each form.
+    let doc = page_with_forms(&"/R Do ".repeat(1_000), &[("R".to_string(), "BT /F1 6 Tf 300 100 Td (row) Tj ET".to_string())]);
+    let page = &pdfcraft_model::pages(&doc)[0];
+    let (_, read) = text::reading_lines_in(&doc, page, false, None).unwrap();
+    assert!(read.visits == 1_000 && !read.truncated);
+    // 2 000 operators allow the page and 199 forms; the 200th passes the limit and is the last
+    // form entered.
+    let (_, audit) = text::reading_lines_in(&doc, page, false, Some(2_000)).unwrap();
+    assert!(audit.truncated);
+    assert_eq!(audit.visits, 200);
+    let (_, audit) = text::reading_lines_in(&doc, page, false, Some(100)).unwrap();
+    assert!(audit.truncated);
+    assert_eq!(audit.visits, 0);
+}
+
 /// #3120: export reads text from forms as deep and as often as the renderer draws them, and says
 /// when a limit left some out: a text form drawn 5 000 times (past the old budget of 4 096) or
 /// forms nested 13 deep (past the old 12) lost the form drawn after them, silently.
