@@ -1,0 +1,23 @@
+<!-- PdfCraft original drawing for "tool-edit": the Edit a PDF tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <rect x="3.5" y="3.5" width="17" height="10" rx="1.5" />
+  <path d="M3.5 11l4.25-3.75 3 2.75 3.75-3.75 6 6" />
+  <circle cx="16.75" cy="6.75" r="1.25" />
+  <path d="M4 17.5h4.5" />
+  <path d="M6.25 17.5v4" />
+  <path d="M12 18h8" />
+  <path d="M12 21h5.5" />
+</svg>

@@ -1,0 +1,19 @@
+<!-- PdfCraft original drawing for "tool-fill-sign": the Fill & Sign tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M15.25 2.9l5.85 5.85-8.6 8.6-7.6 1.75 1.75-7.6z" />
+  <path d="M12.6 5.55l5.85 5.85" />
+  <path d="M3 20.75c1.9-1.9 3.4 1.6 5.9-.35 2-1.55 3.6-1.2 5.1.35" />
+</svg>
