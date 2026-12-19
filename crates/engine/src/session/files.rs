@@ -385,6 +385,10 @@ impl Session {
         running: &crate::HeaderFooter,
         content: print::Content,
     ) -> Result<(), crate::RunningRefusal> {
+        // A header and footer with no text prints nothing, so there is nothing to refuse.
+        if running.text.iter().all(|t| t.trim().is_empty()) {
+            return Ok(());
+        }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let mut cos = match doc.editor.as_ref() {
             Some(e) => e.cos.clone(),
