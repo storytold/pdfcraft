@@ -674,6 +674,19 @@ fn the_field_tree_is_read_with_inheritance() {
 }
 
 #[test]
+fn script_scroll_flag_overrides_inherited_flags_without_losing_other_bits() {
+    let mut doc = fixture();
+    let parent = pdfcraft_cos::ObjRef::new(15, 0);
+    let inherited = flags::MULTILINE | flags::REQUIRED | flags::DO_NOT_SCROLL;
+    doc.update_dict(parent, |d| d.set(b"Ff".to_vec(), Object::Int(inherited.into()))).unwrap();
+    assert_eq!(field(&fields(&doc), "address.city").flags, inherited);
+    apply_script_changes(&mut doc, &[FieldChange { name: "address.city".into(), do_not_scroll: Some(false), ..Default::default() }], &mut NoScripts)
+        .unwrap();
+    assert_eq!(field(&fields(&doc), "address.city").flags, inherited & !flags::DO_NOT_SCROLL);
+    assert_eq!(doc.get(parent).as_dict().unwrap().int(b"Ff"), Some(inherited.into()));
+}
+
+#[test]
 fn field_flags_reject_values_outside_the_unsigned_32_bit_domain() {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),

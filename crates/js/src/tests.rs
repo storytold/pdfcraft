@@ -212,6 +212,18 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn do_not_scroll_is_a_live_text_field_property() {
+    let o =
+        go("var f = getField('price'); var before = f.doNotScroll; f.doNotScroll = true; [before, f.doNotScroll].join(',');", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("false,true"));
+    assert!(o.changed.iter().find(|f| f.name == "price").unwrap().do_not_scroll);
+    let o = go("getField('agree').doNotScroll = true;", &Event::doc("Console"));
+    assert!(o.error.as_deref().is_some_and(|e| e.contains("doNotScroll applies to text fields")));
+    assert!(o.changed.is_empty());
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);

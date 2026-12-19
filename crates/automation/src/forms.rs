@@ -401,6 +401,7 @@ impl Automation {
                     }
                     FormFieldKind::Text => {
                         o.insert("multiline".into(), json!(f.has(field_flags::MULTILINE)));
+                        o.insert("do_not_scroll".into(), json!(f.has(field_flags::DO_NOT_SCROLL)));
                         if let Some(m) = f.max_len {
                             o.insert("max_length".into(), json!(m));
                         }
