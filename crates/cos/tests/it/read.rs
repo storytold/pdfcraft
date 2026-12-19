@@ -94,6 +94,21 @@ fn a_chain_past_the_limit_is_an_error() {
 }
 
 #[test]
+fn a_ring_as_long_as_the_limit_is_a_cycle_not_too_deep() {
+    // Objects 2 to `len + 1` each refer to the next, and the last back to object 2: the limit's own
+    // length and one less, so the last reference read is the one that closes the ring.
+    let max = u32::try_from(MAX_REFERENCES).unwrap();
+    for len in [max - 1, max] {
+        let last = len + 1;
+        let bodies: Vec<(u32, String)> = (2..=last).map(|n| (n, format!("{} 0 R", if n == last { 2 } else { n + 1 }))).collect();
+        let others: Vec<(u32, u16, Option<&str>)> = bodies.iter().map(|(n, b)| (*n, 0, Some(b.as_str()))).collect();
+        let (doc, d) = dict_in("<< /Ring 2 0 R >>", &others);
+        assert!(matches!(doc.name_of(&d, b"Ring"), Err(Unread::Cycle(_))), "a ring of {len}: {:?}", doc.name_of(&d, b"Ring"));
+        assert!(matches!(doc.target_of(&d, b"Ring"), Err(Unread::Cycle(_))), "a ring of {len}");
+    }
+}
+
+#[test]
 fn a_reference_of_another_generation_reads_as_null_as_document_get_reads_it() {
     let (doc, d) = dict_in("<< /Stale 2 0 R /Current 2 1 R >>", &[(2, 1, Some("/Form"))]);
     assert!(doc.name_of(&d, b"Current").unwrap().is_some());

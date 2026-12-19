@@ -206,8 +206,8 @@ pub trait Read {
     fn dict_of<'a>(&self, d: &'a Dict, key: &[u8]) -> Result<Option<Held<'a, Dict>>, Unread>;
 
     /// The last reference of the chain `d[key]` starts: the identity of the object reached, as
-    /// `/Parent`, `/IRT` and `/Pg` are compared. A value written in place has none, and is
-    /// [`Unread::WrongType`].
+    /// `/Parent`, `/IRT` and `/Pg` are compared. `null` reads as `Ok(None)`; any other value written
+    /// in place has no identity, and is [`Unread::WrongType`].
     ///
     /// Both sides of an identity comparison must be read the same way. An `/IRT` read with this
     /// gives the object its chain reaches, so the `/Annots` entry it is compared with is read with
@@ -216,8 +216,8 @@ pub trait Read {
     fn target_of(&self, d: &Dict, key: &[u8]) -> Result<Option<ObjRef>, Unread>;
 
     /// [`Read::target_of`] for a value already in hand, such as an array's entry: the last
-    /// reference of the chain `o` starts. A value written in place has none, and is
-    /// [`Unread::WrongType`].
+    /// reference of the chain `o` starts. `null` reads as `Ok(None)`; any other value written in
+    /// place has no identity, and is [`Unread::WrongType`].
     fn target(&self, o: &Object) -> Result<Option<ObjRef>, Unread>;
 }
 
@@ -244,6 +244,10 @@ fn chase(doc: &Document, first: ObjRef) -> Result<(Option<Arc<Object>>, ObjRef, 
             Object::Null => return Ok((None, r, hops)),
             _ => return Ok((Some(o), r, hops)),
         }
+    }
+    // The last object read may lead back into the chain: a ring exactly as long as the limit.
+    if seen.contains(&r) {
+        return Err(Unread::Cycle(r));
     }
     Err(Unread::TooDeep)
 }
