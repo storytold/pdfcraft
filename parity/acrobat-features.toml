@@ -4635,8 +4635,8 @@ milestone = "M12"
 status = "shipped"
 commands = ["measure.export"]
 tools = ["measure_export"]
-evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_draw_save_reopen_and_export", "crates/measure/src/tests.rs::measurement_csv_quotes_newlines_and_blocks_formula_cells", "crates/ui-egui/tests/it/control.rs::measurement_tools_draw_live_calibrate_save_and_export"]
-notes = "Atomic CSV export of page, annotation index, type, numeric value, unit, label, author and scale. Quotes embedded delimiters and prefixes spreadsheet formula triggers."
+evidence = ["crates/automation/tests/it/automation.rs::measurements_calibrate_draw_save_reopen_and_export", "crates/measure/src/tests.rs::measurement_csv_quotes_newlines_and_blocks_formula_cells", "crates/measure/src/tests.rs::measurement_csv_includes_saved_stroke_attributes", "crates/ui-egui/tests/it/control.rs::measurement_tools_draw_live_calibrate_save_and_export"]
+notes = "Atomic CSV export of page, annotation index, type, numeric value, unit, label, author, scale, stroke colour, thickness and line style. Quotes embedded delimiters and prefixes spreadsheet formula triggers."
 
 [[feature]]
 id = "comment.geospatial"

@@ -201,6 +201,63 @@ fn measurement_csv_quotes_newlines_and_blocks_formula_cells() {
 }
 
 #[test]
+fn measurement_csv_includes_saved_stroke_attributes() {
+    let mut doc = fixture("", "", &[]);
+    let mut m = new(Kind::Distance, vec![[10.0, 20.0], [30.0, 40.0]]);
+    m.style.color = [1.0, 0.0, 0.0];
+    m.style.width = 2.5;
+    for _ in 0..4 {
+        add(&mut doc, &m, &Meta::default()).unwrap();
+    }
+
+    // Imported legacy border and grey colour, given through references.
+    let grey = doc.add(nums([0.25]));
+    let legacy = doc.add(Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(3), nums([4.0, 2.0])]));
+    let (second, _) = annot(&doc, 0, 1).unwrap();
+    doc.update_dict(second, |d| {
+        d.remove(b"BS");
+        d.set(b"C".to_vec(), Object::Ref(grey));
+        d.set(b"Border".to_vec(), Object::Ref(legacy));
+    })
+    .unwrap();
+
+    // A standard border style dictionary can itself, and at its width and style, be indirect.
+    let width = doc.add(Object::Int(0));
+    let style = doc.add(Object::name("D"));
+    let mut bs = Dict::new();
+    bs.set(b"W".to_vec(), Object::Ref(width));
+    bs.set(b"S".to_vec(), Object::Ref(style));
+    bs.set(b"Private".to_vec(), Object::Array(vec![Object::Null; 200]));
+    let bs = doc.add(Object::Dict(bs));
+    let (third, _) = annot(&doc, 0, 2).unwrap();
+    doc.update_dict(third, |d| {
+        d.set(b"C".to_vec(), Object::Array(Vec::new()));
+        d.set(b"BS".to_vec(), Object::Ref(bs));
+    })
+    .unwrap();
+
+    // A CMYK stroke becomes sortable RGB; an unrecognized border style stays empty.
+    let (fourth, _) = annot(&doc, 0, 3).unwrap();
+    let mut unknown = Dict::new();
+    unknown.set(b"S".to_vec(), Object::name("Unknown"));
+    doc.update_dict(fourth, |d| {
+        d.set(b"C".to_vec(), nums([1.0, 0.0, 0.0, 0.0]));
+        d.set(b"BS".to_vec(), Object::Dict(unknown));
+    })
+    .unwrap();
+
+    let reopened = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let listing = list(&reopened);
+    assert!(listing.unsupported.is_empty());
+    assert!(!listing.truncated);
+    let csv = csv(&listing.measurements);
+    let mut lines = csv.lines();
+    assert!(lines.next().unwrap().ends_with(",Color,Thickness,LineStyle"));
+    let attributes: Vec<_> = lines.map(|line| line.rsplitn(4, ',').take(3).map(|cell| cell.trim_matches('"')).collect::<Vec<_>>()).collect();
+    assert_eq!(attributes, vec![vec!["Solid", "2.5", "#FF0000"], vec!["Dashed", "3", "#404040"], vec!["Dashed", "0", ""], vec!["", "1", "#00FFFF"]]);
+}
+
+#[test]
 fn coordinates_roundtrip_for_crop_rotation_and_user_unit() {
     for rotation in [0, 90, 180, 270] {
         let d = fixture("", &format!("/UserUnit 2 /Rotate {rotation} /CropBox [10 20 210 320]"), &[]);
