@@ -186,17 +186,10 @@ pub fn prepare(doc: &mut Document, page: usize) -> Result<Preparation, EditError
     // The page's own damaged maps are repaired too, those of text that was never grouped
     // included: its text reads wrong all the same.
     result.repaired_fonts = repair_thai_fonts(&mut next, page)?;
+    // Preparing grouped text is an edit step, not damage, so it is not noted as a repair: the
+    // repair log makes the "file was damaged" notice (#10036). The Thai map recovery is a repair,
+    // and notes itself in `repair_thai_fonts`. What was left intact is in `result.refused`.
     if result.expanded > 0 || result.repaired_fonts > 0 {
-        for reason in &result.refused {
-            next.note_repair(format!("Grouped text left intact: {reason}"));
-        }
-        if result.expanded > 0 {
-            next.note_repair(format!(
-                "Prepared {} grouped text placement(s) on page {} for direct source-text editing",
-                result.expanded,
-                page.saturating_add(1)
-            ));
-        }
         *doc = next;
     }
     Ok(result)
