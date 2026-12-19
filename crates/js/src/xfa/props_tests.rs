@@ -138,10 +138,78 @@ fn unspecified_properties_read_as_the_spec_defaults() {
         ("String(this.para.radixOffset)", ""),
         ("String(this.para.radixOffset == '0in')", "false"),
         ("String(this.para.radixOffset.isPropertySpecified('x'))", "false"),
-        ("String(this.breakBefore.targetType) + this.font.posture.value", ""),
+        ("String(this.breakBefore.targetType) + this.para.radixOffset.value", ""),
     ] {
         assert_eq!(eval(expr, "plain"), want, "{expr}");
     }
+}
+
+/// The widgets and content elements use their template defaults even when the element is empty.
+/// Explicit attributes override them and remain distinguishable from defaults in scripts.
+#[test]
+fn widget_content_and_font_attributes_have_spec_defaults() {
+    fn check(tag: &str, parent: Option<&str>, attributes: &[(&str, &str, &str)]) {
+        let element = |attrs: &[(&str, &str)]| {
+            let property = p(tag, attrs, vec![]);
+            match parent {
+                Some(parent) => p(parent, &[], vec![property]),
+                None => property,
+            }
+        };
+        let explicit: Vec<_> = attributes.iter().map(|(key, _, value)| (*key, *value)).collect();
+        let root = XfaNode {
+            name: "form1".into(),
+            som: "form1[0]".into(),
+            kind: Some(XfaKind::Subform),
+            children: vec![
+                node("implicit", XfaKind::Field, &[], vec![element(&[])]),
+                node("explicit", XfaKind::Field, &[], vec![element(&explicit)]),
+            ],
+            ..Default::default()
+        };
+        let path = match parent {
+            Some("ui") => format!("this.ui.{tag}"),
+            Some("value") => format!("this.getElement('value', 0).{tag}"),
+            _ => format!("this.{tag}"),
+        };
+        let keys = attributes.iter().map(|(key, _, _)| format!("'{key}'")).collect::<Vec<_>>().join(",");
+        let script = format!(
+            "var p = {path}; [{keys}].map(function(a) {{ return [p[a], p.getAttribute(a), p.isPropertySpecified(a)].join('~'); }}).join('|')"
+        );
+        let defaults = attributes.iter().map(|(_, v, _)| format!("{v}~{v}~false")).collect::<Vec<_>>().join("|");
+        let specified = attributes.iter().map(|(_, _, v)| format!("{v}~{v}~true")).collect::<Vec<_>>().join("|");
+        assert_eq!(eval_on(&root, &script, "implicit"), defaults, "{tag} defaults");
+        assert_eq!(eval_on(&root, &script, "explicit"), specified, "{tag} explicit values");
+    }
+
+    check("checkButton", Some("ui"), &[("mark", "default", "check"), ("shape", "square", "round"), ("size", "10pt", "12pt")]);
+    check("choiceList", Some("ui"), &[("commitOn", "select", "exit"), ("open", "userControl", "multiSelect"), ("textEntry", "0", "1")]);
+    check("button", Some("ui"), &[("highlight", "inverted", "push")]);
+    check("dateTimeEdit", Some("ui"), &[("hScrollPolicy", "auto", "off"), ("picker", "host", "none")]);
+    check("image", Some("value"), &[("aspect", "fit", "actual"), ("transferEncoding", "base64", "none")]);
+    check("line", Some("value"), &[("hand", "even", "left"), ("slope", "\\", "/")]);
+    check("arc", Some("value"), &[("circular", "0", "1"), ("hand", "even", "right"), ("startAngle", "0", "45"), ("sweepAngle", "360", "90")]);
+    check("border", None, &[("break", "close", "open"), ("hand", "even", "left")]);
+    check("decimal", Some("value"), &[("fracDigits", "2", "4"), ("leadDigits", "-1", "3")]);
+    check("exData", Some("value"), &[("maxLength", "-1", "80"), ("transferEncoding", "none", "base64")]);
+    check(
+        "font",
+        None,
+        &[
+            ("baselineShift", "0in", "1pt"),
+            ("fontHorizontalScale", "100", "90"),
+            ("fontVerticalScale", "100", "120"),
+            ("kerningMode", "none", "pair"),
+            ("letterSpacing", "0", "1pt"),
+            ("lineThrough", "0", "1"),
+            ("lineThroughPeriod", "all", "word"),
+            ("overline", "0", "1"),
+            ("overlinePeriod", "all", "word"),
+            ("posture", "normal", "italic"),
+            ("underline", "0", "2"),
+            ("underlinePeriod", "all", "word"),
+        ],
+    );
 }
 
 /// What the template writes is what scripts read, and is specified.
