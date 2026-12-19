@@ -231,6 +231,7 @@ fn enabled(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef) -> bool
     text || match command.id.as_str() {
         QUIT => true,
         NO_RECENT => false,
+        crate::menus::SEND_EMAIL => !cfg!(target_arch = "wasm32") && app.active.is_some(),
         "file.open_recent" => index.is_none_or(|i| i < app.recent.len()),
         "file.clear_recent" => !app.recent.is_empty(),
         DOCUMENT => index.is_some_and(|i| i < app.views.len()),
