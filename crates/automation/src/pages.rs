@@ -426,6 +426,7 @@ impl Automation {
             with: a.str("replace")?.to_owned(),
             case_sensitive: a.opt_bool("case_sensitive")?.unwrap_or(false),
             whole_words: a.opt_bool("whole_words")?.unwrap_or(false),
+            allow_fallback: a.opt_bool("allow_fallback")?.unwrap_or(false),
         };
         let all = a.opt_bool("all")?.unwrap_or(true);
         let mut pages = pages;
@@ -490,6 +491,7 @@ impl Automation {
         };
         let skipped: serde_json::Map<String, Value> = plan.skipped.iter().map(|(why, k)| (why.key().to_owned(), json!(k))).collect();
         out["replaced"] = json!(plan.replaced);
+        out["fallback_paragraphs"] = json!(plan.fallback_paragraphs);
         out["changed"] = json!(plan.edit.is_some());
         out["pages"] = json!(plan.pages.iter().map(|p| p + 1).collect::<Vec<_>>());
         out["skipped"] = json!(plan.skipped_total());
