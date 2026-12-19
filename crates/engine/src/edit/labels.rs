@@ -243,6 +243,7 @@ impl Edit {
                 pdfcraft_measure::Kind::Diameter => "Measure diameter",
             }),
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
+            Edit::SetMeasurementOffset { .. } => Label::of("Adjust dimension line offset"),
             Edit::MeasurementGroup(g) => Label::of(match g {
                 pdfcraft_measure::groups::GroupEdit::Add { .. } => "Add measurement group",
                 pdfcraft_measure::groups::GroupEdit::Rename { .. } => "Rename measurement group",

@@ -1477,7 +1477,7 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
         h.run_steps(2);
     };
     for (command, points) in [
-        ("measure.distance", vec![(20.0, 30.0), (80.0, 110.0)]),
+        ("measure.distance", vec![(20.0, 30.0), (80.0, 110.0), (100.0, 60.0)]),
         ("measure.perimeter", vec![(20.0, 130.0), (80.0, 130.0), (80.0, 210.0)]),
         ("measure.area", vec![(100.0, 130.0), (160.0, 130.0), (160.0, 210.0), (100.0, 210.0)]),
     ] {
@@ -1495,6 +1495,7 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     for (m, value) in measurements.iter().zip([10.0, 14.0, 48.0]) {
         assert!((m.reading.value - value).abs() < 0.01, "{m:?}");
     }
+    assert!(measurements[0].leader_length.abs() > 1.0, "{:?}", measurements[0]);
     ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
     h.run_steps(2);
     assert_eq!(h.state().session.get(doc).unwrap().measurements().unwrap().measurements.len(), 2);
@@ -1611,9 +1612,9 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     ok(&mut h, &c, "ui.command", json!({"id":"edit.redo"}));
     h.run_steps(2);
     assert_eq!(stored(&h), (value, ratio));
-    // Measuring the line on the page with the Distance tool reads the same.
+    // Measuring the line on the page with the Distance tool reads the same after placing the offset line.
     ok(&mut h, &c, "ui.command", json!({"id":"measure.distance"}));
-    for [x, y] in line {
+    for [x, y] in line.into_iter().chain([[line[0][0], line[0][1] + 25.0]]) {
         let r = h.state().views[0].page_screen_rect(0).unwrap();
         ok(&mut h, &c, "ui.click", json!({"x":r.left()+x as f32*r.width()/200.0,"y":r.top()+y as f32*r.height()/300.0}));
         h.run_steps(2);
@@ -1622,6 +1623,53 @@ fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     assert_eq!(measurements.len(), 1);
     assert!((measurements[0].reading.value - 500.0).abs() < 0.05, "{:?}", measurements[0].reading);
     assert_eq!(measurements[0].reading.unit, "mm");
+}
+
+#[test]
+fn distance_tool_places_offset_on_third_click_and_escape_cancels() {
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    let click = |h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, x: f32, y: f32| {
+        let r = h.state().views[0].page_screen_rect(0).unwrap();
+        ok(h, c, "ui.click", json!({"x":r.left()+x*r.width()/200.0,"y":r.top()+y*r.height()/300.0}));
+        h.run_steps(2);
+    };
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.distance"}));
+    click(&mut h, &c, 20.0, 40.0);
+    click(&mut h, &c, 120.0, 40.0);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 2);
+    assert!(h.state().session.get(doc).unwrap().measurements().unwrap().measurements.is_empty());
+
+    // Escape cancels the pending offset placement cleanly.
+    ok(&mut h, &c, "ui.key", json!({"key":"Escape"}));
+    h.run_steps(2);
+    assert!(h.state().views[0].session.measure.points.is_empty());
+    assert_eq!(h.state().views[0].session.measure.leader_length, 0.0);
+    assert!(h.state().session.get(doc).unwrap().measurements().unwrap().measurements.is_empty());
+
+    // Three-click placement saves the original endpoints and non-zero leader offset.
+    click(&mut h, &c, 20.0, 40.0);
+    click(&mut h, &c, 120.0, 40.0);
+    click(&mut h, &c, 70.0, 75.0);
+    let measurements = h.state().session.get(doc).unwrap().measurements().unwrap().measurements;
+    assert_eq!(measurements.len(), 1);
+    let orig_points = measurements[0].points.clone();
+    let orig_value = measurements[0].reading.value;
+    assert!(measurements[0].leader_length.abs() > 10.0, "{:?}", measurements[0]);
+
+    // Subsequent offset adjustment keeps endpoints and measured length unchanged and is undoable.
+    h.state_mut().views[0].session.pending_edit =
+        Some(pdfcraft_engine::Edit::SetMeasurementOffset { page: 0, index: measurements[0].index, leader_length: -20.0 });
+    h.run_steps(3);
+    let updated = h.state().session.get(doc).unwrap().measurements().unwrap().measurements;
+    assert_eq!(updated[0].points, orig_points);
+    assert!((updated[0].reading.value - orig_value).abs() < 1e-9);
+    assert!((updated[0].leader_length - (-20.0)).abs() < 1e-9);
+
+    ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
+    h.run_steps(2);
+    let undone = h.state().session.get(doc).unwrap().measurements().unwrap().measurements;
+    assert!((undone[0].leader_length - measurements[0].leader_length).abs() < 1e-9);
 }
 
 #[test]

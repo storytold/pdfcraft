@@ -17,6 +17,8 @@ use serde::Serialize;
 pub type Point = [f64; 2];
 pub const MAX_POINTS: usize = 2048;
 pub(crate) const MAX_COORD: f64 = 1e9;
+/// Overhang of distance dimension extension lines past the offset dimension line (points).
+pub const DEFAULT_LEADER_EXTENSION: f64 = 4.0;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum MeasureError {
@@ -350,6 +352,20 @@ pub(crate) fn check_points(points: &[Point]) -> Result<()> {
 pub fn distance(a: Point, b: Point) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
+/// Signed perpendicular offset from the segment `a -> b` to `p` in PDF user space.
+/// Positive lies on the left of travel from `a` to `b`, matching PDF's `/LL` entry (ISO 32000-2 Table 178).
+pub fn leader_offset(a: Point, b: Point, p: Point) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len < 1e-6 {
+        return 0.0;
+    }
+    let off = (p[0] - a[0]) * (-dy / len) + (p[1] - a[1]) * (dx / len);
+    if off.is_finite() { off } else { 0.0 }
+}
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Reading {
@@ -447,6 +463,9 @@ pub struct NewMeasurement {
     pub style: Style,
     pub label: String,
     pub author: String,
+    /// Signed perpendicular leader-line offset (`/LL`) for `Kind::Distance` dimensions.
+    /// Zero places the dimension line directly on the measured endpoints.
+    pub leader_length: f64,
 }
 /// An area's vertices without a repeated closing vertex (last == first), which some
 /// writers include; the closing edge is implicit.
@@ -521,6 +540,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if new.label.len() > 512 || new.author.len() > 512 {
         return Err(invalid("measurement label and author must be at most 512 bytes"));
     }
+    if new.kind == Kind::Distance && new.leader_length != 0.0 && (!new.leader_length.is_finite() || new.leader_length.abs() > MAX_COORD) {
+        return Err(invalid("leader line offset must be finite and within 1e9 user units"));
+    }
     let shape = match new.kind {
         Kind::Radius | Kind::Diameter => {
             let (from, to) = circle::leader(new.kind, &circle::fit_or_err(&new.points)?);
@@ -565,6 +587,10 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         d.set(b"Cap".to_vec(), Object::Bool(true));
         d.set(b"CP".to_vec(), Object::name("Top"));
     }
+    if new.kind == Kind::Distance && new.leader_length != 0.0 {
+        d.set(b"LL".to_vec(), Object::Real(new.leader_length));
+        d.set(b"LLE".to_vec(), Object::Real(DEFAULT_LEADER_EXTENSION));
+    }
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
@@ -581,6 +607,29 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     pdfcraft_annot::set_appearance(doc, r)?;
     Ok(index)
 }
+/// Adjust the leader-line offset (`/LL`) of a saved distance measurement without moving its
+/// endpoints (`/L`) or changing its measured length.
+pub fn set_leader_length(doc: &mut Document, page_index: usize, index: usize, leader_length: f64) -> Result<()> {
+    if !leader_length.is_finite() || leader_length.abs() > MAX_COORD {
+        return Err(invalid("leader line offset must be finite and within 1e9 user units"));
+    }
+    let (r, mut d) = annot(doc, page_index, index)?;
+    if claimed_kind(doc, &d) != Some(Kind::Distance) {
+        return Err(invalid("only distance measurements have a dimension line offset"));
+    }
+    if leader_length == 0.0 {
+        d.remove(b"LL");
+        d.remove(b"LLE");
+    } else {
+        d.set(b"LL".to_vec(), Object::Real(leader_length));
+        if !d.contains(b"LLE") {
+            d.set(b"LLE".to_vec(), Object::Real(DEFAULT_LEADER_EXTENSION));
+        }
+    }
+    doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
+    pdfcraft_annot::set_appearance(doc, r)?;
+    Ok(())
+}
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Measurement {
     pub page: usize,
@@ -591,6 +640,8 @@ pub struct Measurement {
     pub points: Vec<Point>,
     pub scale: Scale,
     pub reading: Reading,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub leader_length: f64,
 }
 /// A measurement annotation that couldn't be read (unsupported scale format, invalid
 /// geometry). Its PDF data is left untouched.
@@ -662,6 +713,8 @@ fn read_measurement(
         None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
     let reading = reading(kind, &points, &scale)?;
+    let leader_length =
+        if kind == Kind::Distance { d.get(b"LL").and_then(|o| doc.resolve(o).as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0) } else { 0.0 };
     Ok(Measurement {
         page,
         index,
@@ -671,6 +724,7 @@ fn read_measurement(
         points,
         scale,
         reading,
+        leader_length,
     })
 }
 /// A saved measurement's points, checked: a line's `/L` ends, a path's `/Vertices`, the points a

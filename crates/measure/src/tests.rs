@@ -26,6 +26,7 @@ fn new(kind: Kind, points: Vec<Point>) -> NewMeasurement {
         style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
         label: "Room 1".into(),
         author: "A".into(),
+        leader_length: 0.0,
     }
 }
 #[test]
@@ -880,4 +881,45 @@ fn listing_angles_without_a_scale_walks_the_page_tree_once() {
     assert_eq!(PAGE_LOOKUPS.with(std::cell::Cell::get), 0);
     // The public lookup still finds its page.
     assert_eq!(scale_at(&d, 0, [100.0, 100.0]).unwrap().unit, "in");
+}
+
+#[test]
+fn leader_offset_matches_pdf_sign_convention() {
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 45.0]), 25.0);
+    close(leader_offset([10.0, 20.0], [60.0, 20.0], [35.0, 5.0]), -15.0);
+    close(leader_offset([10.0, 20.0], [10.0, 70.0], [0.0, 40.0]), 10.0);
+    close(leader_offset([10.0, 20.0], [10.0, 20.0], [30.0, 40.0]), 0.0);
+}
+
+#[test]
+fn distance_leader_length_stores_ll_and_adjusts_without_changing_length() {
+    let meta = Meta { date: None, id: "measure".into() };
+    let mut d = fixture("", "", &[]);
+    let mut m = new(Kind::Distance, vec![[10.0, 20.0], [40.0, 60.0]]);
+    m.leader_length = 24.0;
+    let idx = add(&mut d, &m, &meta).unwrap();
+    let (_, dict) = annot(&d, 0, idx).unwrap();
+    assert_eq!(dict.get(b"LL").and_then(Object::as_f64), Some(24.0));
+    assert_eq!(dict.get(b"LLE").and_then(Object::as_f64), Some(DEFAULT_LEADER_EXTENSION));
+    let listed = list(&d).measurements;
+    assert_eq!(listed.len(), 1);
+    close(listed[0].leader_length, 24.0);
+    close(listed[0].reading.value, 100.0);
+    assert_eq!(listed[0].points, vec![[10.0, 20.0], [40.0, 60.0]]);
+
+    set_leader_length(&mut d, 0, idx, -18.0).unwrap();
+    let listed = list(&d).measurements;
+    close(listed[0].leader_length, -18.0);
+    close(listed[0].reading.value, 100.0);
+    assert_eq!(listed[0].points, vec![[10.0, 20.0], [40.0, 60.0]]);
+
+    set_leader_length(&mut d, 0, idx, 0.0).unwrap();
+    let (_, dict) = annot(&d, 0, idx).unwrap();
+    assert!(dict.get(b"LL").is_none());
+    assert!(dict.get(b"LLE").is_none());
+    close(list(&d).measurements[0].leader_length, 0.0);
+    assert!(set_leader_length(&mut d, 0, idx, f64::NAN).is_err());
+
+    let area = add(&mut d, &new(Kind::Area, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]), &meta).unwrap();
+    assert!(set_leader_length(&mut d, 0, area, 12.0).is_err());
 }
