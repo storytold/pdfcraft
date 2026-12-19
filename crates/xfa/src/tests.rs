@@ -27,6 +27,58 @@ fn texts(page: &Page) -> Vec<String> {
     page.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.text.clone()) } else { None }).collect()
 }
 
+#[test]
+fn absolute_set_property_data_supplies_field_captions_and_tooltips() {
+    let xdp = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="labelled" w="4in" h="0.4in"><ui><textEdit/></ui><caption placement="left"><value><text>OldCaption</text></value></caption><assist><toolTip>OldTip</toolTip></assist>
+  <setProperty ref="$data.labels.label[1]" target="caption.value.#text"/>
+  <setProperty ref="$data.labels.help" target="assist.toolTip"/>
+ </field>
+ <field name="empty" w="4in" h="0.4in"><ui><textEdit/></ui><assist><toolTip>RemoveMe</toolTip></assist>
+  <setProperty ref="$data.labels.blank" target="assist.toolTip"/>
+ </field>
+ <field name="fallback" w="4in" h="0.4in"><ui><textEdit/></ui><caption><value><text>Fallback</text></value></caption><assist><toolTip>KeepTip</toolTip></assist>
+  <setProperty ref="$data.labels.missing" target="caption.value.#text"/>
+  <setProperty connection="remote" ref="$data.labels.help" target="assist.toolTip"/>
+ </field>
+ <field name="numericLabel" w="4in" h="0.4in"><ui><textEdit/></ui><caption><value><integer>123</integer></value></caption>
+  <setProperty ref="$data.labels.help" target="caption.value.#text"/>
+ </field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><labels><label>First</label><label>NewCaption</label><help>NewTip</help><blank/></labels></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xdp).unwrap();
+    let page = &form.pages[0];
+    let drawn = texts(page).join("");
+    assert!(drawn.contains("NewCaption") && drawn.contains("Fallback") && drawn.contains("123") && !drawn.contains("OldCaption"), "{drawn}");
+    let widgets = widgets(page);
+    let tip = |name| widgets.iter().find(|widget| widget.name == name).unwrap().tooltip.as_deref();
+    assert_eq!(tip("labelled"), Some("NewTip"));
+    assert_eq!(tip("empty"), None);
+    assert_eq!(tip("fallback"), Some("KeepTip"));
+    assert!(form.warnings.iter().any(|w| w.contains("setProperty")), "unsupported and missing bindings must be reported");
+
+    let (tpl, _) = parse(xdp).unwrap();
+    let Node::Field(field) = &tpl.root.children[0] else { panic!("expected a field") };
+    let property_text = |path: &[&str]| {
+        let mut elements = field.common.props.elements.as_slice();
+        let mut value = None;
+        for name in path {
+            let prop = elements.iter().find(|prop| prop.tag == *name).unwrap();
+            value = prop.text.as_deref();
+            elements = &prop.children;
+        }
+        value
+    };
+    assert_eq!(property_text(&["caption", "value", "text"]), Some("NewCaption"));
+    assert_eq!(property_text(&["assist", "toolTip"]), Some("NewTip"));
+    let remerged = layout_xml(&xdp.replace("NewCaption", "EditedCaption")).unwrap();
+    assert!(texts(&remerged.pages[0]).join("").contains("EditedCaption"));
+}
+
 /// Measurements in points, inches, millimeters and centimeters convert to points; per XFA 3.3
 /// §Measurements (p. 36–38), a bare number is inches in template attributes (`measure`) and
 /// points in rich-text CSS (`measure_css`); an `em` length, a non-number or a NaN is `None`.
