@@ -335,7 +335,7 @@ pub fn encode_image(width: u32, height: u32, premultiplied: &[u8], format: Image
 }
 
 /// [`encode_image`] in `color`. Gray is written as a true one-channel image in every format, from
-/// the page composited over white, so a translucent pixel is white paper there, PNG included.
+/// the page composited over white, including for PNG.
 pub fn encode_image_in(width: u32, height: u32, premultiplied: &[u8], format: ImageFormat, color: ImageColor, dpi: f64) -> Result<Vec<u8>, String> {
     match (format, color) {
         (ImageFormat::Png, ImageColor::Rgb) => encode_png(width, height, premultiplied),
@@ -385,7 +385,7 @@ pub fn encode_png(width: u32, height: u32, premultiplied: &[u8]) -> Result<Vec<u
 /// The colours an exported page is written in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImageColor {
-    /// The page as drawn: three channels.
+    /// The page as drawn: RGB, with alpha preserved for a translucent PNG.
     #[default]
     Rgb,
     /// One channel of luma (Rec. 601: 0.299 R + 0.587 G + 0.114 B), for smaller files and grayscale workflows.
@@ -439,24 +439,24 @@ fn check_raster(width: u32, height: u32, premultiplied: &[u8]) -> Result<(), Str
 
 /// Premultiplied RGBA composited over white → RGB.
 fn over_white(premultiplied: &[u8]) -> Vec<u8> {
-    premultiplied
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|p| {
-            let k = 255 - p[3];
-            [p[0].saturating_add(k), p[1].saturating_add(k), p[2].saturating_add(k)]
-        })
-        .collect()
+    premultiplied.as_chunks::<4>().0.iter().flat_map(rgb_over_white).collect()
+}
+
+fn rgb_over_white(p: &[u8; 4]) -> [u8; 3] {
+    let k = 255 - p[3];
+    [p[0].saturating_add(k), p[1].saturating_add(k), p[2].saturating_add(k)]
 }
 
 /// Premultiplied RGBA composited over white → one luma byte per pixel (Rec. 601, rounded).
 fn over_white_gray(premultiplied: &[u8]) -> Vec<u8> {
-    over_white(premultiplied)
-        .as_chunks::<3>()
+    premultiplied
+        .as_chunks::<4>()
         .0
         .iter()
-        .map(|p| ((299 * u32::from(p[0]) + 587 * u32::from(p[1]) + 114 * u32::from(p[2]) + 500) / 1000) as u8)
+        .map(|p| {
+            let [r, g, b] = rgb_over_white(p).map(u32::from);
+            ((299 * r + 587 * g + 114 * b + 500) / 1000) as u8
+        })
         .collect()
 }
 
@@ -539,7 +539,7 @@ mod image_name_tests {
 
 #[cfg(test)]
 mod raster_tests {
-    use super::{ImageFormat, encode_image, encode_png};
+    use super::{ImageColor, ImageFormat, encode_image, encode_image_in, encode_png};
 
     const FORMATS: [ImageFormat; 3] = [ImageFormat::Png, ImageFormat::Jpeg { quality: 90 }, ImageFormat::Tiff];
 
@@ -568,6 +568,15 @@ mod raster_tests {
         assert_eq!(pixels, [128, 0, 64, 128, 0, 0, 0, 0, 10, 20, 30, 255]);
     }
 
+    #[test]
+    fn grayscale_raster_composites_transparency_over_white() {
+        let rgba = [[0, 0, 0, 0], [0, 0, 0, 128], [255, 0, 0, 255]];
+        let png = encode_image_in(3, 1, rgba.as_flattened(), ImageFormat::Png, ImageColor::Gray, 72.0).unwrap();
+        let (layout, pixels) = decode(&png);
+        assert_eq!(layout, craft_image_codecs::ChannelLayout::Gray);
+        assert_eq!(pixels, [255, 127, 76]);
+    }
+
     /// A buffer that is not exactly `width × height` RGBA pixels is an error in every format,
     /// opaque or not. A partial trailing pixel used to be dropped and the rest written as a
     /// valid image, and a buffer too short for its size panicked in the JPEG and TIFF encoders.
@@ -585,6 +594,7 @@ mod raster_tests {
         for format in FORMATS {
             for (what, width, height, data) in cases {
                 assert!(encode_image(width, height, data, format, 72.0).is_err(), "{}, {what}", format.label());
+                assert!(encode_image_in(width, height, data, format, ImageColor::Gray, 72.0).is_err(), "gray {}, {what}", format.label());
             }
         }
     }
