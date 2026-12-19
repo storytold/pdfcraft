@@ -143,11 +143,10 @@ pub fn to_visual(text: &str) -> String {
 }
 
 /// Whether `text` can only be in visual order: a pre-base vowel sign before a consonant that
-/// follows no consonant (a word never starts with one in typing order), or a reph that no
-/// consonant follows (in typing order one always does: a dead RA ending a word is written with
-/// a ZWJ or ZWNJ, or is so rare in Hindi and Gujarati that the reph drawn after a word's last
-/// syllable, as in धर्म drawn ध म र्, is what it means). Text in typing order shows neither, so a
-/// font whose text does is drawn in visual order (#2509).
+/// follows no consonant (a word never starts with one in typing order), or a reph followed by a
+/// vowel sign (a vowel sign never follows a virama in typing order). A reph at the end of a word
+/// is no evidence: धर्म drawn ध म र् looks like a word ending in a dead RA, such as पुनर्. Text in
+/// typing order shows neither, so a font whose text does is drawn in visual order (#2509).
 pub fn shows_visual_order(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
     chars.iter().enumerate().any(|(i, &c)| {
@@ -156,7 +155,7 @@ pub fn shows_visual_order(text: &str) -> bool {
             let v_end = modifiers_end(&chars, i + 1);
             cluster_end(&chars, v_end) > v_end
         };
-        stranded_pre_base || (reph_at(&chars, i) && !at(&chars, i + 2).is_some_and(is_indic_consonant))
+        stranded_pre_base || (reph_at(&chars, i) && at(&chars, i + 2).is_some_and(is_indic_vowel_sign))
     })
 }
 
@@ -511,25 +510,26 @@ mod tests {
 
     #[test]
     fn visual_order_shows_in_text_typing_order_never_has() {
-        // Drawn: ि first in किताब, a reph after its syllable (धर्म, in a sentence, before a vowel
-        // sign), Gujarati િ first in કિતાબ and the reph in ધર્મ.
+        // Drawn: ि first in किताब, in a sentence, and in कीर्ति; a reph before a vowel sign;
+        // Gujarati િ first in કિતાબ.
         for visual in [
             "\u{093F}\u{0915}\u{0924}\u{093E}\u{092C}",
             "\u{092E}\u{0947} \u{093F}\u{0926}\u{0928}",
             "\u{0915}\u{0940}\u{093F}\u{0924}\u{0930}\u{094D}",
-            "\u{0927}\u{092E}\u{0930}\u{094D}",
-            "\u{0927}\u{092E}\u{0930}\u{094D} \u{0939}\u{0948}",
             "\u{0924}\u{0930}\u{094D}\u{093E}",
-            "\u{0AA7}\u{0AAE}\u{0AB0}\u{0ACD}",
             "\u{0ABF}\u{0A95}\u{0AA4}\u{0ABE}\u{0AAC}",
         ] {
             assert!(shows_visual_order(visual), "{visual}");
         }
-        // Typing order, or drawing order that reads as valid text: बढ़िया drawn as ब ि ढ़ या.
+        // Typing order, or drawing order that reads as valid text: बढ़िया drawn as ब ि ढ़ या, and
+        // धर्म drawn ध म र्, which reads like a word ending in a dead RA (पुनर्, ધમર્).
         for text in [
             "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}",
             "\u{092C}\u{093F}\u{0922}\u{093C}\u{092F}\u{093E}",
             "\u{0927}\u{0930}\u{094D}\u{092E}",
+            "\u{092A}\u{0941}\u{0928}\u{0930}\u{094D}",
+            "\u{0927}\u{092E}\u{0930}\u{094D} \u{0939}\u{0948}",
+            "\u{0AA7}\u{0AAE}\u{0AB0}\u{0ACD}",
             "\u{0A95}\u{0ABF}\u{0AA4}\u{0ABE}\u{0AAC}",
             "Hello",
             "\u{093F}",

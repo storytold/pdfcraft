@@ -628,8 +628,6 @@ fn text_lines_in(
     Ok(lines)
 }
 
-/// Joining independent text objects is safe only when they use the same text and graphics
-/// transforms and spacing. In particular, a nearby rotated label isn't part of this line.
 /// Flags every line in a font whose text on this page shows Indic visual order
 /// ([`crate::indic::shows_visual_order`]) as `visual_order`, so it is read in typing order and
 /// edits are written back in drawing order. A Unicode font shaped by its producer has no legacy
@@ -653,6 +651,8 @@ fn mark_visual_indic_fonts(lines: &mut [TextLine]) {
     }
 }
 
+/// Joining independent text objects is safe only when they use the same text and graphics
+/// transforms and spacing. In particular, a nearby rotated label isn't part of this line.
 fn compatible_word(line: &TextLine, shown: &Shown) -> bool {
     let within = |a: &[f64], b: &[f64], tolerance: f64| a.iter().zip(b).all(|(a, b)| (a - b).abs() < tolerance);
     let same = |a: &[f64], b: &[f64]| within(a, b, 1e-6);

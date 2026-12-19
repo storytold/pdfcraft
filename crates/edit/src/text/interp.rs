@@ -805,9 +805,11 @@ impl MarkedContent {
         if let Some(Some((start, open, logical))) = self.actual_text.pop() {
             let tail = shown.split_off(start.min(shown.len()));
             // Glyphs drawn exactly as the visual order of their Indic `/ActualText` show their
-            // font is drawn in visual order, so an edit writes it that way again (#2509).
+            // font is drawn in visual order, so an edit writes it that way again (#2509). Only a
+            // span drawn in one font says which font that is.
             let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
-            let indic_visual = drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && {
+            let one_font = tail.windows(2).all(|pair| pair[0].font == pair[1].font && pair[0].base_font == pair[1].base_font);
+            let indic_visual = one_font && drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && {
                 let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
                 logical != drawn && crate::indic::to_visual(&logical) == drawn
             };

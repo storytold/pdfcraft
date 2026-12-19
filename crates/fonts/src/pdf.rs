@@ -1174,14 +1174,24 @@ impl Metrics {
             }
         }
         m.explicit_reverse = reverse;
-        let mut clusters: HashMap<&str, u32> = HashMap::new();
-        for (&code, (_, text)) in &m.unicode.explicit {
-            // The text the code reads as, which a later range may have remapped, must be the cluster.
-            if indic_cluster(text) && m.unicode.text(code).is_some_and(|t| t == text.as_str()) && m.has_glyph(code) && !m.text_is_guess(code) {
-                clusters.entry(text.as_str()).and_modify(|c| *c = (*c).min(code)).or_insert(code);
+        let mut clusters: HashMap<String, u32> = HashMap::new();
+        // Explicit entries, and sequential ranges whose text is more than one character and starts
+        // in an Indic block: the last character moves on within that block of 128, so no more
+        // codes than that are read from one range.
+        let range_codes = m
+            .unicode
+            .ranges
+            .iter()
+            .filter(|r| r.units.len() >= 2 && r.units.first().is_some_and(|&u| (0x0900..=0x0D7F).contains(&u)))
+            .flat_map(|r| (r.lo..=r.hi.min(r.lo.saturating_add(0x7F))).map(move |code| (code, r.text_at(code))));
+        let explicit_codes = m.unicode.explicit.iter().filter(|(_, (_, text))| indic_cluster(text)).map(|(&code, (_, text))| (code, text.clone()));
+        for (code, text) in explicit_codes.chain(range_codes) {
+            // The text the code reads as, which a later entry may have remapped, must be the cluster.
+            if indic_cluster(&text) && m.unicode.text(code).is_some_and(|t| t == text.as_str()) && m.has_glyph(code) && !m.text_is_guess(code) {
+                clusters.entry(text).and_modify(|c| *c = (*c).min(code)).or_insert(code);
             }
         }
-        let mut clusters: Vec<(String, u32)> = clusters.into_iter().map(|(t, c)| (t.to_owned(), c)).collect();
+        let mut clusters: Vec<(String, u32)> = clusters.into_iter().collect();
         clusters.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()).then_with(|| a.0.cmp(&b.0)));
         m.cluster_reverse = clusters;
         // Only a font known to be laid out in visual order counts: a missing GSUB proves nothing
@@ -1513,7 +1523,8 @@ impl Metrics {
         while let Some(ch) = rest.chars().next() {
             // The font's own glyph for an Indic conjunct, half form or reph, as its producer drew
             // it: one character per glyph would draw क्ष as क ् ष (#2509).
-            let (code, len) = match self.cluster_reverse.iter().find(|(cluster, _)| rest.starts_with(cluster.as_str())) {
+            let fits = |cluster: &str| rest.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), self.visual_order));
+            let (code, len) = match self.cluster_reverse.iter().find(|(cluster, _)| fits(cluster)) {
                 Some((cluster, code)) => (*code, cluster.len()),
                 None => (*reverse.get(&ch)?, ch.len_utf8()),
             };
@@ -1582,6 +1593,29 @@ fn indic_cluster(text: &str) -> bool {
             return count >= 2;
         }
     }
+}
+
+/// Whether a cluster glyph ([`indic_cluster`]) draws `cluster` where `next` follows it. A reph
+/// (Devanagari or Gujarati RA + virama) is drawn after its syllable, so its glyph belongs only in
+/// text in visual order. A half form (a cluster ending in a virama) belongs only before a
+/// consonant other than RA, or an explicit ZWJ: at the end of a word (पश्चात्) the halant shows,
+/// and before RA (क्र) the font draws RA below. Neither belongs before a ZWJ or ZWNJ that makes
+/// an eyelash RA or an explicit halant form.
+fn cluster_fits(cluster: &str, next: Option<char>, visual_order: bool) -> bool {
+    let offset = |c: char| u32::from(c) & 0x7F;
+    let same_block = |c: char, of: char| u32::from(c) & !0x7F == u32::from(of) & !0x7F;
+    let mut chars = cluster.chars();
+    let (Some(first), Some(last)) = (chars.next(), cluster.chars().last()) else { return false };
+    let reph_start = matches!(first, '\u{0930}' | '\u{0AB0}') && chars.next().is_some_and(|c| same_block(c, first) && offset(c) == 0x4D);
+    if reph_start {
+        return visual_order && !next.is_some_and(|c| matches!(c, '\u{200C}' | '\u{200D}'));
+    }
+    if !(same_block(last, first) && offset(last) == 0x4D) {
+        return true;
+    }
+    next.is_some_and(|c| {
+        c == '\u{200D}' || (same_block(c, first) && ((0x15..=0x39).contains(&offset(c)) || (0x58..=0x5F).contains(&offset(c))) && offset(c) != 0x30)
+    })
 }
 
 /// Keeps the lowest code found for `c`.

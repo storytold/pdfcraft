@@ -11698,10 +11698,11 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
 /// maps one glyph per code the way a shaping producer writes it: pre-base vowel signs, reph and
 /// conjunct glyphs each map to the text they stand for (#2509).
 ///
-/// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न.
+/// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न,
+/// O त् (half form), P क्त (from a range).
 /// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
 fn shaped_indic_page(base_font: &str, content: &str) -> Document {
-    let map: [(u8, &str); 24] = [
+    let map: [(u8, &str); 25] = [
         (b' ', " "),
         (b'A', "\u{092C}"),
         (b'B', "\u{093F}"),
@@ -11717,6 +11718,7 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
         (b'L', "\u{0940}"),
         (b'M', "\u{0926}"),
         (b'N', "\u{0928}"),
+        (b'O', "\u{0924}\u{094D}"),
         (b'a', "\u{0A95}"),
         (b'b', "\u{0ABF}"),
         (b'c', "\u{0AA4}"),
@@ -11736,7 +11738,8 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
         .collect();
     let cmap = format!(
         "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
-         1 begincodespacerange <00> <FF> endcodespacerange {} beginbfchar {} endbfchar endcmap \
+         1 begincodespacerange <00> <FF> endcodespacerange {} beginbfchar {} endbfchar \
+         1 beginbfrange <50> <50> <0915094D0924> endbfrange endcmap \
          CMapName currentdict /CMap defineresource pop end end",
         entries.len(),
         entries.join(" ")
@@ -11745,7 +11748,7 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
         .map(|c| {
             if c == b' ' {
                 "250"
-            } else if map.iter().any(|(m, _)| *m == c) {
+            } else if c == b'P' || map.iter().any(|(m, _)| *m == c) {
                 "500"
             } else {
                 "0"
@@ -11831,8 +11834,6 @@ fn edited_line_in_a_visual_order_unicode_font_keeps_matras_reph_and_conjuncts() 
     }
 }
 
-/// Lines of a paragraph drawn turned on the page (a landscape page drawn a quarter turn round)
-/// are separate rows, and adding a word keeps them apart (#1443).
 /// The page's only visual-order evidence is the line being edited, and the new text shows none
 /// ("बढ़िया" drawn ब ि ढ़ या reads as valid text): it still reads back as typed, and a second edit
 /// is still written in visual order (#2509).
@@ -11849,6 +11850,62 @@ fn visual_order_survives_an_edit_that_removes_its_evidence() {
     assert!(content.contains("(BMN)"), "{content}");
 }
 
+/// A word ending in a dead RA (नर् drawn as typed) looks like a reph drawn after its syllable, so
+/// it is no sign that the font is drawn in visual order: the font's other lines are left in
+/// typing order, and "दिन" does not read "दनि" (#2509).
+#[test]
+fn word_ending_in_a_dead_ra_does_not_flag_its_font() {
+    let doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj 0 -20 Td (NJ) Tj ET");
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "\u{0926}\u{093F}\u{0928}");
+    assert!(lines.iter().all(|l| !l.visual_order));
+}
+
+/// A typed word ending in a dead RA, edited in a font drawn in visual order, reads back as typed:
+/// reading would otherwise move its RA before the syllable, as for a reph (#2509).
+#[test]
+fn typed_dead_ra_in_a_visual_order_font_reads_back_as_typed() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0928}\u{0930}\u{094D}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+}
+
+/// The font's own glyphs for a reph and a half form are used only where they belong: the reph
+/// glyph in text not drawn in visual order would sit on the consonant before it, and a half form
+/// at the end of a word drops its halant. A conjunct the ToUnicode maps with a range is the
+/// font's own glyph too (#2509).
+#[test]
+fn reph_and_half_form_glyphs_only_where_they_belong() {
+    // No sign of visual order on the page: धर्म is not drawn with the reph glyph after ध.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    // Without a substitute font (no craft-fonts in the build) the edit is refused, which is fine.
+    let _ = text::replace_line(&mut doc, 0, 0, "\u{0927}\u{0930}\u{094D}\u{092E}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("(HJI)"), "{content}");
+    // मत्: the half form त् does not end a word.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    let _ = text::replace_line(&mut doc, 0, 0, "\u{092E}\u{0924}\u{094D}");
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(!content.contains("(IO)"), "{content}");
+    // क्त from a bfrange.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
+    let typed = "\u{0915}\u{094D}\u{0924}";
+    assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(P)"), "{content}");
+}
+
+/// Formatting part of a paragraph in a font drawn in visual order is refused, not dropped (#2509).
+#[test]
+fn formatting_visual_order_indic_text_is_refused() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let style = text::BlockStyle { resource: Some("F1".into()), ..text::BlockStyle::default() };
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some("\u{0926}\u{093F}\u{0928}"), &style).is_err());
+}
+
+/// Lines of a paragraph drawn turned on the page (a landscape page drawn a quarter turn round)
+/// are separate rows, and adding a word keeps them apart (#1443).
 #[test]
 fn turned_paragraph_keeps_its_line_breaks_when_a_word_is_added() {
     for cm in ["0 1 -1 0 600 0", "0 -1 1 0 0 800", "-1 0 0 -1 600 800"] {
