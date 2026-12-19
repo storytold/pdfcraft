@@ -170,7 +170,9 @@ mod tests {
         let picture = |session: &Session| {
             let doc = session.get(id).expect("open");
             let config = session.render_config(id).expect("open");
-            pdfcraft_render::PageRenderer::new(doc.display.clone(), config).render(pdfcraft_render::RenderRequest { scale: 1.0, ..Default::default() }).rgba
+            pdfcraft_render::PageRenderer::new(doc.display.clone(), config)
+                .render(pdfcraft_render::RenderRequest { scale: 1.0, ..Default::default() })
+                .rgba
         };
         assert_eq!(session.overprint_preview(id), Some(true));
         let (export_on, picture_on) = (export(&session), picture(&session));
