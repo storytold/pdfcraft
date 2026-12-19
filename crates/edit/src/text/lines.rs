@@ -780,7 +780,7 @@ pub const MAX_FORM_VISITS: usize = 50_000;
 /// [`MAX_FORM_VISITS`]), the bytes the page's content and forms may still decode to, and whether
 /// a limit left a form unread.
 pub(crate) struct FormBudget {
-    visits: usize,
+    pub(crate) visits: usize,
     decode: DecodeBudget,
     /// A form was left unread because it nests deeper than [`MAX_FORM_DEPTH`], comes past
     /// [`MAX_FORM_VISITS`] or past the decode budget: what it draws is missing from the walk.
@@ -925,9 +925,11 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
 /// may not be all the text the forms draw.
 ///
 /// This is the redaction audit's reading: text a clip hides is kept, since it is still in the
-/// file and extracts, as [`glyph_text_lines`] keeps it on the page; and past `max_ops` operators,
-/// the page's and its forms' together, the forms left are unread (the audit's own operator
-/// limit, so this pass does no more work than the audit will accept).
+/// file and extracts, as [`glyph_text_lines`] keeps it on the page; so is text in a form whose
+/// optional content is off, as on the page: a hidden layer hides paint, not text. Past `max_ops`
+/// operators, the page's and its forms' together, no further form is decoded or parsed and the
+/// rest are unread (the audit's own operator limit, so this pass does no more work than the
+/// audit will accept).
 pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page, max_ops: usize) -> Result<(Vec<TextLine>, bool), EditError> {
     let (mut lines, budget) = reading_lines_in(doc, page, false, Some(max_ops))?;
     lines.retain(TextLine::in_form);
@@ -938,7 +940,7 @@ pub fn glyph_form_text_lines(doc: &Document, page: &pdfcraft_model::Page, max_op
 /// not read; with `actual_text`, `/ActualText` replaces the glyphs it spans. With `audit`, the
 /// audit's reading ([`glyph_form_text_lines`]): clipped text is kept, and no form is read once
 /// the operators walked pass the limit it gives.
-fn reading_lines_in(
+pub(crate) fn reading_lines_in(
     doc: &Document,
     p: &pdfcraft_model::Page,
     actual_text: bool,
@@ -954,6 +956,12 @@ fn reading_lines_in(
         audit: Option<usize>,
         /// Operators walked so far, the page's and its forms'.
         ops: usize,
+    }
+    impl Walk<'_> {
+        /// The audit's operator limit is passed: it reads no more forms.
+        fn past_limit(&self) -> bool {
+            self.audit.is_some_and(|max| self.ops > max)
+        }
     }
     /// `stream` gives the stream number of the operator at an index of `ops`.
     fn walk(w: &mut Walk, ops: &[Op], resources: &Dict, carry: &mut Carry, stream: &dyn Fn(usize) -> usize) -> Result<(), EditError> {
@@ -1009,10 +1017,15 @@ fn reading_lines_in(
         containers: std::rc::Rc<super::containers::Containers>,
         at: Vec<usize>,
     ) -> Result<(), EditError> {
+        // Past the audit's operator limit no form is decoded or parsed: the page is unread.
+        if w.past_limit() {
+            w.budget.truncated = true;
+            return Ok(());
+        }
         let Some(form) = form_call(w.doc, resources, name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
         let ops = parse(&form.data).ops;
         w.ops = w.ops.saturating_add(ops.len());
-        if w.audit.is_some_and(|max| w.ops > max) {
+        if w.past_limit() {
             w.budget.truncated = true;
             return Ok(());
         }
@@ -1058,6 +1071,11 @@ fn reading_lines_in(
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
     w.ops = ops.len();
+    // A page past the audit's operator limit on its own enters no form.
+    if w.past_limit() {
+        w.budget.truncated = true;
+        return Ok((Vec::new(), w.budget));
+    }
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;

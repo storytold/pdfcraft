@@ -100,7 +100,9 @@ pub enum AuditError {
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
     TooManyForms,
-    #[error("page {0}: the audit could not read all the text the page's form XObjects draw (nested too deep, drawn too often, or undecodable)")]
+    #[error(
+        "page {0}: the audit could not read all the text the page's form XObjects draw (nested too deep, drawn too often, too many operators, or undecodable)"
+    )]
     FormTextUnread(usize),
     #[error("page has a malformed /Annots entry")]
     BadAnnots,
@@ -248,6 +250,9 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
             pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
         // Text a form XObject draws (n-up pages, stamps, headers, content a producer wraps in a
         // form) is on the page as much as the page's own, and a cover can hide it (#3218).
+        // Forms on a layer that is off are read too, as text on such a layer is on the page: the
+        // text still extracts. A form that can't be read whole fails the page rather than
+        // passing it as clean.
         if draws_forms(doc, &page.dict) {
             let (in_forms, unread) =
                 pdfcraft_edit::glyph_form_text_lines(doc, page, cover::MAX_OPS).map_err(|e| AuditError::Text(n, e.to_string()))?;

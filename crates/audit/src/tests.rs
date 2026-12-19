@@ -2241,6 +2241,27 @@ fn form_text_its_bbox_clips_away_is_still_audited() {
 }
 
 #[test]
+fn form_text_on_a_layer_that_is_off_is_still_audited() {
+    // A layer that is off hides paint, not text: the form's text still extracts, so a box over
+    // it hides it, as for text on such a layer on the page (#9615 review).
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /XObject << /Fm 7 0 R >> >> >>");
+    b.add_stream(b"q 1 0 0 1 72 600 cm /Fm Do Q 0 0 0 rg 165 695 95 25 re f");
+    b.add(FONT);
+    b.add("<< /Type /OCG /Name (Hidden) >>");
+    b.add_stream_with(
+        b"BT /F1 14 Tf 100 100 Td (HIDDEN) Tj ET",
+        "/Type /XObject /Subtype /Form /OC 6 0 R /BBox [0 0 500 500] /Resources << /Font << /F1 5 0 R >> >>",
+    );
+    let findings = audit_redactions(&open(b.build())).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "HIDDEN");
+}
+
+#[test]
 fn reading_the_forms_text_stops_at_the_operator_limit() {
     // The audit's operator limit holds in the form text pass too, page and forms together: past
     // it the forms read as unread, and the audit fails the page as the cover walk would.
