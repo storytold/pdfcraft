@@ -91,7 +91,7 @@ pub struct Picture {
     /// The resolution asked for, in dpi; `None` when the page would have printed as vectors
     /// (a document that allows only low-resolution printing turns it into a picture).
     pub asked: Option<f64>,
-    /// The resolution drawn at, in dpi (the lower of the two axes).
+    /// The resolution drawn at, in dpi (one scale for both axes).
     pub used: f64,
     /// Why `used` is below `asked`; `None` when it isn't.
     pub lowered: Option<Lowered>,
@@ -105,9 +105,9 @@ pub struct Picture {
 pub enum Unflattened {
     /// Its picture would have taken the job's flattened pictures past their byte limit.
     Budget,
-    /// Its picture could not be drawn.
+    /// Its picture could not be drawn or placed on the sheet.
     NotDrawn,
-    /// The copy could not be read or written, so no sheet was flattened.
+    /// The copy could not be rendered or written, or the flattening failed, so no sheet was flattened.
     CopyFailed,
 }
 
