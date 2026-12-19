@@ -718,6 +718,120 @@ fn a_reduced_copy_keeps_the_documents_zone() {
     let _ = std::fs::remove_file(copy);
 }
 
+/// #7887: the zone an optimized copy gets is taken when the copy is ready. A place that fails to take
+/// the copy asks again, and that picker is not tied to the tab: the tab closing while it is open
+/// doesn't take the zone away.
+#[cfg(windows)]
+#[test]
+fn a_reduced_copy_keeps_the_zone_when_its_tab_closes_during_the_picker() {
+    use craft::host::Files as _;
+    use pdfcraft_platform::zone::read_zone;
+    // An uncompressed content stream long enough that the reduced copy is smaller.
+    let content = format!("BT /F1 12 Tf 20 250 Td (Minutes) Tj ET\n{}", "q Q\n".repeat(500));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let mail = temp_path("zone-reduce-closed-from-mail.pdf");
+    let copy = temp_path("zone-reduce-closed-copy.pdf");
+    let _ = std::fs::remove_file(&copy);
+    std::fs::write(&mail, &pdf).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/minutes.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let files = std::sync::Arc::new(DiskSaves { picks: craft::host::ScriptedFiles::held(), disk: Default::default() });
+    let host = support::host_with(std::sync::Arc::new(craft::host::InlineJobs), files.clone());
+    let opened = mail.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "zone-reduce-closed-from-mail.pdf", Some(opened), pdf).expect("fixture opens");
+        app
+    });
+    h.run_steps(2);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    // The first place can't be written (its folder doesn't exist), so the copy asks again.
+    let unwritable = temp_path("no-such-folder").join("copy.pdf");
+    assert!(files.picks.answer(craft::host::Picked::Paths(vec![unwritable])).is_some(), "Reduce asks where");
+    h.run_steps(6);
+    assert!(files.picks.pending_pick().is_some(), "the copy asks for another place");
+    h.state_mut().close_tab(0);
+    h.run_steps(2);
+    assert!(h.state().views.is_empty(), "the tab closed");
+    assert!(files.picks.answer(craft::host::Picked::Paths(vec![copy.clone()])).is_some());
+    h.run_steps(4);
+    assert!(copy.is_file(), "the reduced copy is written to disk");
+    assert_eq!(read_zone(&copy).as_deref(), Some(zone.as_bytes()), "the reduced copy carries the closed document's zone");
+    let _ = std::fs::remove_file(mail);
+    let _ = std::fs::remove_file(copy);
+}
+
+/// #7887: a zone that exists but couldn't be read when the document opened is read again for each
+/// copy from the file the document opened from, not from the first copy it is now, whose Internet
+/// zone only stands in for it: with that file gone, every copy says the document's own zone
+/// couldn't be copied.
+#[cfg(windows)]
+#[test]
+fn every_copy_of_a_document_whose_zone_was_unread_says_so() {
+    use pdfcraft_platform::zone::{INTERNET_ZONE, read_zone};
+    use std::os::windows::fs::OpenOptionsExt;
+    let mail = temp_path("zone-unread-from-mail.pdf");
+    let copies = [temp_path("zone-unread-first.pdf"), temp_path("zone-unread-second.pdf")];
+    for copy in &copies {
+        let _ = std::fs::remove_file(copy);
+    }
+    std::fs::write(&mail, fixture(2)).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/x.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    // Another handle holds the stream without sharing it while the document opens, so it can't be
+    // read then.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(format!("{}:Zone.Identifier", mail.display())).unwrap();
+    let files = std::sync::Arc::new(DiskSaves::default());
+    let host = support::host_with(std::sync::Arc::new(craft::host::InlineJobs), files.clone());
+    let opened = mail.to_string_lossy().into_owned();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "zone-unread-from-mail.pdf", Some(opened), fixture(2)).expect("fixture opens");
+        app
+    });
+    h.run_steps(2);
+    let id = h.state().views[0].id;
+    assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "the zone is unread, not none");
+    drop(held);
+    std::fs::remove_file(&mail).unwrap();
+    for copy in &copies {
+        files.picks.queue(craft::host::Picked::Saved { path: copy.clone(), file_type: None });
+        let ctx_h = h.ctx.clone();
+        assert!(!h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
+        h.run_steps(3);
+        assert_eq!(read_zone(copy).as_deref(), Some(INTERNET_ZONE.as_bytes()), "{copy:?} gets the Internet zone");
+        let name = copy.file_name().unwrap().to_string_lossy().into_owned();
+        let notice = support::shown_notice(&h).unwrap_or_default();
+        assert!(notice.contains(&name) && notice.contains("could not be copied"), "{name}: {notice}");
+    }
+    for copy in copies {
+        let _ = std::fs::remove_file(copy);
+    }
+}
+
 #[test]
 fn closing_a_dirty_tab_asks_and_cancel_keeps_it() {
     let mut h = organize(2);

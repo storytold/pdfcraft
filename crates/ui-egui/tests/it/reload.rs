@@ -478,3 +478,27 @@ fn a_file_rebuilt_under_the_full_screen_prompt_reloads_once_it_is_answered() {
     h.run_steps(3);
     assert_eq!(pages(&h), 4, "applied once the prompt is gone");
 }
+
+/// Windows: a reloaded version's Mark-of-the-Web is the document's from then on, as opening it
+/// would record it, so a Save As copy carries it (#7887). A version without one keeps the zone the
+/// document had: a rewrite that drops it doesn't make a file from the internet local.
+#[cfg(windows)]
+#[test]
+fn a_reload_records_the_new_versions_zone() {
+    let file = TempPdf::new("zone", &fixture(1));
+    let mut h = harness(&file.path);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().opened_zone(id), None, "a local file has no zone");
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/thesis.pdf\r\n";
+    let stream = format!("{}:Zone.Identifier", file.path);
+    std::fs::write(&stream, zone).unwrap();
+    file.rebuild(&fixture(2));
+    h.run_steps(3);
+    assert_eq!(pages(&h), 2, "the new version shows");
+    assert_eq!(h.state().opened_zone(id), Some(Ok(zone.as_bytes())), "the new version's zone is recorded");
+    std::fs::remove_file(&stream).unwrap();
+    file.rebuild(&fixture(3));
+    h.run_steps(3);
+    assert_eq!(pages(&h), 3, "the next version shows");
+    assert_eq!(h.state().opened_zone(id), Some(Ok(zone.as_bytes())), "a version without a zone keeps the one recorded");
+}

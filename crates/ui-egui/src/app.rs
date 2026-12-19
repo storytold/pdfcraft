@@ -47,6 +47,9 @@ pub(crate) use metal_fullscreen::MetalFullscreen;
 pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use files::{CopyMark, read_zone_at};
+pub(crate) use files::{OpenedZone, ReadZone};
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
 /// Where the update check asks for the newest release, in place of GitHub (tests).

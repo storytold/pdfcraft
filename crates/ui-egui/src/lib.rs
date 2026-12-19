@@ -759,7 +759,7 @@ pub struct PdfCraftApp {
     /// document writes to other files (Save As, Sign as…) carry it, even once the file was moved,
     /// deleted or saved in place meanwhile. No entry for a local file, an attachment's tab (see
     /// `attachment_zones`) or off Windows.
-    pub(crate) opened_zones: std::collections::HashMap<DocId, Result<Vec<u8>, String>>,
+    pub(crate) opened_zones: std::collections::HashMap<DocId, crate::app::OpenedZone>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.

@@ -301,6 +301,10 @@ pub struct PasswordPrompt {
     pub bytes: std::sync::Arc<Vec<u8>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
+    /// The file's Mark-of-the-Web, read with `bytes` (#7887): the document gets it once unlocked,
+    /// whatever happened to the file meanwhile. `None` when not read then.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) zone: Option<crate::app::ReadZone>,
     pub error: Option<String>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
@@ -324,6 +328,8 @@ pub(crate) struct OpenRequest {
     pub(crate) path: Option<String>,
     pub(crate) stamp: Option<craft::platform::watch::FileStamp>,
     pub(crate) input: open_worker::Input,
+    /// The file's Mark-of-the-Web when it was read with bytes the request holds (`Input::Bytes`).
+    pub(crate) zone: Option<crate::app::ReadZone>,
     pub(crate) password: Option<zeroize::Zeroizing<String>>,
     pub(crate) activate: bool,
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,

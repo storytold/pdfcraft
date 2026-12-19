@@ -1218,6 +1218,50 @@ fn closing_an_attachments_tab_forgets_its_zone() {
     assert!(h.state().attachment_zone(inner).is_none(), "the closed document's zone is forgotten");
 }
 
+/// Windows: Save As from an attachment's tab says so when the copy couldn't be given the tab's
+/// zone, as a document's copy does (#7887): here the file service kept the copy where no stream
+/// can be written.
+#[cfg(windows)]
+#[test]
+fn an_attachments_tab_says_when_its_copy_has_no_zone() {
+    let dir = AttachmentDir::new();
+    let mut h = harness(&[]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "outer.pdf", None, attachment_pdf("inner.pdf", &fixture(1))).unwrap();
+    h.steps(4);
+    let parent = h.state().views.last().unwrap().id;
+    h.state_mut().attachment_action(&ctx, parent, 0, true);
+    h.steps(2);
+    let inner = h.state().views.last().unwrap().id;
+    assert!(h.state().attachment_zone(inner).is_some(), "the attachment's tab records a zone");
+    let saved = dir.0.join("inner-saved.pdf");
+    assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
+    h.answer(Picked::Saved { path: saved.clone(), file_type: None });
+    assert!(!saved.exists(), "the copy is kept by the file service, not on disk");
+    let notice = support::shown_notice(&h).expect("the save is reported");
+    assert!(notice.contains("without its mark"), "the notice says the copy has no zone: {notice}");
+}
+
+/// Windows: an encrypted file keeps the zone it had when it was read, though it is deleted while
+/// its password is asked for (#7887).
+#[cfg(windows)]
+#[test]
+fn a_file_deleted_while_its_password_is_asked_for_keeps_its_zone() {
+    let dir = AttachmentDir::new();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://mail.example/locked.pdf\r\n";
+    let mail = dir.0.join("locked from mail.pdf");
+    std::fs::write(&mail, encrypted_fixture()).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+    let mut h = harness(&[]);
+    h.state_mut().open_path(&mail.to_string_lossy());
+    settle(&mut h, "the password prompt", |app| app.password_prompt.is_some());
+    std::fs::remove_file(&mail).unwrap();
+    h.submit_password(Some("test-password".into()));
+    settle(&mut h, "the unlocked document", |app| app.views.len() == 1);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().opened_zone(id), Some(Ok(zone.as_bytes())), "the zone read with the file's bytes");
+}
+
 /// Windows: the folder picker doesn't stop the app, so an attachment's tab can close while Split
 /// or Extract waits for its folder; the files then written still carry the tab's zone (#7888).
 #[cfg(windows)]

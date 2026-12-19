@@ -171,6 +171,24 @@ fn a_recovered_document_keeps_its_originals_zone() {
     let _ = std::fs::remove_file(original);
 }
 
+/// Windows: a recovered document whose original is gone may have lost a zone with it, which the
+/// recovery copy doesn't keep (#7887): it is not taken for a local file, so its copies get the
+/// Internet zone and say so.
+#[cfg(windows)]
+#[test]
+fn a_recovered_document_whose_original_is_gone_is_not_taken_for_local() {
+    let dir = folder("zone-gone");
+    let original = std::env::temp_dir().join(format!("pdfcraft-recovery-gone-{}.pdf", std::process::id()));
+    let _ = std::fs::remove_file(&original);
+    crashed_session(&dir, fixture(2), None, Some(&original.to_string_lossy()));
+    let (app, rig) = new_app(&dir);
+    let mut h = harness_of(app);
+    h.get_by_label("Recover").click();
+    settle(&mut h, &rig, "recovered document", |app| app.views.len() == 1);
+    let id = h.state().views[0].id;
+    assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "the zone is unknown, not none: {:?}", h.state().opened_zone(id));
+}
+
 #[test]
 fn discarding_removes_the_autosaves() {
     let dir = folder("discard");
