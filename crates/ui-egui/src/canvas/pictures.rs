@@ -115,6 +115,11 @@ struct Reports {
     epoch: u64,
     /// Bumped per page by [`RenderReports::forget`], the same way.
     page_epochs: HashMap<usize, u64>,
+    /// Per page, and per kind of picture (whole page, or a tile of a zoomed page), the zoom of the newest
+    /// job that began: a report from a job of another zoom of the same kind comes from a view that is no
+    /// longer on screen and writes nothing. The whole-page picture and the tiles are asked for at
+    /// different sizes at once, so they never retire each other.
+    current_zoom: HashMap<(usize, bool), u32>,
     /// The last serial given to a job.
     serial: u64,
 }
@@ -150,6 +155,7 @@ impl RenderReports {
     pub fn at(&self, page: usize, region: Region) -> PageReports {
         let mut reports = self.lock();
         reports.serial = reports.serial.wrapping_add(1);
+        reports.current_zoom.insert((page, region.1.is_some()), region.0);
         PageReports {
             reports: Arc::downgrade(&self.0),
             page,
@@ -168,6 +174,7 @@ impl RenderReports {
         reports.preview_off.remove(&page);
         reports.preview_drawn.remove(&page);
         reports.region_drawn.retain(|(p, _), _| *p != page);
+        reports.current_zoom.retain(|(p, _), _| *p != page);
         reports.busy_retries.remove(&page);
         reports.errors.remove(&page);
         reports.cut.remove(&page);
@@ -183,6 +190,7 @@ impl RenderReports {
         reports.preview_off.clear();
         reports.preview_drawn.clear();
         reports.region_drawn.clear();
+        reports.current_zoom.clear();
         reports.busy_retries.clear();
         reports.epoch = reports.epoch.wrapping_add(1);
     }
@@ -301,10 +309,14 @@ impl PageReports {
     /// or `None` when it was. Notes are per picture (page and region): a drawn render takes away the
     /// older notes of its own region only, and a fallback from a render older than the newest one that
     /// drew its region is stale. A Busy fallback is asked for again, at once when another tile of the
-    /// page drew the preview, else after [`RETRY_AFTER`] (see [`RenderReports::retry_due`]).
+    /// page drew the preview, else after [`RETRY_AFTER`] (see [`RenderReports::retry_due`]). A report from a job
+    /// of a zoom the view has since left (a newer job of the same kind began at another zoom) is ignored.
     pub fn preview(&self, off: Option<RenderWarning>) {
         self.write(|r| {
             let (page, region, serial) = (self.page, self.region, self.serial);
+            if r.current_zoom.get(&(page, region.1.is_some())).is_some_and(|zoom| *zoom != region.0) {
+                return; // a job of a zoom the view has left, whose draws and fallbacks no longer apply
+            }
             let page_drawn = r.preview_drawn.get(&page).copied().unwrap_or(0);
             let region_drawn = r.region_drawn.get(&(page, region)).copied().unwrap_or(0);
             let busy = off.is_some_and(is_busy);
@@ -704,6 +716,37 @@ mod tests {
         assert_ne!(pages.revision(&0usize, &request), after_late_fallback, "a newer render's fallback, reported after a draw");
     }
 
+    /// Busy to ready on a zoomed page: every tile first falls back, the page is asked for again, then one tile
+    /// draws the separated look while another still falls back. Whatever the order, no tile keeps the
+    /// ordinary look once the plate is available: each is a new picture until all of them drew it.
+    #[test]
+    fn a_zoomed_page_never_keeps_a_mix_of_ordinary_and_separated_tiles_once_the_plate_is_ready() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut request = ThumbRequest::for_cell(256.0, 1.0);
+        request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
+        let (a, b) = ((256, Some([0; 4])), (256, Some([1; 4])));
+        let (first_a, first_b) = (reports.at(0, a), reports.at(0, b));
+        first_a.preview(Some(busy()));
+        first_b.preview(Some(busy()));
+        let all_busy = pages.revision(&0usize, &request);
+        let now = Instant::now();
+        assert_eq!(reports.retry_due(now + RETRY_AFTER), Some(Duration::ZERO));
+        let retried = pages.revision(&0usize, &request);
+        assert_ne!(retried, all_busy, "the all-busy page is drawn again");
+        let (second_a, second_b) = (reports.at(0, a), reports.at(0, b));
+        second_a.preview(None);
+        second_b.preview(Some(busy()));
+        let mixed = pages.revision(&0usize, &request);
+        assert_ne!(mixed, retried, "a tile that is still ordinary is drawn again once another is separated");
+        reports.at(0, b).preview(None);
+        assert!(reports.warned_pages().is_empty(), "every tile drew the separated look");
+        assert_eq!(pages.revision(&0usize, &request), mixed, "and nothing is asked for again");
+    }
+
     /// A tile that drew the preview speaks for its own region: another tile's fallback note stays.
     #[test]
     fn a_tile_that_draws_does_not_erase_another_tiles_fallback_note() {
@@ -720,12 +763,46 @@ mod tests {
     #[test]
     fn a_draw_at_a_new_zoom_ends_the_notes_of_the_old_zoom() {
         let reports = RenderReports::default();
-        let (old_tile, new_tile) = (reports.at(0, (256, Some([0; 4]))), reports.at(0, (512, Some([1; 4]))));
+        let old_tile = reports.at(0, (256, Some([0; 4])));
         old_tile.preview(Some(busy()));
         assert!(!reports.warned_pages().is_empty());
+        let new_tile = reports.at(0, (512, Some([1; 4])));
         new_tile.preview(None);
         assert!(reports.warned_pages().is_empty(), "the old zoom's tile never renders again");
         assert_eq!(reports.retry_due(Instant::now() + RETRY_AFTER * 2), None, "and is not asked for again");
+    }
+
+    /// A tile starts at zoom A, the view draws at zoom B, then the old tile reports Busy: the retired
+    /// view's report writes no note, asks for no retry and does not invalidate the page's current pictures.
+    #[test]
+    fn a_late_fallback_from_a_zoom_the_view_has_left_writes_nothing() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut request = ThumbRequest::for_cell(256.0, 1.0);
+        request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
+        let old_zoom = reports.at(0, (256, Some([0; 4])));
+        let new_zoom = reports.at(0, (512, Some([1; 4])));
+        new_zoom.preview(None);
+        let look = pages.revision(&0usize, &request);
+        old_zoom.preview(Some(busy()));
+        assert!(reports.warned_pages().is_empty(), "the old zoom's warning does not come back");
+        assert_eq!(reports.retry_due(Instant::now() + RETRY_AFTER * 2), None, "and is not asked for again");
+        assert_eq!(pages.revision(&0usize, &request), look, "the current pictures stay valid");
+    }
+
+    /// The whole-page picture and a detail tile of one page are asked for at different sizes in the same pass:
+    /// neither retires the other, so a Busy whole page still notes and retries after the tile began.
+    #[test]
+    fn a_whole_page_and_a_tile_at_different_sizes_do_not_retire_each_other() {
+        let reports = RenderReports::default();
+        let whole = reports.at(0, (256, None));
+        let tile = reports.at(0, (1024, Some([0; 4])));
+        tile.preview(None);
+        whole.preview(Some(busy()));
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "the whole page's fallback is kept");
     }
 
     /// Renders 1, 2, 3 of one tile: 3 reports Busy, then 1 reports Busy, then 2 draws. The older
