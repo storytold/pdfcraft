@@ -400,6 +400,19 @@ fn field_soms(n: &FormNode, out: &mut HashSet<String>, depth: usize) {
     }
 }
 
+/// The SOM paths of repeatable subforms in the initially merged form.
+fn repeatable_subforms<'a>(node: &'a FormNode, out: &mut HashSet<&'a str>, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    if node.kind == Some(NodeKind::Subform) && node.repeatable {
+        out.insert(&node.som);
+    }
+    for child in &node.children {
+        repeatable_subforms(child, out, depth + 1);
+    }
+}
+
 /// The subform or other container at SOM path `som` in the live form under `n` (fields are
 /// skipped), searched at most 64 levels deep.
 fn find_container<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a FormNode> {
@@ -1263,6 +1276,36 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.live().events.iter().filter(|e| e.activity == activity).cloned().collect()
     }
 
+    /// Index changes for the instances created by the initial data merge. Snapshot before
+    /// initializing so a row added by an initialize script isn't mistaken for a merged one.
+    fn merged_index_events(&mut self) -> Vec<ScriptEvent> {
+        let live = self.live();
+        if !live.events.iter().any(|e| e.activity == "indexChange") {
+            return Vec::new();
+        }
+        let mut repeatable = HashSet::new();
+        repeatable_subforms(&live.root, &mut repeatable, 0);
+        live.events.iter().filter(|e| e.activity == "indexChange" && repeatable.contains(e.som.as_str())).cloned().collect()
+    }
+
+    fn run_merged_index_events(&mut self, events: Vec<ScriptEvent>, removed_before: usize) -> Result<(), String> {
+        let mut events = events.into_iter();
+        while let Some(mut event) = events.next() {
+            if self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away {
+                self.skipped += 1 + events.len();
+                break;
+            }
+            // Some removals may already be flushed to the data, others still pending. Follow
+            // the original instance through both, dropping a target that no longer exists.
+            let removed = self.run.instances_removed.iter().skip(removed_before).chain(self.pending_removals.iter().map(|(_, som)| som));
+            if let Some(som) = som_after_removals(&event.som, removed) {
+                event.som = som;
+                self.run(&event, "")?;
+            }
+        }
+        Ok(())
+    }
+
     /// Every layout:ready script, parents first. A field that numbers pages keeps the number the
     /// layout gave each page: the value a script writes to it is dropped (one value would put the
     /// same number on every page).
@@ -1483,9 +1526,9 @@ fn value_unchanged(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, v: O
     }
 }
 
-/// On open, in the order another viewer runs them: initialize scripts (children before their
-/// parent), form:ready (parents first), layout:ready (parents first; the form is laid out by
-/// now), docReady, then the calculations. Returns what they changed.
+/// On open: initialize scripts (children before their parent), indexChange for the merged
+/// instances, calculations, form:ready (parents first), layout:ready after layout, then
+/// docReady. Calculations run again if a ready script changed values.
 ///
 /// layout:ready runs here, where forms set themselves up (turning field highlighting on, say),
 /// and again whenever a later script lays the form out again ([`Runner::finish`]).
@@ -1497,10 +1540,14 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     // form was kept half initialized: a page its initialize scripts hide stayed open to typing
     // until the next opening hid it and reset its data.
     r.defer_relayout = true;
+    let index_changes = r.merged_index_events();
+    let removed_before = r.run.instances_removed.len();
     let initialize = children_first(r.events_named("initialize"));
     for ev in &initialize {
         r.run(ev, "")?;
     }
+    // The initially merged instances have finished initializing; now they know their indices.
+    r.run_merged_index_events(index_changes, removed_before)?;
     // The calculations, before form:ready (XFA 3.3 fires the form ready event once they have run;
     // another viewer runs them there too).
     r.calculates()?;
