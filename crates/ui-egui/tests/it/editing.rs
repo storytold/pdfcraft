@@ -8749,6 +8749,41 @@ fn a_drag_first_seen_on_the_next_page_lets_the_picked_picture_go() {
     assert!(h.state().views[0].session.picked_image.is_none(), "the drag lets it go");
 }
 
+/// Delete stays with the visible Pages panel even when another rail panel is also in front.
+#[test]
+fn delete_over_visible_pages_beside_comments_stays_with_pages() {
+    use craft::behavior::Axis;
+    use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, PanelState, SplitSize, Workspace};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    use std::sync::Arc;
+
+    let mut h = picture_pages(false);
+    h.set_option("quick", "measure-perimeter").unwrap();
+    let column = |panel| Column::new(vec![Group::new(vec![panel], 0)]).with_width(175.0);
+    let root = Node::split(
+        Axis::X,
+        SplitSize::Ratio(0.7),
+        Node::tabs(vec![PanelId::Document], 0),
+        Node::dock(DockEdge::End, vec![column(PanelId::Comments), column(PanelId::Pages)]),
+    );
+    h.state_mut().dock = Arc::new(Workspace::new(Layout::new(Some(root), Vec::new())));
+    h.run_steps(4);
+    for panel in [PanelId::Comments, PanelId::Pages] {
+        assert_eq!(h.state().dock.layout().panel_state(&panel), PanelState::Front);
+    }
+
+    let on_page = page_at(&h, 0, 60.0, 250.0);
+    slipping_click(&mut h, on_page, on_page);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "a point is placed");
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel was painted");
+    h.hover_at(panel.center());
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert_eq!(h.state().views[0].session.measure.points.len(), 1, "the measurement stays");
+    assert!(crate::support::dialog_open(&h), "Pages asks before deleting the page");
+}
+
 /// With the pointer on the Pages panel, Delete is the panel's: a page goes, though a picture is
 /// selected on the pages.
 #[test]

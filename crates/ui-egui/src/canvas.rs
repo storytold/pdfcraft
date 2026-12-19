@@ -1845,7 +1845,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
     // The dock keeps its panels while F8 or full screen hides them, so the layout alone does not say the panel shows.
-    let pages_panel_shown = app.right() == Some(crate::RightPanel::Pages) && !app.hidden_interface().window_ui && !app.full_screen_document();
+    let pages_panel_shown = app.dock.layout().panel_state(&crate::side_panels::PanelId::Pages) == craft::behavior::dock::PanelState::Front
+        && !app.hidden_interface().window_ui
+        && !app.full_screen_document();
     let chosen = app.quick_tool;
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
