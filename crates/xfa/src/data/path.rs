@@ -209,8 +209,25 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
         return None;
     }
+    object_under(&tpl.root.children, rest)
+}
+
+/// The template field a field's SOM path names, as [`template_field`] finds it, and also when the
+/// root subform is unnamed: the layout then starts its fields' SOM paths below the root.
+pub(crate) fn template_field_of_form<'a>(tpl: &'a Template, som: &str) -> Option<&'a Field> {
+    if tpl.root.common.name.is_some() {
+        return template_field(tpl, som);
+    }
+    match object_under(&tpl.root.children, &som_to_path(som))? {
+        Node::Field(f) => Some(f),
+        _ => None,
+    }
+}
+
+/// The object a SOM path below the root names, from the root's children.
+fn object_under<'a>(root_children: &'a [Node], rest: &[(String, usize)]) -> Option<&'a Node> {
     let ((last, last_index), inner) = rest.split_last()?;
-    let mut children: &[Node] = &tpl.root.children;
+    let mut children: &[Node] = root_children;
     for (name, index) in inner {
         children = match named_at(children, name, *index, 0)? {
             Node::Subform(sf) => &sf.children,

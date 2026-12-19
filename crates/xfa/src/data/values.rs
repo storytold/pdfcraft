@@ -1,5 +1,5 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
-use super::path::{data_path, parse_datasets, som_to_path, template_field};
+use super::path::{data_path, parse_datasets, som_to_path, template_field_of_form};
 use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
 use super::{DataPath, Dict, Document, ObjRef, Object, Template};
 
@@ -202,7 +202,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// Whether the template field at `som` takes no part in data binding (`<bind match="none"/>`):
 /// what it holds is not written to the data, and a data node of the same name is not its value.
 fn unbound(tpl: Option<&Template>, som: &str) -> bool {
-    tpl.and_then(|t| template_field(t, som)).is_some_and(|f| !f.binds_data())
+    tpl.and_then(|t| template_field_of_form(t, som)).is_some_and(|f| !f.binds_data())
 }
 
 /// The names of those of `fields` that take no part in data binding (`<bind match="none"/>`):
