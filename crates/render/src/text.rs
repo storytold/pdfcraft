@@ -58,6 +58,57 @@ fn quad_contains(quad: &[[f32; 2]; 4], x: f32, y: f32) -> bool {
     positive != negative
 }
 
+/// Whether `a` and `b` sit on one row, by the same centre test `running_text_beside`'s
+/// `one_a_row` uses: one's vertical centre falls in the other's box.
+fn same_row(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    let (ca, cb) = ((a[1] + a[3]) / 2.0, (b[1] + b[3]) / 2.0);
+    (b[1]..=b[3]).contains(&ca) || (a[1]..=a[3]).contains(&cb)
+}
+
+/// One line per row of `lines`, keeping the one `nearer` picks. Rows are grouped by
+/// [`same_row`], not by touching boxes: solid-set text at a pitch of one em or less would
+/// otherwise chain every line into one row.
+fn one_per_row(mut lines: Vec<[f32; 4]>, nearer: impl Fn(&[f32; 4], &[f32; 4]) -> [f32; 4]) -> Vec<[f32; 4]> {
+    lines.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let mut rows: Vec<[f32; 4]> = Vec::new();
+    for r in lines {
+        match rows.last_mut() {
+            Some(kept) if same_row(kept, &r) => *kept = nearer(kept, &r),
+            _ => rows.push(r),
+        }
+    }
+    rows
+}
+
+/// The run of `lines` nearest a gutter: sorted from the gutter outward, ended where a line no
+/// longer reaches the run's far edge. A column further away starts its own run and is dropped,
+/// while a short line of the nearest column (it starts at that column's margin) still counts.
+fn nearest_column(mut lines: Vec<[f32; 4]>, from_left: bool) -> Vec<[f32; 4]> {
+    if from_left {
+        lines.sort_by(|a, b| b[2].total_cmp(&a[2]));
+    } else {
+        lines.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    }
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    let mut edge = f32::NAN;
+    for r in lines {
+        let reaches = if from_left { r[2] >= edge } else { r[0] <= edge };
+        if out.is_empty() || reaches {
+            edge = if out.is_empty() {
+                if from_left { r[0] } else { r[2] }
+            } else if from_left {
+                edge.min(r[0])
+            } else {
+                edge.max(r[2])
+            };
+            out.push(r);
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// One glyph on the page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextGlyph {
@@ -324,9 +375,9 @@ impl PageText {
         Some((first, last))
     }
 
-    /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
-    /// consecutive.
-    pub fn line_at(&self, i: usize) -> Option<(usize, usize)> {
+    /// The glyph range of the line `i` is on as `line_of` groups it: consecutive glyphs sharing a
+    /// line index.
+    fn line_range(&self, i: usize) -> Option<(usize, usize)> {
         self.glyphs.get(i)?;
         let line = self.line_of.get(i)?;
         let same = |k: usize| self.line_of.get(k) == Some(line);
@@ -337,6 +388,87 @@ impl PageText {
         let mut last = i;
         while same(last + 1) {
             last += 1;
+        }
+        Some((first, last))
+    }
+
+    /// The box of a line's glyphs and the span of its ink (blank padding left aside, as
+    /// [`Self::line_span`] has it). `None` when a box is not finite.
+    fn line_bounds(&self, (first, last): (usize, usize)) -> Option<([f32; 4], (f32, f32))> {
+        let line = self.glyphs.get(first..=last)?;
+        let mut bb = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        for g in line {
+            union(&mut bb, &g.rect);
+        }
+        let span = |inked: bool| {
+            line.iter()
+                .filter(|g| !inked || !g.text.trim().is_empty())
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), g| (x0.min(g.rect[0]), x1.max(g.rect[2])))
+        };
+        let (ink0, ink1) = span(true);
+        let ink = if ink0 <= ink1 { (ink0, ink1) } else { span(false) };
+        (bb.iter().all(|v| v.is_finite()) && ink.0 <= ink.1).then_some((bb, ink))
+    }
+
+    /// Whether two lines' boxes sit on one visual row: each one's centre lies within the other.
+    fn same_row(a: [f32; 4], b: [f32; 4]) -> bool {
+        let (ca, cb) = ((a[1] + a[3]) / 2.0, (b[1] + b[3]) / 2.0);
+        (b[1]..=b[3]).contains(&ca) && (a[1]..=a[3]).contains(&cb)
+    }
+
+    /// Whether a line's text runs across the page (left to right or right to left): only then do
+    /// runs beside each other share a row. A vertical column or a turned line has no row.
+    fn runs_across(&self, (first, last): (usize, usize)) -> bool {
+        self.glyphs.get(first..=last).is_some_and(|line| line.iter().all(|g| g.direction[1].abs() <= WORD_GAP))
+    }
+
+    /// Whether a column gutter lies between the row spanning `span` and `next`, with running text
+    /// on both sides: the next run is another column, not the next cell of the row. Table cells are
+    /// short or ragged beside a wide gap, or sit several to a row (see [`Self::running_text_beside`]).
+    fn parts_columns(&self, row: [f32; 4], span: (f32, f32), next: (f32, f32)) -> bool {
+        let h = row[3] - row[1];
+        let (lo, hi) = if span.0 <= next.0 { (span.1, next.0) } else { (next.1, span.0) };
+        if hi - lo < h {
+            return false;
+        }
+        let (top, bottom) = (row[1] - h * GUTTER_ROWS, row[3] + h * GUTTER_ROWS);
+        let Some(gutter) = self.gutter_strip(lo, hi, top, bottom, h) else { return false };
+        self.running_text_beside(gutter, lo, hi, top, bottom)
+    }
+
+    /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
+    /// consecutive. Runs beside each other on its row, which a column gutter does not part (table
+    /// cells, a label and its value), are taken whole, so a triple click selects what reads as one
+    /// visual line, up to [`ROW_LINES_MAX`] lines.
+    pub fn line_at(&self, i: usize) -> Option<(usize, usize)> {
+        let seed = self.line_range(i)?;
+        let Some((row, mut span)) = self.line_bounds(seed) else { return Some(seed) };
+        let h = row[3] - row[1];
+        if h <= 0.0 || !self.runs_across(seed) {
+            return Some(seed);
+        }
+        let (mut first, mut last) = seed;
+        // Shared by both directions, forward first, so the result is deterministic.
+        let mut budget = ROW_LINES_MAX.saturating_sub(1);
+        while last + 1 < self.glyphs.len() && budget > 0 {
+            let Some(next) = self.line_range(last + 1) else { break };
+            let Some((next_row, next_span)) = self.line_bounds(next) else { break };
+            if !Self::same_row(row, next_row) || !self.runs_across(next) || self.parts_columns(row, span, next_span) {
+                break;
+            }
+            span = (span.0.min(next_span.0), span.1.max(next_span.1));
+            last = next.1;
+            budget -= 1;
+        }
+        while first > 0 && budget > 0 {
+            let Some(prev) = self.line_range(first - 1) else { break };
+            let Some((prev_row, prev_span)) = self.line_bounds(prev) else { break };
+            if !Self::same_row(row, prev_row) || !self.runs_across(prev) || self.parts_columns(row, span, prev_span) {
+                break;
+            }
+            span = (span.0.min(prev_span.0), span.1.max(prev_span.1));
+            first = prev.0;
+            budget -= 1;
         }
         Some((first, last))
     }
@@ -629,9 +761,10 @@ impl PageText {
     /// half: paragraphs' first and last lines fall short) starting and ending at about the same
     /// place, at least half as wide as the gutter and [`RUNNING_TEXT_EMS`] line heights wide.
     /// Table cells, terms and form labels are short or ragged beside a wide gap, or sit several
-    /// to a row. Only the lines ending after `lo` on the left, and starting before `hi`
-    /// (or right after the gutter) on the right, count.
-    fn running_text_beside(&self, (g0, g1): (f32, f32), lo: f32, hi: f32, top: f32, bottom: f32) -> bool {
+    /// to a row. One line per row counts on each side, the one nearest the gutter: a clicked line
+    /// longer than its neighbours must not hide them, and a farther column sharing the rows (three
+    /// columns of prose) must not count as a second line on a row and hide a real gutter.
+    fn running_text_beside(&self, (g0, g1): (f32, f32), _lo: f32, hi: f32, top: f32, bottom: f32) -> bool {
         let mut lines: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
         for (g, &l) in self.glyphs.iter().zip(&self.line_of) {
             if (top..=bottom).contains(&((g.rect[1] + g.rect[3]) / 2.0)) && !g.text.trim().is_empty() {
@@ -658,8 +791,11 @@ impl PageText {
             one_a_row && w >= gutter * 0.5 && w >= tallest * RUNNING_TEXT_EMS && starts * 2 >= n && ends * 2 >= n
         };
         let reach = hi.max(g1 + gutter);
-        let left: Vec<[f32; 4]> = lines.values().filter(|r| r[2] <= g0 && r[2] >= lo).copied().collect();
-        let right: Vec<[f32; 4]> = lines.values().filter(|r| r[0] >= g1 && r[0] <= reach).copied().collect();
+        let left =
+            one_per_row(nearest_column(lines.values().filter(|r| r[2] <= g0).copied().collect(), true), |a, b| if b[2] > a[2] { *b } else { *a });
+        let right = one_per_row(nearest_column(lines.values().filter(|r| r[0] >= g1 && r[0] <= reach).copied().collect(), false), |a, b| {
+            if b[0] < a[0] { *b } else { *a }
+        });
         left.len() <= SIDE_BY_SIDE_LINES && right.len() <= SIDE_BY_SIDE_LINES && column(left) && column(right)
     }
 
@@ -684,14 +820,7 @@ impl PageText {
     /// heading indented with spaces past a barcode beside it) are not where its text is. A line of
     /// spaces only spans its spaces.
     fn line_span(&self, i: usize) -> Option<(f32, f32)> {
-        let (first, last) = self.line_at(i)?;
-        let line = self.glyphs.get(first..=last)?;
-        let span = |inked: bool| {
-            line.iter()
-                .filter(|g| !inked || !g.text.trim().is_empty())
-                .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), g| (x0.min(g.rect[0]), x1.max(g.rect[2])))
-        };
-        Some(Some(span(true)).filter(|(x0, x1)| x0 <= x1).unwrap_or_else(|| span(false)))
+        self.line_bounds(self.line_range(i)?).map(|(_, span)| span)
     }
 
     /// The glyphs whose centre lies inside `rect` (view space, corners in either order), in
@@ -791,6 +920,10 @@ impl PageText {
 
 /// Line heights above and below a point (or a one-row drag) looked over for a gutter.
 const GUTTER_ROWS: f32 = 4.0;
+
+/// Most lines one triple-click line joins, the seed line included: a hostile page cannot make
+/// the click scan the page once per run.
+const ROW_LINES_MAX: usize = 64;
 /// The share of a row selection's visual rows that must have cells side by side for the rows to be
 /// a table's: a column of running text beside a sidebar has such cells on only some of its rows.
 const ROW_CELLS: f32 = 0.75;
