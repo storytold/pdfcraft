@@ -2,7 +2,9 @@
 //! panel, page layout, magnification, page; window and interface options) and its language and
 //! binding (ISO 32000-2 §7.7.2 Table 29, §12.2 viewer preferences).
 
-use pdfcraft_cos::{Dict, Document, Object, PdfString};
+use std::collections::HashSet;
+
+use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::OrganizeError;
 
@@ -74,6 +76,44 @@ fn catalog(doc: &Document) -> Result<(pdfcraft_cos::ObjRef, Dict), OrganizeError
     Ok((r, doc.get(r).as_dict().cloned().ok_or(OrganizeError::NoPageTree)?))
 }
 
+/// The opening destination in `open` and its `/Next` chain (ISO 32000-2 §12.6.2): a bare
+/// destination (an array, or a name or string as the explicit one it names, §12.3.2.4), or
+/// the `/D` of a GoTo action anywhere in the chain. Bounded: each object is read once and
+/// at most 256 actions are visited, so a cyclic chain cannot loop.
+fn opening_destination(doc: &Document, open: Option<&Object>) -> Option<Vec<Object>> {
+    const MAX_CHAINED_ACTIONS: usize = 256;
+    let mut seen: HashSet<ObjRef> = HashSet::new();
+    let mut pending: Vec<Object> = open.cloned().into_iter().collect();
+    let mut visited = 0usize;
+    while let Some(raw) = pending.pop() {
+        visited += 1;
+        if visited > MAX_CHAINED_ACTIONS {
+            break;
+        }
+        if let Some(r) = raw.as_ref()
+            && !seen.insert(r)
+        {
+            continue;
+        }
+        let action = doc.resolve(&raw);
+        match &*action {
+            Object::Array(_) | Object::Name(_) | Object::String(_) => return crate::outline::resolve_dest(doc, &action),
+            Object::Dict(d) => {
+                if d.name(b"S") == Some(b"GoTo")
+                    && let Some(dest) = d.get(b"D").and_then(|x| crate::outline::resolve_dest(doc, x))
+                {
+                    return Some(dest);
+                }
+                if let Some(next) = d.get(b"Next") {
+                    pending.push(next.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The document's initial view as stored.
 pub fn initial_view(doc: &Document) -> InitialView {
     let Ok((_, c)) = catalog(doc) else { return InitialView::default() };
@@ -119,13 +159,10 @@ pub fn initial_view(doc: &Document) -> InitialView {
         }
     }
     // The opening destination: an explicit array, a GoTo action's `/D`, or a named destination (a
-    // name or string, §12.3.2.4) as the explicit one it names, so that the page and magnification
-    // read here are where the document opens. A name that names nothing reads as page 1.
-    let dest = c.get(b"OpenAction").map(|o| doc.resolve(o)).and_then(|o| match &*o {
-        Object::Array(_) | Object::Name(_) | Object::String(_) => crate::outline::resolve_dest(doc, &o),
-        Object::Dict(d) if d.name(b"S") == Some(b"GoTo") => d.get(b"D").and_then(|x| crate::outline::resolve_dest(doc, x)),
-        _ => None,
-    });
+    // name or string, §12.3.2.4) as the explicit one it names, anywhere in the open action's
+    // `/Next` chain (§12.6.2), so that the page and magnification read here are where the
+    // document opens. A name that names nothing reads as page 1.
+    let dest = opening_destination(doc, c.get(b"OpenAction"));
     if let Some(d) = dest {
         let pages = crate::walk(doc).unwrap_or_default();
         v.page = d
@@ -173,9 +210,13 @@ fn same_magnification(a: Magnification, b: Magnification) -> bool {
     actual(a) == actual(b)
 }
 
-/// Write the initial view. An opening action that isn't a plain destination (a script, say) is
-/// kept unless the page or magnification asks for a destination, and an opening action whose page
-/// and magnification `v` leaves as [`initial_view`] reads them is kept as it is.
+/// Write the initial view. An opening action whose page and magnification `v` leaves as
+/// [`initial_view`] reads them is kept as it is. When the page or magnification asks for a
+/// destination, a GoTo action goes to it: an opening action that isn't a plain destination
+/// (a script, say) is chained after it with `/Next`, so it still runs on opening, and a
+/// GoTo action's own `/Next` chain is kept. Page 1 at the default magnification removes a
+/// plain destination and keeps the rest, promoting a GoTo action's `/Next` chain to the
+/// open action.
 pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), OrganizeError> {
     let same_destination = {
         let now = initial_view(doc);
@@ -207,11 +248,26 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
     } else {
         vp.remove(b"Direction");
     }
-    // A destination, explicit or named (§12.3.2.4), or a GoTo action to one.
-    let open_action_is_dest = match c.get(b"OpenAction").map(|o| doc.resolve(o)) {
-        None => true,
+    // What the open action is: a destination (an array, a name or string, §12.3.2.4, or a
+    // GoTo action to one), a GoTo action with a `/Next` chain, or another action (a script,
+    // say).
+    #[derive(Clone, Copy, PartialEq)]
+    enum OpenAction {
+        None,
+        Dest,
+        GoToChain,
+        Other,
+    }
+    let open = c.get(b"OpenAction").cloned();
+    let (open_action, open_action_next) = match open.as_ref().map(|o| doc.resolve(o)) {
+        None => (OpenAction::None, None),
+        Some(o) if matches!(&*o, Object::Array(_) | Object::Name(_) | Object::String(_)) => (OpenAction::Dest, None),
         Some(o) => {
-            matches!(&*o, Object::Array(_) | Object::Name(_) | Object::String(_)) || o.as_dict().is_some_and(|d| d.name(b"S") == Some(b"GoTo"))
+            let d = o.as_dict();
+            let is_goto = d.is_some_and(|d| d.name(b"S") == Some(b"GoTo"));
+            let next = d.and_then(|d| d.get(b"Next")).map(|n| doc.resolve(n)).filter(|n| !matches!(&**n, Object::Null)).map(|n| (*n).clone());
+            let kind = if is_goto { if next.is_some() { OpenAction::GoToChain } else { OpenAction::Dest } } else { OpenAction::Other };
+            (kind, next)
         }
     };
     let dest = match v.magnification {
@@ -225,6 +281,39 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
         Magnification::FitWidth => Some(vec![Object::Ref(page_ref), Object::name("FitH"), Object::Null]),
         Magnification::FitHeight => Some(vec![Object::Ref(page_ref), Object::name("FitV"), Object::Null]),
         Magnification::FitVisible => Some(vec![Object::Ref(page_ref), Object::name("FitB")]),
+    };
+    /// What to do to `/OpenAction`, with the open action kept: the chosen view goes to a
+    /// GoTo action, and an open action that isn't a plain destination (a script, say) is
+    /// chained after it with `/Next`, so it still runs on opening.
+    enum OpenActionWrite {
+        Remove,
+        Set(Object),
+    }
+    let open_action_write = match (dest.as_ref(), open_action, open_action_next.as_ref(), open.as_ref()) {
+        (_, _, _, _) if same_destination => None,
+        (Some(d), OpenAction::None, _, _) | (Some(d), OpenAction::Dest, _, _) => Some(OpenActionWrite::Set(Object::Array(d.clone()))),
+        (Some(d), OpenAction::GoToChain, Some(next), _) => {
+            // The GoTo keeps its `/Next`; only the destination changes.
+            let mut g = Dict::new();
+            g.set(b"S".to_vec(), Object::name("GoTo"));
+            g.set(b"D".to_vec(), Object::Array(d.clone()));
+            g.set(b"Next".to_vec(), next.clone());
+            Some(OpenActionWrite::Set(Object::Dict(g)))
+        }
+        (Some(d), OpenAction::Other, _, Some(existing)) => {
+            let mut g = Dict::new();
+            g.set(b"S".to_vec(), Object::name("GoTo"));
+            g.set(b"D".to_vec(), Object::Array(d.clone()));
+            g.set(b"Next".to_vec(), existing.clone());
+            Some(OpenActionWrite::Set(Object::Dict(g)))
+        }
+        (None, OpenAction::None, _, _) => None,
+        (None, OpenAction::Dest, _, _) => Some(OpenActionWrite::Remove),
+        (None, OpenAction::GoToChain, Some(next), _) => Some(OpenActionWrite::Set(next.clone())),
+        (None, OpenAction::Other, _, _) => None,
+        // `GoToChain` is classified with its `/Next`, and `Other` with its action, so these
+        // cannot happen; leave the open action as it is.
+        (_, OpenAction::GoToChain, None, _) | (_, OpenAction::Other, _, None) => None,
     };
     doc.update_dict(root, |c| {
         let mode = if v.full_screen {
@@ -270,16 +359,14 @@ pub fn set_initial_view(doc: &mut Document, v: &InitialView) -> Result<(), Organ
                 c.remove(b"Lang");
             }
         }
-        match (&dest, open_action_is_dest) {
+        match open_action_write {
             // The opening page and magnification are as read: the action stays as written, with
             // its position or named destination (§12.3.2.4) that the view model doesn't hold.
-            _ if same_destination => {}
-            (Some(d), _) => c.set(b"OpenAction".to_vec(), Object::Array(d.clone())),
-            (None, true) => {
+            None => {}
+            Some(OpenActionWrite::Remove) => {
                 c.remove(b"OpenAction");
             }
-            // A script or other action stays.
-            (None, false) => {}
+            Some(OpenActionWrite::Set(a)) => c.set(b"OpenAction".to_vec(), a),
         }
     })?;
     Ok(())
