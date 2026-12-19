@@ -79,6 +79,11 @@ pub(crate) struct PageToolCx<'a> {
     /// A pointer button is down this pass, filled from the body each run as `pages` is: a key waits for it to come
     /// up where the press held would then name another item.
     pub(crate) button_held: bool,
+    /// Where the Pages panel was in the last pass, when it edits: Delete is the panel's with the pointer on it.
+    pub(crate) pages_panel: Option<egui::Rect>,
+    /// The pointer is on `pages_panel`, filled from the body each run as `pages` is: the tool in front of the pages
+    /// then leaves Delete to the panel.
+    pub(crate) over_pages_panel: bool,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub(crate) text_style: &'a pdfcraft_engine::AddedText,
     pub(crate) text_font_page: Option<(pdfcraft_engine::DocId, usize)>,
@@ -305,7 +310,8 @@ pub(crate) fn page_tool<'a>(
             Arm::Area(Box::new(PrepareTool::new(None, cx.can_modify, cx.form, &mut session.prepare, &session.placed, cx.info, xforms)))
         }
         QuickTool::Select | QuickTool::ColumnSelect | QuickTool::Comment(_) | QuickTool::Redact => {
-            let texts: &'a DocTexts<'a> = texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes));
+            let texts: &'a DocTexts<'a> =
+                texts_slot.insert(DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes, session.selection_footer_percent));
             let picks = PickSlots::new(&mut session.pending_pick, &mut session.picked_image, &mut session.actions_dismissed);
             let select = select_tool(&cx, &mut session.text, texts, picks, xforms, &mut session.select_dragged).cap_clicks(tool != QuickTool::Select);
             let over_text = {
@@ -384,6 +390,7 @@ pub(crate) fn page_tool<'a>(
                 author: cx.author,
                 date_text: cx.date_text,
                 fill_text: &mut session.fill_text,
+                fill_placement: &mut session.fill_text_placement,
                 member: &mut view.member,
             };
             let place = FillSignTool::new(&cx, input, fill, *press);
@@ -401,9 +408,11 @@ pub(crate) fn page_tool<'a>(
         QuickTool::AddText => {
             Arm::Area(Box::new(crate::tools::content_ui::AddTextTool::new(session, cx.doc, cx.pages, cx.text_style, cx.text_font_page)))
         }
-        QuickTool::EditText => {
-            Arm::Area(Box::new(EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry()).button_held(cx.button_held)))
-        }
+        QuickTool::EditText => Arm::Area(Box::new(
+            EditTextTool::new(session, cx.doc, cx.info, cx.pages, press, cx.geometry())
+                .button_held(cx.button_held)
+                .over_pages_panel(cx.over_pages_panel),
+        )),
         QuickTool::Stamp(kind) => {
             Arm::Stamp(StampTool::new(StampChoice::Builtin(kind), cx.by_line.to_owned(), None, cx.author.to_owned(), map, &mut session.stamp_press))
         }

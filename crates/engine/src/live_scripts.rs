@@ -368,12 +368,20 @@ impl Session {
     /// [`MAX_TIMER_RUNS`]). With `max` 0 it only moves the clock on to `now_ms`: the timers still
     /// due run at the next call.
     pub fn run_timers_at_most(&mut self, id: DocId, now_ms: f64, max: usize) -> ScriptRun {
+        self.run_timers_while(id, now_ms, max, &mut || true)
+    }
+
+    /// [`Session::run_timers_at_most`], asking `keep_going` before each run after the first and
+    /// stopping when it says no, as when the viewer's frame has used its time. The first due
+    /// timer always runs, so every call moves the timers on. Timers left due stay due, in their
+    /// order, and run at the next call.
+    pub fn run_timers_while(&mut self, id: DocId, now_ms: f64, max: usize, keep_going: &mut dyn FnMut() -> bool) -> ScriptRun {
         let mut run = ScriptRun::default();
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
             doc.live.clock = now_ms;
         }
-        for _ in 0..max.min(MAX_TIMER_RUNS) {
-            if self.js_off {
+        for n in 0..max.min(MAX_TIMER_RUNS) {
+            if self.js_off || (n > 0 && !keep_going()) {
                 break;
             }
             let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { break };
