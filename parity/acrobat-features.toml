@@ -8515,6 +8515,18 @@ evidence = ["crates/ui-egui/tests/it/print.rs::print_dialog_lays_out_sheets_and_
 notes = "live sheet preview with sheet navigation; layers are drawn as they print (the Print event's auto state, ISO 32000-2 §8.11.4.4)"
 
 [[feature]]
+id = "print.preview-window"
+title = "Print preview in its own window, at the printer's resolution"
+area = "L"
+tier = "P2"
+milestone = "M10"
+status = "partial"
+commands = ["print.dialog"]
+tools = []
+evidence = ["crates/ui-egui/tests/it/print.rs::match_printer_resolution_draws_the_part_in_view_finer", "crates/ui-egui/src/workflows/print_ui/detail.rs::a_piece_covers_the_region_on_the_page_it_shows"]
+notes = "Needs craft-print's preview window (storytold/craft-libs#9224), which reaches PdfCraft when its craft-libs rev moves; until then neither the window nor this setting is built. The Print dialog opens its preview in a zoomable window of its own (a layer where there are no OS windows); the in-dialog preview keeps working and closing the window returns to it. Match printer resolution (Advanced, off by default, not kept with the settings) draws only the part in view, once the view is still, at the printer's resolution up to 1200 dpi and 4096 pixels a side; the window says when what it shows is coarser than the printer prints. The printer's resolution is its driver's claim (Windows default print ticket, CUPS Resolution option). Automation reaches it through the UI control channel (ui.dialog.set preview_window, preview_zoom, match_printer; ui.inspect lists preview_detail_dpi); doc_print has no preview to show. Not yet: a resolution for each printer setup, and keyboard panning beyond the scroll area's own."
+
+[[feature]]
 id = "print.grayscale"
 title = "Print in grayscale"
 area = "L"
