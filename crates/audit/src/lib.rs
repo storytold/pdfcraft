@@ -193,6 +193,7 @@ impl Budget {
         lines: &[TextLine],
         copying: bool,
         areas: &[[f64; 4]],
+        after: Option<(usize, usize)>,
         hides: impl Fn(&TextLine) -> bool,
     ) -> Result<Option<String>, AuditError> {
         if lines.is_empty() || areas.is_empty() {
@@ -234,7 +235,7 @@ impl Budget {
             if !covered.is_empty() {
                 covered.push(' ');
             }
-            covered_words(areas, line, &mut covered);
+            covered_words(areas, after, line, &mut covered);
         }
         Ok((!covered.trim().is_empty()).then_some(covered))
     }
@@ -274,7 +275,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         budget.start_page(&lines);
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
         for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
-            if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |line| hides(&r, line))? {
+            if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), Some(r.pos), |line| hides(&r, line))? {
                 let covered_text = budget.report_text(covered, copying)?;
                 out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
@@ -288,7 +289,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
                 Mark::Square(rgb) if luminance(rgb) >= WHITE_LUMINANCE => (FindingKind::HiddenUnderWhite, None),
                 Mark::Highlight(rgb) | Mark::Square(rgb) => (FindingKind::CoveredText, Some(rgb)),
             };
-            if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, |line| {
+            if let Some(covered) = budget.hidden_text(&lines, copying, &mark.areas, None, |line| {
                 mark.areas.iter().any(|a| covers(a, line)) && hides.is_none_or(|rgb| contrast(line.color, rgb) < COVER_CONTRAST)
             })? {
                 let covered_text = budget.report_text(covered, copying)?;
@@ -332,13 +333,11 @@ fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
 }
 
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly
-/// after the start of the line, overlaps it substantially, and is dark enough against the line's
-/// color to make the text unreadable. Light covers (table shading, highlights) over dark text fail
-/// the contrast check and are not flagged. A line can join runs painted before and after the
-/// cover; the later ones are drawn on it in the same low-contrast color, so they are unreadable
-/// too.
+/// after the runs it overlaps, overlaps them substantially, and is dark enough against the
+/// line's color to make the text unreadable. Light covers (table shading, highlights) over dark
+/// text fail the contrast check and are not flagged.
 fn is_cover(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    rect.pos > line.first_paint_pos() && covers(&rect.rect, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
+    covers_before(&rect.rect, rect.pos, line) && contrast(line.color, rect.rgb) < COVER_CONTRAST
 }
 
 /// What a painted rectangle does to the text under it: white or nearly so, it whites the text out
@@ -347,12 +346,12 @@ fn rect_kind(rect: &cover::FilledRect) -> FindingKind {
     if luminance(rect.rgb) >= WHITE_LUMINANCE { FindingKind::HiddenUnderWhite } else { FindingKind::CoveredText }
 }
 
-/// Does `rect` hide `line`: painted after the start of the line and over it, and white or a cover
-/// ([`is_cover`]). Light covers in between (table shading) are not flagged.
+/// Does `rect` hide `line`: painted after the runs it overlaps and over them, and white or a
+/// cover ([`is_cover`]). Light covers in between (table shading) are not flagged.
 fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
     let kind = rect_kind(rect);
     let hides = match kind {
-        FindingKind::HiddenUnderWhite => rect.pos > line.first_paint_pos() && covers(&rect.rect, line),
+        FindingKind::HiddenUnderWhite => covers_before(&rect.rect, rect.pos, line),
         _ => is_cover(rect, line),
     };
     hides
@@ -360,6 +359,41 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
             .glyph_source
             .as_ref()
             .is_some_and(|source| line.drawn_within(&source.operators) && !(source.painted && kind == FindingKind::HiddenUnderWhite))
+}
+
+/// Does `cover` hide a substantial part of the runs of `line` painted strictly before `pos`?
+/// A reordered line (whose `runs` were cleared) falls back to `line.first_paint_pos()` and its
+/// whole box and ink.
+fn covers_before(cover: &[f64; 4], pos: (usize, usize), line: &TextLine) -> bool {
+    let mut saw_run = false;
+    let mut any_before = false;
+    let mut all_before = true;
+    for (_, _, _, run_pos) in line.runs_with_paint_pos() {
+        saw_run = true;
+        if run_pos < pos {
+            any_before = true;
+        } else {
+            all_before = false;
+        }
+    }
+    if !saw_run {
+        return pos > line.first_paint_pos() && covers(cover, line);
+    }
+    if !any_before {
+        return false;
+    }
+    if all_before {
+        return covers(cover, line);
+    }
+    let mut prior_ink = Vec::new();
+    for (_, ink, _, run_pos) in line.runs_with_paint_pos() {
+        if run_pos < pos {
+            prior_ink.extend_from_slice(ink);
+        }
+    }
+    let Some(&first) = prior_ink.first() else { return false };
+    let rect = prior_ink.iter().fold(first, |acc, b| [acc[0].min(b[0]), acc[1].min(b[1]), acc[2].max(b[2]), acc[3].max(b[3])]);
+    covers_boxes(cover, &prior_ink, &rect)
 }
 
 /// Does `cover` hide a substantial part of what `line` draws? Three ways, any is enough:
@@ -377,31 +411,43 @@ fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
 ///
 /// A line without word boxes is measured on its box alone.
 fn covers(cover: &[f64; 4], line: &TextLine) -> bool {
+    covers_boxes(cover, &line.ink, &line.rect)
+}
+
+fn covers_boxes(cover: &[f64; 4], ink: &[[f64; 4]], rect: &[f64; 4]) -> bool {
     let hidden = |b: &[f64; 4]| area(&[cover[0].max(b[0]), cover[1].max(b[1]), cover[2].min(b[2]), cover[3].min(b[3])]);
     let fraction = |boxes: &[[f64; 4]]| {
         let total: f64 = boxes.iter().map(area).sum();
         if total > 0.0 { boxes.iter().map(hidden).sum::<f64>() / total } else { 0.0 }
     };
-    if line.ink.iter().any(|w| area(w) > 0.0 && hidden(w) / area(w) >= WORD_FRACTION) {
+    if ink.iter().any(|w| area(w) > 0.0 && hidden(w) / area(w) >= WORD_FRACTION) {
         return true;
     }
-    let inked = fraction(&line.ink) >= COVER_FRACTION;
-    let boxed = fraction(std::slice::from_ref(&line.rect)) >= COVER_FRACTION;
-    let word_intersects = || line.ink.iter().any(|w| hidden(w) > 0.0);
-    inked || (boxed && (line.ink.is_empty() || word_intersects()))
+    let inked = fraction(ink) >= COVER_FRACTION;
+    let boxed = fraction(std::slice::from_ref(rect)) >= COVER_FRACTION;
+    let word_intersects = || ink.iter().any(|w| hidden(w) > 0.0);
+    inked || (boxed && (ink.is_empty() || word_intersects()))
 }
 
 /// Appends the text of `line` that `areas` lie on to `out`: the runs whose words one of them
 /// overlaps (#4164; a highlight's quads are several areas, #2385), so the words of the line painted beside the cover, which stay visible, are not
-/// reported as hidden. Neighbouring runs are joined as the line joins them, so a word split
+/// reported as hidden. When `after` is set, only runs painted strictly before it are considered.
+/// Neighbouring runs are joined as the line joins them, so a word split
 /// across runs stays one word; runs with others left out between them are spaced. The whole
 /// line when its runs can't say: a single run, a line whose text was reordered for reading, or
 /// a cover that overlaps the line's box but none of its words.
-fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
+fn covered_words(areas: &[[f64; 4]], after: Option<(usize, usize)>, line: &TextLine, out: &mut String) {
     let overlaps = |w: &[f64; 4]| areas.iter().any(|c| area(&[c[0].max(w[0]), c[1].max(w[1]), c[2].min(w[2]), c[3].min(w[3])]) > 0.0);
     let mut words = String::new();
     let mut last = None;
-    for (i, (text, ink, spaced)) in line.runs().enumerate() {
+    let mut saw_run = false;
+    let mut all_before = true;
+    for (i, (text, ink, spaced, run_pos)) in line.runs_with_paint_pos().enumerate() {
+        saw_run = true;
+        if after.is_some_and(|pos| run_pos >= pos) {
+            all_before = false;
+            continue;
+        }
         if text.trim().is_empty() || !ink.iter().any(overlaps) {
             continue;
         }
@@ -412,9 +458,9 @@ fn covered_words(areas: &[[f64; 4]], line: &TextLine, out: &mut String) {
         words.push_str(text);
         last = Some(i);
     }
-    if line.runs().nth(1).is_none() || last.is_none() {
+    if !saw_run || (all_before && (line.runs().nth(1).is_none() || last.is_none())) {
         out.push_str(line.text.trim());
-    } else {
+    } else if last.is_some() {
         out.push_str(words.trim());
     }
 }

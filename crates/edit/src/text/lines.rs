@@ -50,13 +50,19 @@ impl TextLine {
     /// can span runs). A word of visual-order Indic text that several runs draw is one run here, in
     /// typing order; when it can't be told apart from its neighbours, those runs stay as drawn. None when the line's text was reordered as a whole for reading
     /// (right-to-left): then only the line's text says what it reads.
-    pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
+    /// Like [`TextLine::runs`], with each run's paint position `(stream, first op)`.
+    pub fn runs_with_paint_pos(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool, (usize, usize))> {
         let mut start = 0;
-        self.runs.iter().map(move |(text, end, spaced, _)| {
+        let stream = self.stream;
+        self.runs.iter().map(move |(text, end, spaced, _, op)| {
             let ink = self.ink.get(start..*end).unwrap_or_default();
             start = *end;
-            (text.as_str(), ink, *spaced)
+            (text.as_str(), ink, *spaced, (stream, *op))
         })
+    }
+
+    pub fn runs(&self) -> impl Iterator<Item = (&str, &[[f64; 4]], bool)> {
+        self.runs_with_paint_pos().map(|(text, ink, spaced, _)| (text, ink, spaced))
     }
 
     pub(crate) fn rotation(&self) -> f64 {
@@ -552,7 +558,13 @@ fn text_lines_in(
             l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
             l.frame = union(l.frame, s.frame);
             l.ink.extend(s.ink.iter().copied());
-            l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+            l.runs.push((
+                s.text.clone(),
+                l.ink.len(),
+                spaced,
+                String::from_utf8_lossy(&s.font).into_owned(),
+                s.extra_ops.iter().copied().fold(s.op, usize::min),
+            ));
             l.ops.push(s.op);
             l.ops.extend(s.extra_ops.iter().copied());
             l.decodable &= s.decodable;
@@ -591,7 +603,13 @@ fn text_lines_in(
                 clips: s.state.render_mode >= 4,
                 hides: s.state.render_mode == 3,
                 unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-                runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+                runs: vec![(
+                    s.text.clone(),
+                    s.ink.len(),
+                    false,
+                    String::from_utf8_lossy(&s.font).into_owned(),
+                    s.extra_ops.iter().copied().fold(s.op, usize::min),
+                )],
                 soft_break: s.soft_break,
                 hard_break: s.hard_break,
                 soft_gap: s.soft_gap,
@@ -877,7 +895,13 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
         l.rect = [l.rect[0].min(s.rect[0]), l.rect[1].min(s.rect[1]), l.rect[2].max(s.rect[2]), l.rect[3].max(s.rect[3])];
         l.frame = union(l.frame, s.frame);
         l.ink.extend(s.ink.iter().copied());
-        l.runs.push((s.text.clone(), l.ink.len(), spaced, String::from_utf8_lossy(&s.font).into_owned()));
+        l.runs.push((
+            s.text.clone(),
+            l.ink.len(),
+            spaced,
+            String::from_utf8_lossy(&s.font).into_owned(),
+            s.extra_ops.iter().copied().fold(s.op, usize::min),
+        ));
         l.ops.push(s.op);
         l.ops.extend(s.extra_ops.iter().copied());
         l.decodable &= s.decodable;
@@ -915,7 +939,13 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             clips: s.state.render_mode >= 4,
             hides: s.state.render_mode == 3,
             unreadable_mode: s.state.unreadable.as_deref().map(str::to_owned),
-            runs: vec![(s.text.clone(), s.ink.len(), false, String::from_utf8_lossy(&s.font).into_owned())],
+            runs: vec![(
+                s.text.clone(),
+                s.ink.len(),
+                false,
+                String::from_utf8_lossy(&s.font).into_owned(),
+                s.extra_ops.iter().copied().fold(s.op, usize::min),
+            )],
             soft_break: s.soft_break,
             hard_break: s.hard_break,
             soft_gap: s.soft_gap,
