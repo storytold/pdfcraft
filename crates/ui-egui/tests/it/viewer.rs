@@ -621,6 +621,8 @@ fn layouts_fit_height_labels_and_system_theme() {
     h.run_steps(2);
     h.get(By::new().label(&format!("2/{}", labels.len())));
     assert!(!h.state_mut().views[0].go_to_typed("xx", &labels));
+    assert!(h.state_mut().views[0].go_to_typed("999", &labels));
+    assert_eq!(h.state().views[0].current(), labels.len() - 1, "a number past the end goes to the last page");
     // Follow the system theme.
     h.set_option("theme", "system").unwrap();
     assert_eq!(h.state().theme_preference, craft::theme::ModeChoice::System);
@@ -789,18 +791,41 @@ fn page_label_input_resolves_labels_numbers_and_restores_invalid_input() {
 /// A page's label and its position need not coincide (ISO 32000-2 §12.4.2). Typed in the page
 /// box, "(n)" goes to the nth page whatever its label, as print ranges take it, while a bare
 /// number is still a label first. On these pages (i, ii, 1, 2, 3) "1" is the third page and
-/// "(1)" the first; a position past the end, or anything else in parentheses, leaves the page.
+/// "(1)" the first; a position past the end goes to the last page, and anything else in
+/// parentheses leaves the page and says so.
 #[test]
 fn page_label_input_takes_a_position_in_parentheses() {
     let mut h = harness();
     restart_page_labels(&mut h);
     h.run_steps(3);
-    for (typed, page, displayed) in [("(1)", 0, "i"), ("1", 2, "1"), ("(4)", 3, "2"), ("( 2 )", 1, "ii"), ("(9)", 1, "ii"), ("(x)", 1, "ii")] {
-        type_page_input(&mut h, typed);
+    for (typed, page, displayed) in [
+        ("(1)", 0, "i"),
+        ("1", 2, "1"),
+        ("(4)", 3, "2"),
+        ("( 2 )", 1, "ii"),
+        ("", 1, "ii"),
+        ("   ", 1, "ii"),
+        ("(9)", 4, "3"),
+        ("999", 4, "3"),
+        ("0", 0, "i"),
+        ("(x)", 0, "i"),
+    ] {
+        if typed.is_empty() {
+            focus_page_input(&mut h);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.key_press(egui::Key::Backspace);
+            h.run_steps(2);
+        } else {
+            type_page_input(&mut h, typed);
+        }
+        assert_eq!(h.state().views[0].page_input, typed, "draft before Enter");
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().views[0].current(), page, "{typed}");
         assert_eq!(h.state().views[0].page_input, displayed, "{typed}");
+        // Only nonblank text that names no page is answered with a notice.
+        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main()).len();
+        assert_eq!(cards, usize::from(typed == "(x)"), "{typed}");
     }
 }
 
@@ -2431,6 +2456,42 @@ fn a_page_change_while_thumbnails_are_dragged_does_not_scroll_the_pages_panel() 
     h.run_steps(4);
     assert_eq!(h.state().views[0].current(), 24);
     assert_eq!(thumbnail_rect(&h, 1), first, "the panel stays put under the drag");
+}
+
+/// A view rotation turns the Pages panel's thumbnails too: a quarter turn makes a portrait card landscape.
+#[test]
+fn rotating_the_view_turns_the_pages_panel_thumbnails() {
+    let mut h = pages_panel_harness(&[(200, 300); 3]);
+    let before = thumbnail_rect(&h, 1);
+    assert!(before.height() > before.width(), "a portrait page makes a portrait card");
+    h.execute("view.rotate.cw");
+    h.run_steps(4);
+    let after = thumbnail_rect(&h, 1);
+    assert!(after.width() > after.height(), "the quarter-turned page makes a landscape card");
+}
+
+/// Turns the view a quarter `times`, letting the panel settle after each.
+fn turn(h: &mut Harness<'static, PdfCraftApp>, times: usize) {
+    for _ in 0..times {
+        h.execute("view.rotate.cw");
+        h.run_steps(4);
+    }
+}
+
+/// Turning the view changes the card shape; the Pages panel scrolls the current page back into view.
+#[test]
+fn rotating_the_view_keeps_a_far_current_page_in_view_in_the_pages_panel() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    h.state_mut().views[0].go_to_page(24);
+    h.run_steps(4);
+    assert!(thumbnail_in_view(&h, 25));
+    turn(&mut h, 1);
+    assert_eq!(h.state().views[0].current(), 24);
+    assert!(thumbnail_in_view(&h, 25), "after 90");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 180");
+    turn(&mut h, 1);
+    assert!(thumbnail_in_view(&h, 25), "after 270");
 }
 
 /// #444, #186: a mouse-wheel notch scrolls as far as the scroll speed preference says;
