@@ -260,8 +260,8 @@ const MASKS: [&[u8]; 2] = [b"SMask", b"Mask"];
 pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Cleared>, ()> {
     // Data in another file (`/F`) stays named by the copy, and a reader that follows it draws
     // that file's samples, not the cleared ones: no picture with a mask is kept on such data.
-    let masked = MASKS.iter().any(|k| s.dict.get(k).is_some_and(|e| !matches!(&*crate::globals::followed(doc, e), Object::Null)));
-    if masked && data_elsewhere(doc, s) {
+    // A null mask entry counts here too: such an image was removed before masks were cleared.
+    if MASKS.iter().any(|k| s.dict.contains(k)) && data_elsewhere(doc, s) {
         return Err(());
     }
     let Some(image) = decode_and_clear(doc, s, ctm, rects, budget).ok_or(())? else { return Ok(None) };
