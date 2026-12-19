@@ -2810,6 +2810,51 @@ fn the_picture_menu_opens_link_properties_and_recognize_text_for_the_picture() {
     assert_eq!((format!("{:?}", d.pages), d.from, d.to), ("Range".to_string(), 1, 1));
 }
 
+#[test]
+fn the_picture_menu_opens_recognize_text_while_automatic_ocr_runs() {
+    use pdfcraft_ui_egui::{AutoOcr, OcrRun};
+
+    let (_, mut h) = picture_menu();
+    {
+        let s = h.state_mut();
+        let doc = s.active_ids().unwrap().1;
+        let generation = s.session.get(doc).unwrap().edit_generation();
+        s.ocr_run = Some(OcrRun {
+            doc,
+            count: Arc::default(),
+            guard: s.session.ocr_guard(doc).unwrap(),
+            generation: s.session.get(doc).unwrap().content_generation(),
+            automatic: Some(AutoOcr { page: 0, generation }),
+            editable: false,
+        });
+    }
+    h.get_by_label("Recognize Text…").click();
+    h.run_steps(3);
+    let dialogs = h.state().dialogs.open_dialogs();
+    assert_eq!(dialogs.len(), 1, "automatic OCR must not block Recognize Text… from the picture menu");
+    assert!(dialogs[0].id == dialog_id("ocr.recognize"), "the host holds the Recognize Text dialog");
+    let d = &h.state().ocr_draft;
+    assert_eq!((format!("{:?}", d.pages), d.from, d.to), ("Range".to_string(), 1, 1));
+
+    // A user-started run still refuses opening a second Recognize Text dialog.
+    let (_, mut h) = picture_menu();
+    {
+        let s = h.state_mut();
+        let doc = s.active_ids().unwrap().1;
+        s.ocr_run = Some(OcrRun {
+            doc,
+            count: Arc::default(),
+            guard: s.session.ocr_guard(doc).unwrap(),
+            generation: s.session.get(doc).unwrap().content_generation(),
+            automatic: None,
+            editable: false,
+        });
+    }
+    h.get_by_label("Recognize Text…").click();
+    h.run_steps(3);
+    assert!(h.state().dialogs.open_dialogs().is_empty(), "a manual OCR run still blocks opening Recognize Text");
+}
+
 /// The menu is longer than the picture is tall, so most items lie outside it: the pointer moving
 /// onto them must not close the menu (it used to be drawn only while the pointer was over the
 /// picture, so Delete and the items below the page could not be clicked).

@@ -482,7 +482,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
 
 impl PdfCraftApp {
     /// Why Recognize Text cannot start on document `id` now: a run is going, or the document is
-    /// read-only. The one rule for opening the dialog and for confirming it.
+    /// read-only.
     fn ocr_start_refusal(&self, id: DocId) -> Option<String> {
         if self.ocr_run.is_some() {
             return Some(tl!("Text recognition is already running").to_string());
@@ -490,11 +490,21 @@ impl PdfCraftApp {
         self.session.get(id).and_then(|d| d.read_only_reason.clone())
     }
 
+    /// Why the Recognize Text dialog cannot open on document `id` now. An automatic run Edit
+    /// started on a scanned page does not block the dialog: confirming cancels and waits for it
+    /// before starting the requested run.
+    fn ocr_open_refusal(&self, id: DocId) -> Option<String> {
+        if self.ocr_run.as_ref().is_some_and(|r| r.automatic.is_some()) {
+            return self.session.get(id).and_then(|d| d.read_only_reason.clone());
+        }
+        self.ocr_start_refusal(id)
+    }
+
     /// Opens the Recognize Text dialog on the active document, with the draft's choices. Its OK is
     /// held: [`Self::recognize_text_pass`] answers it once the run has started or been refused.
     pub fn open_recognize_text(&mut self, ctx: &egui::Context) {
         let Some((vi, id)) = self.active_ids() else { return };
-        if let Some(why) = self.ocr_start_refusal(id) {
+        if let Some(why) = self.ocr_open_refusal(id) {
             self.notify(why);
             return;
         }
@@ -531,9 +541,33 @@ impl PdfCraftApp {
                 }
             });
         }
+        if self.dialogs.get_by_id::<HostedParamDialog>(dialog_id).is_none() {
+            self.ocr_pending_start = false;
+        }
+        if self.ocr_pending_start {
+            if self.ocr_run.is_some() {
+                ctx.request_repaint();
+                return;
+            }
+            self.ocr_pending_start = false;
+            let answer = self.start_ocr(ctx);
+            if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
+                dialog.answer_ok(answer.map_err(Into::into));
+            }
+            return;
+        }
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
         draft_from(&mut self.ocr_draft, &confirmed.fields, count);
+        if let Some(run) = self.ocr_run.as_ref().filter(|r| r.automatic.is_some()) {
+            run.count.cancel();
+            self.poll_ocr_run(ctx);
+            if self.ocr_run.is_some() {
+                self.ocr_pending_start = true;
+                ctx.request_repaint();
+                return;
+            }
+        }
         let answer = self.start_ocr(ctx);
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
             dialog.answer_ok(answer.map_err(Into::into));
@@ -986,10 +1020,12 @@ impl PdfCraftApp {
         let (doc, count, auto, guard, editable, generation) =
             (run.doc, run.count.clone(), run.automatic, run.guard.clone(), run.editable, run.generation);
         let automatic = auto.is_some();
+        let cancelled_auto = automatic && count.cancelled();
         // The result of a run Edit started waits while Read mode or a dialog is up: nothing may change
         // the document beneath them, and the run may have been started before they appeared. It stays
-        // in the queue until then; a run the user asked for completes as before.
-        if automatic && (self.mode == crate::Mode::Read || self.modal_open()) {
+        // in the queue until then; a run the user asked for completes as before. A cancelled automatic
+        // run (superseded by the user confirming Recognize Text) is drained and discarded right away.
+        if automatic && !cancelled_auto && (self.mode == crate::Mode::Read || self.modal_open()) {
             return;
         }
         #[cfg(target_arch = "wasm32")]
@@ -1010,6 +1046,9 @@ impl PdfCraftApp {
             notices::end_progress(self, ProgressKey::Ocr);
         }
         self.ocr_run = None;
+        if cancelled_auto {
+            return;
+        }
         // A run the user asked for: after any edit, undo or reload the page numbers and positions no
         // longer match, so the words would land on the wrong pages (or bring back removed text). A
         // failure is shown as it is: there are no words to discard.
@@ -1389,6 +1428,48 @@ mod tests {
         app.mode = Mode::Read;
         app.poll_ocr(&egui::Context::default());
         assert!(label(&app).is_some(), "one undo step was added");
+    }
+
+    /// Opening Recognize Text while an automatic Edit run is going succeeds, and confirming cancels
+    /// and discards the automatic run before starting the requested one. A manual run still refuses
+    /// opening the dialog.
+    #[test]
+    fn confirming_recognize_text_cancels_and_replaces_an_automatic_run() {
+        let label = |app: &PdfCraftApp| app.session.get(app.active_ids().unwrap().1).unwrap().can_undo().map(String::from);
+        let ctx = egui::Context::default();
+        let dialog_id = craft::ui::dialog::dialog_id("ocr.recognize");
+
+        // Manual run still refuses opening the dialog.
+        let (mut app, _) = app_on_manual_jobs();
+        app.ocr_run = Some(run_of(&app, false, false));
+        app.open_recognize_text(&ctx);
+        assert!(app.dialogs.open_dialogs().is_empty(), "a manual run still blocks opening Recognize Text");
+
+        // Automatic run allows opening, and confirming cancels it, discards its result, then starts the user's run.
+        let (mut app, jobs) = app_on_manual_jobs();
+        let doc = app.active_ids().unwrap().1;
+        let auto_run = run_of(&app, true, false);
+        let auto_count = auto_run.count.clone();
+        app.ocr_run = Some(auto_run);
+
+        app.open_recognize_text(&ctx);
+        assert!(app.dialogs.get_by_id::<HostedParamDialog>(dialog_id).is_some(), "dialog opens during automatic OCR");
+
+        assert!(app.dialogs.confirm::<HostedParamDialog>(&ctx), "OK is enabled");
+        app.recognize_text_pass(&ctx);
+        assert!(auto_count.cancelled(), "confirming cancels the automatic run");
+        assert!(app.ocr_pending_start, "waits for the automatic run to drain before starting the requested one");
+
+        // Once the automatic run finishes, it is dropped without editing the document, and the user's run starts.
+        deliver(&app, &jobs, doc, Ok(vec![one_word_page(None, Vec::new())]));
+        app.poll_ocr(&ctx);
+        assert!(app.ocr_run.is_none(), "cancelled automatic run is drained");
+        assert!(label(&app).is_none(), "cancelled automatic run must not edit the document");
+
+        app.recognize_text_pass(&ctx);
+        assert!(!app.ocr_pending_start, "pending start is cleared");
+        let run = app.ocr_run.as_ref().expect("the user's OCR run started");
+        assert!(run.automatic.is_none(), "the replacement run is manual");
     }
     /// A run's result is for the document as it was when the run started. Once the document has
     /// changed, a result of Edit's is dropped, not applied to whatever page now has its index, and

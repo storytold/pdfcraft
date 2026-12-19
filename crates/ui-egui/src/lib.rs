@@ -185,6 +185,7 @@ use workflows::js_ui;
 #[cfg(target_arch = "wasm32")]
 use workflows::ocr_route;
 use workflows::ocr_ui;
+pub use workflows::ocr_ui::{AutoOcr, OcrRun};
 use workflows::ocr_verify;
 #[cfg(target_arch = "wasm32")]
 use workflows::ocr_web;
@@ -629,6 +630,8 @@ pub struct PdfCraftApp {
     /// Scan & OCR: the Recognize Text choices and the running job.
     pub ocr_draft: ocr_ui::OcrDraft,
     pub ocr_run: Option<ocr_ui::OcrRun>,
+    /// True after the user confirmed Recognize Text while an automatic Edit run was still finishing.
+    pub(crate) ocr_pending_start: bool,
     pub ocr_batch: Option<std::sync::Arc<JobCount>>,
     /// Pages being recognized, by document.
     pub(crate) ocr_runs: Queue<DocId, Result<Vec<pdfcraft_engine::ocr::OcrPage>, String>>,
