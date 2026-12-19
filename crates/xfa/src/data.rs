@@ -202,6 +202,11 @@ impl DataNode {
         let mut budget = build::MAX_NEW_NAME_BYTES;
         match op {
             DataOp::Value { path, text } => {
+                // As the packet writer does, an empty value adds no node: a missing node stays
+                // missing, so scripts see what a saved and reopened form holds.
+                if text.is_empty() && self.get(path).is_none() {
+                    return;
+                }
                 if let Some(n) = self.ensure(path, &mut budget) {
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
