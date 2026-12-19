@@ -8531,7 +8531,7 @@ fn page_and_annotation_scripts_follow_action_chains_in_order() {
     );
     assert_eq!(
         scripts(PageEvent::Close),
-        expected(&[(None, "close"), (None, "close-next"), (Some("anim"), "stop"), (Some("anim"), "stop-next"), (Some("anim"), "invisible"),])
+        expected(&[(None, "close"), (None, "close-next"), (Some("anim"), "stop"), (Some("anim"), "stop-next"), (Some("anim"), "invisible")])
     );
 }
 
