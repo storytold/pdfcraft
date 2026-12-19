@@ -15,7 +15,7 @@ use crate::{Document, guard, print_layer_states};
 
 /// `doc`'s pages `pages` (0-based, each once, in the order given) as an image-only PDF, one
 /// page per entry, the size of the source page as displayed, drawing what `content` prints.
-/// A page too large for the renderer at `raster.dpi` lowers the resolution of every page to the largest it allows.
+/// A page too large for the renderer at `raster.dpi` renders at the largest resolution it allows; the other pages keep `raster.dpi`.
 pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
     let dpi = raster.dpi.clamp(72.0, 600.0);
     let src = doc.export_source();
@@ -36,17 +36,15 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         config.layers = std::sync::Arc::new(layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
     }
     let mut renderer = PageRenderer::new(std::sync::Arc::new(printed), config);
-    // Every page of the image document shares one resolution, so every page renders at the
-    // lowest any of them needs: a page drawn finer than that would print larger than it is.
-    let mut scale = (dpi / 72.0) as f32;
     let mut sizes = Vec::with_capacity(pages.len());
     for &page in pages {
         let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
-        scale = pdfcraft_render::effective_scale(w, h, scale);
         sizes.push((f64::from(w), f64::from(h)));
     }
     let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
-    for &page in pages {
+    for (&page, &(w, h)) in pages.iter().zip(&sizes) {
+        // Each picture is stretched over its own page, so each renders at the finest scale its page allows.
+        let scale = pdfcraft_render::effective_scale(w as f32, h as f32, (dpi / 72.0) as f32);
         let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));

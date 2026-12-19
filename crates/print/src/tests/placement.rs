@@ -55,10 +55,18 @@ fn settling_an_axis_back_to_zero_forgets_the_page() {
 fn a_move_is_refused_where_it_cannot_apply() {
     let grid = Settings { positions: moved(0, 10.0, 0.0), ..settings(vec![0], Layout::multiple(2)) };
     assert!(matches!(layout(&[WIDE], &grid), Err(PrintError::Invalid(_))), "a grid has no one-page placement to move");
-    for wild in [f64::NAN, f64::INFINITY, 1e9] {
+    for wild in [f64::NAN, f64::INFINITY, 2e9] {
         let s = actual(vec![0], moved(0, wild, 0.0));
         assert!(matches!(layout(&[WIDE], &s), Err(PrintError::Invalid(_))), "{wild}");
     }
+}
+
+/// A move for a page that is not printed has no effect: it is neither checked nor refused.
+#[test]
+fn a_move_for_an_unprinted_page_is_ignored() {
+    let grid = Settings { positions: moved(5, 10.0, 0.0), ..settings(vec![0], Layout::multiple(2)) };
+    assert!(layout(&[WIDE], &grid).is_ok());
+    assert!(layout(&[WIDE], &actual(vec![0], moved(5, 2e9, 0.0))).is_ok());
 }
 
 #[test]

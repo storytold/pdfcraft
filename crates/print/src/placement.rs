@@ -10,9 +10,10 @@ use crate::sheets::Placement;
 /// Below this many points either way, a displacement is not one.
 const SETTLED: f64 = 0.01;
 
-/// The largest displacement either way, in points: the largest page a PDF can have (14 400 pt,
-/// ISO 32000-2 Annex C) moves any page fully off any sheet.
-pub const MAX_SHIFT: f64 = 14_400.0;
+/// The largest displacement either way, in points: the largest side a page can be displayed at
+/// (14 400 pt times the largest `/UserUnit`, ISO 32000-2 Annex C) moves any page's
+/// edge onto or off any sheet.
+pub const MAX_SHIFT: f64 = 14_400.0 * pdfcraft_model::MAX_USER_UNIT;
 
 /// A displacement from the layout's placement, in paper points: `dx` rightward, `dy` downward.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

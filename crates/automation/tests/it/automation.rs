@@ -14638,7 +14638,8 @@ fn doc_print_moves_a_page_on_the_paper() {
     for (args, why) in [
         (with(json!({ "path": "x.pdf", "move": [{ "page": 9, "right": 10 }] })), "move must"),
         (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": "far" }] })), "move must"),
-        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": 1e9 }] })), "at most"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": 2e9 }] })), "at most"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "rigth": 10 }] })), "move must"),
         (with(json!({ "path": "x.pdf", "move": shift, "layout": "multiple", "per_sheet": 2 })), "Fit"),
     ] {
         match a.call("doc_print", &args) {
@@ -14646,6 +14647,9 @@ fn doc_print_moves_a_page_on_the_paper() {
             other => panic!("{why}: {other:?}"),
         }
     }
+    // A move for a page that is not printed has no effect, whatever the layout or distance.
+    ok(&mut a, "doc_print", with(json!({ "path": "unprinted.pdf", "move": [{ "page": 3, "right": 1e9 }] })));
+    ok(&mut a, "doc_print", with(json!({ "path": "unprinted2.pdf", "layout": "multiple", "per_sheet": 2, "move": [{ "page": 3, "right": 10 }] })));
 }
 
 /// Printer marks through the tools: added around the trim box (the page widened to make room),

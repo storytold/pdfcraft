@@ -568,7 +568,11 @@ fn positions_arg(a: &Args, pages: usize) -> Result<print::placement::Positions> 
     for entry in v.as_array().ok_or_else(wrong)? {
         let num = |k: &str| entry.get(k).map_or(Some(0.0), |x| x.as_f64().filter(|f| f.is_finite()));
         let page = entry.get("page").and_then(Value::as_u64).and_then(|p| usize::try_from(p).ok()).filter(|p| (1..=pages).contains(p));
+        let known = entry.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "page" | "right" | "down")));
         let (Some(page), Some(dx), Some(dy)) = (page, num("right"), num("down")) else { return Err(wrong()) };
+        if !known {
+            return Err(wrong());
+        }
         positions.set(page - 1, print::placement::Offset { dx, dy });
     }
     Ok(positions)

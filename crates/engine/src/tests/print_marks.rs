@@ -118,9 +118,14 @@ fn print_as_image_keeps_page_sizes_when_one_page_lowers_the_resolution() {
     let id = s.open("sizes.pdf", None, Arc::new(pdf.as_bytes().to_vec()), None).unwrap();
     let raster = print::Raster { dpi: 300.0, grayscale: false, black_only: false, colour: None };
     let bytes = crate::print_raster::rasterize(s.get(id).unwrap(), &[0, 1], &raster, print::Content::Document).unwrap();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     let cos = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
     let sizes: Vec<(f64, f64)> = pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect();
     for (got, want) in sizes.iter().zip([(200.0, 300.0), (8000.0, 100.0)]) {
         assert!((got.0 - want.0).abs() < 2.0 && (got.1 - want.1).abs() < 2.0, "printed {sizes:?}, pages are {want:?}");
     }
+    // The small page keeps the resolution asked for: 200 pt at 300 dpi is about 833 pixels wide,
+    // not the 74 dpi the 8000 pt page is capped to.
+    let widths: Vec<u32> = text.split("/Width ").skip(1).filter_map(|t| t.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).collect();
+    assert!(widths.iter().any(|w| (833..=835).contains(w)), "image widths {widths:?}");
 }
