@@ -138,6 +138,15 @@ fn set_busy_stage(shared: &Shared, id: usize, stage: BusyStage) -> bool {
     true
 }
 
+/// Gives the request in slot `id` a fresh watchdog budget, for a render that restarts in a
+/// different route.
+#[cfg(not(target_arch = "wasm32"))]
+fn restart_budget(shared: &Shared, id: usize) {
+    if let Some(Some(busy)) = lock(&shared.busy).get_mut(id) {
+        busy.since = std::time::Instant::now();
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(super) enum ParserState {
@@ -729,7 +738,8 @@ pub(super) fn worker(
                     match pdf {
                         Some(pdf) => {
                             let cancelled = || request_cancelled.load(Ordering::Acquire);
-                            let route = super::inks::Route { memo: &shared.inks, cancelled: &cancelled };
+                            let handed_back = || restart_budget(&shared, id);
+                            let route = super::inks::Route { memo: &shared.inks, cancelled: &cancelled, handed_back: &handed_back };
                             super::inks::render_page(&bytes, pdf, cache, &settings, &config, req, route)
                         }
                         None => (Err(("the document could not be parsed".into(), false)), Vec::new()),

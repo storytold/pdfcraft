@@ -286,3 +286,32 @@ fn the_pool_reports_a_drawn_previews_warnings_too() {
     assert!(mixed(at(&page, 100, 100)), "{:?}", at(&page, 100, 100));
     assert_eq!(page.warnings, [RenderWarning::Type3WidthsMissing]);
 }
+
+#[test]
+fn tiles_at_two_zooms_past_the_plate_cap_come_from_one_composite() {
+    let bytes = pdf();
+    let pool = RenderPool::new(bytes.clone(), 1, preview());
+    let memo = pool.ink_memo();
+    // The 200 pt page separates at 10 px per point at most; both zooms are past that, over the overlap.
+    for (scale, x) in [(12.0, 1150), (16.0, 1550)] {
+        let tile = Tile { x, y: x, w: 100, h: 100 };
+        let page = PageRenderer::new(bytes.clone(), preview()).share_inks(&memo).render(request(0, Some(tile), scale));
+        assert!(page.error.is_none(), "{:?}", page.error);
+        assert!(mixed(rgb_at(&page.rgba, 100, 50, 50)), "{:?}", rgb_at(&page.rgba, 100, 50, 50));
+    }
+    assert_eq!(memo.memo.kept(), 1, "the second zoom reused the first one's plates");
+}
+
+#[test]
+fn a_panic_while_looking_up_the_page_falls_back_to_the_usual_raster() {
+    let calls = std::cell::Cell::new(0);
+    let cancelled = || {
+        calls.set(calls.get() + 1);
+        assert!(calls.get() > 1, "injected panic in the ink route");
+        false
+    };
+    let page = PageRenderer::new(pdf(), preview()).render_cancellable(request(0, None, 1.0), &cancelled);
+    assert!(page.error.is_none(), "{:?}", page.error);
+    assert!(page.warnings.contains(&RenderWarning::OverprintPreviewOff(InkFallback::Failed)), "{:?}", page.warnings);
+    assert!(knocked_out(at(&page, 100, 100)), "drawn the usual way");
+}

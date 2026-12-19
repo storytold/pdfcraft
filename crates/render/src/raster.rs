@@ -632,7 +632,7 @@ impl PageRenderer {
         let cache = RenderCache::new();
         let warnings = Arc::new(Mutex::new(Vec::new()));
         let settings = warning_settings(&self.settings, warnings.clone());
-        let route = inks::Route { memo: &self.inks, cancelled };
+        let route = inks::Route { memo: &self.inks, cancelled, handed_back: &|| {} };
         let (r, ink) = inks::render_page(&self.bytes, pdf, &cache, &settings, &self.config, req, route);
         let mut warnings = take_warnings(&warnings);
         warnings.extend(ink);
