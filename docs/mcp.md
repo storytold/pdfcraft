@@ -164,9 +164,12 @@ to a printer is not a file write. Every path a tool reads or writes goes through
 `Automation::resolve`, and a unit test keeps the tool modules from touching the file system
 without it.
 
-A path is checked, then opened: another program that swaps a link in between can still win that
-race, so the roots keep an agent to the files it was given rather than guarding against other
-software on the computer.
+On Linux, tools open the files they read from the root down (`--root` or an automation root), so a
+link that another program puts inside the root after the check can't lead them out of it. This
+doesn't cover writes, the folders searched for fonts, colour profiles and batch inputs, checks of
+whether a file exists and how large it is, files the open window opens, or macOS and Windows. There,
+another program that swaps a link in after the check can still win that race, so the roots keep an
+agent to the files it was given rather than guarding against other software on the computer.
 
 ## Agents in the open window
 

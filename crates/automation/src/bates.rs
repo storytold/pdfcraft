@@ -87,7 +87,7 @@ impl Automation {
                 .checked_add(size)
                 .filter(|total| *total <= MAX_BATES_BYTES)
                 .ok_or_else(|| failed("combined Bates input exceeds the 512 MiB safety limit"))?;
-            let bytes = read_input(input_path)?;
+            let bytes = read_input(self, input_path)?;
             input_bytes = input_bytes
                 .saturating_sub(size)
                 .checked_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
@@ -132,7 +132,7 @@ impl Automation {
         let mut results = Vec::with_capacity(plans.len());
         let mut output_bytes = 0u64;
         for plan in &plans {
-            let source_bytes = match read_input(&plan.source) {
+            let source_bytes = match read_input(self, &plan.source) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     results.push(json!({"input":plan.input,"output":plan.output,"status":"error","pages":plan.pages,"first":plan.first,"last":plan.last,"error":error.to_string()}));

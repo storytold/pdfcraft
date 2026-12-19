@@ -285,7 +285,7 @@ impl Automation {
             })
             .transpose()?;
         let path = self.resolve(a.str("path")?, false)?;
-        let image = std::sync::Arc::new(crate::paths::read_input(&path)?);
+        let image = std::sync::Arc::new(crate::paths::read_input(self, &path)?);
         let edit = match object {
             Some(object) => Edit::SetFieldImageTarget { name, object, image },
             None => Edit::SetFieldImage { name, image },
@@ -935,7 +935,7 @@ impl Automation {
 
     pub(crate) fn doc_import_data(&mut self, a: &Args) -> Result<Value> {
         let path = self.resolve(a.str("path")?, false)?;
-        let bytes = crate::read_input(&path)?;
+        let bytes = crate::read_input(self, &path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let before = (self.doc(a)?.info.annotations.len(), self.doc(a)?.form.iter().filter(|f| !f.value.is_empty()).count());
         let repairs_before = self.doc(a)?.repair_log().len();

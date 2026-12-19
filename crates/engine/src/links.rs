@@ -215,6 +215,15 @@ pub const MAX_REMOTE_DOCUMENT_BYTES: u64 = 1 << 30;
 /// as `/dev/zero` or a FIFO is refused before it is opened, and a file that grows past the cap
 /// while it is read is refused too.
 pub fn read_remote_document(path: &Path) -> Result<Vec<u8>, RemoteDocumentPathError> {
+    read_remote_document_with(path, |_| None)
+}
+
+/// [`read_remote_document`] for automation confined to a folder: `open` opens the file there,
+/// without waiting for a FIFO's writer. Where it returns `None`, `path` is opened as usual.
+pub fn read_remote_document_with(
+    path: &Path,
+    open: impl FnOnce(&Path) -> Option<std::io::Result<std::fs::File>>,
+) -> Result<Vec<u8>, RemoteDocumentPathError> {
     use std::io::Read;
     let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
     if !is_pdf {
@@ -237,7 +246,7 @@ pub fn read_remote_document(path: &Path) -> Result<Vec<u8>, RemoteDocumentPathEr
         // O_NONBLOCK: Linux 0o4000, macOS and the BSDs 0x4.
         options.custom_flags(if cfg!(target_os = "linux") { 0o4000 } else { 0x4 });
     }
-    let file = options.open(path).map_err(|e| RemoteDocumentPathError::Read(e.to_string()))?;
+    let file = open(path).unwrap_or_else(|| options.open(path)).map_err(|e| RemoteDocumentPathError::Read(e.to_string()))?;
     let meta = file.metadata().map_err(|e| RemoteDocumentPathError::Read(e.to_string()))?;
     if !meta.is_file() {
         return Err(RemoteDocumentPathError::NotAFile);
