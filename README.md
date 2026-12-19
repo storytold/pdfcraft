@@ -336,6 +336,8 @@ Start the desktop app with `pdfcraft --control 4242 --control-token-file ~/.pdfc
 
 Keep the token file in a folder only you can write. `pdfcraft-cli ui` refuses a token file that is not a regular file or that a group or other users can read: on macOS, Linux and FreeBSD by its mode (the app writes it with mode 600), on Windows by its owner and access list (the app gives it one with only you and SYSTEM on it). The port comes from your own `--control` flag, so no file can send the token to another user's listener. On Windows, cmd.exe doesn't expand `~`: use `%USERPROFILE%\.pdfcraft-token` there.
 
+A covered window can stop drawing frames. Add `--timeout 3` to a `pdfcraft-cli ui` command to wait at most three seconds for its reply after authentication. The option takes a positive whole number of seconds. The usual server deadline still applies. A timed-out request may still take effect, so check the document before repeating an edit.
+
 ```sh
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token inspect query=rotate      # find widgets
 pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token click label="Organize pages"
