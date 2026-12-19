@@ -1761,30 +1761,40 @@ fn the_space_audit_measures_again_when_an_edit_lands_before_the_first_measure_fi
 #[test]
 fn the_space_audit_never_shows_another_documents_figures() {
     let rows = |h: &Harness<'static, PdfCraftApp>| h.state().space_audit.read().map(|r| r.clone()).unwrap_or_default();
-    let mut h = harness();
+    // Hold the audit's jobs so a fast second measurement cannot hide the transition under test.
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let queue = Arc::clone(&jobs);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::held_app(queue);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(5)).unwrap();
+        app.open_bytes(&egui::Context::default(), "b.pdf", None, fixture(2)).unwrap();
+        app
+    });
     assert!(h.execute("optimize.audit"));
-    assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the first document's audit");
+    jobs.run_all();
+    h.run_steps(4);
     let first = rows(&h);
+    assert!(!first.is_empty(), "the first document's audit");
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams");
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Space Audit").get_by_label("OK").click();
     h.run_steps(2);
-    // The other document, which has fewer pages.
+    // Switch to the other document, then confirm both the stored and the visible audit drop stale figures.
     let other = 1 - h.state().active.unwrap();
     h.state_mut().active = Some(other);
     h.run_steps(2);
+    let expected = h.state().session.get(h.state().views[other].id).unwrap().space_audit_job().run();
+    assert_ne!(expected, first, "the fixtures have different audits");
     assert!(h.execute("optimize.audit"));
     assert!(rows(&h).is_empty(), "the first document's figures are gone as soon as the other's measure starts");
-    h.run_steps(1);
-    if rows(&h).is_empty() {
-        h.get_by_label("Measuring…");
-    }
-    assert!(crate::support::step_until(&mut h, |h| !rows(h).is_empty()), "the other document's audit");
-    assert_ne!(rows(&h), first, "the audit is the active document's");
-    // The rows can arrive after a frame is drawn and before the check above reads them, so that frame may still say
-    // "Measuring…": wait for the frame that shows them (#10110).
-    assert!(
-        crate::support::step_until(&mut h, |h| h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams").is_some()),
-        "the dialog shows the other document's audit"
-    );
+    h.run_steps(3);
+    h.get_by_label("Measuring…");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none(), "no stale totals are displayed");
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(rows(&h), expected, "the audit is the active document's");
+    h.get_by_role_and_label(egui::accesskit::Role::ListItem, "Content Streams");
     assert!(h.query_by_label("Measuring…").is_none());
 }
 

@@ -35,7 +35,7 @@ fn space_audit_shows_pending_until_the_current_measurement_arrives() {
     let (jobs, mut h) = held();
     assert!(h.execute("optimize.audit"));
     h.run_steps(3);
-    h.get_by_label("Calculating…");
+    h.get_by_label("Measuring…");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::ListItem, "Total").is_none());
     jobs.run_all();
     h.run_steps(4);
