@@ -57,6 +57,10 @@ impl PdfCraftApp {
         if self.holds_reload() {
             return;
         }
+        // Files opened again while their tab was open (the dialog rule above applies to them too).
+        for id in std::mem::take(&mut self.reopened) {
+            self.reload_if_reopened_file_differs(ctx, id);
+        }
         let mut latest: Vec<Changed<DocId>> = Vec::new();
         for change in self.watch.take_changes() {
             if let Some(slot) = latest.iter_mut().find(|c| c.key == change.key) {
@@ -102,6 +106,41 @@ impl PdfCraftApp {
             // alone is read here.
             None => self.reload_from_disk(ctx, change.key),
         }
+    }
+
+    /// The file of tab `i` is opened again (from a mail program, the file manager, a recent list)
+    /// while its tab is open. A mail program saves a newer attachment of the same name to the same
+    /// path and opens it; the watch may not have seen the new version yet, or reloading may be
+    /// off in Preferences. Opening it again is the user asking for the file, so the next pass reads
+    /// it and shows what is on disk now, whatever the preference says.
+    pub(crate) fn refresh_on_reopen(&mut self, i: usize) {
+        if let Some(id) = self.views.get(i).map(|v| v.id)
+            && !self.reopened.contains(&id)
+        {
+            self.reopened.push(id);
+        }
+    }
+
+    /// A document's file was opened again: reload it in place when the file differs from the
+    /// version shown. Unsaved changes are kept, and the Reload bar offered instead.
+    fn reload_if_reopened_file_differs(&mut self, ctx: &egui::Context, doc: DocId) {
+        let Some(i) = self.views.iter().position(|v| v.id == doc) else { return };
+        let Some(path) = self.session.get(doc).and_then(|d| d.path.clone()) else { return };
+        let path = Path::new(&path);
+        // Taken before reading: a write that lands after the read is found as a new version.
+        let stamp = FileStamp::at(path);
+        let Ok(bytes) = std::fs::read(path) else { return };
+        if self.session.get(doc).is_some_and(|d| d.saved_bytes().as_slice() == bytes.as_slice()) {
+            return;
+        }
+        if self.has_unsaved_work(i) {
+            if let Some(view) = self.views.get_mut(i) {
+                view.disk_changed = true;
+            }
+            return;
+        }
+        self.watch.known_as(doc, path, stamp);
+        self.reload_view(ctx, i, Arc::new(bytes));
     }
 
     /// The notice bar's Reload: read the file now and replace the document, unsaved changes and
