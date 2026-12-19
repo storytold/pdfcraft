@@ -1890,6 +1890,23 @@ fn an_unbound_fillable_field_holds_its_template_value() {
     assert!(!shown.iter().any(|t| t.contains("data code")), "an unbound barcode does not show same-named data: {shown:?}");
 }
 
+/// A non-interactive field that takes no part in data binding is drawn with what was typed into
+/// it, as it is measured, not with its template value.
+#[test]
+fn an_unbound_non_interactive_field_draws_its_typed_value() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="note" w="2in" access="nonInteractive"><ui><textEdit multiLine="1"/></ui><value><text>template note</text></value><bind match="none"/></field>
+ <field name="other" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>template other</text></value><bind match="none"/></field>
+</subform></template></xdp:xdp>"#;
+    let (tpl, _) = parse(xdp).unwrap();
+    let typed = std::collections::HashMap::from([("form[0].note[0]".to_string(), "typed note".to_string())]);
+    let form = crate::layout::layout_keeping(&tpl, None, &crate::script::Overrides::default(), &typed).unwrap();
+    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
+    assert!(shown.iter().any(|t| t.contains("typed note")), "the typed value is drawn: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("template note")), "not the template's: {shown:?}");
+    assert!(shown.iter().any(|t| t.contains("template other")), "with nothing typed, the template's: {shown:?}");
+}
+
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
 #[test]
 fn som_paths_name_the_template_field_their_numbers_count_to() {

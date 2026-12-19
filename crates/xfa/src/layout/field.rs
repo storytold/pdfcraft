@@ -144,8 +144,8 @@ impl Layouter<'_> {
             // would show it, and a list shows the label of the item its saved value names. Other
             // kinds keep the template's value: an image field's data is the picture drawn above,
             // and a password's data must not be drawn in the clear.
-            // A nameless or `match="none"` field takes no part in data binding: its text is the
-            // template's.
+            // A nameless or `match="none"` field takes no part in data binding: its text is what
+            // was typed into it, else the template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
             let labels = |v: &str| {
                 v.lines()
@@ -159,7 +159,7 @@ impl Layouter<'_> {
                     .join("\n")
             };
             // As it is measured: the data's value, or what was typed into an unbound field.
-            let data_value = f.draws_data_as_text().then(|| self.held_value(f, &som_path())).flatten().map(|v| match f.ui {
+            let data_value = f.draws_value_as_text().then(|| self.held_value(f, &som_path())).flatten().map(|v| match f.ui {
                 _ if v.trim().is_empty() => Value::Text(String::new()),
                 // The display picture (`<format>`) says how the page shows a date; the
                 // widget's own (`<ui>`) only how it is typed, so it is the fallback.
