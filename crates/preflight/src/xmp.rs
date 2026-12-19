@@ -13,12 +13,13 @@ pub(crate) const PDFE_ID: &str = "http://www.aiim.org/pdfe/ns/id/";
 /// Read an identification property by its expanded XML name, not its arbitrary prefix. For PDF/A
 /// and PDF/UA only, a packet that is not well-formed XML (an undeclared prefix, an illegal
 /// character) or is too deep or wide to parse safely is read by the conventional prefix (`pdfaid:`,
-/// `pdfuaid:`) instead, as before.
+/// `pdfuaid:`) instead, as before. PDF/E returns the value without trimming and rejects an
+/// undeclared prefix anywhere in the packet.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
     if xmp.len() > MAX_XMP_BYTES {
         return None;
     }
-    match parsed_identifier(xmp, namespace, local) {
+    match parsed_identifier(xmp, namespace, local, namespace == PDFE_ID) {
         Ok(found) => found,
         Err(()) => {
             let prefix = match namespace {
@@ -83,8 +84,16 @@ pub(crate) fn parse(xmp: &str) -> Option<craft_xml::El> {
 }
 
 /// [`identifier`] through an XML parser; `Err` when the packet can't be parsed within the limits.
-fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<String>, ()> {
-    fn walk<'a>(el: &'a craft_xml::El, parent: &NsScope<'a>, namespace: &str, local: &str) -> Result<Option<String>, ()> {
+/// Strict mode keeps the selected value raw and validates namespaces through the whole tree.
+fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> Result<Option<String>, ()> {
+    fn walk<'a>(
+        el: &'a craft_xml::El,
+        parent: &NsScope<'a>,
+        namespace: &str,
+        local: &str,
+        strict: bool,
+        found: &mut Option<String>,
+    ) -> Result<(), ()> {
         let scope = parent.child(el);
         let el_prefix = el.prefix();
         if !el_prefix.is_empty() && el_prefix != "xml" && scope.el_ns(el).is_none() {
@@ -98,21 +107,29 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<S
                 return Err(());
             }
         }
-        if let Some(value) = scope.attr(el, namespace, local) {
-            return Ok(Some(value.trim().to_owned()));
-        }
-        if scope.is(el, namespace, local) {
-            return Ok(Some(el.text().trim().to_owned()));
-        }
-        for child in el.elements() {
-            if let Some(found) = walk(child, &scope, namespace, local)? {
-                return Ok(Some(found));
+        if found.is_none() {
+            if let Some(value) = scope.attr(el, namespace, local) {
+                *found = Some(if strict { value.to_owned() } else { value.trim().to_owned() });
+            } else if scope.is(el, namespace, local) {
+                let value = el.text();
+                *found = Some(if strict { value.into_owned() } else { value.trim().to_owned() });
+            }
+            if !strict && found.is_some() {
+                return Ok(());
             }
         }
-        Ok(None)
+        for child in el.elements() {
+            walk(child, &scope, namespace, local, strict, found)?;
+            if !strict && found.is_some() {
+                return Ok(());
+            }
+        }
+        Ok(())
     }
     let root = parse(xmp).ok_or(())?;
-    walk(&root, &NsScope::root(), namespace, local)
+    let mut found = None;
+    walk(&root, &NsScope::root(), namespace, local, strict, &mut found)?;
+    Ok(found)
 }
 
 /// Reject deep XML and start tags with too many attributes before parsing.
@@ -344,5 +361,11 @@ mod limit_tests {
         assert_eq!(identifier(undeclared_pdfe, PDFE_ID, "ISO_PDFEVersion"), None);
         let over_bytes = format!("<root>{}</root>", " ".repeat(8 * 1024 * 1024));
         assert_eq!(identifier(&over_bytes, PDFA_ID, "part"), None);
+    }
+
+    #[test]
+    fn pdfe_rejects_an_undeclared_prefix_after_the_declaration() {
+        let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><broken:item/></root>"#;
+        assert_eq!(identifier(xml, PDFE_ID, "ISO_PDFEVersion"), None);
     }
 }
