@@ -1122,6 +1122,7 @@ mod tests {
             obj,
             kind: FormFieldKind::Text,
             value: vec![value.into()],
+            value_unread: false,
             default: Vec::new(),
             flags: field_flags::MULTILINE,
             max_len: None,

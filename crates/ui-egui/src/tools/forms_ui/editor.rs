@@ -466,6 +466,7 @@ mod tests {
             obj,
             kind: FormFieldKind::Text,
             value: vec!["ABCDEFGHIJ".into()],
+            value_unread: false,
             default: Vec::new(),
             flags: field_flags::COMB,
             max_len: Some(10),
