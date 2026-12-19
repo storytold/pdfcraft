@@ -399,6 +399,7 @@ Estimates unchanged.
 | 2026-11-04 | patch | M5 #6116: the measure snap marker shows before the first point is placed |
 | 2026-11-04 | minor | M7: row typography and page-wide filled panels define paragraph boundaries across content streams and transformed forms; compatible multiline/inline styles, isolated-panel edits and delayed-background rewriting remain covered. Estimates unchanged. |
 | 2026-11-18 | patch | M7 #7687: PDF-page watermarks clip source crops to MediaBox before sizing and rotation; synthetic geometry and save/reopen render coverage. Estimates unchanged. |
+| 2026-10-11 | minor | M10: include staged OCR models and notices in standalone CLI archives. Estimates unchanged. |
 
 | 2026-10-16 | patch | M4: Insert from File retains catalog attachments with native undo/redo; existing name trees and encoded duplicate keys survive. Estimates unchanged. |
 | 2026-11-20 | patch | M3 #7951: pinned folders update while Home is idle at the existing rescan interval, with scans on a worker thread; estimates unchanged. |
