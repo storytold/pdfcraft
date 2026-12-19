@@ -82,6 +82,7 @@ impl PdfCraftApp {
         let declared = doc.map(|d| d.standards()).unwrap_or_default();
         let mut standards: Vec<String> = declared.pdfa.iter().map(|(p, c)| format!("PDF/A-{p}{}", c.to_lowercase())).collect();
         standards.extend(declared.pdfua.map(|p| format!("PDF/UA-{p}")));
+        standards.extend(declared.pdfe.map(|p| format!("PDF/E-{p}")));
         let text = if standards.is_empty() { tl!("none").to_string() } else { standards.join(", ") };
         // Worded as Edit ▸ Undo will name it.
         let remove = declared.pdfa.is_some().then(|| crate::i18n::edit_label(&removal().label()));

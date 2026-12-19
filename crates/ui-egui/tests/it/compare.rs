@@ -229,11 +229,12 @@ fn pdfa_dialog_shows_what_conversion_cannot_fix() {
     assert!(h.query_by_label("Remove PDF/A identification").is_none(), "no identification was added");
 }
 
-/// A one-page PDF whose XMP declares the given `pdfaid`/`pdfuaid` attributes.
+/// A one-page PDF whose XMP declares the given `pdfaid`/`pdfuaid`/`pdfe` attributes.
 fn declaring(ids: &str) -> Vec<u8> {
     let xmp = format!(
         "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" \
-         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" {ids}/></rdf:RDF>"
+         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" \
+         xmlns:pdfe=\"http://www.aiim.org/pdfe/ns/id/\" {ids}/></rdf:RDF>"
     );
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>".to_string(),
@@ -270,6 +271,33 @@ fn pdfa_dialog_shows_a_declared_pdfua() {
                 let mut app = crate::control::new_app();
                 app.set_option(&egui::Context::default(), "language", "en").unwrap();
                 app.open_bytes(&egui::Context::default(), "ua.pdf", None, doc.clone()).unwrap();
+                app
+            }
+        });
+        h.run_steps(4);
+        assert!(h.execute("standards.pdfa"));
+        h.run_steps(2);
+        h.get_by_label(shown);
+    }
+}
+
+#[test]
+fn pdfa_dialog_shows_a_declared_pdfe() {
+    // PDF/E alone must be shown; combined declarations must not displace one another.
+    for (ids, shown) in [
+        ("pdfe:ISO_PDFEVersion=\"PDF/E-1\"", "Declared conformance: PDF/E-1"),
+        (
+            "pdfaid:part=\"2\" pdfaid:conformance=\"B\" pdfuaid:part=\"1\" pdfe:ISO_PDFEVersion=\"PDF/E-1\"",
+            "Declared conformance: PDF/A-2b, PDF/UA-1, PDF/E-1",
+        ),
+    ] {
+        let doc = declaring(ids);
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            {
+                let mut app = crate::control::new_app();
+                app.set_option(&egui::Context::default(), "language", "en").unwrap();
+                app.open_bytes(&egui::Context::default(), "engineering.pdf", None, doc.clone()).unwrap();
                 app
             }
         });
