@@ -26,6 +26,7 @@ use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::dock_room::{HARD_FLOOR, dock_room, fit_columns};
 use crate::{LeftPanel, Mode, PdfCraftApp, RightPanel};
 
 /// Deepest split tree the old layout migration walks; the old renderer allowed far fewer.
@@ -528,6 +529,23 @@ pub(crate) struct DockSpecs {
     toolbar_body_height: Option<f32>,
     /// The page area's title.
     document_title: String,
+    /// The least widths the page area and each panel keep in the window ([`dock_room`]).
+    page_min_width: f32,
+    panel_min_width: f32,
+    /// The widest a panel's column may draw when the open columns and the page's least width do not fit the window.
+    /// The stored widths stay as they are, so the columns widen again with the window.
+    fit_max_width: Vec<(&'static str, f32)>,
+}
+
+impl DockSpecs {
+    /// The width limits of a Tools or side panel.
+    fn panel_limits(&self, panel: &PanelId) -> SizeLimits {
+        let min = egui::vec2(self.panel_min_width, 0.0);
+        match self.fit_max_width.iter().find(|(fitted, _)| *fitted == panel.name()) {
+            Some((_, max)) => SizeLimits::new(egui::vec2(min.x.min(*max), 0.0), egui::vec2(*max, SizeLimits::BOUND)),
+            None => SizeLimits::at_least(min),
+        }
+    }
 }
 
 impl DockSpecs {
@@ -558,6 +576,9 @@ impl DockSpecs {
             toolbar_cells: crate::hotbar::rail_cells(app),
             toolbar_body_height: None,
             document_title: crate::i18n::t("Document").to_owned(),
+            page_min_width: 0.0,
+            panel_min_width: 0.0,
+            fit_max_width: Vec::new(),
         }
     }
 }
@@ -572,16 +593,22 @@ impl PanelSpecs<PanelId> for DockSpecs {
                     None => spec,
                 }
             }
-            PanelId::Document => PanelSpec::new(self.document_title.clone()).canvas(),
+            PanelId::Document => {
+                PanelSpec::new(self.document_title.clone()).canvas().limits(SizeLimits::at_least(egui::vec2(self.page_min_width, 0.0)))
+            }
             PanelId::Tools => {
                 let spec =
                     PanelSpec::new(self.tools_title.clone()).command(CommandRef::with_params(crate::menus::PANEL, json!({ "panel": panel.name() })));
+                let spec = spec.limits(self.panel_limits(panel));
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
-                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
+                let mut spec = PanelSpec::new(label)
+                    .icon(IconSpec::svg(IconId::new(icon)))
+                    .command(crate::menus::panel_command(panel.name()))
+                    .limits(self.panel_limits(panel));
                 let count = match side {
                     PanelId::Comments => self.comments,
                     PanelId::Layers => self.listed_layers,
@@ -603,9 +630,63 @@ impl PanelSpecs<PanelId> for DockSpecs {
     }
 }
 
+/// The widest each open resizable column may draw so the open columns and the page's least width fit the window:
+/// the page's resulting least width and the limits of columns that must give way. A column is cut below its panel's
+/// least width, down to a hard floor, before the page gives up its least width. The limits are empty when everything fits.
+fn fit_max_widths(app: &PdfCraftApp, ui: &Ui, specs: &DockSpecs, shown: &dyn Fn(&PanelId) -> bool) -> (f32, Vec<(&'static str, f32)>) {
+    let sizes = DockSizes::of_scope(ui);
+    let spec = |panel: &PanelId| specs.spec(panel);
+    // The room the columns share, and what the columns that keep their width take of it.
+    let mut available = ui.available_width() - specs.page_min_width;
+    let mut resizable: Vec<(Vec<PanelId>, f32)> = Vec::new();
+    let mut columns: Vec<(f32, f32, f32)> = Vec::new();
+    for edge in [DockEdge::Start, DockEdge::End] {
+        let docked = dock_columns(&app.dock, edge);
+        let mut open = false;
+        for (at, (column, (width, floor))) in docked.iter().zip(sizes.natural(docked, &spec)).enumerate() {
+            if !column.panels().any(shown) {
+                continue;
+            }
+            open = true;
+            let Some(floor) = floor else {
+                available -= width;
+                continue;
+            };
+            // A column that collapses shows a rail of its icons beside it, which the dock lays out as well.
+            let rail =
+                if !column.iconic && column.panels().all(|panel| permissions(panel).collapses) { sizes.iconic_width(column, &spec) } else { 0.0 };
+            let around = rail + sizes.card_inset(at, column, &spec);
+            resizable.push((column.panels().copied().collect(), around));
+            columns.push((width + rail, floor + rail, HARD_FLOOR + around));
+        }
+        if open {
+            available -= sizes.dock_gap;
+        }
+    }
+    // The page's least width yields last: only when the panels cut to their hard floors still do not fit.
+    let fitted = fit_columns(available, &columns);
+    let fitted_width = fitted.iter().sum::<f32>();
+    let page_min_width = if fitted_width > available { (available + specs.page_min_width - fitted_width).max(0.0) } else { specs.page_min_width };
+    let mut limits = Vec::new();
+    for (((panels, around), (width, ..)), fitted) in resizable.into_iter().zip(columns).zip(fitted) {
+        if fitted < width - 0.5 {
+            limits.extend(panels.into_iter().map(|panel| (panel.name(), (fitted - around).floor().max(0.0))));
+        }
+    }
+    (page_min_width, limits)
+}
+
 /// Reads the specs' inputs from the app, moving the specs' revision only when one changed.
-fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui) {
+fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui, shown: &dyn Fn(&PanelId) -> bool) {
     let mut specs = DockSpecs::of(app);
+    // Fit the panels before giving up any of the page's least width.
+    let room = dock_room(ui.available_width(), DockSizes::of_scope(ui).column);
+    specs.page_min_width = room.page;
+    specs.panel_min_width = room.panel;
+    (specs.page_min_width, specs.fit_max_width) = fit_max_widths(app, ui, &specs, shown);
+    if specs.fit_max_width.is_empty() {
+        specs.panel_min_width = 0.0;
+    }
     let layout = app.dock.layout();
     if let Some(PanelPlace::Node(path)) = layout.place(&PanelId::Toolbar)
         && let Some((_, parent)) = path.split_last()
@@ -790,7 +871,6 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if toolbar {
         restore_toolbar_steps(app, ui);
     }
-    refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search and Compare only while
     // they show; their commands open them.
@@ -813,6 +893,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Tools => !read && !expanded,
         _ => active && !expanded && listed(panel),
     };
+    refresh_specs(app, ui, &shown);
     // A reset places the toolbar by the page's edge on a pass that shows the toolbar and the Tools pane: a document that
     // hides the window controls hides the pane and the rail, and the toolbar would be placed over the pane once F8
     // brings them back.
