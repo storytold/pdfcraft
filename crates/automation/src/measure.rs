@@ -231,14 +231,21 @@ impl Automation {
         let viewports = geo
             .viewports
             .iter()
-            .map(|v| -> Result<Value> {
+            .map(|v| -> Value {
                 let [x0, y0, x1, y1] = v.bbox;
                 let corners = [[x0, y0], [x1, y1], [x0, y1], [x1, y0]].map(|c| doc.measurement_to_view(page, c));
-                let corners = corners.into_iter().collect::<std::result::Result<Vec<_>, _>>().map_err(failed)?;
-                let (lo, hi) = corners.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), c| {
-                    ([lo[0].min(c[0]), lo[1].min(c[1])], [hi[0].max(c[0]), hi[1].max(c[1])])
-                });
-                let mut out = json!({"name":v.name,"rect":[lo[0],lo[1],hi[0],hi[1]]});
+                let corners = corners.into_iter().collect::<std::result::Result<Vec<_>, _>>();
+                // A rectangle that can't be shown in display coordinates is reported on its own
+                // viewport; the rest of the page still answers.
+                let mut out = match corners {
+                    Ok(corners) => {
+                        let (lo, hi) = corners.iter().fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), c| {
+                            ([lo[0].min(c[0]), lo[1].min(c[1])], [hi[0].max(c[0]), hi[1].max(c[1])])
+                        });
+                        json!({"name":v.name,"rect":[lo[0],lo[1],hi[0],hi[1]]})
+                    }
+                    Err(e) => json!({"name":v.name,"rect":null,"rect_error":e.to_string()}),
+                };
                 match &v.kind {
                     measure::geo::ViewportKind::Geo(r) => {
                         out["crs"] = json!(r.crs);
@@ -250,9 +257,9 @@ impl Automation {
                     measure::geo::ViewportKind::Unsupported(why) => out["unsupported"] = json!(why),
                     measure::geo::ViewportKind::Other => out["scale"] = json!(true),
                 }
-                Ok(out)
+                out
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<Vec<_>>();
         let mut out = json!({"georeferenced":geo.georeferenced(),"viewports":viewports});
         if let Some(location) = location {
             out["location"] = json!(location);

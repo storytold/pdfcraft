@@ -120,3 +120,19 @@ fn unusable_registrations_and_arguments_are_reported() {
         assert!(a.call("measure_geo", &args).is_err(), "{args} was accepted");
     }
 }
+
+#[test]
+fn a_viewport_rectangle_out_of_range_does_not_discard_the_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let pdf =
+        String::from_utf8(map("<< /Type /GEOGCS /EPSG 4326 >>")).unwrap().replace("/BBox [520 92 600 192]", "/BBox [10000000000 0 10000000100 100]");
+    std::fs::write(dir.path().join("map.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let doc = tool(&mut a, "doc_open", json!({"path":"map.pdf"}))["doc"].as_u64().unwrap();
+    let out = tool(&mut a, "measure_geo", json!({"doc":doc,"page":1,"at":[300,400]}));
+    near(&out["location"]["lat"], 34.5);
+    let viewports = out["viewports"].as_array().unwrap();
+    assert_eq!(viewports[0]["rect"], json!([100.0, 100.0, 500.0, 700.0]));
+    assert_eq!(viewports[1]["rect"], Value::Null);
+    assert!(viewports[1]["rect_error"].as_str().is_some_and(|e| !e.is_empty()), "{}", viewports[1]);
+}

@@ -227,6 +227,7 @@ fn malformed_wkt_is_refused_without_panicking() {
         "[\"x\"]",
         "PROJCS(\"x\"]",
         "VERT_CS[\"h\"]",
+        "GEOGCS",
     ] {
         assert!(from_wkt(bad).is_err(), "{bad:?} was accepted");
     }
@@ -259,6 +260,9 @@ fn unusable_geospatial_dictionaries_are_reported_with_a_reason() {
         (format!("{CORNERS} /GCS << /Type /PROJCS /WKT (PROJCS[) >>"), "can't be read"),
         (format!("{CORNERS} /GCS << /Type /GEOGCS >>"), "names no coordinate system"),
         (format!("{CORNERS} /GCS << /Type /GEOGCS /WKT ( ) >>"), "names no coordinate system"),
+        (format!("{CORNERS} /GCS << /Type /GEOGCS /WKT (GEOGCS) >>"), "can't be read"),
+        (format!("{CORNERS} /LPTS [0 0 0 1 1 1 1 0] /Bounds [0 0 0 0 0 0] {gcs}"), "/Bounds has no area"),
+        (format!("{CORNERS} /LPTS [0 0 0 1 1 1 1 0] /Bounds [0 0 0.5 0.5 1 1] {gcs}"), "/Bounds has no area"),
     ] {
         let doc = page_with(&geo_viewport(&entries));
         let page = GeoPage::read(&doc, 0).unwrap();
@@ -412,6 +416,21 @@ fn edge_longitudes_of_180_keep_their_side() {
     let page = GeoPage::read(&page_with(&geo_viewport("/GPTS [-90 0 90 0 90 180 -90 180] /GCS << /EPSG 4326 >>")), 0).unwrap();
     near(located(&page, [200.0, 400.0]).lon, 45.0, 1e-6);
     near(page.find(0.0, 45.0).unwrap()[0], 200.0, 1e-6);
+}
+
+#[test]
+fn control_columns_decide_between_a_wide_map_and_a_crossing() {
+    // Three columns: -170, 0 and 170 across a wide map, or 179, 180 and -179 across the antimeridian.
+    let lpts = "/LPTS [0 0 0 1 0.5 1 0.5 0 1 1 1 0]";
+    let wide = format!("/GPTS [-10 -170 10 -170 10 0 -10 0 10 170 -10 170] {lpts} /GCS << /EPSG 4326 >>");
+    let page = GeoPage::read(&page_with(&geo_viewport(&wide)), 0).unwrap();
+    near(located(&page, [300.0, 400.0]).lon, 0.0, 1e-6);
+    near(located(&page, [200.0, 400.0]).lon, -85.0, 1e-6);
+    near(page.find(0.0, 85.0).unwrap()[0], 400.0, 1e-6);
+    let crossing = format!("/GPTS [-10 179 10 179 10 180 -10 180 10 -179 -10 -179] {lpts} /GCS << /EPSG 4326 >>");
+    let page = GeoPage::read(&page_with(&geo_viewport(&crossing)), 0).unwrap();
+    near(located(&page, [400.0, 400.0]).lon, -179.5, 1e-6);
+    near(located(&page, [200.0, 400.0]).lon, 179.5, 1e-6);
 }
 
 #[test]

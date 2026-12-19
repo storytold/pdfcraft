@@ -402,7 +402,11 @@ impl Wkt<'_> {
             return Err("its WKT is too long".into());
         }
         let mut p = Wkt { s: text.as_bytes(), at: 0, nodes: 0 };
-        let (root, _) = p.node(0)?;
+        let (root, bracketed) = p.node(0)?;
+        // A bare keyword (`GEOGCS`) names a kind of system but defines none.
+        if !bracketed {
+            return Err("its WKT has no bracketed coordinate system definition".into());
+        }
         p.space();
         if p.at < p.s.len() {
             return Err("its WKT has text after the coordinate system".into());
@@ -717,6 +721,39 @@ fn inside(polygon: &[Point], p: Point) -> bool {
     odd
 }
 
+/// The affine fit from `user` to the model plane of the control points `geo` (latitude,
+/// longitude), its inverse, and its largest miss at a control point relative to the model's
+/// extent. `wrap` writes longitudes from 0 to 360.
+fn registration_fit(geo: &[Point], user: &[Point], projection: Option<&Projection>, wrap: bool) -> Result<([f64; 6], [f64; 6], f64)> {
+    let mut model = Vec::with_capacity(geo.len());
+    for g in geo {
+        let lon = if wrap { g[1].rem_euclid(360.0) } else { g[1] };
+        let m = match projection {
+            Some(p) => p.forward(g[0].to_radians(), lon.to_radians()).ok_or_else(|| invalid("a control point lies outside its projection"))?,
+            None => [lon, g[0]],
+        };
+        model.push(m);
+    }
+    let axis = |i: usize| -> Option<[f64; 3]> {
+        let pts: Vec<(Point, f64)> = user.iter().zip(&model).filter_map(|(u, m)| m.get(i).map(|v| (*u, *v))).collect();
+        fit_axis(&pts)
+    };
+    let (Some([a, b, c]), Some([dd, e, f])) = (axis(0), axis(1)) else {
+        return Err(invalid("its control points lie on one line"));
+    };
+    let fit = [a, b, c, dd, e, f];
+    let unfit = invert(fit).ok_or_else(|| invalid("its control points lie on one line"))?;
+    let (lo, hi) = model
+        .iter()
+        .fold(([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]), |(lo, hi), m| ([lo[0].min(m[0]), lo[1].min(m[1])], [hi[0].max(m[0]), hi[1].max(m[1])]));
+    let extent = (hi[0] - lo[0]).hypot(hi[1] - lo[1]).max(f64::MIN_POSITIVE);
+    let miss = user.iter().zip(&model).map(|(u, m)| {
+        let p = apply(fit, *u);
+        (p[0] - m[0]).hypot(p[1] - m[1])
+    });
+    Ok((fit, unfit, miss.fold(0.0, f64::max) / extent))
+}
+
 impl Registration {
     /// Read a geospatial measure dictionary of a viewport with `bbox` (user space).
     pub(crate) fn read(doc: &Document, bbox: [f64; 4], measure: &Object, budget: &mut usize) -> Result<Self> {
@@ -732,6 +769,11 @@ impl Registration {
         let geo = pairs(doc, d, "GPTS")?.ok_or_else(|| invalid("it has no /GPTS (latitudes and longitudes)"))?;
         let square = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]].to_vec();
         let bounds = pairs(doc, d, "Bounds")?.unwrap_or(square);
+        // Shoelace area in unit-square units: a collapsed ring covers nothing.
+        let area = bounds.iter().zip(bounds.iter().cycle().skip(1)).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>() / 2.0;
+        if area.abs() <= 1e-9 {
+            return Err(invalid("its /Bounds has no area"));
+        }
         let local = pairs(doc, d, "LPTS")?.unwrap_or_else(|| bounds.clone());
         if local.len() != geo.len() {
             return Err(invalid("its /LPTS and /GPTS have different numbers of points"));
@@ -758,27 +800,24 @@ impl Registration {
         let (elo, ehi) = span(&mut geo.iter().map(|g| g[1].rem_euclid(360.0)));
         // A full turn (-180 to 180) is a world map written continuously: -180 and 180 are its
         // opposite edges, which wrapping would fold together.
-        let east = lo >= -180.0 && hi <= 180.0 && hi - lo < 360.0 && hi - lo > 180.0 && ehi - elo > 0.0 && ehi - elo < hi - lo;
-        let mut model = Vec::with_capacity(geo.len());
-        for g in &geo {
-            let lon = if east { g[1].rem_euclid(360.0) } else { g[1] };
-            let m = match &projection {
-                Some(p) => p.forward(g[0].to_radians(), lon.to_radians()).ok_or_else(|| invalid("a control point lies outside its projection"))?,
-                None => [lon, g[0]],
-            };
-            model.push(m);
-        }
+        let narrower = lo >= -180.0 && hi <= 180.0 && hi - lo < 360.0 && hi - lo > 180.0 && ehi - elo > 0.0 && ehi - elo < hi - lo;
         let user: Vec<Point> = local.iter().map(to_user).collect();
         check_points(&user).map_err(|_| invalid("its control points are out of range"))?;
-        let axis = |i: usize| -> Option<[f64; 3]> {
-            let pts: Vec<(Point, f64)> = user.iter().zip(&model).filter_map(|(u, m)| m.get(i).map(|v| (*u, *v))).collect();
-            fit_axis(&pts)
+        let fitted = |wrap: bool| registration_fit(&geo, &user, projection.as_ref(), wrap);
+        // The narrower span suggests a crossing, but a wide map can have controls inside it
+        // (-170, 0 and 170): keep the longitudes as written when they fit the control points
+        // clearly better, and wrap them when both fit alike (as three points always do).
+        let (fit, unfit) = if narrower {
+            match (fitted(false), fitted(true)) {
+                (Ok(written), Ok(wrapped)) if written.2 < wrapped.2 && wrapped.2 > 1e-6 => (written.0, written.1),
+                (_, Ok(wrapped)) => (wrapped.0, wrapped.1),
+                (Ok(written), Err(_)) => (written.0, written.1),
+                (Err(_), Err(why)) => return Err(why),
+            }
+        } else {
+            let (fit, unfit, _) = fitted(false)?;
+            (fit, unfit)
         };
-        let (Some([a, b, c]), Some([dd, e, f])) = (axis(0), axis(1)) else {
-            return Err(invalid("its control points lie on one line"));
-        };
-        let fit = [a, b, c, dd, e, f];
-        let unfit = invert(fit).ok_or_else(|| invalid("its control points lie on one line"))?;
         Ok(Self { crs, method, note, projection, bounds: bounds.iter().map(to_user).collect(), fit, unfit })
     }
 
