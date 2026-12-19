@@ -280,6 +280,84 @@ fn destination_pruning_visits_shared_and_cyclic_nodes_once() {
 }
 
 #[test]
+fn named_destination_name_read_reports_incomplete_tree_walks() {
+    use crate::named_destinations;
+
+    let with_tree = |tree: Object| {
+        let mut doc = open(fixture());
+        let mut names = Dict::new();
+        names.set(b"Dests".to_vec(), tree);
+        doc.update_dict(doc.root().unwrap(), |d| d.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+        doc
+    };
+
+    let mut complete_doc = open(fixture());
+    let page = pages(&complete_doc).unwrap()[0].obj;
+    let mut leaf = Dict::new();
+    leaf.set(
+        b"Names".to_vec(),
+        Object::Array(vec![Object::String(PdfString::text("chapter")), Object::Array(vec![Object::Ref(page), Object::name("Fit")])]),
+    );
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(leaf));
+    complete_doc.update_dict(complete_doc.root().unwrap(), |d| d.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    let complete = named_destinations(&complete_doc);
+    assert!(complete.complete);
+    assert_eq!(complete.entries.first().map(|(name, _)| name.as_slice()), Some(&b"chapter"[..]));
+
+    let mut unresolved_node = Dict::new();
+    unresolved_node.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(99_999, 0))]));
+    let unresolved = with_tree(Object::Dict(unresolved_node));
+    assert!(!named_destinations(&unresolved).complete, "an unresolved child is incomplete");
+
+    let mut cyclic = open(fixture());
+    let cycle = cyclic.add(Object::Null);
+    let mut node = Dict::new();
+    node.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(cycle)]));
+    cyclic.set(cycle, Object::Dict(node));
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Ref(cycle));
+    cyclic.update_dict(cyclic.root().unwrap(), |d| d.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    assert!(!named_destinations(&cyclic).complete, "a back-edge is incomplete");
+
+    let mut too_deep = open(fixture());
+    let mut tree = too_deep.add(Dict::new());
+    for _ in 0..=crate::outline::NAME_TREE_DEPTH {
+        let mut node = Dict::new();
+        node.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(tree)]));
+        tree = too_deep.add(node);
+    }
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Ref(tree));
+    too_deep.update_dict(too_deep.root().unwrap(), |d| d.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    assert!(!named_destinations(&too_deep).complete, "a depth-limited branch is incomplete");
+
+    assert!(!named_destinations(&with_tree(Object::Int(12))).complete, "a malformed node is incomplete");
+}
+
+#[test]
+fn named_destination_name_read_includes_the_legacy_dictionary_and_name_tree() {
+    let mut doc = open(fixture());
+    let mut tree = Dict::new();
+    tree.set(b"Names".to_vec(), Object::Array(vec![Object::String(PdfString::text("tree")), Object::Null]));
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(tree));
+    let mut legacy = Dict::new();
+    legacy.set(b"legacy".to_vec(), Object::Null);
+    doc.update_dict(doc.root().unwrap(), |catalog| {
+        catalog.set(b"Names".to_vec(), Object::Dict(names));
+        catalog.set(b"Dests".to_vec(), Object::Dict(legacy));
+    })
+    .unwrap();
+
+    let read = named_destinations(&doc);
+    let names: Vec<_> = read.entries.into_iter().map(|(name, _)| name).collect();
+    assert!(read.complete);
+    assert!(names.contains(&b"tree".to_vec()));
+    assert!(names.contains(&b"legacy".to_vec()));
+}
+
+#[test]
 fn deleting_a_page_keeps_sixty_thousand_named_destinations_usable() {
     let mut doc = doc_a();
     let original_pages = pages(&doc).unwrap();
