@@ -255,7 +255,17 @@ mod tests {
     use super::*;
 
     fn block(text: &str, rect: [f64; 4], bold: bool, italic: bool) -> Block {
-        Block { text: text.to_string(), rect, size: 12.0, bold, italic, color: [0.0, 0.0, 0.0], rotation: 0.0, space_around: [false, false] }
+        Block {
+            text: text.to_string(),
+            rect,
+            size: 12.0,
+            bold,
+            italic,
+            color: [0.0, 0.0, 0.0],
+            rotation: 0.0,
+            heading_level: None,
+            space_around: [false, false],
+        }
     }
 
     fn run<'a>(b: &'a Block) -> Run<'a> {
