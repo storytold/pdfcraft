@@ -136,18 +136,33 @@ pub(crate) fn text(args: &[String]) -> Result<(), CliError> {
         None => (0..r.page_count()).collect(),
     };
     let mut failed: Vec<usize> = Vec::new();
-    for (n, p) in pages.iter().enumerate() {
-        let out = r.render(RenderRequest { page: *p, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false });
-        if let Some(e) = out.error {
-            let _ = writeln!(std::io::stderr().lock(), "page {}: {e}", p + 1);
-            failed.push(p + 1);
-            continue;
+    let mut textless: Vec<usize> = Vec::new();
+    let mut print_pages = || -> Result<(), CliError> {
+        for (n, p) in pages.iter().enumerate() {
+            let out = r.render(RenderRequest { page: *p, kind: RequestKind::Text, tile: None, scale: 1.0, tag: 0, preview: false });
+            if let Some(e) = out.error {
+                let _ = writeln!(std::io::stderr().lock(), "page {}: {e}", p + 1);
+                failed.push(p + 1);
+                continue;
+            }
+            let text = out.text.map(|t| t.plain_text()).unwrap_or_default();
+            if text.trim().is_empty() {
+                textless.push(p + 1);
+            }
+            if n > 0 {
+                stdout_line(format_args!("\u{c}"))?;
+            }
+            stdout_line(format_args!("{text}"))?;
         }
-        if n > 0 {
-            stdout_line(format_args!("\u{c}"))?;
-        }
-        stdout_line(format_args!("{}", out.text.map(|t| t.plain_text()).unwrap_or_default()))?;
+        Ok(())
+    };
+    let printed = print_pages();
+    // Named even when stdout closed early, for the pages read before it did.
+    if !textless.is_empty() {
+        let list = textless.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(std::io::stderr().lock(), "text: no text on page(s) {list}; a scanned page needs OCR first");
     }
+    printed?;
     if failed.is_empty() {
         Ok(())
     } else {
