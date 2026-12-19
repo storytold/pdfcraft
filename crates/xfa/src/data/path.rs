@@ -1,7 +1,44 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
+/// The namespace rich text in data is written in.
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
+
+/// Whether the data element `n` holds rich text: element content that is in the XHTML namespace,
+/// or that the element marks `xfa:contentType="text/html"` (XFA 3.3 pp. 217-218). An element
+/// marked as a data group is a group, whatever its children are.
+pub(super) fn is_rich_text(n: crate::xml::Node) -> bool {
+    let mut elements = n.children().filter(|c| c.is_element()).peekable();
+    elements.peek().is_some()
+        && n.attribute((XFA_DATA_NS, "dataNode")) != Some("dataGroup")
+        && (n.attribute((XFA_DATA_NS, "contentType")) == Some("text/html") || elements.all(|c| c.tag_name().namespace() == Some(XHTML_NS)))
+}
+
+/// The data value of rich text: its character data in document order, as it is, tags and
+/// attributes left out (XFA 3.3 pp. 218-219). The white space the markup itself is indented
+/// with is not part of it: white space alone at either end of `n` or of a `body`, and between
+/// the parts of an `html`.
+pub(super) fn rich_text_value(n: crate::xml::Node) -> String {
+    let xhtml = |e: &crate::xml::Node, name: &str| e.tag_name().namespace() == Some(XHTML_NS) && e.tag_name().name() == name;
+    let blank = |t: &crate::xml::Node| t.is_text() && t.text().is_some_and(|s| s.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n')));
+    let indentation: std::collections::HashSet<_> = std::iter::once(n)
+        .chain(n.descendants())
+        .filter(|e| e.is_element() && (e.id() == n.id() || xhtml(e, "html") || xhtml(e, "body")))
+        .flat_map(|e| {
+            let kids: Vec<_> = e.children().collect();
+            let last = kids.len().saturating_sub(1);
+            let between = xhtml(&e, "html");
+            kids.iter().enumerate().filter(|(i, t)| blank(t) && (between || *i == 0 || *i == last)).map(|(_, t)| t.id()).collect::<Vec<_>>()
+        })
+        .collect();
+    n.descendants().filter(|c| c.is_text() && !indentation.contains(&c.id())).filter_map(|c| c.text()).collect()
+}
+
 fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
+    // Rich text is one data value, not a group of the elements that style it.
+    if is_rich_text(n) {
+        return DataNode { name, text: rich_text_value(n), ..Default::default() };
+    }
     let children: Vec<DataNode> =
         if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
     // The text of a leaf is its value (its text nodes: a comment is not part of it); a
