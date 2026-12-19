@@ -1,6 +1,6 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
 use super::path::{data_path, parse_datasets, som_to_path};
-use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
+use super::times::{canonical_to_pattern, data_time_pattern, data_to_time, pattern_to_canonical, shows_data_time, time_to_data};
 use super::{DataPath, Dict, Document, ObjRef, Object, Template};
 
 /// What a field holds, for writing the datasets.
@@ -199,8 +199,8 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
-/// The values the datasets should hold for `fields`, by data path: dates in each field's data
-/// picture (or ISO), check and radio states, choice values as saved.
+/// The values the datasets should hold for `fields`, by data path: dates and times in each
+/// field's data picture (or canonical form), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
     // The datasets as they are, read once and only for a time field.
@@ -213,12 +213,15 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             continue;
         }
         let text = match &f.data {
-            // A time goes into the data canonically (`HH:MM:SS`); text that isn't one, as typed. A
-            // field still showing the time its data holds keeps that data as it is.
-            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => match data().as_ref().and_then(|d| d.value_at(&path)) {
-                Some(old) if shows_data_time(&old, t, &ps[0]) => old,
-                _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
-            },
+            // Times use the bind picture when supported, otherwise canonical form. Keep the
+            // exact existing data value if the field still shows it (including hidden seconds).
+            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => {
+                let binding = data_time_pattern(tpl, &som);
+                match data().as_ref().and_then(|d| d.value_at(&path)) {
+                    Some(old) if shows_data_time(&data_to_time(&old, binding.as_deref()), t, &ps[0]) => old,
+                    _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).map_or_else(|| t.clone(), |v| time_to_data(&v, binding.as_deref())),
+                }
+            }
             FieldData::Text(t) => match date_pattern_of(doc, f) {
                 Some(p) => match pattern_to_iso(t, &p) {
                     // The date goes into the data in the field's data picture, or as an ISO date.
@@ -263,7 +266,10 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();
         let value = match &f.data {
-            FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
+            FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => {
+                let binding = data_time_pattern(tpl, &som);
+                FieldData::Text(canonical_to_pattern(&data_to_time(text, binding.as_deref()), &ps[0]))
+            }
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),

@@ -151,6 +151,13 @@ impl Layouter<'_> {
                 .map(|v| match f.ui {
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                    Ui::DateTimeEdit if crate::data::is_time_field(f) => {
+                        let pattern = crate::data::time_display_pattern(f);
+                        Value::Text(crate::data::canonical_to_pattern(
+                            &crate::data::data_to_time(v.trim(), crate::data::data_time_letters(f).as_deref()),
+                            &pattern,
+                        ))
+                    }
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
                         &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
                         &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
@@ -161,6 +168,10 @@ impl Layouter<'_> {
             // Without data, a list's template value is a saved value too, shown by its label.
             let default_label = match (&data_value, &f.ui, &f.value) {
                 (None, Ui::ChoiceList, Value::Text(v)) => Some(Value::Text(labels(v))),
+                (None, Ui::DateTimeEdit, Value::Text(v)) if crate::data::data_time_letters(f).is_some() => {
+                    let pattern = crate::data::time_display_pattern(f);
+                    Some(Value::Text(crate::data::canonical_to_pattern(v, &pattern)))
+                }
                 _ => None,
             };
             let value = data_value.as_ref().or(default_label.as_ref()).unwrap_or(&f.value);
@@ -250,10 +261,14 @@ impl Layouter<'_> {
                 (WidgetKind::Button { caption }, rect, border, None, f.tooltip.clone())
             }
             Ui::DateTimeEdit if crate::data::is_time_field(f) => {
-                // A time of day (#8411): canonical in the data and as a template default, held in
-                // the field's pattern. Text that isn't a time stays as it is.
+                // A time's template default is canonical. The data may use a bind picture;
+                // the widget holds the edit picture. Text that isn't a time stays as it is.
                 let pattern = crate::data::time_pattern(f);
-                let shown = plain_value.as_ref().map(|v| crate::data::canonical_to_pattern(v, &pattern));
+                let binding = crate::data::data_time_letters(f);
+                let shown = plain_value.as_ref().map(|v| match data_value {
+                    Some(_) => crate::data::canonical_to_pattern(&crate::data::data_to_time(v, binding.as_deref()), &pattern),
+                    None => crate::data::canonical_to_pattern(v, &pattern),
+                });
                 (WidgetKind::Time(pattern), ui, widget_border(f.ui_border.as_ref(), false), shown, f.tooltip.clone())
             }
             Ui::DateTimeEdit => {

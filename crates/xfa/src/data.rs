@@ -37,7 +37,11 @@ pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_fi
 pub use passwords::{clear_password_values, has_password_values};
 pub use path::{data_path, parse_datasets, som_to_path};
 pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template_object};
-pub(crate) use times::{canonical_to_pattern, is_time_field, pattern_to_canonical, time_letters, time_pattern, time_pattern_is_ambiguous};
+pub use times::{bound_time_default, bound_time_script_value};
+pub(crate) use times::{
+    bound_time_default_of, canonical_to_pattern, data_time_letters, data_to_time, is_time_field, pattern_to_canonical, time_display_pattern,
+    time_letters, time_pattern, time_pattern_is_ambiguous,
+};
 pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with};
 #[cfg(test)]
 pub(crate) use write::ENSURED;
