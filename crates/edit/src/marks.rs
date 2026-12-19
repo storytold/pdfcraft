@@ -1,32 +1,49 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::ShapedScript;
+use pdfcraft_fonts::shaped_text::{
+    Piece, ShapedFonts, chinese_message, clusters, first_undrawable_in_line, first_undrawable_in_watermark_line, is_chinese, is_thai, thai_message,
+    thai_pieces, watermark_pieces,
+};
 
 use super::{Dict, Document, EditError, Object, Rgb, added};
 
 /// The Thai of a header, footer or text watermark, drawn from the Thai face as Add text draws it:
 /// Type 3 fonts added to the document once and to each page the mark goes on, beside the page
-/// font that draws the rest.
+/// font that draws the rest. A text watermark's Chinese is drawn the same way, from the Chinese
+/// face.
 #[derive(Default)]
 pub(crate) struct MarkText {
     shaped: ShapedFonts,
     /// The fonts, by the resource names the marked pages give them.
     fonts: Dict,
+    /// Chinese is drawn too (a text watermark).
+    chinese: bool,
 }
 
 impl MarkText {
     /// The fonts for the Thai in `lines` (every line the mark draws, on any page), named so that
     /// none of `pages` (of `all`) has the name already. Thai this build can't draw (it has no Thai
-    /// face, or the face lacks a character) is refused, saying what to do.
+    /// face, or the face lacks a character) is refused, saying what to do. With `chinese` (a text
+    /// watermark), the fonts also hold the lines' Chinese.
     pub(crate) fn new<'a>(
         doc: &mut Document,
         all: &[pdfcraft_model::Page],
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
+        chinese: bool,
     ) -> Result<Self, EditError> {
-        let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
-        let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
+        let shaped = |line: &&str| line.chars().any(|c| is_thai(c) || (chinese && is_chinese(c)));
+        let split = |line: &str| {
+            if !chinese {
+                return thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
+            }
+            // The caller refused Thai the Thai face can't draw, so what fails here is the Chinese.
+            watermark_pieces(line).map_err(|e| EditError::Invalid(chinese_message(e, line)))
+        };
+        let pieces = lines.into_iter().filter(shaped).map(split).collect::<Result<Vec<_>, _>>()?;
         if pieces.is_empty() {
             return Ok(Self::default());
         }
+        let prefix = if clusters(pieces.iter().map(Vec::as_slice)).any(|c| c.script == ShapedScript::Thai) { "PCTh" } else { "PCZh" };
         let mut taken = Dict::new();
         for page in pages.iter().filter_map(|&i| all.get(i)) {
             for (name, font) in crate::place::page_fonts(doc, page).iter() {
@@ -35,15 +52,18 @@ impl MarkText {
         }
         let mut fonts = Dict::new();
         let shaped =
-            ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
+            ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, prefix, &mut |o| {
                 Object::Ref(doc.add(o))
             })
-            .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
-        Ok(Self { shaped, fonts })
+            .map_err(|(e, c)| {
+                EditError::Invalid(if c.script == ShapedScript::Chinese { chinese_message(e, &c.text) } else { thai_message(e, &c.text) })
+            })?;
+        Ok(Self { shaped, fonts, chinese })
     }
 
-    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
-    /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
+    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai (and a
+    /// watermark's Chinese) from the fonts, the rest in the page font `latin` (selected when
+    /// `current` is `None`), `width` wide.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &self,
@@ -58,7 +78,15 @@ impl MarkText {
     ) {
         let plain = || vec![Piece::Latin(line.into())];
         // `new` shaped every line drawn, so this shapes.
-        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+        let pieces = if self.fonts.is_empty() {
+            plain()
+        } else if self.chinese {
+            watermark_pieces(line).unwrap_or_else(|_| plain())
+        } else if line.chars().any(is_thai) {
+            thai_pieces(line).unwrap_or_else(|_| plain())
+        } else {
+            plain()
+        };
         self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
     }
 
@@ -370,12 +398,12 @@ pub struct Watermark {
 
 impl Watermark {
     /// The first character of a text watermark [`add_watermark`] would refuse, because neither
-    /// the standard fonts nor (for Thai) the Thai face can draw it (#125). A picture watermark
-    /// draws no text.
+    /// the standard fonts nor (for Thai and Chinese) the Thai and Chinese faces can draw it
+    /// (#125). A picture watermark draws no text.
     pub fn first_undrawable(&self) -> Option<char> {
         match self.source {
             Some(_) => None,
-            None => self.text.trim().lines().find_map(first_undrawable_in_line),
+            None => self.text.trim().lines().find_map(first_undrawable_in_watermark_line),
         }
     }
 }

@@ -3,13 +3,16 @@
 //! outlines, with a `/ToUnicode` map so copy and search get each character once. No font file is
 //! embedded. Add text writes Arabic, Hebrew and Thai with it; text boxes, Fill & Sign text, form
 //! fields, headers, footers and watermarks write Thai with it, beside the standard font that
-//! draws the rest ([`thai_pieces`]).
+//! draws the rest ([`thai_pieces`]); text watermarks also write Chinese with it
+//! ([`watermark_pieces`]).
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 
-use crate::{GlyphError, GlyphOutline, ShapedCluster, ShapedScript, latin_has, literal, shape_latin, shape_thai, shaped_glyph};
+use crate::{
+    GlyphError, GlyphOutline, ShapedCluster, ShapedScript, chinese_has, latin_has, literal, shape_chinese, shape_latin, shape_thai, shaped_glyph,
+};
 
 /// Most glyphs in one Type 3 font: its codes are single bytes, 1–240. Text gets one such font per
 /// 240 distinct clusters it needs.
@@ -34,6 +37,23 @@ pub fn thai_message(e: GlyphError, text: &str) -> String {
             .into(),
         GlyphError::Missing => format!("the Thai font can't show \"{text}\""),
         GlyphError::TooComplex => "the Thai glyphs are too complex; use shorter text".into(),
+    }
+}
+
+/// Whether a text watermark draws `c` from the Chinese face: an East Asian wide character (a Han
+/// character, kana, CJK punctuation, a full-width form) the face has. Never without the face.
+pub fn is_chinese(c: char) -> bool {
+    crate::is_wide(c) && chinese_has(c)
+}
+
+/// Why Chinese text can't be drawn, for a message an agent or user can act on.
+pub fn chinese_message(e: GlyphError, text: &str) -> String {
+    match e {
+        GlyphError::NoFont => "Chinese text needs a Chinese font, and this build has none; rebuild with CRAFT_FONTS_DIR pointing to a \
+                               craft-fonts checkout with a Simplified Chinese face"
+            .into(),
+        GlyphError::Missing => format!("the Chinese font can't show \"{text}\""),
+        GlyphError::TooComplex => format!("the Chinese glyphs of \"{text}\" are too complex"),
     }
 }
 
@@ -136,14 +156,47 @@ pub enum Piece {
 /// the standard font. Thai runs left to right, so the pieces are in typing order.
 /// [`GlyphError::NoFont`] when there's Thai and this build has no Thai face.
 pub fn thai_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
-    let mut runs: Vec<(bool, String)> = Vec::new();
+    script_pieces(line, false)
+}
+
+/// `line` split as a text watermark draws it: [`thai_pieces`], with its runs of [`is_chinese`]
+/// characters shaped with the Chinese face too. In a build without that face nothing is Chinese,
+/// so this is [`thai_pieces`].
+pub fn watermark_pieces(line: &str) -> Result<Vec<Piece>, GlyphError> {
+    script_pieces(line, true)
+}
+
+fn script_pieces(line: &str, chinese: bool) -> Result<Vec<Piece>, GlyphError> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Run {
+        Thai,
+        Chinese,
+        Standard,
+    }
+    let kind = |c: char| {
+        if is_thai(c) {
+            Run::Thai
+        } else if chinese && is_chinese(c) {
+            Run::Chinese
+        } else {
+            Run::Standard
+        }
+    };
+    let mut runs: Vec<(Run, String)> = Vec::new();
     for c in line.chars() {
+        let k = kind(c);
         match runs.last_mut() {
-            Some((thai, s)) if *thai == is_thai(c) => s.push(c),
-            _ => runs.push((is_thai(c), c.to_string())),
+            Some((run, s)) if *run == k => s.push(c),
+            _ => runs.push((k, c.to_string())),
         }
     }
-    runs.into_iter().map(|(thai, s)| if thai { shape_thai(&s).map(Piece::Shaped) } else { Ok(Piece::Latin(s)) }).collect()
+    runs.into_iter()
+        .map(|(run, s)| match run {
+            Run::Thai => shape_thai(&s).map(Piece::Shaped),
+            Run::Chinese => shape_chinese(&s).map(Piece::Shaped),
+            Run::Standard => Ok(Piece::Latin(s)),
+        })
+        .collect()
 }
 
 /// The width of `text` at `size`: its Thai shaped, the rest measured by `latin`. Text the Thai
@@ -153,6 +206,19 @@ pub fn thai_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f6
         return latin(text, size);
     }
     match thai_pieces(text) {
+        Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
+        Err(_) => latin(text, size),
+    }
+}
+
+/// The width of `text` at `size` as [`watermark_pieces`] splits it: its Thai and Chinese shaped,
+/// the rest measured by `latin`. Text the faces can't shape is measured by `latin` as a whole
+/// (drawing then reports why).
+pub fn watermark_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f64 {
+    if !text.chars().any(|c| is_thai(c) || is_chinese(c)) {
+        return latin(text, size);
+    }
+    match watermark_pieces(text) {
         Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
         Err(_) => latin(text, size),
     }
@@ -383,6 +449,13 @@ pub fn first_undrawable_in_line(line: &str) -> Option<char> {
     line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) })
 }
 
+/// [`first_undrawable_in_line`] for a line of a text watermark, which also draws the characters
+/// the Chinese face has ([`is_chinese`]).
+pub fn first_undrawable_in_watermark_line(line: &str) -> Option<char> {
+    let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
+    line.chars().find(|c| if is_thai(*c) { thai_fails } else { !crate::win_ansi_encodable(*c) && !is_chinese(*c) })
+}
+
 /// Why the Thai in `text` can't be drawn ([`thai_message`]): this build has no Thai face, or the
 /// face lacks a character. For tools that refuse such text rather than write `?`; `None` when all
 /// of its Thai draws, or it has none.
@@ -460,6 +533,7 @@ fn type3_font(clusters: &[&ShapedCluster], outlines: &HashMap<(ShapedScript, u32
                 ShapedScript::Hebrew => "Hebrew",
                 ShapedScript::Thai => "Thai",
                 ShapedScript::Latin => "Inter",
+                ShapedScript::Chinese => "Chinese",
             },
             |f| f.family,
         ),
