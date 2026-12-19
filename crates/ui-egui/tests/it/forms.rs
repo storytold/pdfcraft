@@ -20,7 +20,7 @@ fn scripted_harness(
     zoom: &'static str,
     out: &std::path::Path,
 ) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>) {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.to_path_buf()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.to_path_buf(), file_type: None }]));
     let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -1281,8 +1281,10 @@ fn pressing_another_text_field_validates_the_refused_value_once() {
     h.drop_at(p);
     h.run_steps(3);
     assert_eq!(card_count(&h), 1, "the release did not validate it again");
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the refused field stays open");
-    assert_eq!((focus.name.as_str(), focus.text.as_str()), ("qty", "4500"));
+    // The rejected value is dropped: qty keeps its value and the pressed field keeps the focus.
+    assert_eq!(value(&h, "qty"), ["4"]);
+    let focus = h.state().views[0].session.forms.focus.clone().expect("the pressed field is open");
+    assert_eq!((focus.name.as_str(), focus.text.as_str()), ("note", ""));
 }
 
 /// `validated_form` plus a plain text field, `note`, under `qty`.
@@ -1295,6 +1297,79 @@ fn validated_form_with_note() -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [20 300 280 322] /P 3 0 R /F 4 >>",
     ])
+}
+
+/// Three blank text fields in tab order: `G_range` validates with the range function (1 to
+/// 100), `H_short` with a script that alerts and sets `event.rc` false past 3 characters, and
+/// `note` takes anything.
+fn range_and_script_validated_form() -> Vec<u8> {
+    pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (G_range) /Rect [20 350 280 372] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (AFRange_Validate\\(true, 1, true, 100\\);) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (H_short) /Rect [20 300 280 322] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (if \\(event.value.length > 3\\) { app.alert\\(\"At most 3 characters\"\\); event.rc = false; }) >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [20 250 280 272] /P 3 0 R /F 4 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+/// A value a field's validate action rejects (ISO 32000-2 Table 199 `/V`) is dropped, as other
+/// readers do: the message shows, the field keeps its value, nothing is added to undo, and Tab
+/// goes on to the next field instead of holding the user in the rejected one.
+#[test]
+fn a_value_the_validate_action_rejects_reverts_and_tab_moves_on() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "rows.pdf", None, range_and_script_validated_form()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+        app
+    });
+    h.run_steps(6);
+    let toast = |h: &Harness<'static, PdfCraftApp>| crate::support::shown_notice(h).unwrap_or_default();
+    let unchanged = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        !doc.dirty && doc.can_undo().is_none()
+    };
+    let type_and_tab = |h: &mut Harness<'static, PdfCraftApp>, text: &str| {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+    };
+
+    click_field(&mut h, "G_range", 0);
+    type_and_tab(&mut h, "150");
+    assert!(toast(&h).contains("Invalid value"), "the range's message shows: {:?}", toast(&h));
+    assert!(value(&h, "G_range").is_empty(), "G keeps its blank value");
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("H_short"), "Tab moved on");
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some(""));
+    assert!(unchanged(&h), "a rejected value is no change and no undo step");
+
+    type_and_tab(&mut h, "abcd");
+    assert!(toast(&h).contains("At most 3 characters"), "the script's alert shows: {:?}", toast(&h));
+    assert!(value(&h, "H_short").is_empty());
+    assert_eq!(focused(&h).map(|(n, _)| n).as_deref(), Some("note"));
+    assert!(unchanged(&h));
+
+    // The next field fills in as usual, and so does a value in range.
+    type_and_tab(&mut h, "x");
+    assert_eq!(value(&h, "note"), ["x"]);
+    click_field(&mut h, "G_range", 0);
+    type_and_tab(&mut h, "50");
+    assert_eq!(value(&h, "G_range"), ["50"]);
+    // Undo steps through the two accepted values only.
+    h.undo();
+    h.run_steps(2);
+    assert!(value(&h, "G_range").is_empty());
+    assert_eq!(value(&h, "note"), ["x"]);
+    h.undo();
+    h.run_steps(2);
+    assert!(value(&h, "note").is_empty());
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo().is_none(), "and nothing else is left to undo");
 }
 
 fn pdf_from_objects(objs: &[&str]) -> Vec<u8> {
@@ -1389,7 +1464,7 @@ fn buttons_over_text_show_the_pointing_hand_not_the_i_beam() {
 }
 
 #[test]
-fn a_rejected_value_keeps_the_typing_and_stops_the_save() {
+fn a_rejected_value_is_dropped_and_stops_the_save() {
     let dir = scratch("rejected");
     let out = dir.join("saved.pdf");
     let (mut h, files) = scripted_harness("order.pdf", validated_form(), "150", &out);
@@ -1398,15 +1473,18 @@ fn a_rejected_value_keeps_the_typing_and_stops_the_save() {
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
     h.run_steps(4);
-    assert!(files.file(&out).is_none(), "nothing is saved without the typed value");
+    assert!(files.file(&out).is_none(), "the save stops at the refusal, so the user sees it first");
+    let shown = crate::support::shown_notice(&h);
+    assert!(shown.as_deref().is_some_and(|t| t.contains("At most 100")), "the script's message is shown: {shown:?}");
     assert_eq!(value(&h, "qty"), ["4"], "the field keeps its valid value");
-    let focus = h.state().views[0].session.forms.focus.clone().expect("the editor stays open");
-    assert_eq!(focus.text, "4500", "with the text (typed after the 4), so the user can fix it");
-    // And closing asks rather than dropping it.
+    assert!(h.state().views[0].session.forms.focus.is_none(), "the rejected 4500 is dropped, not held in an editor");
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "a rejected value is no change and no undo step");
+    // Closing has nothing to ask about.
     let ctx_h = h.ctx.clone();
     h.state_mut().request_close_tab(&ctx_h, 0);
     h.run_steps(2);
-    assert!(asks_to_save(&h));
+    assert!(!asks_to_save(&h));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1449,11 +1527,11 @@ fn refused_value_stops_save(commit_key: egui::Key, case: &str) {
     h.run_steps(3);
     assert_eq!(value(&h, "qty"), ["4"]);
     assert!(files.file(&out).is_none(), "nothing is saved right after the field refused its value");
-    // The refused text is back in the field, so a later ⌘S stops again instead of saving 4.
-    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("4500"));
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
-    h.run_steps(4);
-    assert!(files.file(&out).is_none());
+    // The rejected text is dropped: Enter closes the editor, and Tab wraps to the only field,
+    // which shows the value it kept.
+    let expected = if commit_key == egui::Key::Tab { Some("4") } else { None };
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), expected);
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1538,7 +1616,8 @@ mod revert_tests {
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
         h.run_steps(4);
-        assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "99");
+        assert!(h.state().views[0].session.forms.focus.is_none(), "the rejected 99 is dropped");
+        assert_eq!(value(&h, "name"), ["Saved original"]);
         assert_eq!(files.file(&path), Some(saved.clone()), "rejection leaves the saved file untouched");
         assert!(h.execute("file.revert"));
         h.run_steps(2);
@@ -1626,7 +1705,7 @@ fn overlay_clears_after_fresh_tiles_zoom_then_edit_and_rejected_edit() {
     h.run_steps(2);
 
     // 3. Zoom then edit: zoom to another scale, let tiles settle, then edit.
-    h.state_mut().views[0].view.zoom_step(true);
+    h.state_mut().views[0].view.zoom_step(true, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     crate::support::settle(&mut h);
     // The larger page can put the field above the viewport; scroll back to the page top.
     h.state_mut().views[0].view.go_to(0);
@@ -2005,6 +2084,33 @@ fn the_field_editor_sizes_auto_size_text_as_the_page_does() {
 /// The one-page PDF `guide_fixture` attaches as `Guide.pdf`.
 const GUIDE_INNER: &str = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
                  3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+
+/// A push button takes the focus on a click and is a Tab stop, as another viewer treats it, so its
+/// On Focus and On Blur run; Space presses the focused button.
+#[test]
+fn a_push_button_takes_the_focus_on_a_click_and_as_a_tab_stop() {
+    let bytes = pdf_from_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (a) /Rect [20 330 120 356] /P 3 0 R /F 4 >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 280 120 306] /P 3 0 R /F 4 /A << /S /JavaScript /JS (this.getField\\(\"a\"\\).value = \"pressed\";) >> >>",
+    ]);
+    let mut h = harness_with_bytes("button-focus.pdf", bytes);
+    click_field(&mut h, "a", 0);
+    assert_eq!(focused(&h), Some(("a".into(), 0)));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(focused(&h), Some(("go".into(), 0)), "Tab reaches the push button");
+    assert_eq!(value(&h, "a"), Vec::<String>::new(), "and does not press it");
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(value(&h, "a"), ["pressed"], "Space presses the focused button");
+    click_field(&mut h, "a", 0);
+    assert_eq!(focused(&h), Some(("a".into(), 0)));
+    click_field(&mut h, "go", 0);
+    assert_eq!(focused(&h), Some(("go".into(), 0)), "a click focuses the push button");
+}
 
 /// A page with a push button `go`, and three attached files: a one-page PDF filed under the key
 /// `Guide.pdf` (its own file name `inner.pdf`), `notes.txt`, and `fake.pdf`, which holds text.
@@ -2678,4 +2784,86 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let field = field_rect(&h, "country");
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
+}
+
+/// #9269: scrolling a field's page out of view while typing in it lets the field go; the text
+/// is committed like a click elsewhere commits it, not discarded.
+#[test]
+fn scrolling_a_field_out_of_view_while_typing_commits_the_text() {
+    let mut h = check_box_harness();
+    click_field(&mut h, "first", 0);
+    h.event(egui::Event::Text("alpha".into()));
+    h.run_steps(3);
+    assert_eq!(focused(&h), Some(("first".into(), 0)));
+    assert!(value(&h, "first").is_empty(), "still a draft while typing");
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    assert_eq!(focused(&h), None, "the field let go");
+    assert_eq!(value(&h, "first"), ["alpha"], "the text was committed, not lost");
+}
+
+/// A date draft the format refuses, scrolled out of view, is refused once and held open: the field's widget is shown
+/// again with the notice, and it is not committed (and refused) again, whether frame after frame or when the user
+/// scrolls away once more, so the view stays where the user takes it.
+#[test]
+fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
+    let mut h = check_box_harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 100.0, 200.0, 120.0],
+            kind: pdfcraft_engine::NewField::Date,
+            name: Some("due".into())
+        },
+    ));
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::SetFieldProps {
+            name: "due".into(),
+            props: Box::new(pdfcraft_engine::FieldProps {
+                format: Some(pdfcraft_engine::form_scripts::Format::Date("mm/dd/yyyy".into())),
+                ..Default::default()
+            }),
+        }
+    ));
+    h.run_steps(4);
+    click_field(&mut h, "due", 0);
+    h.event(egui::Event::Text("12/".into()));
+    h.run_steps(3);
+    assert_eq!(focused(&h), Some(("due".into(), 0)));
+    // Move the viewport directly so this test depends on the field leaving the
+    // visible pages, independently of mouse-wheel accumulation or hover.
+    h.state_mut().views[0].go_to_page(2);
+    let mut notices = 0;
+    for _ in 0..12 {
+        h.run_steps(1);
+        notices = notices.max(card_count(&h));
+    }
+    assert_eq!(notices, 1, "one refusal was shown while the draft returned");
+    assert!(h.state().views[0].page_screen_rect(0).is_some(), "the refusal brought the field's page back, next to its notice");
+    assert_eq!(focused(&h), Some(("due".into(), 0)), "the refused draft stays open");
+    assert!(value(&h, "due").is_empty(), "the refused text was not stored");
+    // Moving away again leaves the refused draft held, without jumping back.
+    h.state_mut().views[0].go_to_page(2);
+    h.run_steps(8);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "the view stays where the user scrolled to");
+    assert!(card_count(&h) <= 1, "no second notice: {:?}", notice(&h));
+    assert_eq!(focused(&h), Some(("due".into(), 0)), "the draft is still open");
 }

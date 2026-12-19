@@ -262,6 +262,15 @@ pub enum LinkTarget {
         destination: RemoteDestination,
         new_window: Option<bool>,
     },
+    /// An embedded Go-To action (ISO 32000-2 §12.6.4.4, Tables 204–205) to a PDF embedded in
+    /// this document: the attachment its target dictionary names as a child (`/R /C`), by its
+    /// `/N` key in the EmbeddedFiles name tree or by its file attachment annotation (`/P`, `/A`),
+    /// and the destination `/D` in it. The caller opens it from this document's bytes.
+    EmbeddedGoTo {
+        source: AttachmentSource,
+        destination: RemoteDestination,
+        new_window: Option<bool>,
+    },
     Other(String),
 }
 
@@ -522,9 +531,10 @@ impl Annotation {
 /// clockwise by `rotation` (ISO 32000-2 §12.5.3): `rect` turned as far counterclockwise about its
 /// upper-left corner `(x0, y1)`, which stays where it is on the page. As displayed, the box's
 /// top-left is that corner, the rectangle's width runs across and its height down, as on an
-/// unturned page. `rect` itself for 0 or anything that isn't a quarter turn. The vendored
-/// renderer draws the appearance there (hayro-interpret patch 37).
-fn upright_rect(rect: [f64; 4], rotation: u16) -> [f64; 4] {
+/// unturned page. For 0 or anything that isn't a quarter turn, `rect` itself with its corners in
+/// order (`[x0, y0, x1, y1]`, smallest first), so the result is normalized whatever order `rect`
+/// gave them in. The vendored renderer draws the appearance there (hayro-interpret patch 37).
+pub fn upright_rect(rect: [f64; 4], rotation: u16) -> [f64; 4] {
     let [x0, y0, x1, y1] = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
     let (w, h) = (x1 - x0, y1 - y0);
     match rotation {
@@ -816,7 +826,12 @@ pub struct Attachment {
     pub description: Option<String>,
     /// Whether the file specification contained `/Desc`, including an empty value.
     pub has_description: bool,
+    /// The file's size in bytes: counted when its stream is stored unfiltered, else the
+    /// `/Params /Size` it declares (ISO 32000-2 §7.11.4), else the stored length.
     pub size: Option<usize>,
+    /// The `/Params /Size` the file declares when it is not the size counted (`size`). Only an
+    /// unfiltered stream is counted without decoding it, so a filtered one is never flagged.
+    pub declared_size: Option<usize>,
     pub source: AttachmentSource,
 }
 

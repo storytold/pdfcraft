@@ -110,6 +110,32 @@ pub fn shape_latin(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
     shape_script(text, false, ShapedScript::Latin)
 }
 
+fn latin_face_for_weight(bold: bool) -> Option<&'static (FontRef<'static>, ShaperData)> {
+    if !bold {
+        return face(ShapedScript::Latin);
+    }
+    static SEMIBOLD: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
+    SEMIBOLD
+        .get_or_init(|| {
+            let font = FontRef::new(crate::document_latin_fonts(true).into_iter().next()?.bytes).ok()?;
+            let data = ShaperData::new(&font);
+            Some((font, data))
+        })
+        .as_ref()
+}
+
+/// Shape a fallback run using the regular or semibold bundled Inter face.
+pub fn shape_latin_for_weight(text: &str, bold: bool) -> Result<Vec<ShapedCluster>, GlyphError> {
+    let (font, data) = latin_face_for_weight(bold).ok_or(GlyphError::NoFont)?;
+    shape_script_with_face(text, false, ShapedScript::Latin, font, data)
+}
+
+/// Draw the outline from the same Inter face that shaped this glyph id.
+pub fn latin_glyph_for_weight(id: u32, bold: bool) -> Result<GlyphOutline, GlyphError> {
+    let (font, _) = latin_face_for_weight(bold).ok_or(GlyphError::NoFont)?;
+    glyph(font, id)
+}
+
 /// The scripts the bundled face's runs are shaped as.
 #[derive(Clone, Copy, PartialEq)]
 enum LatinRun {
@@ -132,6 +158,16 @@ fn latin_run(text: &str) -> LatinRun {
 
 fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedCluster>, GlyphError> {
     let (font, data) = face(kind).ok_or(GlyphError::NoFont)?;
+    shape_script_with_face(text, rtl, kind, font, data)
+}
+
+fn shape_script_with_face(
+    text: &str,
+    rtl: bool,
+    kind: ShapedScript,
+    font: &FontRef<'_>,
+    data: &ShaperData,
+) -> Result<Vec<ShapedCluster>, GlyphError> {
     let shaper = data.shaper(font).build();
     let scale = 1.0 / f64::from(shaper.units_per_em().max(1));
     let mut buffer = UnicodeBuffer::new();

@@ -140,6 +140,7 @@ impl crate::PdfCraftApp {
             "home": self.active.is_none(),
             "mode": format!("{:?}", self.mode),
             "default_mode": self.default_mode,
+            "show_form_field_reminder": self.show_form_field_reminder,
             "hotbar": { "tools": self.hotbar.tools },
             "comment_tool_pinned": self.comment_prefs.pinned,
             // Home's pinned folders, in order, and whether each is folded down to its heading.
@@ -147,6 +148,7 @@ impl crate::PdfCraftApp {
             "left_panel": if self.left_open() { json!(format!("{:?}", self.left)) } else { Value::Null },
             "tools_side": dock["tools_side"].clone(),
             "rail_side": dock["rail_side"].clone(),
+            "rail_controls": dock["rail_controls"].clone(),
             "right_panel": self.right().map(|r| format!("{r:?}")),
             "hidden_interface": self.hidden_interface().to_json(),
             // The top host dialog's key, else the inline window that is open.
@@ -167,6 +169,7 @@ impl crate::PdfCraftApp {
             "progress": progress,
             "password_prompt": self.password_prompt.is_some(),
             "close_prompt": self.close_guard.is_some(),
+            "agents": self.agents_ui_state(),
         })
     }
 

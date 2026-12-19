@@ -269,3 +269,38 @@ fn a_font_name_the_page_already_uses_is_not_reused() {
     assert_ne!(second, first);
     assert!(second.starts_with(b"PCAr"), "{}", String::from_utf8_lossy(&second));
 }
+
+#[test]
+fn latin_in_a_shaped_item_uses_the_collision_free_font_name() {
+    let mut doc = Document::new_empty();
+    let mut taken = Dict::new();
+    taken.set(b"PCFHelvetica".to_vec(), Object::Null);
+    let t = item();
+    let resources = draw::draw(&mut doc, &Content::Text(t.clone()), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], &taken, false).unwrap().resources;
+    let mut fonts = resources.get(b"Font").unwrap().as_dict().unwrap().clone();
+    let laid = vec![("Hi ب".into(), false, 0, vec![Piece::Latin("Hi ".into()), Piece::Shaped(vec![cluster(1, 0.5)])], 20.0)];
+    let mut out = Vec::new();
+    draw_laid_shaped(&mut doc, &t, &laid, &taken, &mut fonts, &mut out, |_, _| Ok(boxed(0.5))).unwrap();
+    let latin = glyphs_shown(&out).into_iter().find(|(_, code)| *code == b'H').unwrap().0;
+    assert_eq!(latin, b"PCFHelvetica1");
+    assert_eq!(fonts.get(&latin).unwrap().as_dict().unwrap().name(b"BaseFont"), Some(b"Helvetica".as_slice()));
+}
+
+#[test]
+fn added_text_inter_shapes_bases_with_their_decomposed_marks() {
+    use pdfcraft_fonts::ShapedScript;
+    use pdfcraft_fonts::shaped_text::clusters;
+    if pdfcraft_fonts::document_latin_fonts(false).is_empty() {
+        eprintln!("skipping added Inter shaping fixture: this build has no bundled Latin face");
+        return;
+    }
+    for (sample, cluster) in [("Cafe\u{301}", "e\u{301}"), ("α\u{301}", "α\u{301}"), ("и\u{306}", "и\u{306}")] {
+        let text = AddedText { text: sample.into(), ..Default::default() };
+        let (pieces, width) = super::layout::shaped_layout(&text, sample, false).unwrap();
+        assert!(
+            clusters([pieces.as_slice()]).any(|run| run.script == ShapedScript::Latin && run.text == cluster),
+            "the Inter run must keep the base and mark together: {sample:?}; {pieces:?}"
+        );
+        assert!(width.is_finite() && width > 0.0);
+    }
+}

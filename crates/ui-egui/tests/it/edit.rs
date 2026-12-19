@@ -13,19 +13,16 @@ use crate::support::AppHarness as _;
 
 /// Builds a test harness loaded with the standard single-page form fixture.
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = harness_for(crate::control::new_app());
+    let bytes = include_bytes!("../data/form.pdf").to_vec();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app.open_bytes(&cc.egui_ctx, "form.pdf", None, bytes.clone()).unwrap();
+        app
+    });
     crate::support::settle(&mut h);
     h
-}
-
-fn harness_for(mut app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
-    let bytes = include_bytes!("../data/form.pdf").to_vec();
-    Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
-        crate::support::install_runtime(&cc.egui_ctx);
-        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
-        app.open_bytes(&cc.egui_ctx, "form.pdf", None, bytes).unwrap();
-        app
-    })
 }
 
 /// Registers the bundled Inter-Regular face on page 0 and returns its `(resource, face)` pair.
@@ -52,7 +49,7 @@ fn add_text_with_custom_unicode_font_succeeds_and_roundtrips() {
     // Greek text containing phi (U+03C6) reported in issue #4978 ("γραφή").
     let greek_text = "γραφή (Greek text with φ)";
 
-    // The default path draws Greek with bundled Inter; an explicit custom font still keeps its resource.
+    // The default path draws Greek with bundled Inter (#9016); an explicit custom font still keeps its resource.
     let standard_attempt = AddedText { rect: [40.0, 195.0, 240.0, 220.0], text: greek_text.to_string(), ..Default::default() };
     assert_eq!(pdfcraft_engine::first_undrawable(&standard_attempt), None, "the default font draws Greek with bundled Inter");
 
@@ -181,10 +178,7 @@ fn add_text_ui_draft_with_custom_font_is_not_blocked() {
 #[test]
 fn format_text_font_picker_applies_document_font_to_added_text() {
     let _gpu = gpu();
-    let (app, jobs) = crate::control::app_with_manual_jobs();
-    let mut h = harness_for(app);
-    crate::support::settle_held(&mut h, &jobs);
-    // Keep host font discovery queued. The test only needs the embedded document font.
+    let mut h = harness();
     let id = h.state().views[0].id;
     let (resource, face) = register_inter(&mut h);
 
@@ -197,14 +191,15 @@ fn format_text_font_picker_applies_document_font_to_added_text() {
     assert!(h.execute("edit.edit_text"));
     h.state_mut().views[0].session.content.selected = Some((0, 0));
     h.run_steps(4);
+    // The font field is shut ("Loading fonts…") while the installed fonts are catalogued on a
+    // worker thread, and a list opened before then closes when the catalogue arrives. A runner
+    // that reads many fonts (Windows) is still at it after these frames.
+    crate::support::wait_until(&mut h, "the installed fonts", |app| !app.installed_fonts_pending());
 
-    h.get_by_role_and_label(Role::ComboBox, "Font family").click();
-    // The row and its preview can share the font name. Both are inside the row's pointer target.
-    assert!(
-        crate::support::step_until(&mut h, |h| h.query_all_by_label(&face).next().is_some()),
-        "document font row for {face:?} should appear in Format text"
-    );
-    h.query_all_by_label(&face).next().expect("document font row remains available").click();
+    let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
+    font_node.click();
+    h.run_steps(2);
+    h.query_all_by_label(&face).next().expect("document font row should appear in Format text").click();
     h.run_steps(4);
 
     let added = h.state().session.get(id).unwrap().added().to_vec();

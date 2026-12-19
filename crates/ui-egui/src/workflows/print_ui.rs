@@ -161,6 +161,15 @@ impl PrintTasks {
             Self { listed: Vec::new(), wake, web_job: None, web_failed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), web_last: None }
         }
     }
+
+    /// Whether a print job is still being sent, `printer`'s papers are still being read, or a two-sided
+    /// read is outstanding for any printer: all hold the spooler's PrintTicket provider lock (a two-sided
+    /// read is process-wide, so it counts whichever printer it is for), so the driver's dialog must wait for them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds_spooler(&self, printer: &str) -> bool {
+        let two_sided = self.two_sided.counts();
+        !self.running.is_empty() || self.papers.contains(&printer.to_owned()) || two_sided.queued + two_sided.running > 0
+    }
 }
 
 /// The printers to offer when no [`PrinterSource`] is set: the spooler's, or in a browser its
@@ -863,6 +872,15 @@ mod tests {
         assert!(!PrintDraft::default().job("a.pdf").grayscale);
     }
 
+    /// Print colours as black prints the pages as black and white pictures without Print as
+    /// image.
+    #[test]
+    fn colours_as_black_print_black_and_white_pictures() {
+        let draft = PrintDraft { black_only: true, ..PrintDraft::default() };
+        let raster = draft.settings(1, &[]).unwrap().raster;
+        assert!(raster.is_some_and(|r| r.black_only), "the pages go as black and white pictures");
+    }
+
     #[test]
     fn composed_sheets_keep_exact_scaling_and_the_dialogs_duplex_choice() {
         let draft = PrintDraft { duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
@@ -937,6 +955,22 @@ mod tests {
         d.printer = None;
         d.booklet_subset = BookletSubset::BothSides;
         assert_eq!(d.job("a.pdf").duplex, Some(spool::Duplex::ShortEdge));
+    }
+
+    /// A two-sided read holds the spooler's provider lock for every printer, so Properties waits on
+    /// it even when the printer picked has no paper read or job of its own; the wait ends with the read.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_outstanding_two_sided_read_holds_the_spooler_for_every_printer() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let tasks = PrintTasks::new(jobs.clone(), Wake::none());
+        assert!(!tasks.holds_spooler("Office"));
+
+        tasks.two_sided.submit("Duplexer".into(), Priority::VISIBLE, |_| Some(true));
+        assert!(tasks.holds_spooler("Office"), "a read for another printer is outstanding");
+
+        jobs.run_all();
+        assert!(!tasks.holds_spooler("Office"), "the read has ended");
     }
 
     /// A job being spooled holds the print progress card, counting its sheets as the spooler
