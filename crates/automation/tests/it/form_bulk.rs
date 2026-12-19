@@ -174,3 +174,34 @@ fn button_export_edit_is_one_undo_step_and_survives_save() {
     assert_eq!(check["value"], true);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn do_not_scroll_is_reported_and_script_writes_round_trip() {
+    let (mut a, id, dir) = setup("do-not-scroll");
+    call(&mut a, json!({"doc": id, "field": "alpha", "multiline": true, "required": true}));
+    let inspect = |a: &mut Automation, doc, expected: bool| {
+        let fields = tool(a, "form_fields", json!({"doc": doc}));
+        let fields = fields["fields"].as_array().unwrap();
+        let alpha = fields.iter().find(|f| f["name"] == "alpha").unwrap();
+        let beta = fields.iter().find(|f| f["name"] == "beta").unwrap();
+        assert_eq!(alpha["multiline"], true);
+        assert_eq!(alpha["required"], true);
+        assert_eq!(alpha["do_not_scroll"], expected);
+        assert_eq!(beta["do_not_scroll"], false);
+        let result = tool(a, "js_run", json!({"doc": doc, "script": "getField('alpha').doNotScroll;"}));
+        assert_eq!(result["result"], expected.to_string());
+    };
+    inspect(&mut a, id, false);
+    let out = tool(&mut a, "js_run", json!({"doc": id, "script": "getField('alpha').doNotScroll = true;"}));
+    assert_eq!(out["result"], "true");
+    inspect(&mut a, id, true);
+    tool(&mut a, "edit_undo", json!({"doc": id}));
+    inspect(&mut a, id, false);
+    tool(&mut a, "edit_redo", json!({"doc": id}));
+    tool(&mut a, "doc_save", json!({"doc": id, "path": "saved.pdf"}));
+    let reopened = tool(&mut a, "doc_open", json!({"path": "saved.pdf"}))["doc"].as_u64().unwrap();
+    inspect(&mut a, reopened, true);
+    tool(&mut a, "js_run", json!({"doc": reopened, "script": "getField('alpha').doNotScroll = false;"}));
+    inspect(&mut a, reopened, false);
+    std::fs::remove_dir_all(dir).unwrap();
+}
