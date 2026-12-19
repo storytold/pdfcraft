@@ -466,8 +466,18 @@ impl Automation {
         let sheets = laid_out.len();
         // Where it goes is checked before the Will Print actions run, so a call that can't print
         // doesn't change the document.
+        let record = a.opt_bool("record")?.unwrap_or(false);
         let destination = match (a.opt_str("path")?, printer) {
-            (Some(p), None) => Destination::File(self.resolve(p, true)?),
+            (None, printer) if record => Destination::Record(spool_job(
+                a,
+                resolved_printer.as_deref().or(printer).unwrap_or("default"),
+                self.doc(a)?.name.clone(),
+                duplex,
+                media.as_deref(),
+                settings.raster.as_ref(),
+                &laid_out,
+            )?),
+            (Some(p), None) if !record => Destination::File(self.resolve(p, true)?),
             (None, Some(printer)) => {
                 let actual_printer = resolved_printer.as_deref().unwrap_or(printer);
                 Destination::Printer(spool_job(
@@ -480,8 +490,17 @@ impl Automation {
                     &laid_out,
                 )?)
             }
-            _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
+            _ => {
+                return Err(bad(
+                    "pass either path (save the print-ready PDF), printer (a name from printers, or \"default\"), or record (the recording printer, without path)",
+                ));
+            }
         };
+        // A recorder already at its job or byte limit refuses before the actions can change anything.
+        // A job too big for the room left is only refused after them, once its size is known.
+        if matches!(destination, Destination::Record(_)) && !self.recorder.has_room() {
+            return Err(failed("the recording printer is full; save or clear its recordings with print_recordings"));
+        }
         // The document's Will Print actions run first: what they change is printed (#269).
         let scripts = if self.doc(a)?.allows_printing() {
             self.session.run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint)
@@ -509,6 +528,35 @@ impl Automation {
                 let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
                 out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
             }
+            Destination::Record(mut job) => {
+                keep_printer_chosen(&mut job, printer.is_some());
+                // The copy the spooler would get on this system; no driver is asked, so none is
+                // flattened for.
+                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, false);
+                let recording = print::record::record(&bytes, &job, &self.recorder).map_err(|e| failed(e.to_string()))?;
+                out["recording"] = serde_json::to_value(&*recording).map_err(|e| failed(e.to_string()))?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The recording printer's jobs this session, without their PDFs; with `save_dir`, each job's
+    /// PDF and a summary written there; with `clear`, the recorder emptied afterwards.
+    pub(crate) fn print_recordings(&mut self, a: &Args) -> Result<Value> {
+        // Every argument is read before anything is written.
+        let clear = a.opt_bool("clear")?.unwrap_or(false);
+        let save_dir = a.opt_str("save_dir")?;
+        let jobs = self.recorder.recordings();
+        let listed: Vec<&print::record::Recording> = jobs.iter().map(|job| &**job).collect();
+        let mut out = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": listed });
+        if let Some(dir) = save_dir {
+            let dir = self.resolve(dir, true)?;
+            std::fs::create_dir_all(&dir).map_err(|e| failed(e.to_string()))?;
+            let files = save_recordings(&dir, &jobs)?;
+            out["files"] = json!(files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>());
+        }
+        if clear {
+            self.recorder = print::record::Recorder::new();
         }
         Ok(out)
     }
@@ -533,10 +581,12 @@ impl Automation {
     }
 }
 
-/// Where `doc_print` sends the sheets: a print-ready PDF file, or a printer's queue.
+/// Where `doc_print` sends the sheets: a print-ready PDF file, a printer's queue, or the
+/// recording printer.
 enum Destination {
     File(std::path::PathBuf),
     Printer(spool::Job),
+    Record(spool::Job),
 }
 
 /// "WxH" with a unit (in, mm, cm or pt) as a portrait paper size in points; each side 1 to 200
@@ -552,9 +602,87 @@ fn paper_size(spec: &str) -> Option<(f64, f64)> {
     Some((w.min(h), w.max(h)))
 }
 
+/// A printer named for its paper and two-sided default counts as chosen in a recording, "default"
+/// too when the system has no default queue (which `spool_job` turns into no printer at all). The
+/// recorder never keeps the name.
+fn keep_printer_chosen(job: &mut spool::Job, named: bool) {
+    if named && job.printer.as_deref().is_none_or(str::is_empty) {
+        job.printer = Some("default".into());
+    }
+}
+
+/// Writes each job's PDF as `job-<n>.pdf` and every job's summary as `recording.json` in `dir`.
+/// A name already taken, by a file or a link, moves on to `job-<n> (2).pdf` and so on, so nothing
+/// is replaced or written through a link; `recording.json` names each PDF as written.
+fn save_recordings(dir: &std::path::Path, jobs: &[std::sync::Arc<print::record::Recording>]) -> Result<Vec<std::path::PathBuf>> {
+    let write = |stem: String, ext: &str, bytes: &[u8]| {
+        let first = dir.join(format!("{stem}.{ext}"));
+        let others = (2..=1000).map(|n| dir.join(format!("{stem} ({n}).{ext}")));
+        crate::batch::write_new_first(dir, std::iter::once(first).chain(others), bytes)?
+            .ok_or_else(|| failed(format!("all 1000 names for {stem}.{ext} are taken")))
+    };
+    let mut written = Vec::new();
+    let mut listed = Vec::new();
+    for (n, job) in jobs.iter().enumerate() {
+        let path = write(format!("job-{}", n.saturating_add(1)), "pdf", &job.pdf)?;
+        let name = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        listed.push(json!({ "pdf": name, "job": &**job }));
+        written.push(path);
+    }
+    let summary = json!({ "what": print::record::SUBMITTED_ONLY, "jobs": listed });
+    let text = serde_json::to_string_pretty(&summary).map_err(|e| failed(e.to_string()))?;
+    written.push(write("recording".into(), "json", text.as_bytes())?);
+    Ok(written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A named printer is recorded as chosen whether or not the system has a default queue to
+    /// stand for "default"; an unnamed job stays unchosen.
+    #[test]
+    fn a_named_printer_is_chosen_with_or_without_a_default_queue() {
+        let job = |printer: Option<&str>| spool::Job { printer: printer.map(String::from), ..Default::default() };
+        let mut no_queue = job(None);
+        keep_printer_chosen(&mut no_queue, true);
+        assert!(no_queue.printer.is_some());
+        let mut queue = job(Some("Some Queue"));
+        keep_printer_chosen(&mut queue, true);
+        assert_eq!(queue.printer.as_deref(), Some("Some Queue"));
+        let mut unnamed = job(None);
+        keep_printer_chosen(&mut unnamed, false);
+        assert!(unnamed.printer.is_none());
+    }
+
+    /// A job with Windows driver-dialog settings says so the same way in the recording returned at
+    /// once, in the recorder's list and in the saved summary, and none of them keeps the bytes.
+    #[test]
+    fn a_recording_says_the_same_about_driver_settings_everywhere() {
+        let mut bytes = vec![0u8; 220];
+        let device: Vec<u8> = "ZZ-SETTINGS-MARK".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        bytes[..device.len()].copy_from_slice(&device);
+        bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+        let dev_mode = craft_print::rgb::DevMode::from_bytes(bytes).unwrap();
+        let job = spool::Job {
+            printer: Some("ZZ-TEST".into()),
+            driver_settings: Some(craft_print::DriverSettings::new("ZZ-TEST", dev_mode)),
+            ..spool::Job::default()
+        };
+        let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n";
+        let recorder = print::record::Recorder::new();
+        let at_once = print::record::record(pdf, &job, &recorder).unwrap();
+        let listed = recorder.recordings();
+        let dir = tempfile::tempdir().unwrap();
+        save_recordings(dir.path(), &listed).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("recording.json")).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        assert!(at_once.settings.driver_settings, "the result says the job had driver settings");
+        assert!(listed[0].settings.driver_settings, "the recorder's list says so too");
+        assert_eq!(saved["jobs"][0]["job"]["settings"]["driver_settings"], true, "and the saved summary");
+        assert!(std::sync::Arc::ptr_eq(&at_once, &listed[0]), "the result is the recorder's own record");
+        assert!(!text.contains("ZZ-SETTINGS-MARK") && !at_once.summary_json().contains("ZZ-SETTINGS-MARK"), "no settings bytes are kept");
+    }
 
     /// #2707: a booklet sets two-sided itself whatever `duplex` asks; a bad name is still an error.
     /// #5772: its both sides leave two-sided to a driver that doesn't take the setting, and only
