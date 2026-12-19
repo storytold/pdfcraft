@@ -107,21 +107,31 @@ fn test_module_files(path: &Path, source: &str) -> Vec<PathBuf> {
         _ => parent.join(path.file_stem().unwrap_or_default()),
     };
     let mut found = Vec::new();
+    // Only code counts, as in [`code_lines`]: a comment after the attribute hides nothing, and an
+    // attribute in a comment is none.
+    let mut text = Text::default();
     let mut lines = source.lines().map(str::trim);
     while let Some(line) = lines.next() {
-        if line != "#[cfg(test)]" {
+        let mut braces = Braces { text, ..Braces::default() };
+        let code = braces.count(line);
+        text = braces.text;
+        if code.trim() != "#[cfg(test)]" {
             continue;
         }
         // The item is the first line of code past the attributes; it declares a file when its code
         // ends in `;`.
-        let mut braces = Braces::default();
-        let Some(item) = lines.by_ref().find(|l| {
-            braces.count(l);
-            braces.code && !l.starts_with("#[")
-        }) else {
-            break;
-        };
-        let name = declared_module(item).map(|rest| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default());
+        let mut braces = Braces { text, ..Braces::default() };
+        let mut item = None;
+        for l in lines.by_ref() {
+            let code = braces.count(l);
+            if braces.code && !code.trim().starts_with("#[") {
+                item = Some(code);
+                break;
+            }
+        }
+        text = braces.text;
+        let Some(item) = item else { break };
+        let name = declared_module(item.trim()).map(|rest| rest.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default());
         if let Some(name) = name.filter(|name| braces.delimited && !name.is_empty()) {
             found.push(dir.join(format!("{name}.rs")));
             found.push(dir.join(name).join("mod.rs"));
@@ -140,8 +150,8 @@ fn declared_module(item: &str) -> Option<&str> {
     rest.strip_prefix("mod ")
 }
 
-/// The function a `fn` line declares, laid out as rustfmt does.
-fn declares(line: &str) -> Option<&str> {
+/// An item line past `pub`, `pub(…)`, `const`, `async` and `unsafe`.
+fn past_qualifiers(line: &str) -> &str {
     let mut rest = line;
     loop {
         let before = rest;
@@ -152,11 +162,22 @@ fn declares(line: &str) -> Option<&str> {
             rest = rest.strip_prefix(prefix).unwrap_or(rest);
         }
         if rest == before {
-            break;
+            return rest;
         }
     }
-    let rest = rest.strip_prefix("fn ")?;
+}
+
+/// The function a `fn` line declares, laid out as rustfmt does.
+fn declares(line: &str) -> Option<&str> {
+    let rest = past_qualifiers(line).strip_prefix("fn ")?;
     rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).map(|end| &rest[..end])
+}
+
+/// Whether an item line declares a function, type or `impl`, whose header rustfmt may lay out over
+/// lines that end in `,`: a `where` clause's bounds and long generics. Such a `,` doesn't end it.
+fn has_header(line: &str) -> bool {
+    let keyword = past_qualifiers(line).split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or_default();
+    matches!(keyword, "fn" | "impl" | "struct" | "enum" | "union" | "trait" | "type")
 }
 
 fn indent(line: &str) -> usize {
@@ -181,14 +202,16 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
         if trimmed == "#[cfg(test)]" {
             // The test item, and only it: up to a line whose code ends in `;` or `,` (a statement, a
             // field, a variant, an arm) before any brace opens, or to the line that closes every
-            // brace it opened. A `}` that would close more than the item opened belongs to the code
+            // brace it opened. In the header of a function, type or `impl` ([`has_header`]) only
+            // `;` ends it. A `}` that would close more than the item opened belongs to the code
             // around it, and is left to it. Only code counts ([`Braces`]): a comment never ends an
             // item, and a line with only a comment never does.
             let mut braces = Braces { text, ..Braces::default() };
+            let mut header = None;
             while let Some(&(_, l)) = lines.peek() {
                 let l = l.trim();
                 let mut next = braces.clone();
-                next.count(l);
+                let code = next.count(l);
                 if next.closes_outside {
                     break;
                 }
@@ -198,7 +221,12 @@ fn code_lines(source: &str) -> Vec<(usize, Option<String>, String)> {
                     continue;
                 }
                 braces = next;
-                if braces.closed() || (!braces.opened && braces.delimited) {
+                let code = code.trim();
+                if braces.code && header.is_none() {
+                    header = Some(has_header(code));
+                }
+                let delimited = braces.delimited && !(header == Some(true) && code.ends_with(','));
+                if braces.closed() || (!braces.opened && delimited) {
                     break;
                 }
             }
@@ -847,6 +875,59 @@ fn f(d: &Dict) {
         for name in ["tests", "more_tests"] {
             assert!(found.contains(&Path::new("src").join(format!("{name}.rs"))), "{name} not found in {found:?}");
         }
+    }
+
+    #[test]
+    fn a_test_module_file_is_found_from_code_alone() {
+        // A comment after the attribute hides no declaration, and an attribute inside a comment
+        // makes none: `real` is declared, after the comment, as production code.
+        let source = "#[cfg(test)] // probes\nmod probe;\n\n/*\n#[cfg(test)]\nmod real;\n*/\nmod real;\n";
+        let found = test_module_files(Path::new("src/lib.rs"), source);
+        assert!(found.contains(&Path::new("src").join("probe.rs")), "probe not found in {found:?}");
+        assert!(!found.contains(&Path::new("src").join("real.rs")), "a commented-out attribute counted: {found:?}");
+    }
+
+    #[test]
+    fn a_test_item_with_a_where_clause_or_generics_over_lines_leaves_out_all_of_itself() {
+        // rustfmt puts a `where` clause's bounds and long generics on lines of their own, each
+        // ending in `,`; the item goes on to its body. A declaration with no body still ends at `;`.
+        let found = keys(
+            r#"
+#[cfg(test)]
+fn helper<T>(d: &Dict) -> T
+where
+    T: Clone,
+{
+    d.name(b"InTest");
+}
+
+fn first(d: &Dict) {
+    let a = d.name(b"First");
+}
+
+#[cfg(test)]
+pub(crate) fn generic<
+    T: Clone,
+>(d: &Dict) {
+    d.name(b"InTest");
+}
+
+fn second(d: &Dict) {
+    let a = d.name(b"Second");
+}
+
+trait Probe {
+    #[cfg(test)]
+    fn probe<T>(&self)
+    where
+        T: Clone;
+    fn third(&self, d: &Dict) {
+        let a = d.name(b"Third");
+    }
+}
+"#,
+        );
+        assert_eq!(found, ["First", "Second", "Third"]);
     }
 
     #[test]
