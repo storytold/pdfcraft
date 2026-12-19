@@ -39,7 +39,15 @@ impl PdfCraftApp {
                 view.session.texts.get(&page).and_then(|t| t.glyphs.get(g)).map(|g| [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0])
             };
             let (Some(start), Some(end)) = (centre(range.start), centre(range.end.saturating_sub(1))) else { return };
-            (vec![page], Which::At { page, start, end }, None)
+            // The find bar's matches on that page, so the paragraph's own are paired with them.
+            let on_page: Vec<_> = find
+                .matches
+                .matches()
+                .iter()
+                .filter(|m| m.page == page)
+                .map(|m| view.session.texts.get(&page).and_then(|t| pdfcraft_engine::find_replace::match_ends(t, &m.range)))
+                .collect();
+            (vec![page], Which::At { page, start, end }, Some(std::collections::BTreeMap::from([(page, on_page)])))
         };
         let plan = match doc.plan_replace(&pages, &query, which, found.as_ref()) {
             Ok(plan) => plan,

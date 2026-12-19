@@ -12,6 +12,22 @@ fn numbered_pages(n: usize) -> Vec<u8> {
         let body = format!("BT /F1 24 Tf 20 150 Td (Page {}) Tj ET", i + 1);
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
     }
+    pdf_of(&objs)
+}
+
+/// One page drawing `body` (a content stream) with `/F1`, Helvetica in WinAnsiEncoding.
+fn one_page(body: &str) -> Vec<u8> {
+    pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ])
+}
+
+/// A PDF file of `objs`, numbered from 1.
+fn pdf_of(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -605,6 +621,17 @@ fn replace_all_reports_a_page_whose_text_cannot_be_read() {
         a.text_replace_with(&Args(&json!({ "doc": id.0, "find": "Page", "replace": "Sheet", "all": false, "pages": [2, 3] })), &mut extract).unwrap();
     assert_eq!((r["replaced"].clone(), r["changed"].clone(), r["skipped_by"]["refused"].clone()), (json!(0), json!(false), json!(1)), "{r}");
     assert!(r["refusals"][0].as_str().unwrap().starts_with("page 2:"), "{r}");
+}
+
+/// Replacing the first match through the tool: the find bar reads the accent drawn on its own as one accented letter,
+/// so its first "Cristóbal" is one the paragraph's editable text doesn't hold. It is refused, and the second is kept.
+#[test]
+fn replace_first_refuses_a_match_the_paragraph_does_not_hold() {
+    let mut a = Automation::new();
+    let body = "BT /F1 12 Tf 20 150 Td [(Crist) (\\264) 444.5 (obal and Crist\\363bal)] TJ ET";
+    let id = a.session.open("accent.pdf", None, Arc::new(one_page(body)), None).unwrap();
+    let r = a.text_replace(&Args(&json!({ "doc": id.0, "find": "Crist\u{f3}bal", "replace": "Paul", "all": false }))).unwrap();
+    assert_eq!((r["replaced"].clone(), r["changed"].clone(), r["skipped_by"]["not_editable"].clone()), (json!(0), json!(false), json!(1)), "{r}");
 }
 
 /// A stronger `target_bytes` step whose smaller copy does not reopen ends the attempts, and the

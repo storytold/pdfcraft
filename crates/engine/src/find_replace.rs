@@ -186,13 +186,16 @@ impl Document {
             let blocks = match pdfcraft_edit::text_blocks(&work, page) {
                 Ok(blocks) => blocks,
                 Err(e) => {
-                    refused(&mut out, found.and_then(|f| f.get(&page)).map_or(0, Vec::len), page, e.to_string());
+                    // One highlighted match is replaced; all of them are counted.
+                    let count = if matches!(which, Which::At { .. }) { 1 } else { found.and_then(|f| f.get(&page)).map_or(0, Vec::len) };
+                    refused(&mut out, count, page, e.to_string());
                     continue;
                 }
             };
             let matches: Vec<Vec<Range<usize>>> = blocks.iter().map(|b| find(&b.editor_text, query, usize::MAX)).collect();
             // Paragraph `k`'s matches to replace now.
             let mut chosen: BTreeMap<usize, Vec<Range<usize>>> = BTreeMap::new();
+            let on_page = found.and_then(|f| f.get(&page)).map(Vec::as_slice);
             match which {
                 Which::All => {
                     let held = matches.iter().fold(0usize, |a, m| a.saturating_add(m.len()));
@@ -211,7 +214,7 @@ impl Document {
                     }
                     chosen.extend(matches.into_iter().enumerate().filter(|(_, m)| !m.is_empty()));
                 }
-                Which::At { start, end, .. } => match at(self, &work, page, &blocks, &matches, start, end) {
+                Which::At { start, end, .. } => match at(self, &work, page, &blocks, &matches, on_page, [start, end]) {
                     Ok((k, m)) => {
                         chosen.insert(k, vec![m]);
                     }
@@ -324,15 +327,18 @@ fn crosses(blocks: &[pdfcraft_edit::TextBlock], holds: impl Fn(&pdfcraft_edit::T
 }
 
 /// The paragraph match the find bar's match at `start` … `end` (view space) is: the paragraph
-/// whose box holds both, and its match nearest `start`.
+/// whose box holds both, and its match nearest `start`. With the find bar's matches on the page (`found`), the
+/// paragraph's matches are paired with those the find bar has in it, by order, and the one paired with the
+/// highlighted match is the one replaced; when the counts differ the paragraph's text doesn't hold the
+/// highlighted match as the find bar reads it, and it is refused ([`Skip::NotEditable`]).
 fn at(
     doc: &Document,
     cos: &pdfcraft_cos::Document,
     page: usize,
     blocks: &[pdfcraft_edit::TextBlock],
     matches: &[Vec<Range<usize>>],
-    start: [f32; 2],
-    end: [f32; 2],
+    found: Option<&[Option<[[f32; 2]; 2]>]>,
+    [start, end]: [[f32; 2]; 2],
 ) -> Result<(usize, Range<usize>), Skip> {
     let info = doc.info.pages.get(page).ok_or(Skip::NotEditable)?;
     let view = |x: f64, y: f64| info.user_to_view(x as f32, y as f32);
@@ -360,7 +366,17 @@ fn at(
         }
     }
     match best {
-        Some((_, k, r)) if blocks.get(k).is_some_and(|b| holds(b, end)) => Ok((k, r)),
+        Some((_, k, r)) if blocks.get(k).is_some_and(|b| holds(b, end)) => {
+            let (Some(found), Some(b)) = (found, blocks.get(k)) else { return Ok((k, r)) };
+            let here: Vec<&[[f32; 2]; 2]> = found.iter().flatten().filter(|[s, e]| holds(b, *s) && holds(b, *e)).collect();
+            let own = matches.get(k).map_or(&[][..], Vec::as_slice);
+            if here.len() != own.len() {
+                return Err(Skip::NotEditable);
+            }
+            let away = |m: &[[f32; 2]; 2]| (m[0][0] - start[0]).hypot(m[0][1] - start[1]);
+            let i = here.iter().enumerate().min_by(|a, b| away(a.1).total_cmp(&away(b.1))).map(|(i, _)| i).ok_or(Skip::NotEditable)?;
+            own.get(i).map(|r| (k, r.clone())).ok_or(Skip::NotEditable)
+        }
         Some(_) => Err(Skip::SpansParagraphs),
         None if blocks.iter().any(|b| holds(b, start)) && blocks.iter().any(|b| holds(b, end) && !holds(b, start)) => Err(Skip::SpansParagraphs),
         None => Err(Skip::NotEditable),

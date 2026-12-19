@@ -308,6 +308,21 @@ fn the_highlighted_match_is_the_one_replaced() {
     assert_eq!(plan.skipped, BTreeMap::from([(Skip::NotEditable, 1)]));
 }
 
+/// The find bar reads an accent drawn on its own over its letter as one accented letter, so it has two matches in a
+/// paragraph whose editable text holds one: replacing the first must not change the second.
+#[test]
+fn a_highlighted_match_the_paragraph_does_not_hold_is_refused_not_moved_to_another() {
+    let (s, id) = open(pdf("BT /F1 12 Tf 72 700 Td [(Crist) (\\264) 444.5 (obal and Crist\\363bal)] TJ ET"));
+    let q = query("Crist\u{f3}bal", "Paul");
+    let text = page_text(&s, id, 0);
+    let bar = text.find_opts(&q.find, q.case_sensitive, q.whole_words);
+    assert_eq!(bar.len(), 2, "the find bar has both");
+    let [start, end] = match_ends(&text, &bar[0]).unwrap();
+    let plan = s.get(id).unwrap().plan_replace(&[0], &q, Which::At { page: 0, start, end }, Some(&found(&text, &q))).unwrap();
+    assert_eq!((plan.replaced, plan.edit.is_none()), (0, true), "{plan:?}");
+    assert_eq!(plan.skipped, BTreeMap::from([(Skip::NotEditable, 1)]));
+}
+
 #[test]
 fn first_replaces_only_the_first_match_in_document_order() {
     let (mut s, id) = open(crate::tests::fixture(2));
