@@ -36,6 +36,11 @@ pub(crate) struct ObjectSelection {
     selected: Vec<EditableObject>,
     /// Expected geometry after our own edit, for remapping indexes that grouping can change.
     pending: Option<Vec<EditableObject>>,
+    /// The generation that produced the pending references, when they were read after the edit.
+    pending_generation: Option<u64>,
+    /// The pending graphic comes from a handoff around a text edit: find it again by its unchanged
+    /// geometry, never by its old index.
+    pending_by_geometry: bool,
     /// The pending graphic is found again by its place in the drawing order, not by its box: a
     /// resize past the crop box is listed clipped to it.
     pending_by_index: bool,
@@ -86,7 +91,7 @@ impl ObjectSelection {
     /// Select what a paste added to `page`, as Acrobat selects pasted objects: the objects of
     /// `after` (the page's inventory with the paste) that `before` (without it) didn't have. They
     /// are taken at the next `prepare`, which sees the new document generation.
-    pub(crate) fn select_pasted(&mut self, page: usize, before: &[EditableObject], after: Vec<EditableObject>) {
+    pub(crate) fn select_pasted(&mut self, page: usize, before: &[EditableObject], after: Vec<EditableObject>, generation: u64) {
         let same = |a: &EditableObject, b: &EditableObject| {
             a.target.kind == b.target.kind
                 && a.content_type == b.content_type
@@ -108,6 +113,7 @@ impl ObjectSelection {
         if !added.is_empty() && added.len() <= MAX_MOVE_OBJECTS {
             self.page = Some(page);
             self.pending = Some(added);
+            self.pending_generation = Some(generation);
         }
     }
 
@@ -132,6 +138,8 @@ impl ObjectSelection {
         self.page = None;
         self.selected.clear();
         self.pending = None;
+        self.pending_generation = None;
+        self.pending_by_geometry = false;
         self.pending_by_index = false;
         self.pending_move = false;
         self.select_paragraph = None;
@@ -154,6 +162,8 @@ impl ObjectSelection {
             self.cache.clear();
             self.recent.clear();
             let expected = self.pending.take();
+            let pending_generation = self.pending_generation.take();
+            let pending_by_geometry = std::mem::take(&mut self.pending_by_geometry);
             let _ = std::mem::take(&mut self.pending_by_index);
             let _ = std::mem::take(&mut self.pending_move);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
@@ -162,7 +172,20 @@ impl ObjectSelection {
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
+                        let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
                         if old.target.kind == ObjectKind::Graphic {
+                            // Post-paste references already belong to the new generation.
+                            if pending_generation == Some(generation) {
+                                return o.target == old.target && o.content_type == old.content_type;
+                            }
+                            // A handoff around a text edit has no move report: only unchanged
+                            // geometry can find the clicked graphic, never its old index.
+                            if pending_by_geometry {
+                                return o.target.kind == ObjectKind::Graphic
+                                    && o.content_type == old.content_type
+                                    && o.text == old.text
+                                    && near(old.rect);
+                            }
                             // A graphic is found again only through the verified report of the edit:
                             // its index, or the box it was listed with, is not its identity.
                             let target = moved_graphics
@@ -170,7 +193,6 @@ impl ObjectSelection {
                                 .and_then(|(_, new_index)| *new_index);
                             return target.is_some_and(|index| o.target == ObjectTarget { kind: ObjectKind::Graphic, index });
                         }
-                        let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
                         o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
                     let object = matches.next()?;
@@ -190,6 +212,8 @@ impl ObjectSelection {
         } else {
             // A refused edit keeps the generation and the original selection.
             self.pending = None;
+            self.pending_generation = None;
+            self.pending_by_geometry = false;
             self.pending_by_index = false;
             self.pending_move = false;
         }
@@ -220,6 +244,8 @@ impl ObjectSelection {
                 }
             }
         }
+        self.pending_generation = None;
+        self.pending_by_geometry = false;
         self.pending_by_index = false;
         self.pending_move = true;
         self.pending = Some(expected);
@@ -551,6 +577,8 @@ pub(crate) fn object_controls(
                 expected.rect = *rect;
             }
             session.objects.pending = Some(vec![expected]);
+            session.objects.pending_generation = None;
+            session.objects.pending_by_geometry = false;
             session.objects.pending_by_index = true;
             return Some(edit);
         }
@@ -745,6 +773,8 @@ pub(crate) fn objects_press(session: &mut PageSession, doc: &Document, _info: &D
                     if let Some(object) = object {
                         session.objects.page = Some(page);
                         session.objects.pending = Some(vec![object]);
+                        session.objects.pending_generation = None;
+                        session.objects.pending_by_geometry = true;
                     }
                     session.pending_page = Some((page, None));
                     return commit;

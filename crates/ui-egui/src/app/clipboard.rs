@@ -420,13 +420,14 @@ impl PdfCraftApp {
             return false;
         }
         let graphics_listed = self.session.get(id).and_then(|d| d.object_inventory(page).ok()).is_some_and(|inv| !inv.graphics_omitted);
+        let after_generation = self.session.get(id).map(|d| d.edit_generation());
         let after = self.session.get(id).map(|d| d.editable_objects(page));
         let lost_graphics = match (&after, graphics_listed) {
             (Some(Ok(after)), true) => pdfcraft_engine::pasted_graphics_loss(&before, after, &pasted_graphics, offset, page_crop),
             _ => pdfcraft_engine::PastedGraphicsLoss { placement: 0, selection: 0 },
         };
-        if let (Some(Ok(after)), Some(view)) = (after, self.views.get_mut(i)) {
-            view.session.objects.select_pasted(page, &before, after);
+        if let (Some(Ok(after)), Some(view), Some(generation)) = (after, self.views.get_mut(i), after_generation) {
+            view.session.objects.select_pasted(page, &before, after, generation);
         }
         if contains_graphic && !graphics_listed {
             self.notify(

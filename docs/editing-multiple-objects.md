@@ -50,7 +50,10 @@ nested artwork and resources. A graphic is either a whole `q … Q` scope that p
 (its separate fills stay one icon), or one path painted in a scope shared with text or pictures.
 Clip-only paths and artwork covering most of the page are background, not selectable items.
 Added items appear once in the selection inventory. Selections stay on one page and contain at
-most 1,000 items; pages with more than 10,000 recognised objects are refused for group selection.
+most 1,000 items. Pages with more than 10,000 recognised objects are refused for group selection
+when the overflow is among non-graphic objects; when the overflow is among graphics, the graphics
+are omitted while listed text and images remain selectable. Automation requests with `all: true`
+are refused whenever the inventory limit is exceeded.
 Content streams must decode completely within 64 MiB each and 128 MiB per page, with a 1,024-level
 graphics-state limit and 100,000 content operations. These limits apply to both the original page
 and the moved or resized result; unreadable or missing streams are refused. Moving between pages,

@@ -189,6 +189,9 @@ fn state_operator(op: &[u8]) -> bool {
     )
 }
 
+/// The largest path operand the content reader accepts when copying artwork.
+const MAX_CONTENT_COORDINATE: f64 = 1e12;
+
 /// Emit the source-page crop path in the coordinate system `ctm` (the wrapper's `q` is already out).
 fn push_crop(out: &mut Vec<Op>, ctm: Matrix, ctm_ok: bool, crop: [f64; 4]) -> Result<(), EditError> {
     let Some(inverse) = ctm_ok.then(|| ctm.invert()).flatten() else {
@@ -196,7 +199,7 @@ fn push_crop(out: &mut Vec<Op>, ctm: Matrix, ctm_ok: bool, crop: [f64; 4]) -> Re
     };
     let [x0, y0, x1, y1] = crop;
     let corners = [inverse.apply(x0, y0), inverse.apply(x1, y0), inverse.apply(x1, y1), inverse.apply(x0, y1)];
-    if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+    if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite() && x.abs() <= MAX_CONTENT_COORDINATE && y.abs() <= MAX_CONTENT_COORDINATE) {
         return Err(EditError::Invalid("the copied objects can't be clipped to the source page".into()));
     }
     out.extend(corners.iter().enumerate().map(|(n, (x, y))| Op::new(if n == 0 { "m" } else { "l" }, vec![Object::Real(*x), Object::Real(*y)])));
@@ -225,7 +228,7 @@ fn path_in_ctm(path: &[(Op, Option<Matrix>)], ctm: Option<Matrix>) -> Result<Vec
                 .iter()
                 .flat_map(|op| op.operands.iter())
                 .filter_map(|operand| operand.as_f64())
-                .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
+                .any(|v| !v.is_finite() || v.abs() > MAX_CONTENT_COORDINATE)
             {
                 return Err(out_of_range());
             }
@@ -253,7 +256,7 @@ fn replay(
     let mut q_end = BTreeMap::new();
     let mut q_parent = BTreeMap::new();
     let mut q_stack = Vec::new();
-    for (i, op) in ops.iter().enumerate().take(last.saturating_add(1)) {
+    for (i, op) in ops.iter().enumerate() {
         if op.is("q") {
             q_parent.insert(i, q_stack.last().copied());
             q_stack.push(i);

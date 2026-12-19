@@ -2803,6 +2803,113 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
+/// Replay the graphics-state transforms from `from` through `to`, optionally replacing and/or
+/// inserting one `cm`, starting with `base` as the CTM.
+fn replay_image_ctm(
+    ops: &[Op],
+    from: usize,
+    to: usize,
+    base: Matrix,
+    replace: Option<(usize, Matrix)>,
+    insert: Option<(usize, Matrix)>,
+) -> Option<Matrix> {
+    let mut ctm = base;
+    let mut stack = Vec::new();
+    for i in from..=to {
+        if let Some((at, matrix)) = insert
+            && at == i
+        {
+            ctm = matrix.then(&ctm);
+        }
+        if let Some((at, matrix)) = replace
+            && at == i
+        {
+            if !ops.get(i)?.is("cm") {
+                return None;
+            }
+            ctm = matrix.then(&ctm);
+            continue;
+        }
+        let op = ops.get(i)?;
+        match op.op.as_slice() {
+            b"q" => stack.push(ctm),
+            b"Q" => ctm = stack.pop()?,
+            b"cm" => {
+                let matrix = Matrix(op.nums::<6>()?);
+                matrix.0.iter().all(|v| v.is_finite()).then_some(())?;
+                ctm = matrix.then(&ctm);
+            }
+            _ => {}
+        }
+    }
+    Some(ctm)
+}
+
+/// Whether the final image CTM changed by exactly the requested user-space translation.
+fn image_move_preserved(old: Matrix, new: Matrix, offset: [f64; 2]) -> bool {
+    let expected = old.then(&Matrix([1.0, 0.0, 0.0, 1.0, offset[0], offset[1]]));
+    let scale = offset[0].abs().max(offset[1].abs()).max(1.0);
+    let tolerance = 1e-7 * scale;
+    new.0.iter().zip(&expected.0).all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance)
+}
+
+/// Whether folding `folded` in place of `old_cm` keeps the final image placement moved by `offset`.
+fn folded_move_preserved(
+    ops: &[Op],
+    from: usize,
+    target: usize,
+    scope: Matrix,
+    at: usize,
+    old_cm: Matrix,
+    folded: Matrix,
+    enclosing: bool,
+    offset: [f64; 2],
+) -> bool {
+    let (from, base) = if enclosing {
+        let Some(outer) = old_cm.invert().map(|inverse| inverse.then(&scope)) else { return false };
+        (at, outer)
+    } else {
+        (from, scope)
+    };
+    let Some(old) = replay_image_ctm(ops, from, target, base, None, None) else { return false };
+    let Some(new) = replay_image_ctm(ops, from, target, base, Some((at, folded)), None) else { return false };
+    image_move_preserved(old, new, offset)
+}
+
+/// Insert the translation after the leading transforms and before any clip, refusing if that
+/// placement does not preserve the requested move.
+fn insert_move_fallback(
+    ops: &[Op],
+    start: usize,
+    target: usize,
+    scope: Matrix,
+    offset: [f64; 2],
+    local: Matrix,
+    inserts: &mut std::collections::BTreeMap<usize, Matrix>,
+    wrapped: &mut std::collections::BTreeSet<usize>,
+) -> Result<(), EditError> {
+    let mut at = if start == target { target } else { start + 1 };
+    if start != target {
+        while at < target && ops.get(at).is_some_and(|op| op.is("cm")) {
+            at += 1;
+        }
+    }
+    let Some(old) = replay_image_ctm(ops, start, target, scope, None, None) else {
+        return Err(EditError::Invalid("the image transform cannot be read".into()));
+    };
+    let Some(new) = replay_image_ctm(ops, start, target, scope, None, Some((at, local))) else {
+        return Err(EditError::Invalid("the image move cannot be placed accurately".into()));
+    };
+    if !image_move_preserved(old, new, offset) {
+        return Err(EditError::Invalid("the image move cannot be placed accurately".into()));
+    }
+    if start == target {
+        wrapped.insert(at);
+    }
+    inserts.entry(at).or_insert(local);
+    Ok(())
+}
+
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
 /// Splice only the chosen Do operators and preserve all other bytes and stream dictionaries.
 pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize], offset: [f64; 2]) -> Result<(), EditError> {
@@ -2842,6 +2949,9 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
     let mut crop_starts = std::collections::BTreeMap::new();
     let mut crop_ends = std::collections::BTreeSet::new();
     let mut folds = std::collections::BTreeMap::new();
+    // An image with no `q … Q` of its own gets one, so the `cm` cannot outlive its `Do`.
+    let mut inserts = std::collections::BTreeMap::new();
+    let mut wrapped = std::collections::BTreeSet::new();
     for image in images.iter().filter(|image| image.has_editor_crop()) {
         let Some(&(_, _, offset)) = plans.get(&image.op) else { continue };
         let Some((start, end, placement)) = scopes_of.get(&image.op).and_then(|scopes| scopes.transform_scope(image.op)) else {
@@ -2862,14 +2972,18 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         };
         // An enclosing cm is before the captured placement; an inside-scope cm is after it.
         // Their multiplication orders differ when that cm scales or shears a translation.
-        let folded = enclosing_transform(&ops, start, end, hidden)
-            .map(|(at, cm)| (at, local.then(&cm)))
-            .or_else(|| leading_transform().map(|(at, cm)| (at, cm.then(&local))));
-        if let Some((at, folded)) = folded {
+        let enclosing = enclosing_transform(&ops, start, end, hidden).map(|(at, cm)| (at, cm, local.then(&cm), true));
+        let leading = leading_transform().map(|(at, cm)| (at, cm, cm.then(&local), false));
+        let folded = enclosing.or(leading);
+        if let Some((at, cm, folded, enclosing)) = folded {
             if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
                 return Err(EditError::Invalid("the image move is too large".into()));
             }
-            folds.insert(at, folded);
+            if folded_move_preserved(&ops, start, image.op, placement, at, cm, folded, enclosing, offset) {
+                folds.insert(at, folded);
+            } else {
+                insert_move_fallback(&ops, start, image.op, placement, offset, local, &mut inserts, &mut wrapped)?;
+            }
         } else {
             crop_starts.insert(start, local);
             crop_ends.insert(end);
@@ -2883,9 +2997,6 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
     // translation just inside its own graphics-state scope, exactly as a single-image move does.
     // Folding into the `cm` an earlier move left there keeps repeated moves from adding an
     // operator each time.
-    let mut inserts = std::collections::BTreeMap::new();
-    // An image with no `q … Q` of its own gets one, so the `cm` cannot outlive its `Do`.
-    let mut wrapped = std::collections::BTreeSet::new();
     for (target, (_, placement, _)) in &plans {
         let (start, end, scope) = scopes_of.get(target).and_then(|scopes| scopes.transform_scope(*target)).unwrap_or((*target, *target, *placement));
         let inverse = scope.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
@@ -2895,7 +3006,14 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         if let Some((at, cm)) = enclosing_transform(&ops, start, end, hidden) {
             let folded = local.then(&cm);
             if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                folds.insert(at, folded);
+                if folded_move_preserved(&ops, start, *target, scope, at, cm, folded, true, offset) {
+                    folds.insert(at, folded);
+                    continue;
+                }
+                if !local_ok {
+                    return Err(EditError::Invalid("the image move is too large".into()));
+                }
+                insert_move_fallback(&ops, start, *target, scope, offset, local, &mut inserts, &mut wrapped)?;
                 continue;
             }
         }
@@ -2907,7 +3025,14 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             // path folds it); `local.then(&cm)` would scale the translation too.
             let folded = cm.then(&local);
             if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-                folds.insert(at, folded);
+                if folded_move_preserved(&ops, start, *target, scope, at, cm, folded, false, offset) {
+                    folds.insert(at, folded);
+                    continue;
+                }
+                if !local_ok {
+                    return Err(EditError::Invalid("the image move is too large".into()));
+                }
+                insert_move_fallback(&ops, start, *target, scope, offset, local, &mut inserts, &mut wrapped)?;
                 continue;
             }
         }
