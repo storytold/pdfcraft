@@ -638,7 +638,11 @@ pub fn set_leader_length(doc: &mut Document, page_index: usize, index: usize, le
             && let [a, b] = pts.as_slice()
         {
             let w = d.get(b"BS").and_then(|o| doc.resolve(o).as_dict().and_then(|bs| bs.get(b"W")).and_then(Object::as_f64)).unwrap_or(1.0).max(0.0);
-            let pad = (w * 3.0).max(6.0);
+            let has_ending = d
+                .get(b"LE")
+                .and_then(|o| doc.resolve(o).as_array().cloned())
+                .is_some_and(|arr| arr.iter().any(|e| doc.resolve(e).as_name().is_some_and(|n| n != b"None")));
+            let pad = w / 2.0 + if has_ending { pdfcraft_annot::appearance::arrow_size(w) } else { 0.0 } + 1.0;
             let base = [a[0].min(b[0]) - pad, a[1].min(b[1]) - pad, a[0].max(b[0]) + pad, a[1].max(b[1]) + pad];
             let label = text(doc, &d, b"PCMeasureValue");
             d.set(b"Rect".to_vec(), nums(pad_caption_rect(base, &label)));

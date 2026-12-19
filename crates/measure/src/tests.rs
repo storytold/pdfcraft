@@ -967,6 +967,15 @@ fn distance_offset_caption_moves_with_line_and_failed_appearance_rolls_back() {
 fn resetting_offset_to_zero_restores_caption_rect_and_position() {
     let meta = Meta { date: None, id: "measure".into() };
     let mut d = fixture("", "", &[]);
+    let zero_idx = add(&mut d, &new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]), &meta).unwrap();
+    let (_, zero_dict) = annot(&d, 0, zero_idx).unwrap();
+    let zero_rect: Vec<f64> = zero_dict.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let zero_ap = zero_dict.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
+    let zero_normal = d.resolve(zero_ap.get(b"N").unwrap());
+    let Object::Stream(zero_stream) = zero_normal.as_ref() else { panic!("appearance missing") };
+    let zero_content = String::from_utf8_lossy(&zero_stream.decoded().unwrap()).into_owned();
+    let zero_y: f64 = zero_content.split(" Td ").next().unwrap().split_whitespace().next_back().unwrap().parse().unwrap();
+
     let mut m = new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]);
     m.leader_length = 100.0;
     let idx = add(&mut d, &m, &meta).unwrap();
@@ -977,7 +986,7 @@ fn resetting_offset_to_zero_restores_caption_rect_and_position() {
     set_leader_length(&mut d, 0, idx, 0.0).unwrap();
     let (_, reset) = annot(&d, 0, idx).unwrap();
     let reset_rect: Vec<f64> = reset.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-    assert!(reset_rect[3] < 130.0, "expected /Rect top to shrink back near endpoints, got {reset_rect:?}");
+    assert_eq!(reset_rect, zero_rect, "expected reset /Rect to match fresh zero-offset measurement");
     let ap = reset.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
     let normal = d.resolve(ap.get(b"N").unwrap());
     let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
@@ -985,5 +994,5 @@ fn resetting_offset_to_zero_restores_caption_rect_and_position() {
     assert_eq!(content.matches("200.000 m").count(), 1, "{content}");
     let td = content.split(" Td ").next().unwrap();
     let y: f64 = td.split_whitespace().next_back().unwrap().parse().unwrap();
-    assert!(y > 100.0 && y < 120.0, "expected caption back near endpoints y=100, got {y} in {content}");
+    close(y, zero_y);
 }
