@@ -501,19 +501,24 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
                     .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))
             })
             .collect();
-        if let (Some(open), Some(close)) = (pos.checked_sub(1), pos.checked_add(1))
+        let close = if let (Some(open), Some(close)) = (pos.checked_sub(1), pos.checked_add(1))
             && close < raw.len()
             && crate::restack::replay_owner_at(&entry_refs, &wrappers, open) == Some(pos)
             && crate::restack::replay_owner_at(&entry_refs, &wrappers, close) == Some(pos)
         {
-            match crate::restack::added_preview_opening(doc, page, index)? {
-                Some(bytes) if bytes.is_empty() => isolated = vec![raw[pos].clone()],
-                Some(bytes) => {
-                    let opener = doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)));
-                    isolated = vec![Object::Ref(opener), raw[pos].clone(), raw[close].clone()];
-                }
-                None => return Err(EditError::Invalid("the item's preview state can't be reconstructed".into())),
+            Some(raw[close].clone())
+        } else {
+            None
+        };
+        match crate::restack::added_preview_opening(doc, page, index)? {
+            Some(bytes) if bytes.is_empty() => isolated = vec![raw[pos].clone()],
+            Some(bytes) => {
+                let opener = doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)));
+                let closer = close.unwrap_or_else(|| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), b"Q\n")))));
+                isolated = vec![Object::Ref(opener), raw[pos].clone(), closer];
             }
+            None if close.is_some() => return Err(EditError::Invalid("the item's preview state can't be reconstructed".into())),
+            None => isolated = vec![raw[pos].clone()],
         }
     }
     // An unwrapped item's stream starts from the page's initial graphics state: `place_tagged`

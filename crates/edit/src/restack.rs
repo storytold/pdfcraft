@@ -246,36 +246,28 @@ pub(crate) fn replay_owner_at(
     wrappers: &[Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>],
     pos: usize,
 ) -> Option<usize> {
-    let (owner, occurrence, _, _) = wrappers.get(pos).copied().flatten()?;
-    let only: Vec<usize> = entries.iter().enumerate().filter(|(_, entry)| **entry == Some(owner)).map(|(i, _)| i).collect();
-    let paired = |occurrence: usize| -> bool {
-        let (open, close) = if occurrence.checked_sub(1) == Some(pos) {
-            (pos, occurrence + 1)
-        } else if pos == occurrence + 1 {
-            let Some(open) = occurrence.checked_sub(1) else { return false };
-            (open, pos)
-        } else {
-            return false;
-        };
-        open < wrappers.len()
-            && close < wrappers.len()
-            && wrappers[open].is_some_and(|(o, _, opening, _)| o == owner && opening)
-            && wrappers[close].is_some_and(|(o, _, _, closing)| o == owner && closing)
+    let (owner, _, opening, closing) = wrappers.get(pos).copied().flatten()?;
+    let occurrence = if opening && !closing {
+        pos.checked_add(1)?
+    } else if closing && !opening {
+        pos.checked_sub(1)?
+    } else {
+        return None;
     };
-    if let [single] = only.as_slice() {
-        return paired(*single).then_some(*single);
+    if entries.get(occurrence).copied().flatten() != Some(owner) {
+        return None;
     }
-    if let Some(occurrence) = occurrence
-        && only.contains(&occurrence)
-        && paired(occurrence)
-    {
-        return Some(occurrence);
+    let (open, close) = if opening { (pos, pos.checked_add(2)?) } else { (pos.checked_sub(2)?, pos) };
+    if open >= wrappers.len() || close >= wrappers.len() {
+        return None;
     }
-    let around: Vec<usize> = only.iter().copied().filter(|&occurrence| paired(occurrence)).collect();
-    match around.as_slice() {
-        [single] => Some(*single),
-        _ => None,
+    if !wrappers[open].is_some_and(|(o, _, opening, _)| o == owner && opening) {
+        return None;
     }
+    if !wrappers[close].is_some_and(|(o, _, _, closing)| o == owner && closing) {
+        return None;
+    }
+    Some(occurrence)
 }
 
 /// Whether `op` builds or consumes the current path.
@@ -376,6 +368,11 @@ struct Scopes {
     marked_of: Vec<Option<usize>>,
     /// Whether each marked-content range is balanced in `q`/`BT` scopes.
     marked_balanced: Vec<bool>,
+    /// For each operator index `i`, the furthest end of an optional-content sequence starting
+    /// before `i` (an unclosed sequence ends one past the last operator).
+    marked_oc_max: Vec<usize>,
+    /// The same for structure-bearing or artifact sequences.
+    marked_structure_max: Vec<usize>,
 }
 
 impl Scopes {
@@ -401,7 +398,11 @@ impl Scopes {
                 let structure_props = op.is("BDC")
                     && match op.operands.get(1) {
                         Some(Object::Dict(d)) => {
-                            d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some() || d.get(b"Alt").is_some()
+                            d.get(b"MCID").is_some()
+                                || d.get(b"ActualText").is_some()
+                                || d.get(b"Lang").is_some()
+                                || d.get(b"Alt").is_some()
+                                || d.get(b"E").is_some()
                         }
                         Some(Object::Name(n)) => props_with_structure.contains(n.as_slice()),
                         _ => false,
@@ -443,7 +444,24 @@ impl Scopes {
             }
         }
         let marked_balanced = marked_balances(ops, &marked);
-        Ok(Self { list, of, marked, marked_of, marked_balanced })
+        let mut marked_oc_max = vec![0usize; ops.len() + 1];
+        let mut marked_structure_max = vec![0usize; ops.len() + 1];
+        for m in &marked {
+            let end = if m.closed { m.end } else { ops.len() + 1 };
+            if m.start < ops.len() {
+                if m.oc {
+                    marked_oc_max[m.start + 1] = marked_oc_max[m.start + 1].max(end);
+                }
+                if m.structure {
+                    marked_structure_max[m.start + 1] = marked_structure_max[m.start + 1].max(end);
+                }
+            }
+        }
+        for i in 1..=ops.len() {
+            marked_oc_max[i] = marked_oc_max[i].max(marked_oc_max[i - 1]);
+            marked_structure_max[i] = marked_structure_max[i].max(marked_structure_max[i - 1]);
+        }
+        Ok(Self { list, of, marked, marked_of, marked_balanced, marked_oc_max, marked_structure_max })
     }
 
     /// The innermost scope holding all of `min..=max`.
@@ -925,7 +943,11 @@ impl Sheet {
             if let Some(dict) = resources.get(b"Properties").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()) {
                 for (name, object) in dict.iter() {
                     if doc.resolve(object).as_dict().is_some_and(|d| {
-                        d.get(b"MCID").is_some() || d.get(b"ActualText").is_some() || d.get(b"Lang").is_some() || d.get(b"Alt").is_some()
+                        d.get(b"MCID").is_some()
+                            || d.get(b"ActualText").is_some()
+                            || d.get(b"Lang").is_some()
+                            || d.get(b"Alt").is_some()
+                            || d.get(b"E").is_some()
                     }) {
                         props_with_structure.insert(name.clone());
                     }
@@ -1180,33 +1202,23 @@ impl Sheet {
 
     /// Whether operators in `range` inherit an optional-content layer opened or closed outside it.
     fn inherits_optional_content(&self, range: &Range<usize>) -> bool {
-        (range.start..range.end.min(self.ops.len())).any(|i| {
-            let mut at = self.scopes.marked_of.get(i).copied().flatten();
-            while let Some(id) = at {
-                let m = &self.scopes.marked[id];
-                if m.oc && (m.start < range.start || m.end > range.end || !m.closed) {
-                    return true;
-                }
-                at = m.parent;
-            }
-            false
-        })
+        self.inherits_marked(range, &self.scopes.marked_oc_max)
     }
 
     /// Whether operators in `range` inherit a structure or artifact sequence opened or closed
     /// outside it.
     fn inherits_structure(&self, range: &Range<usize>) -> bool {
-        (range.start..range.end.min(self.ops.len())).any(|i| {
-            let mut at = self.scopes.marked_of.get(i).copied().flatten();
-            while let Some(id) = at {
-                let m = &self.scopes.marked[id];
-                if m.structure && (m.start < range.start || m.end > range.end || !m.closed) {
-                    return true;
-                }
-                at = m.parent;
-            }
-            false
-        })
+        self.inherits_marked(range, &self.scopes.marked_structure_max)
+    }
+
+    fn inherits_marked(&self, range: &Range<usize>, max_end: &[usize]) -> bool {
+        let len = self.ops.len();
+        let start = range.start.min(len);
+        let end = range.end.min(len);
+        if start >= end {
+            return false;
+        }
+        max_end.get(start).is_some_and(|&e| e > start) || max_end.get(end).is_some_and(|&e| e > end)
     }
 
     /// Whether unselected paint would inherit a state set inside `ranges`. `BT`/`ET` reset the

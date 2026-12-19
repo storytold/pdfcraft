@@ -373,7 +373,11 @@ impl Automation {
         // listed paragraph by position: report stale numbers by the same committed-state rule.
         let expired = self.session.get(doc).is_some_and(|d| d.edit_generation() != generation);
         let buckets = block_buckets(after);
-        let ambiguous_now = |key: &BlockKey| key_ambiguous(key, after, &buckets);
+        let mut seen: std::collections::HashMap<(String, [u64; 4]), bool> = std::collections::HashMap::new();
+        let mut ambiguous_now = |key: &BlockKey| {
+            let fingerprint = (key.text().to_owned(), key.rect().map(f64::to_bits));
+            *seen.entry(fingerprint).or_insert_with(|| key_ambiguous(key, after, &buckets))
+        };
         let Some((_, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
         if let (Some(edited), Some((key, ambiguous))) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i)))
         {

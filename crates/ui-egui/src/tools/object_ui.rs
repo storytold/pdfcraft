@@ -37,7 +37,7 @@ pub(crate) struct ObjectSelection {
     /// Where a restack put each object of `pending`, as `(before, after)`: pictures that look
     /// alike are told apart by this, not by their geometry.
     moved: Vec<(ObjectTarget, ObjectTarget)>,
-    /// The document edit generation the saved restack mapping belongs to.
+    /// The document content generation the saved restack mapping belongs to.
     moved_generation: Option<u64>,
     pub notice: Option<String>,
     input_blocked: bool,
@@ -167,7 +167,7 @@ impl ObjectSelection {
             self.cache.clear();
             self.level_cache = None;
             let expected = self.pending.take();
-            let moved = if self.moved_generation.take() == Some(generation) {
+            let moved = if self.moved_generation.take() == Some(doc.content_generation()) {
                 std::mem::take(&mut self.moved)
             } else {
                 self.moved.clear();

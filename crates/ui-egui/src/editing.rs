@@ -317,7 +317,7 @@ fn after_restack(
         if let Edit::RestackObject { page, .. } | Edit::RestackObjects { page, .. } = edit
             && session.objects.page() == Some(*page)
         {
-            session.objects.keep_after_restack(moved, doc.edit_generation());
+            session.objects.keep_after_restack(moved, doc.content_generation());
         }
         let (before, picture) = before;
         for old in before {
