@@ -275,6 +275,30 @@ fn written_user_unit(params: &Dict) -> f64 {
     params.get(b"UserUnit").and_then(Object::as_f64).filter(|u| u.is_finite() && *u >= 1.0).map_or(1.0, |u| u.min(pdfcraft_model::MAX_USER_UNIT))
 }
 
+/// The view existing item `obj` is drawn again for when that is not the page's view `now`, with
+/// the matrix that takes a box as the page shows it now into that view. `None` when the item is
+/// drawn for the page's view: it was written for it, it has no /PCAdded, its /UserUnit changed
+/// since, or the view it was written for can't be read or has no inverse.
+fn kept_view(doc: &Document, obj: ObjRef, now: [f64; 6], user_unit: f64) -> Option<([f64; 6], Matrix)> {
+    let params = doc.get(obj).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())?;
+    let kept = (written_user_unit(&params) == user_unit).then(|| basis(doc, obj, &params)).flatten()?;
+    Some((kept, Matrix(now).then_into(&kept, user_unit)?))
+}
+
+/// Whether item `index` of `page` is drawn for a view a quarter or three quarters turned from the
+/// one the page shows now, as when the page was turned after the item was written (#7248). The
+/// page's across is then the item's up and down where it is drawn, so a flip worked out as the
+/// page shows it is the other flip there (#9941). `false` for an item drawn for the page's view.
+pub fn drawn_quarter_turned(doc: &Document, page: usize, index: usize) -> Result<bool, EditError> {
+    let a = find(doc, page, index)?;
+    let all = page_list(doc);
+    check(&[page], all.len())?;
+    let p = &all[page];
+    let Some((_, back)) = kept_view(doc, a.obj, p.view_matrix(doc), p.user_unit(doc)) else { return Ok(false) };
+    let [a, b, c, d, _, _] = back.0;
+    Ok(a.abs() + d.abs() < (b.abs() + c.abs()) * 1e-6)
+}
+
 /// Write an item's stream (new, or replacing `obj`) and make its resources available to the page.
 fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> Result<ObjRef, EditError> {
     validate(c)?;
@@ -287,20 +311,14 @@ fn write(doc: &mut Document, page: usize, c: &Content, obj: Option<ObjRef>) -> R
     // restyle doesn't move it (#7248). A new item, and one whose /UserUnit changed, are drawn for
     // the page's view.
     let now = p.view_matrix(doc);
-    let kept = obj.and_then(|r| {
-        let params = doc.get(r).as_dict().and_then(|d| d.get(b"PCAdded")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned())?;
-        let written = written_user_unit(&params);
-        (written == user_unit).then(|| basis(doc, r, &params)).flatten()
-    });
-    let back = kept.and_then(|b| Matrix(now).then_into(&b, user_unit));
     let (view, moved);
-    let c = match (kept, back) {
-        (Some(b), Some(back)) => {
+    let c = match obj.and_then(|r| kept_view(doc, r, now, user_unit)) {
+        Some((b, back)) => {
             view = b;
             moved = c.with_rect(back.bbox(c.rect()));
             &moved
         }
-        _ => {
+        None => {
             view = now;
             c
         }

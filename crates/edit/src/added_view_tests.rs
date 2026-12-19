@@ -151,3 +151,32 @@ fn an_item_without_a_recorded_view_falls_back_to_its_stream() {
     let shown = listed_after_turn(true, false);
     assert!(on_turned_page(shown), "{shown:?}");
 }
+
+/// #9941: an item counts as drawn turned a quarter only while the page shows it a quarter or three
+/// quarters turned from the view it is drawn for, by the rule a restyle uses to keep that view: not
+/// after a half turn or a crop alone, and not once the page's /UserUnit changed, since a restyle
+/// then draws it again for the page's view.
+#[test]
+fn an_item_is_drawn_quarter_turned_only_while_its_page_shows_it_so() {
+    let after = |change: &dyn Fn(&mut Document)| {
+        let mut doc = fixture();
+        let text = AddedText { rect: [50.0, 700.0, 250.0, 750.0], text: "AXES".into(), size: 24.0, ..AddedText::default() };
+        add_content(&mut doc, 2, &Content::Text(text)).unwrap();
+        change(&mut doc);
+        drawn_quarter_turned(&reopen(&doc), 2, 0).unwrap()
+    };
+    let turn = |degrees: i64| move |doc: &mut Document| set_on_page(doc, 2, b"Rotate", Object::Int(degrees));
+    assert!(!after(&|_| {}), "an unchanged page");
+    assert!(after(&turn(90)), "a quarter turn");
+    assert!(after(&turn(270)), "three quarter turns");
+    assert!(!after(&turn(180)), "a half turn");
+    let media = |doc: &Document| pdfcraft_model::pages(doc)[2].crop(doc);
+    assert!(!after(&|doc| set_on_page(doc, 2, b"CropBox", Object::Array(media(doc).map(|v| Object::Real(v + 10.0)).to_vec()))), "a crop");
+    assert!(
+        !after(&|doc| {
+            turn(90)(doc);
+            set_on_page(doc, 2, b"UserUnit", Object::Real(2.0));
+        }),
+        "a quarter turn and a new /UserUnit"
+    );
+}

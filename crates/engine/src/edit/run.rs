@@ -624,7 +624,11 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                         "non-axis-aligned transforms are not supported for added images".into(),
                     )));
                 };
-                let (toggle_h, toggle_v) = if ai.rotation % 2 == 1 { (disp_flip_v, disp_flip_h) } else { (disp_flip_h, disp_flip_v) };
+                // The flip is worked out as the page shows it now. The image's own axes are turned
+                // from that by its quarter turns and, when the page was turned after the image was
+                // drawn, by the turn between the view it is drawn for and the page's view (#9941).
+                let across = (ai.rotation % 2 == 1) ^ pdfcraft_edit::drawn_quarter_turned(doc, page, added_idx)?;
+                let (toggle_h, toggle_v) = if across { (disp_flip_v, disp_flip_h) } else { (disp_flip_h, disp_flip_v) };
                 ai.flip_h ^= toggle_h;
                 ai.flip_v ^= toggle_v;
                 ai.rotation = (ai.rotation + quarters_ccw) % 4;
