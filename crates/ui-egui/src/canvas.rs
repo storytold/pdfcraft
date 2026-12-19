@@ -258,7 +258,7 @@ pub struct DocView {
     /// take pages.
     pub grid_gap: Option<usize>,
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
-    /// (cleared each frame before the panels draw).
+    /// (the last place it had, when it has closed since).
     pub pages_panel: Option<Rect>,
     /// The Pages-panel gap under the pointer (where dropped files go), when it can take pages.
     pub panel_gap: Option<usize>,
@@ -1859,6 +1859,10 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // Edit a PDF: added text and images can be selected, moved and edited.
     let editing_content =
         crate::side_panels::panel_visible(app, crate::LeftPanel::Tool("edit")) || matches!(app.quick_tool, QuickTool::AddText | QuickTool::EditText);
+    // The dock keeps its panels while F8 or full screen hides them, so the layout alone does not say the panel shows.
+    let pages_panel_shown = app.dock.layout().panel_state(&crate::side_panels::PanelId::Pages) == craft::behavior::dock::PanelState::Front
+        && !app.hidden_interface().window_ui
+        && !app.full_screen_document();
     let chosen = app.quick_tool;
     let navigation = app.navigation_options();
     let presenting = app.views[index].presenting();
@@ -1928,7 +1932,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
-    let pages_panel = view.pages_panel;
+    // Only while the panel shows: it leaves its place behind when it closes or hides, which would go on keeping Delete
+    // from the tools there.
+    let pages_panel = view.pages_panel.filter(|_| pages_panel_shown);
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
