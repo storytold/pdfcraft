@@ -140,6 +140,129 @@ fn embedded_files_differ_between_parts() {
     assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
 }
 
+/// A file specification whose /Type isn't /Filespec gets the 6.8 checks and fixes too.
+#[test]
+fn a_file_specification_with_another_type_is_checked() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.xml) 4 0 R (b.xml) 6 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /F /F (a.xml) /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+            "<< /F (b.xml) /EF << /F 7 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.8" && !i.fixable));
+    let mut d3 = doc.clone();
+    assert!(verify(&d3, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    let r = convert(&mut d3, Level::A3b).unwrap();
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+}
+
+/// A null /EF, or /EF on a stream, doesn't make a file specification: no 6.8 issue, and convert leaves it as it was.
+#[test]
+fn an_ef_entry_alone_does_not_make_a_file_specification() {
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Foo /EF null >>",
+            "<< /EF << /F 6 0 R >> /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(!verify(&doc, Level::A2b).iter().any(|i| i.clause == "6.8"));
+    let mut d3 = doc.clone();
+    convert(&mut d3, Level::A3b).unwrap();
+    let r = |n| ObjRef::new(n, 0);
+    assert!(matches!(&*d3.get(r(4)), Object::Dict(d) if d.get(b"AFRelationship").is_none()));
+    assert!(matches!(&*d3.get(r(5)), Object::Stream(s) if s.dict.get(b"AFRelationship").is_none()));
+}
+
+/// Convert marks the relationship of an annotation holding /EF too, written on its own or directly in /Annots.
+#[test]
+fn an_annotation_holding_embedded_files_gets_a_relationship() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R << /Type /Annot /Subtype /Link /Rect [0 0 9 9] /F 4 /EF << /F 5 0 R >> >>] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [0 0 9 9] /F 4 /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    let r = convert(&mut doc, Level::A3b).unwrap();
+    assert!(r.fixed.iter().any(|f| f.starts_with("2: ") && f.contains("relationship")), "{:?}", r.fixed);
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+}
+
+/// A null /AFRelationship counts as missing under 3b, and convert replaces it; one given by reference is kept.
+#[test]
+fn a_null_af_relationship_is_missing() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R (b.txt) 6 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (a.txt) /AFRelationship null /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+            "<< /Type /Filespec /F (b.txt) /AFRelationship 8 0 R /EF << /F 7 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 2 >>\nstream\nhi\nendstream",
+            "/Data",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    let r = convert(&mut doc, Level::A3b).unwrap();
+    assert!(r.fixed.iter().any(|f| f.starts_with("1: ") && f.contains("relationship")), "{:?}", r.fixed);
+    assert!(r.remaining.is_empty(), "{:#?}", r.remaining);
+    assert!(matches!(&*doc.get(ObjRef::new(6, 0)), Object::Dict(d) if d.get(b"AFRelationship") == Some(&Object::Ref(ObjRef::new(8, 0)))));
+}
+
+/// A string /AFRelationship that names a relationship stays that relationship, as a name, when convert fixes it.
+#[test]
+fn a_string_af_relationship_becomes_a_name_of_the_same_relationship() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (a.txt) /AFRelationship (Data) /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype /text#2Fplain /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    convert(&mut doc, Level::A3b).unwrap();
+    assert!(matches!(&*doc.get(ObjRef::new(4, 0)), Object::Dict(d) if d.name(b"AFRelationship") == Some(&b"Data"[..])));
+    assert!(!verify(&doc, Level::A3b).iter().any(|i| i.clause == "6.8"));
+}
+
+#[test]
+fn a_utf16_string_af_relationship_is_matched_by_its_decoded_text() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 4 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Filespec /F (a.txt) /AFRelationship <FEFF0044006100740061> /EF << /F 5 0 R >> >>",
+            "<< /Type /EmbeddedFile /Subtype /text#2Fplain /Length 2 >>\nstream\nhi\nendstream",
+        ],
+        "",
+    );
+    assert!(verify(&doc, Level::A3b).iter().any(|i| i.message.contains("AFRelationship")));
+    convert(&mut doc, Level::A3b).unwrap();
+    assert!(matches!(&*doc.get(ObjRef::new(4, 0)), Object::Dict(d) if d.name(b"AFRelationship") == Some(&b"Data"[..])));
+    assert!(!verify(&doc, Level::A3b).iter().any(|i| i.clause == "6.8"));
+}
+
 /// A page that paints a DeviceCMYK image (as `doc_create` makes from a CMYK JPEG), with
 /// `intent` as the catalog's extra entries and `extra` as more objects (from object 6 on).
 fn cmyk_page(intent: &str, content: &str, extra: &[&str]) -> Document {
