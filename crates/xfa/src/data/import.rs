@@ -1,6 +1,6 @@
 use super::build::{escape, fresh_datasets, xml_name};
 use super::merge::{Op, WRAP_CLOSE, WRAP_OPEN, qname, start_tag_end};
-use super::values::Want;
+use super::values::{InPlace, Want};
 use super::write::{DatasetsWrite, rewrite};
 use super::{DataPath, Document, MAX_DEPTH, MAX_NODES, ObjRef, Object, XFA_DATA_NS, XfaError};
 
@@ -166,7 +166,7 @@ pub fn write_data_image(
     }
     let ct: String = content_type.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '.' | '+')).take(64).collect();
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let ensure = [Want { som: String::new(), path: path.clone(), text: String::new(), ensure: true }];
+    let ensure = [Want { som: String::new(), path: path.clone(), text: String::new(), ensure: true, in_place: InPlace::Write }];
     rewrite(doc, &[Op::Values(&ensure), Op::Picture(path, &ct, &b64)], reuse)
 }
 
