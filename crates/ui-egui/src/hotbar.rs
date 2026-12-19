@@ -167,16 +167,48 @@ fn drawer_groups() -> Vec<DrawerGroup<String>> {
             None => families.push((family, vec![rail_tool(spec.id)])),
         }
     }
-    families
-        .into_iter()
-        .map(|(family, tools)| {
+    families.into_iter().map(|(family, tools)| DrawerGroup::new(family_heading(family), tools)).collect()
+}
+
+/// The drawer's heading over a command family (the commands' id up to the first dot), in the
+/// interface language: the name the app gives that part elsewhere, in a menu or a tool. A family
+/// without one shows its id, capitalized.
+fn family_heading(family: &str) -> String {
+    let heading = match family {
+        "a11y" => tl!("Accessibility"),
+        "actions" => tl!("Actions"),
+        "app" => tl!("Preferences"),
+        "bookmark" => tl!("Bookmarks"),
+        "comment" => tl!("Comment"),
+        "create" => tl!("Create"),
+        "doc" => tl!("Document"),
+        "edit" => tl!("Edit"),
+        "export" => tl!("Export"),
+        "file" => tl!("File"),
+        "form" => tl!("Forms"),
+        "help" => tl!("Help"),
+        "measure" => tl!("Measure"),
+        "ocr" => tl!("Scan & OCR"),
+        "optimize" => tl!("Optimize"),
+        "page" => tl!("Pages"),
+        "prepress" => tl!("Print production"),
+        "print" => tl!("Print"),
+        "protect" => tl!("Protect"),
+        "redact" => tl!("Redact"),
+        "sign" => tl!("Sign"),
+        "standards" => tl!("Standards"),
+        "tools" => tl!("Tools"),
+        "ui" => tl!("Panels"),
+        "view" => tl!("View"),
+        _ => {
             let mut name = family.to_owned();
             if let Some(first) = name.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
-            DrawerGroup::new(name, tools)
-        })
-        .collect()
+            return name;
+        }
+    };
+    heading.to_string()
 }
 
 /// The toolbar's dock panel, titled `title`: its column is whole tool columns wide (a rail grid of `cells` cells, which
