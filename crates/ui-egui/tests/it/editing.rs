@@ -597,8 +597,8 @@ impl craft::host::Files for DiskSaves {
     fn forget(&self, id: craft::host::PickId) {
         self.picks.forget(id);
     }
-    fn pick_pending(&self) -> bool {
-        self.picks.pick_pending()
+    fn pending_pick(&self) -> Option<craft::host::PendingPick> {
+        self.picks.pending_pick()
     }
     fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {
         self.disk.read(path)
