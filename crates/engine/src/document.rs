@@ -87,6 +87,10 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// Where the last successful restack of one object or a group ([`Edit::RestackObject`],
+    /// [`Edit::RestackObjects`]) put each object it moved, as `(before, after)`: a caller that keeps
+    /// a selection on them tells pictures that look alike apart by this. Empty after any other edit.
+    pub restacked: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
@@ -339,6 +343,17 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_edit::page_images(&e.cos, page).ok()).unwrap_or_default()
     }
 
+    /// The added item that draws page image `index` (0-based, as [`Self::page_images`] lists
+    /// them), when that picture is an Add content item and no other entry owns its stream.
+    pub fn added_index_for_image(&self, page: usize, index: usize) -> Option<usize> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::added_index_for_image(&e.cos, page, index).ok().flatten())
+    }
+
+    /// Every page image drawn by an added item's own content stream, as `(image index, added index)`.
+    pub fn added_image_indexes(&self, page: usize) -> Vec<(usize, usize)> {
+        self.editor.as_ref().and_then(|e| pdfcraft_edit::added_image_indexes(&e.cos, page).ok()).unwrap_or_default()
+    }
+
     /// The fill opacity each of [`Self::page_images`] is drawn at, in the same order; empty when
     /// the page cannot be read.
     pub fn page_image_opacities(&self, page: usize) -> Vec<f64> {
@@ -459,6 +474,18 @@ impl Document {
         }
     }
 
+    /// Whether restacking `targets` of `page` in `direction` would move anything: false when
+    /// they are already at that end, when a check refuses the move, or when the document can't
+    /// be edited. The document is unchanged.
+    pub fn restack_direction_available(&self, page: usize, targets: &[pdfcraft_edit::ObjectTarget], direction: pdfcraft_edit::Restack) -> bool {
+        if !self.allows_modification() {
+            return false;
+        }
+        let Some(editor) = self.editor.as_ref() else { return false };
+        let mut work = editor.cos.clone();
+        pdfcraft_edit::restack_objects(&mut work, page, targets, direction).unwrap_or(false)
+    }
+
     /// A counter that changes with every edit (for caches of derived data).
     pub fn edit_generation(&self) -> u64 {
         self.generation
@@ -469,6 +496,49 @@ impl Document {
     /// comments, reading colours) leave it alone, so results computed from the pages stay valid.
     pub fn content_generation(&self) -> u64 {
         self.content_generation
+    }
+
+    /// A fingerprint of one page's content streams, so callers can tell whether an edit changed
+    /// that page even when the document-wide generation moved. Streams that cannot be decoded
+    /// contribute their raw bytes, so an edit before an undecodable trailing stream is still
+    /// noticed. `None` when the page's content cannot be read.
+    pub fn page_content_fingerprint(&self, page: usize) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
+        fn hash_stream(stream: &pdfcraft_cos::Stream, hasher: &mut impl Hasher, budget: &mut pdfcraft_cos::DecodeBudget) {
+            match budget.decode(stream) {
+                Ok(bytes) => {
+                    4u8.hash(hasher);
+                    bytes.hash(hasher);
+                }
+                Err(_) => {
+                    5u8.hash(hasher);
+                    stream.raw.hash(hasher);
+                }
+            }
+        }
+        let editor = self.editor.as_ref()?;
+        let p = pdfcraft_model::pages(&editor.cos).into_iter().nth(page)?;
+        let contents = p.dict.get(b"Contents")?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut budget = pdfcraft_cos::DecodeBudget::page();
+        match &*editor.cos.resolve(contents) {
+            pdfcraft_cos::Object::Stream(stream) => {
+                0u8.hash(&mut hasher);
+                hash_stream(stream, &mut hasher, &mut budget);
+            }
+            pdfcraft_cos::Object::Array(array) => {
+                1u8.hash(&mut hasher);
+                for item in array {
+                    2u8.hash(&mut hasher);
+                    match &*editor.cos.resolve(item) {
+                        pdfcraft_cos::Object::Stream(stream) => hash_stream(stream, &mut hasher, &mut budget),
+                        _ => 3u8.hash(&mut hasher),
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(hasher.finish())
     }
 
     /// Identities of redaction edits present in the working state, restored by undo and redo.

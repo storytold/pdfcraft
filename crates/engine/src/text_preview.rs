@@ -136,6 +136,13 @@ impl Document {
         })?
     }
 
+    /// Whether added item `index` is the topmost painting content on `page`. Move previews draw
+    /// the item alone over the page without it, so they must stay off for a lower item.
+    pub fn added_content_is_topmost(&self, page: usize, index: usize) -> bool {
+        let Some(editor) = self.editor.as_ref() else { return false };
+        guard(|| pdfcraft_edit::added_is_topmost(&editor.cos, page, index).unwrap_or(false)).unwrap_or(false)
+    }
+
     /// The page beneath an added item while it is dragged: `index` counts the page's added
     /// items, as `Edit::DeleteContent` does. Read-only, like [`Self::text_edit_preview`].
     pub fn added_content_preview(&self, page: usize, index: usize) -> Result<TextEditPreview, String> {

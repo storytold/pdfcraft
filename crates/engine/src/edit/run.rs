@@ -143,6 +143,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddImage { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
+        | Edit::RestackObject { .. }
+        | Edit::RestackObjects { .. }
         | Edit::DeleteObjects { .. }
         | Edit::DeleteContent { .. }
         | Edit::ReplaceImage { .. }
@@ -354,6 +356,10 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_ran_away: bool,
     /// An XFA enter or exit event whose scripts changed nothing: no edit to keep.
     pub(crate) xfa_unchanged: bool,
+    /// A restack found every object already where it was sent: no edit to keep.
+    pub(crate) restack_unchanged: bool,
+    /// Where that restack put what it moved ([`pdfcraft_edit::restack_objects_mapped`]).
+    pub(crate) restack_mapping: Vec<(pdfcraft_edit::ObjectTarget, pdfcraft_edit::ObjectTarget)>,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
     pub(crate) xfa_time_scale: u32,
     /// The answers the edit's XFA event takes ([`Session::xfa_answers`](crate::Session)).
@@ -434,6 +440,8 @@ impl EditCtx {
             xfa_datasets: None,
             xfa_ran_away: false,
             xfa_unchanged: false,
+            restack_unchanged: false,
+            restack_mapping: Vec::new(),
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
@@ -553,11 +561,22 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         },
     };
 
+    let target_occurrence = match page_model.dict.get(b"Contents") {
+        Some(c) => match &*doc.resolve(c) {
+            pdfcraft_cos::Object::Array(a) => {
+                a.iter().take(img.stream.saturating_add(1)).filter(|entry| entry.as_ref() == target_stream_obj).count().saturating_sub(1)
+            }
+            _ => 0,
+        },
+        None => 0,
+    };
     let added_items: Vec<(usize, pdfcraft_edit::Added)> = pdfcraft_edit::list_added(doc).into_iter().filter(|a| a.page == page).enumerate().collect();
     // Ownership belongs to the drawing stream, not the XObject: original and added images may
-    // show the same resource without sharing an editable item.
+    // show the same resource without sharing an editable item. A shared stream may occur more
+    // than once on the page, so select the occurrence the image was found in.
     let shows_image = |a: &pdfcraft_edit::Added| img.object.is_some_and(|t| matches!(&a.content, AddedContent::Image(ai) if ai.image == t));
-    let matched_added = added_items.iter().find(|(_, a)| target_stream_obj == Some(a.obj) && (img.object.is_none() || shows_image(a)));
+    let matched_added =
+        added_items.iter().filter(|(_, a)| target_stream_obj == Some(a.obj) && (img.object.is_none() || shows_image(a))).nth(target_occurrence);
 
     let mut ai_to_update = None;
     if let Some((added_idx, added_item)) = matched_added
@@ -1114,6 +1133,14 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,
         Edit::MoveObjects { page, objects, offset } => pdfcraft_edit::move_objects(doc, *page, objects, *offset)?,
+        Edit::RestackObject { page, object, direction } => {
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped(doc, *page, &[*object], *direction)?;
+            (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
+        }
+        Edit::RestackObjects { page, objects, direction } => {
+            let (moved, mapping) = pdfcraft_edit::restack_objects_mapped(doc, *page, objects, *direction)?;
+            (cx.restack_unchanged, cx.restack_mapping) = (!moved, mapping);
+        }
         Edit::DeleteObjects { page, objects } => crate::object_clip::delete(doc, *page, objects, |doc, edit| run_edit(doc, edit, cx))?,
         Edit::PasteObjects { page, clip, offset } => crate::object_clip::paste(doc, *page, clip, *offset)?,
         Edit::EditTextBlock { page, block, text, style } => {
@@ -1404,9 +1431,14 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
+    // A batch of only no-op restacks must leave no undo step either; any other edit, or a restack
+    // that moved, makes it effective.
+    let mut all_restacks_unchanged = true;
     for (index, e) in edits.iter().enumerate() {
         cx.defer_reset_callbacks = script_writeback[index];
+        cx.restack_unchanged = matches!(e, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. });
         let result = run_edit(doc, e, cx);
+        all_restacks_unchanged &= cx.restack_unchanged;
         cx.defer_reset_callbacks = deferred;
         result?;
         if let Some(js) = cx.js.as_mut() {
@@ -1416,5 +1448,6 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             js.refresh_after_batch_edit(doc, e);
         }
     }
+    cx.restack_unchanged = all_restacks_unchanged;
     Ok(())
 }
