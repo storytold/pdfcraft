@@ -15,6 +15,9 @@ use crate::PdfCraftApp;
 /// Why files were picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilePurpose {
+    AddImages {
+        page: usize,
+    },
     TextFont {
         page: usize,
     },
@@ -41,6 +44,7 @@ impl FilePurpose {
     /// The purpose string of a pick: picks of one purpose share a remembered folder.
     pub fn key(self) -> &'static str {
         match self {
+            Self::AddImages { .. } => "image",
             Self::TextFont { .. } => "text.font",
             Self::Combine => "combine",
             Self::InsertPages => "insert.pages",
@@ -57,7 +61,7 @@ impl FilePurpose {
 
     /// Insert and Replace edit the active document, at its selection.
     pub(crate) fn edits_active_document(self) -> bool {
-        matches!(self, Self::InsertPages | Self::ReplacePages | Self::TextFont { .. })
+        matches!(self, Self::InsertPages | Self::ReplacePages | Self::TextFont { .. } | Self::AddImages { .. })
     }
 }
 
@@ -74,6 +78,7 @@ pub(crate) struct InstalledFonts {
 fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
     let request = if multiple { PickRequest::open_many(purpose.key()) } else { PickRequest::open(purpose.key()) };
     match purpose {
+        FilePurpose::AddImages { .. } => request.filter(tl!("Images"), crate::content_ui::IMAGE_EXTENSIONS),
         FilePurpose::TextFont { .. } => request.filter("TrueType / OpenType font", &["ttf", "otf"]),
         FilePurpose::RedactWords => request.filter(tl!("Text"), &["txt"]),
         FilePurpose::CreateMultiple | FilePurpose::CreateMultipleSeparate | FilePurpose::InsertPages | FilePurpose::Combine => {
@@ -298,7 +303,7 @@ impl PdfCraftApp {
 
     /// Files dropped on the Combine files tab join its list in the order dropped (see
     /// [`Self::add_dropped_to_combine`]); a folder adds the files in it and its subfolders.
-    pub(crate) fn drop_into_combine(&mut self, ctx: &egui::Context, files: Vec<OsFile>) {
+    pub(crate) fn finish_combine_drop(&mut self, ctx: &egui::Context, files: Vec<OsFile>) {
         let mut incoming = Vec::new();
         for f in files {
             let name = dropped_name(&f);
@@ -348,6 +353,11 @@ impl PdfCraftApp {
     /// Use picked files (also the entry point for tests and automation).
     pub fn use_files(&mut self, ctx: &egui::Context, purpose: FilePurpose, files: Vec<(String, Vec<u8>)>) {
         match purpose {
+            FilePurpose::AddImages { page } => {
+                for (name, bytes) in files {
+                    self.add_image_on(ctx, page, name, bytes);
+                }
+            }
             FilePurpose::TextFont { page } => {
                 let Some((_, bytes)) = files.into_iter().next() else { return };
                 let bytes = Arc::new(bytes);

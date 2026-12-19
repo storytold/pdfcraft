@@ -2230,6 +2230,23 @@ fn drop_files(h: &mut Harness<'static, PdfCraftApp>, files: Vec<Dropped>) {
 }
 
 #[test]
+fn image_dropped_on_an_open_page_is_added_before_a_mixed_pdf_opens() {
+    let source = fixture(1);
+    let mut h = paragraph_drag_harness(source, 0);
+    let id = h.state().views[0].id;
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(1, 1, image::Rgb([40, 140, 220])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    drop_files(&mut h, vec![Dropped("other.pdf", fixture(1)), Dropped("photo.PNG", png)]);
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.views.len(), 2);
+    assert_eq!(app.session.get(id).unwrap().added().len(), 1);
+    let other = app.session.get(app.views[1].id).unwrap();
+    assert_eq!(other.name, "other.pdf");
+    assert!(other.added().is_empty(), "the PDF never receives the image edit");
+}
+
+#[test]
 fn files_dropped_between_pages_are_inserted_there() {
     let mut h = organize(3);
     // Over the gap between pages 1 and 2.
