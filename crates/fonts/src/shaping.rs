@@ -32,6 +32,9 @@ pub enum ShapedScript {
     /// ([`crate::document_latin_fonts`]), which every build has: for the ones WinAnsiEncoding
     /// lacks, beside the standard font that draws the rest.
     Latin,
+    /// Chinese and CJK characters in the craft-fonts `Hans` face
+    /// ([`crate::document_chinese_font`], LXGW WenKai Lite on native builds).
+    Chinese,
 }
 
 impl ShapedScript {
@@ -41,6 +44,7 @@ impl ShapedScript {
             Self::Hebrew => crate::document_hebrew_font(false),
             Self::Thai => crate::document_thai_font(),
             Self::Latin => crate::document_latin_fonts(false).into_iter().next(),
+            Self::Chinese => crate::document_chinese_font(),
         }
     }
 }
@@ -50,11 +54,13 @@ fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, ShaperData)>
     static HEBREW: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static THAI: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static LATIN: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
+    static CHINESE: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     let cache = match script {
         ShapedScript::Arabic => &FACE,
         ShapedScript::Hebrew => &HEBREW,
         ShapedScript::Thai => &THAI,
         ShapedScript::Latin => &LATIN,
+        ShapedScript::Chinese => &CHINESE,
     };
     cache
         .get_or_init(|| {
@@ -110,6 +116,17 @@ pub fn shape_latin(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
     shape_script(text, false, ShapedScript::Latin)
 }
 
+/// Whether the craft-fonts Chinese document face has a glyph for `c` (false without the face).
+pub fn chinese_has(c: char) -> bool {
+    face(ShapedScript::Chinese).is_some_and(|(font, _)| font.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
+}
+
+/// Shape a left-to-right run of Chinese/CJK `text` with the craft-fonts Chinese document face.
+/// [`GlyphError::NoFont`] without the face; [`GlyphError::Missing`] when it lacks a character.
+pub fn shape_chinese(text: &str) -> Result<Vec<ShapedCluster>, GlyphError> {
+    shape_script(text, false, ShapedScript::Chinese)
+}
+
 /// The scripts the bundled face's runs are shaped as.
 #[derive(Clone, Copy, PartialEq)]
 enum LatinRun {
@@ -146,11 +163,12 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
             LatinRun::Cyrillic => script::CYRILLIC,
             LatinRun::Latin => script::LATIN,
         },
+        ShapedScript::Chinese => script::HAN,
     });
-    // Preserve the historical Arabic per-character mapping; Hebrew, Thai and Latin marks stay with their base.
+    // Preserve the historical Arabic per-character mapping; Hebrew, Thai, Latin and Chinese marks stay with their base.
     buffer.set_cluster_level(match kind {
         ShapedScript::Arabic => BufferClusterLevel::Characters,
-        ShapedScript::Hebrew | ShapedScript::Thai | ShapedScript::Latin => BufferClusterLevel::MonotoneGraphemes,
+        ShapedScript::Hebrew | ShapedScript::Thai | ShapedScript::Latin | ShapedScript::Chinese => BufferClusterLevel::MonotoneGraphemes,
     });
     let shaped = shaper.shape(buffer, ShapeOptions::new());
     // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
@@ -351,5 +369,34 @@ mod hebrew_tests {
         assert!(hebrew_has('א') && hebrew_has('\u{05B8}') && !hebrew_has('日'));
         assert_eq!(shape_hebrew("日", true), Err(GlyphError::Missing));
         assert!(shape_hebrew("", true).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod chinese_tests {
+    use super::*;
+
+    #[test]
+    fn chinese_clusters_preserve_han_and_cjk_punctuation() {
+        if crate::document_chinese_font().is_none() {
+            assert_eq!(shape_chinese("我"), Err(GlyphError::NoFont));
+            assert!(!chinese_has('我'));
+            return;
+        }
+        for text in ["我", "你好，世界！", "繁體漢字（測試）《書名》【標註】", "鬱龘　", ""] {
+            let clusters = shape_chinese(text).unwrap();
+            assert_eq!(clusters.iter().map(|c| c.text.as_str()).collect::<String>(), text);
+            for c in clusters {
+                assert_eq!(c.script, ShapedScript::Chinese);
+                assert!(c.advance.is_finite() && c.advance > 0.0);
+                for (id, pos) in c.glyphs {
+                    assert!(pos.iter().all(|v| v.is_finite()));
+                    shaped_glyph(c.script, id).unwrap();
+                }
+            }
+        }
+        assert!(chinese_has('我') && chinese_has('，') && !chinese_has('☺'));
+        assert_eq!(shape_chinese("☺"), Err(GlyphError::Missing));
+        assert_eq!(shaped_glyph(ShapedScript::Chinese, u32::MAX).map(|_| ()), Err(GlyphError::Missing));
     }
 }
