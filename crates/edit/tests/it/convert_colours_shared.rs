@@ -172,3 +172,68 @@ fn pictures_left_alone_are_counted() {
     let s = ConvertColours { images: false, ..ConvertColours::default() };
     assert_eq!(convert_colours(&mut none, &[0], &s, &mut no_images).unwrap().images_left, 0, "pictures were not asked for");
 }
+
+/// #10328: a page whose form draws a form that draws a form, twenty thousand deep, is converted
+/// without running out of stack: the forms within the nesting bound are converted, and the first
+/// one past it is left as it is and counted once. A form past the bound that the page also draws
+/// directly is converted through that shorter path, and isn't counted.
+#[test]
+fn a_long_chain_of_nested_forms_is_converted_within_a_bound() {
+    const FORMS: usize = 20_000;
+    let worker = std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
+        let mut objs = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".to_string(),
+            // /Fz draws the first form past the bound directly, so it is converted after all.
+            format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R /Fz {} 0 R >> >> >>", 5 + 32),
+            "<< >>stream:/Fm Do /Fz Do".to_string(),
+        ];
+        // Form k (object 5 + k) paints red and draws form k + 1.
+        for k in 0..FORMS {
+            let next = if k + 1 < FORMS { format!("/Resources << /XObject << /Fm {} 0 R >> >> ", 6 + k) } else { String::new() };
+            objs.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {next}>>stream:1 0 0 rg 0 0 1 1 re f /Fm Do"));
+        }
+        let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+        let mut doc = pdf(&refs);
+        let settings = ConvertColours { target: ColourTarget::Gray, ..ConvertColours::default() };
+        let done = convert_colours(&mut doc, &[0], &settings, &mut no_images).unwrap();
+        (done, stream_text(&doc, ObjRef::new(5, 0)), stream_text(&doc, ObjRef::new(5 + 32, 0)), stream_text(&doc, ObjRef::new(5 + 200, 0)))
+    });
+    let (done, first, reached, deep) = worker.unwrap().join().expect("no stack overflow");
+    assert_eq!(done.forms_left, 1, "one form is left, counted once: {done:?}");
+    assert!(done.colours >= 64, "the forms within the bound of either path are converted: {done:?}");
+    assert!(!first.contains("rg"), "the outermost form is in gray: {first}");
+    assert!(!reached.contains("rg"), "a form past the bound that the page also draws directly is converted: {reached}");
+    assert!(deep.contains("1 0 0 rg"), "a form past the bound of both paths is as it was: {deep}");
+}
+
+/// CodeRabbit on #10343: a form past the nesting bound that a selected page also draws directly,
+/// while a page not being converted draws it too, is converted as a copy for the direct
+/// reference only. The deep reference still draws the original, so it stays counted as left.
+#[test]
+fn a_form_past_the_bound_converted_as_a_copy_stays_counted() {
+    const FORMS: usize = 40;
+    let deep = 5 + 32;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 100 0 R 101 0 R] /Count 3 /MediaBox [0 0 600 800] >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>".to_string(),
+        "<< >>stream:/Fm Do".to_string(),
+    ];
+    for k in 0..FORMS {
+        let next = if k + 1 < FORMS { format!("/Resources << /XObject << /Fm {} 0 R >> >> ", 6 + k) } else { String::new() };
+        objs.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] {next}>>stream:1 0 0 rg 0 0 1 1 re f /Fm Do"));
+    }
+    while objs.len() < 99 {
+        objs.push("null".to_string());
+    }
+    // Page 1 (converted) and page 2 (not) draw the deep form directly.
+    objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm {deep} 0 R >> >> >>"));
+    objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Fm {deep} 0 R >> >> >>"));
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    let mut doc = pdf(&refs);
+    let settings = ConvertColours { target: ColourTarget::Gray, ..ConvertColours::default() };
+    let done = convert_colours(&mut doc, &[0, 1], &settings, &mut no_images).unwrap();
+    assert!(stream_text(&doc, ObjRef::new(deep as u32, 0)).contains("1 0 0 rg"), "the page not converted keeps the original");
+    assert!(done.forms_left >= 1, "page 0 still draws the original past the bound: {done:?}");
+}
