@@ -253,8 +253,11 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
         return Err(PrintError::Invalid("invalid paper size".into()));
     }
     let area = selected_area(sizes, &pages, settings)?;
-    settings.positions.check()?;
-    if settings.positions.any() && !matches!(settings.layout, Layout::Size(_)) {
+    // A move for a page that is not printed has no effect, so it is neither checked nor refused.
+    let listed: std::collections::BTreeSet<usize> = pages.iter().copied().collect();
+    let printed = settings.positions.remap(|p| listed.contains(&p).then_some(p));
+    printed.check()?;
+    if printed.any() && !matches!(settings.layout, Layout::Size(_)) {
         return Err(PrintError::Invalid("pages move on the paper with Fit, Actual size, Shrink or a custom scale".into()));
     }
     let mut sheets = Vec::new();

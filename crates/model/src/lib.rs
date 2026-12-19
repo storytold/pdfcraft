@@ -26,7 +26,7 @@ pub struct Page {
 
 /// The side, in points, at or below which a `/MediaBox` or clipped `/CropBox` has no area and
 /// falls back (the renderer's `is_nearly_zero`, 1/4096).
-const MIN_BOX_SIDE: f64 = 1.0 / 4096.0;
+pub const MIN_BOX_SIDE: f64 = 1.0 / 4096.0;
 
 /// Normalized `[x0, y0, x1, y1]` of a page box when its first four entries form a finite, positive rectangle.
 ///

@@ -803,6 +803,10 @@ pub fn from_images_sized(images: &[(String, Vec<u8>)], sizes: &[(f64, f64)]) -> 
     if sizes.iter().any(|&(w, h)| w.max(h) > largest) {
         return Err(CreateError::Invalid(format!("a page side must be at most {largest} points")));
     }
+    // A page this thin, once divided by its unit, reads back as having no area (US Letter).
+    if sizes.iter().any(|&(w, h)| w.min(h) / (w.max(h) / MAX_SIDE).max(1.0) <= pdfcraft_model::MIN_BOX_SIDE) {
+        return Err(CreateError::Invalid("a page is too long and thin".into()));
+    }
     let mut placed = 0usize;
     let doc = image_pages_with(images, |i, _| {
         let &(w, h) = sizes.get(i).ok_or_else(|| CreateError::Invalid("more images than page sizes".into()))?;

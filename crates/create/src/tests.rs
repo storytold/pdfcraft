@@ -111,7 +111,15 @@ fn sized_image_pages_take_the_given_sizes_and_refuse_a_count_mismatch() {
         let m = media(page);
         assert!((m[2] - size.0).abs() < 0.001 && (m[3] - size.1).abs() < 0.001, "{m:?}");
     }
-    for sizes in [&[(611.2, 300.4)][..], &[(1.0, 1.0); 3][..], &[(0.0, 1.0), (1.0, 1.0)][..], &[(f64::NAN, 1.0), (1.0, 1.0)][..]] {
+    for sizes in [
+        &[(611.2, 300.4)][..],
+        &[(1.0, 1.0); 3][..],
+        &[(0.0, 1.0), (1.0, 1.0)][..],
+        &[(f64::NAN, 1.0), (1.0, 1.0)][..],
+        &[(1e9, 1.0), (1.0, 1.0)][..],
+        &[(1.0, 1.0), (1.0, 1e9)][..],
+        &[(14_400.0, 1.0 / 4096.0), (1.0, 1.0)][..],
+    ] {
         assert!(matches!(from_images_sized(&images, sizes), Err(CreateError::Invalid(_))), "{sizes:?}");
     }
 }

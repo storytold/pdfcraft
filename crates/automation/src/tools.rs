@@ -30,7 +30,7 @@ fn doc() -> Value {
 
 /// `doc_print`'s `move`, added after `json!` because the rest of its schema is at the macro's recursion limit.
 fn moves() -> Value {
-    json!({ "type": "array", "items": { "type": "object", "properties": { "page": { "type": "integer", "minimum": 1 }, "right": { "type": "number" }, "down": { "type": "number" } }, "required": ["page"] }, "description": "Move pages from where the layout places them on the sheet, to choose what is cut off when a page is larger than the paper: [{page, right, down}], page 1-based, distances in points (negative moves left or up, at most 14400). Layout fit/actual/shrink/custom only; a move for a page that is not printed has no effect, and the last entry for a page wins. The result's moved lists each moved page as it printed: {page, past_paper {left, right, top, bottom} in points, fits}." })
+    json!({ "type": "array", "items": { "type": "object", "properties": { "page": { "type": "integer", "minimum": 1 }, "right": { "type": "number" }, "down": { "type": "number" } }, "required": ["page"], "additionalProperties": false }, "description": "Move pages from where the layout places them on the sheet, to choose what is cut off when a page is larger than the paper: [{page, right, down}], page 1-based, distances in points (negative moves left or up, at most 1080000000). Layout fit/actual/shrink/custom only; a move for a page that is not printed has no effect, and the last entry for a page wins. The result's moved lists each moved page as it printed: {page, past_paper {left, right, top, bottom} in points, fits}." })
 }
 
 fn pages(what: &str) -> Value {
