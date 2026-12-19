@@ -485,18 +485,7 @@ pub(super) fn edited_user_rect(map: &PageMap<'_>, a: &Annotation, edit: &Annotat
 pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
     match e {
         AnnotationEdit::Create(a) => create(&a, map, prefs),
-        AnnotationEdit::Move { ids, delta } => moved(&ids, delta, map, info),
-        AnnotationEdit::Resize { id, rect } => {
-            let (page, index) = key_of(id);
-            engine(info, page, index).filter(|a| resizable(a))?;
-            let r = map.user_rect(page, rect).map(f64::from);
-            Some(Edit::ResizeAnnotation { page, index, rect: r })
-        }
-        AnnotationEdit::Reshape { id, points } => {
-            let (page, index) = key_of(id);
-            engine(info, page, index).filter(|a| reshapable(a))?;
-            Some(Edit::ReshapeAnnotation { page, index, points: points.iter().map(|p| map.to_user(page, *p)).collect() })
-        }
+        AnnotationEdit::Move { .. } | AnnotationEdit::Resize { .. } | AnnotationEdit::Reshape { .. } => change_edit(&e, map, info),
         AnnotationEdit::Delete(ids) => {
             let keys: Vec<(usize, usize)> = ids.into_iter().map(key_of).collect();
             // A group member picked on the page, with its group the selection alone, goes by itself.
@@ -530,6 +519,26 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
             None
         }
         // The tool holds the selection; whole-stroke erasing is off (the app's tool erases along the path).
+        _ => None,
+    }
+}
+
+/// The engine edit a move, resize or reshape of the comments tool makes: also the one in flight,
+/// which the drag preview draws as it is going to be.
+pub(crate) fn change_edit(e: &AnnotationEdit, map: &PageMap<'_>, info: &DocInfo) -> Option<Edit> {
+    match e {
+        AnnotationEdit::Move { ids, delta } => moved(ids, *delta, map, info),
+        AnnotationEdit::Resize { id, rect } => {
+            let (page, index) = key_of(*id);
+            engine(info, page, index).filter(|a| resizable(a))?;
+            let r = map.user_rect(page, *rect).map(f64::from);
+            Some(Edit::ResizeAnnotation { page, index, rect: r })
+        }
+        AnnotationEdit::Reshape { id, points } => {
+            let (page, index) = key_of(*id);
+            engine(info, page, index).filter(|a| reshapable(a))?;
+            Some(Edit::ReshapeAnnotation { page, index, points: points.iter().map(|p| map.to_user(page, *p)).collect() })
+        }
         _ => None,
     }
 }

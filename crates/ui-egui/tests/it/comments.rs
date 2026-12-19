@@ -6192,3 +6192,104 @@ fn a_comment_let_go_before_its_old_place_is_covered_never_shows_twice() {
     let pixels = h.render().unwrap();
     assert!(red_pixels(&pixels, goes) > 0 && red_pixels(&pixels, was) == 0, "the page drawn again has it where it went");
 }
+
+/// The stroke of a red comment across the screen line from `at` along `step` (one pixel each,
+/// `n` steps): how many pixels are fully red, and how many are partly (its anti-aliased edges).
+fn stroke_across(img: &image::RgbaImage, at: Pos2, step: egui::Vec2, n: usize) -> (usize, usize) {
+    let (mut full, mut part) = (0, 0);
+    for k in 0..n {
+        let p = at + step * k as f32;
+        let px = img.get_pixel(p.x.round() as u32, p.y.round() as u32).0;
+        // Red over a white page: green (and blue) fall as the stroke covers more of the pixel.
+        if px[0] > 180 && px[1] < 60 {
+            full += 1;
+        } else if px[0] > 180 && px[1] < 230 && px[1].abs_diff(px[2]) < 40 {
+            part += 1;
+        }
+    }
+    (full, part)
+}
+
+/// #9534: a rectangle dragged bigger by its corner keeps its own stroke while the corner moves: as
+/// thick and as sharp as the page draws it once the resize is applied, not its picture stretched.
+#[test]
+fn a_resized_rectangle_keeps_its_stroke_while_dragged() {
+    let _gpu = crate::gpu();
+    let (mut h, jobs) = held_render_harness();
+    let ctx = h.ctx.clone();
+    let style = pdfcraft_engine::Style {
+        color: [1.0, 0.0, 0.0],
+        opacity: 1.0,
+        width: 3.0,
+        fill: None,
+        fill_opacity: None,
+        text_opacity: None,
+        border_color: None,
+        border_shape: pdfcraft_engine::BorderShape::Rectangle,
+    };
+    let shape = pdfcraft_engine::Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] };
+    let comment = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() };
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(comment)));
+    support::settle_held(&mut h, &jobs);
+    let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    h.run_steps(2);
+    let (from, to) = (at(&h, 60.0, 60.0), at(&h, 160.0, 110.0));
+    // Across the left edge, below where the frame's handles are, and across the top edge where it goes.
+    let left = |h: &Harness<'static, PdfCraftApp>| (at(h, 14.0, 35.0), egui::vec2(1.0, 0.0));
+    let top = |h: &Harness<'static, PdfCraftApp>| (at(h, 120.0, 116.0), egui::vec2(0.0, 1.0));
+    hold_and_move(&mut h, from, to);
+    let mut mid = None;
+    let shown = support::step_until(&mut h, |h| {
+        let pixels = h.render().unwrap();
+        let ((l, ls), (t, ts)) = (left(h), top(h));
+        let (edge, along) = (stroke_across(&pixels, l, ls, 40), stroke_across(&pixels, t, ts, 40));
+        mid = Some((edge, along));
+        along.0 > 0
+    });
+    assert!(shown, "the rectangle is drawn at its new size while its corner is dragged");
+    h.drop_at(to);
+    h.run_steps(2);
+    support::settle_held(&mut h, &jobs);
+    let pixels = h.render().unwrap();
+    let ((l, ls), (t, ts)) = (left(&h), top(&h));
+    let (edge, along) = (stroke_across(&pixels, l, ls, 40), stroke_across(&pixels, t, ts, 40));
+    let (mid_edge, mid_along) = mid.unwrap();
+    for (what, dragged, drawn) in [("left", mid_edge, edge), ("top", mid_along, along)] {
+        assert!(drawn.0 > 0, "the page draws the {what} edge: {drawn:?}");
+        assert!(
+            dragged.0.abs_diff(drawn.0) <= 1 && dragged.1.abs_diff(drawn.1) <= 1,
+            "the {what} edge while dragged (full, partly red pixels) {dragged:?}, as the page draws it {drawn:?}"
+        );
+    }
+}
+
+/// While a comment is dragged with the Select tool, the pointer keeps the face of what it took:
+/// the grabbing hand for its body, the resize arrows for a corner; not the plain arrow.
+#[test]
+fn a_dragged_comment_keeps_the_cursor_of_what_was_taken() {
+    let (mut h, jobs) = held_render_harness();
+    add_red_comment(&mut h, &jobs, pdfcraft_engine::Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] });
+    let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    h.run_steps(2);
+    let cursor = |h: &Harness<'static, PdfCraftApp>| h.output().platform_output.cursor_icon;
+    for ((x, y), over, dragging) in [
+        ((40.0, 40.0), egui::CursorIcon::Move, egui::CursorIcon::Grabbing),
+        ((60.0, 60.0), egui::CursorIcon::ResizeNeSw, egui::CursorIcon::ResizeNeSw),
+    ] {
+        let from = at(&h, x, y);
+        h.hover_at(from);
+        h.run_steps(2);
+        assert_eq!(cursor(&h), over, "over ({x}, {y})");
+        hold_and_move(&mut h, from, from + egui::vec2(60.0, -40.0));
+        assert_eq!(cursor(&h), dragging, "dragging from ({x}, {y})");
+        h.drop_at(from + egui::vec2(60.0, -40.0));
+        h.run_steps(2);
+        support::settle_held(&mut h, &jobs);
+        undo(&mut h);
+        support::settle_held(&mut h, &jobs);
+        h.state_mut().views[0].session.comments.select_only((0, index));
+        h.run_steps(2);
+    }
+}

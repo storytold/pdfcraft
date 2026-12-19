@@ -1558,8 +1558,10 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             let (document, page) = cx.revisions.of(page);
             craft::pages::ui::PageRevision { document, page }
         };
+        let map = comments::PageMap::new(cx.info, body.pages, cx.rotation, body.view);
         let cover = comment_cover::CoverCx {
             doc: cx.doc,
+            map: &map,
             comments: &session.comments,
             pending: session.pending_edit.as_ref(),
             drag: &session.signature_drag,
@@ -1573,7 +1575,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             },
         };
         session.comment_cover.prepare(ui.ctx(), &cover);
-        session.signature_drag.wait_for_cover(session.comment_cover.pending());
+        session.signature_drag.drawn_elsewhere(session.comment_cover.drawing());
     }
     // 5. The overlays.
     page_overlays::PageBackdrop::new(
