@@ -99,8 +99,8 @@ pub struct MeasureView {
     listing: Option<(u64, Result<measure::Listing, String>)>,
     /// Signed perpendicular leader-line offset (`/LL`) while placing a distance dimension line (step 3).
     pub leader_length: f64,
-    /// Editable offset draft for the selected saved distance measurement: `((page, index), leader_length)`.
-    offset_draft: Option<((usize, usize), f64)>,
+    /// Editable offset draft for the selected saved distance measurement: `((page, index), saved_offset, draft)`.
+    offset_draft: Option<((usize, usize), f64, f64)>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -935,7 +935,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.views[index].session.comments.select_only((page, annotation));
         app.views[index].session.measure.reading = Some(reading);
         app.views[index].session.measure.scale = Some(scale);
-        app.views[index].session.measure.offset_draft = Some(((page, annotation), leader_length));
+        app.views[index].session.measure.offset_draft = Some(((page, annotation), leader_length, leader_length));
         app.quick_tool = QuickTool::Select;
     }
     if let Some(tool) = tool {
@@ -955,15 +955,17 @@ fn offset_editor(
     enabled: bool,
 ) -> Option<(usize, usize, f64)> {
     let value = match state.offset_draft {
-        Some((k, v)) if k == (sp, si) => v,
+        Some((k, saved, draft)) if k == (sp, si) && (saved - saved_offset).abs() < 1e-9 => draft,
         _ => saved_offset,
     };
     let mut edited = Some(value);
     Field::new(tl!("Dimension line offset")).id_salt("measure-offset").show(ui, |ui, _| {
-        NumberField::new(tl!("Dimension line offset"), Bind::bound(&mut edited)).range(-1e6..=1e6).show(ui);
+        NumberField::new(tl!("Dimension line offset"), Bind::bound(&mut edited))
+            .range(-measure::MAX_LEADER_LENGTH..=measure::MAX_LEADER_LENGTH)
+            .show(ui);
     });
     let next = edited.unwrap_or(value);
-    state.offset_draft = Some(((sp, si), next));
+    state.offset_draft = Some(((sp, si), saved_offset, next));
     Button::new(tl!("Apply offset")).enabled(enabled).show(ui).clicked().then_some((sp, si, next))
 }
 

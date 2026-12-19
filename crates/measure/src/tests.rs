@@ -922,4 +922,41 @@ fn distance_leader_length_stores_ll_and_adjusts_without_changing_length() {
 
     let area = add(&mut d, &new(Kind::Area, vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]), &meta).unwrap();
     assert!(set_leader_length(&mut d, 0, area, 12.0).is_err());
+
+    // Bounds match the renderer's MAX_LEADER_LENGTH.
+    assert!(set_leader_length(&mut d, 0, idx, MAX_LEADER_LENGTH + 1.0).is_err());
+    assert!(set_leader_length(&mut d, 0, idx, -(MAX_LEADER_LENGTH + 1.0)).is_err());
+
+    // Locked distance measurements cannot have their offset changed.
+    pdfcraft_annot::set_locked(&mut d, 0, idx, true).unwrap();
+    assert!(set_leader_length(&mut d, 0, idx, 10.0).is_err());
+    pdfcraft_annot::set_locked(&mut d, 0, idx, false).unwrap();
+}
+
+#[test]
+fn distance_offset_caption_moves_with_line_and_failed_appearance_rolls_back() {
+    let meta = Meta { date: None, id: "measure".into() };
+    let mut d = fixture("", "", &[]);
+    let mut m = new(Kind::Distance, vec![[20.0, 100.0], [120.0, 100.0]]);
+    m.leader_length = -30.0;
+    let idx = add(&mut d, &m, &meta).unwrap();
+    let (r, dict) = annot(&d, 0, idx).unwrap();
+    let ap = dict.get(b"AP").and_then(|o| d.resolve(o).as_dict().cloned()).unwrap();
+    let normal = d.resolve(ap.get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+    // Caption is drawn once via line_layout (Tm), below the original y = 100 line.
+    assert_eq!(content.matches("200.000 m").count(), 1, "{content}");
+    let tm = content.split(" Tm ").next().unwrap();
+    let y: f64 = tm.split_whitespace().next_back().unwrap().parse().unwrap();
+    assert!(y < 80.0 && y > 65.0, "expected caption near offset line y=70, got {y} in {content}");
+
+    // If appearance generation fails, the original /LL is preserved.
+    d.update_dict(r, |target| {
+        target.set(b"LE".to_vec(), Object::Array(vec![Object::name("UnknownEnding"), Object::name("OpenArrow")]));
+    })
+    .unwrap();
+    assert!(set_leader_length(&mut d, 0, idx, 45.0).is_err());
+    let (_, after) = annot(&d, 0, idx).unwrap();
+    assert_eq!(after.get(b"LL").and_then(Object::as_f64), Some(-30.0));
 }

@@ -19,6 +19,8 @@ pub const MAX_POINTS: usize = 2048;
 pub(crate) const MAX_COORD: f64 = 1e9;
 /// Overhang of distance dimension extension lines past the offset dimension line (points).
 pub const DEFAULT_LEADER_EXTENSION: f64 = 4.0;
+/// Maximum absolute leader-line offset (`/LL`) matching the renderer's limit (points).
+pub use pdfcraft_annot::MAX_LINE_EXTENT as MAX_LEADER_LENGTH;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum MeasureError {
@@ -540,8 +542,8 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if new.label.len() > 512 || new.author.len() > 512 {
         return Err(invalid("measurement label and author must be at most 512 bytes"));
     }
-    if new.kind == Kind::Distance && new.leader_length != 0.0 && (!new.leader_length.is_finite() || new.leader_length.abs() > MAX_COORD) {
-        return Err(invalid("leader line offset must be finite and within 1e9 user units"));
+    if new.kind == Kind::Distance && new.leader_length != 0.0 && (!new.leader_length.is_finite() || new.leader_length.abs() > MAX_LEADER_LENGTH) {
+        return Err(invalid("leader line offset must be finite and within 14400 points"));
     }
     let shape = match new.kind {
         Kind::Radius | Kind::Diameter => {
@@ -595,7 +597,11 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
     // Leave room for the readable numeric caption above the geometry.
-    if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
+    // Offset distance dimensions place their caption along the offset line via `line_layout`,
+    // whose bounds `set_appearance` already adds to `/Rect`.
+    if !(new.kind == Kind::Distance && new.leader_length != 0.0)
+        && let Some(rect) = d.get(b"Rect").and_then(Object::as_array)
+    {
         let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
         if let Some(v) = values.filter(|v| v.len() == 4) {
             let width = (info.label.len() as f64 * 6.0).max(40.0);
@@ -610,13 +616,17 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
 /// Adjust the leader-line offset (`/LL`) of a saved distance measurement without moving its
 /// endpoints (`/L`) or changing its measured length.
 pub fn set_leader_length(doc: &mut Document, page_index: usize, index: usize, leader_length: f64) -> Result<()> {
-    if !leader_length.is_finite() || leader_length.abs() > MAX_COORD {
-        return Err(invalid("leader line offset must be finite and within 1e9 user units"));
+    if !leader_length.is_finite() || leader_length.abs() > MAX_LEADER_LENGTH {
+        return Err(invalid("leader line offset must be finite and within 14400 points"));
     }
     let (r, mut d) = annot(doc, page_index, index)?;
+    if pdfcraft_annot::is_locked(doc, &d) {
+        return Err(invalid("the measurement is locked"));
+    }
     if claimed_kind(doc, &d) != Some(Kind::Distance) {
         return Err(invalid("only distance measurements have a dimension line offset"));
     }
+    let original = d.clone();
     if leader_length == 0.0 {
         d.remove(b"LL");
         d.remove(b"LLE");
@@ -627,7 +637,10 @@ pub fn set_leader_length(doc: &mut Document, page_index: usize, index: usize, le
         }
     }
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;
-    pdfcraft_annot::set_appearance(doc, r)?;
+    if let Err(e) = pdfcraft_annot::set_appearance(doc, r) {
+        let _ = doc.update_dict(r, |target| *target = original);
+        return Err(e.into());
+    }
     Ok(())
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
