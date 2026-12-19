@@ -401,6 +401,11 @@ fn day(month: u32) -> Time {
 /// `produced` (its producedAt and thisUpdate) through July, signed by the delegated
 /// `responder`, which is named by key hash and embedded.
 fn delegated_ocsp(cert: &Certificate, issuer: &Party, responder: &Party, produced: Time) -> OcspResponse {
+    OcspResponse::parse(&delegated_ocsp_der(cert, issuer, responder, produced)).unwrap()
+}
+
+/// [`delegated_ocsp`], encoded.
+fn delegated_ocsp_der(cert: &Certificate, issuer: &Party, responder: &Party, produced: Time) -> Vec<u8> {
     let cert_id = der::seq(&[
         &DigestAlg::Sha1.algorithm(),
         &der::octets(&DigestAlg::Sha1.digest(&[&issuer.cert.subject.raw])),
@@ -414,9 +419,7 @@ fn delegated_ocsp(cert: &Certificate, issuer: &Party, responder: &Party, produce
     let alg = responder.key.signature_algorithm(DigestAlg::Sha256);
     let sig = responder.key.sign(DigestAlg::Sha256, &tbs).unwrap();
     let basic = der::seq(&[&tbs, &alg, &der::bit_string(&sig), &der::explicit(0, &der::seq(&[&responder.cert.raw]))]);
-    let resp =
-        der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&der::oid("1.3.6.1.5.5.7.48.1.1"), &der::octets(&basic)]))]);
-    OcspResponse::parse(&resp).unwrap()
+    der::seq(&[&der::tlv(tag::ENUMERATED, &[0]), &der::explicit(0, &der::seq(&[&der::oid("1.3.6.1.5.5.7.48.1.1"), &der::octets(&basic)]))])
 }
 
 /// A CRL from `issuer` revoking `serial` in May, current from June through July.
@@ -490,6 +493,37 @@ fn a_delegated_responder_must_be_valid_and_unrevoked() {
     assert_eq!(check_some(&good, &[crl_revoking(&r, &revoked_responder.cert.serial)], false), RevocationStatus::Unknown);
     assert_eq!(check_some(&unchecked, &[], false), revoked);
     assert_eq!(check_some(&r, &[], false), revoked);
+}
+
+/// A delegated responder that was valid when it answered, but has expired by the time a signature
+/// with no trusted timestamp is judged (now), proves nothing (#7927). Its revocation is not evidence
+/// that the signer is unrevoked either, so the signature is not Valid; a responder still valid
+/// then proves the revocation (review of #8046).
+#[test]
+fn a_revocation_from_a_responder_that_has_expired_since_keeps_the_signature_from_being_valid() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let r = root();
+    let ocsp_signing = [key_usage(DIGITAL_SIGNATURE), extended_key_usage(&["1.3.6.1.5.5.7.3.9"])];
+    let judged = |responder: &Party| {
+        let leaf = end_entity("Signer", &r);
+        // Revoked on 1 May 2026 in a response produced then.
+        let response = delegated_ocsp_der(&leaf.cert, &r, responder, day(5));
+        let id = DigitalId { key: leaf.key, certificate: leaf.cert, chain: vec![r.cert.clone()], friendly_name: None };
+        let opts = SignOptions { page: 0, rect: None, date: "D:20260415120000Z".into(), ..SignOptions::default() };
+        let signed = pdfcraft_sign::sign(&Document::open(Arc::new(fixture())).unwrap(), &id, &opts).unwrap();
+        let evidence = Evidence { certs: Vec::new(), ocsps: vec![response], crls: Vec::new() };
+        let ltv = dss::embed(&Document::open(Arc::new(signed)).unwrap(), &evidence).unwrap();
+        let trust = TrustStore { certs: vec![r.cert.clone()], ..TrustStore::default() };
+        signatures(&Document::open(Arc::new(ltv.clone())).unwrap(), &ltv, &trust).into_iter().rfind(|s| s.signed).unwrap()
+    };
+    // Valid from June 2025 to June 2026: when it answered, but not at the judging time (2027).
+    let s = judged(&issue("Expired Responder", Some(&r), (2025, 2026), &ocsp_signing));
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    assert!(!s.details.iter().any(|d| d.message.contains("has been revoked")), "it proves no revocation: {:?}", s.details);
+    assert!(!s.details.iter().any(|d| d.message.contains("has not been revoked")), "nor that there is none: {:?}", s.details);
+    let s = judged(&issue("Current Responder", Some(&r), FOREVER, &ocsp_signing));
+    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("has been revoked")), "{:?}", s.details);
 }
 
 /// Like `verdict`, but with a whole `TrustStore`.

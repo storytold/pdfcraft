@@ -732,7 +732,8 @@ impl Iterator for DssEvidence<'_> {
 enum DssRevocation {
     /// Verified evidence revokes it.
     Revoked,
-    /// A cap stopped the evidence being read in full, and what was read does not revoke it.
+    /// What was read does not revoke it, but proves nothing either way: a cap stopped the evidence
+    /// being read in full, or evidence that can't be relied on at the judging time revokes it.
     Incomplete,
     /// All of the evidence was read, and none of it revokes it.
     NotRevoked,
@@ -793,6 +794,10 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, pool: &[Ce
         responder_crls.add(&list, issuer);
     }
     let mut cut = crls.cut;
+    // A revocation an OCSP responder stated while its certificate was valid, which has expired by
+    // `at` (without a trusted timestamp, now): it proves nothing, so the certificate is not
+    // revoked by it, but it is not shown unrevoked either.
+    let mut unproven = false;
     if revoked.is_none() {
         // A cap on the CRLs, or a CRL too large to read, leaves a delegate unproven.
         if crls.cut || crls.skipped {
@@ -808,7 +813,7 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, pool: &[Ce
                     break;
                 }
                 RevocationStatus::Good => covered = true,
-                RevocationStatus::Unknown => {}
+                RevocationStatus::Unknown => unproven |= resp.states_a_revocation_its_responder_cannot_prove(signer, issuer, at, &responder_crls),
             }
         }
         cut |= ocsps.cut;
@@ -826,6 +831,13 @@ fn check_dss_revocation(doc: &Document, signer: Option<&Certificate>, pool: &[Ce
             info.details.push(Detail::of(
                 "The signature could not be checked ({}).",
                 Fill::Reason("the /DSS holds more revocation evidence than PdfCraft reads".into()),
+            ));
+            DssRevocation::Incomplete
+        }
+        None if unproven => {
+            info.details.push(Detail::of(
+                "The signature could not be checked ({}).",
+                Fill::Reason("the /DSS holds an OCSP response revoking the signer's certificate, but its responder's certificate is not valid at the time the signature is checked at".into()),
             ));
             DssRevocation::Incomplete
         }
