@@ -21,7 +21,7 @@ pub(super) struct Type3Run {
 /// A Unicode variation selector (U+FE00..U+FE0F): it picks a variant of the character before it
 /// and has no glyph of its own. The Type 3 fallback gives it an empty zero-width glyph instead of
 /// failing the edit on it.
-pub(super) fn is_variation_selector(ch: char) -> bool {
+pub(crate) fn is_variation_selector(ch: char) -> bool {
     matches!(u32::from(ch), 0xFE00..=0xFE0F)
 }
 
@@ -232,9 +232,16 @@ pub(crate) struct Type3Fallback {
     /// face, `PCHe` for Hebrew text).
     pub(crate) names: Vec<String>,
     /// Every unique character with its advance (em), in order of first appearance.
-    pub(super) widths: Vec<(char, f64)>,
+    pub(crate) widths: Vec<(char, f64)>,
     /// Where each character is shown: the index of its font in `names`, and its code there.
     pub(crate) codes: HashMap<char, (usize, u8)>,
+}
+
+impl Type3Fallback {
+    /// The advance of `ch` in em, when the fallback shows it.
+    pub(crate) fn width(&self, ch: char) -> Option<f64> {
+        self.widths.iter().find(|(c, _)| *c == ch).map(|(_, w)| *w)
+    }
 }
 
 /// One glyph of a generated font: its code there, its character, its glyph procedure and advance.
@@ -329,8 +336,96 @@ pub(crate) fn no_fallback_font(text: &str) -> EditError {
 
 /// The character the craft-fonts Japanese faces are for: kana, CJK ideographs and their compatibility
 /// and full-width forms.
-fn needs_japanese(ch: char) -> bool {
+pub(crate) fn needs_japanese(ch: char) -> bool {
     matches!(u32::from(ch), 0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
+/// The faces a mark fallback may draw CJK with: Simplified Chinese first when the build has a
+/// Hans face, then the document's Japanese faces. The bundled Latin face covers spaces and
+/// digits the CJK faces lack.
+fn mark_faces(family: crate::added::Family) -> Vec<&'static EmbeddedFace> {
+    let mut faces = pdfcraft_fonts::ui_chinese_fonts();
+    faces.extend(pdfcraft_fonts::document_japanese_fonts_for_style(family == crate::added::Family::Times, false));
+    faces.extend(pdfcraft_fonts::document_latin_fonts(false));
+    faces
+}
+
+/// What the mark fallback plans for `text`: the face chosen by the same outline-availability
+/// predicate preview and apply use, with the unique CJK characters it has to draw.
+enum MarkPlan<'a> {
+    /// The text has no CJK (a variation selector alone has no glyph to draw either).
+    Empty,
+    /// No face in the build can draw every character with outlines.
+    Unavailable,
+    /// `face` draws every character in `chars`; `chars` keeps unique order, selectors included.
+    Ready { face: &'a EmbeddedFace, chars: Vec<char> },
+}
+
+fn mark_plan<'a>(faces: &[&'a EmbeddedFace], text: &str, has_glyph: impl Fn(&EmbeddedFace, char) -> bool) -> MarkPlan<'a> {
+    let mut chars = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for ch in text.chars() {
+        if (needs_japanese(ch) || is_variation_selector(ch)) && seen.insert(ch) {
+            chars.push(ch);
+        }
+    }
+    let named: Vec<char> = chars.iter().copied().filter(|ch| !is_variation_selector(*ch)).collect();
+    if chars.is_empty() {
+        return MarkPlan::Empty;
+    }
+    if named.is_empty() {
+        return MarkPlan::Unavailable;
+    }
+    // One face draws all the CJK of a mark, so check every character against each face's
+    // outlines, exactly as `type3_path` will read them. A cmap-only probe can accept a glyph
+    // whose outline is missing or too complex, which apply then refuses.
+    let Some(face) = faces.iter().copied().find(|face| named.iter().all(|ch| has_glyph(face, *ch))) else {
+        return MarkPlan::Unavailable;
+    };
+    MarkPlan::Ready { face, chars }
+}
+
+fn mark_has_glyph(face: &EmbeddedFace, ch: char) -> bool {
+    japanese_glyph_from(face, ch).is_ok()
+}
+
+/// Whether the mark fallback faces can draw every CJK character in `text`, using the same face
+/// selection as [`mark_type3_font`]. A build without craft-fonts has no such face.
+pub(crate) fn cjk_drawable(text: &str, family: crate::added::Family) -> bool {
+    let faces = mark_faces(family);
+    matches!(mark_plan(&faces, text, mark_has_glyph), MarkPlan::Empty | MarkPlan::Ready { .. })
+}
+
+/// The Type 3 fallback for a header or footer's CJK, using the Hans face first so Simplified
+/// Chinese gets its own glyphs rather than the Japanese face's variants.
+pub(crate) fn mark_type3_font(
+    doc: &mut Document,
+    fonts_res: &mut Dict,
+    text: &str,
+    family: crate::added::Family,
+    max_glyphs: usize,
+) -> Result<Type3Fallback, EditError> {
+    let faces = mark_faces(family);
+    let (face, chars) = match mark_plan(&faces, text, mark_has_glyph) {
+        MarkPlan::Ready { face, chars } => (face, chars),
+        MarkPlan::Empty | MarkPlan::Unavailable => {
+            let Some(first) = faces.first().copied() else { return Err(no_fallback_font(text)) };
+            if let Some(ch) = text.chars().filter(|ch| needs_japanese(*ch) && !is_variation_selector(*ch)).find(|ch| !mark_has_glyph(first, *ch)) {
+                return Err(no_glyph_for(first, ch));
+            }
+            return Err(EditError::Invalid("replacement text is empty".into()));
+        }
+    };
+    let per_font = max_glyphs.clamp(1, MAX_TYPE3_GLYPHS);
+    let mut glyphs = Vec::with_capacity(chars.len());
+    for (i, ch) in chars.into_iter().enumerate() {
+        let drawn = if is_variation_selector(ch) { Some((SELECTOR_GLYPH_PROC.to_vec(), 0.0)) } else { Some(type3_path(face, ch)?) };
+        let Some((path, width)) = drawn else { return Err(no_glyph_for(face, ch)) };
+        let code = u8::try_from((i % per_font).saturating_add(1))
+            .map_err(|_| EditError::Invalid("replacement text has too many unique characters".into()))?;
+        glyphs.push(Type3Glyph { code, ch, path, width });
+    }
+    Ok(write_type3_glyphs(doc, fonts_res, face, false, glyphs, per_font))
 }
 
 /// The chosen face has no outline for `ch`, and neither has any other: say which character it is and
@@ -396,7 +491,7 @@ pub(crate) fn type3_faces(text: &str, family: crate::added::Family, bold: bool) 
     Ok((std::iter::once(hebrew).chain(japanese).chain(latin).collect(), true))
 }
 
-pub(super) fn type3_font(
+pub(crate) fn type3_font(
     doc: &mut Document,
     fonts_res: &mut Dict,
     text: &str,
@@ -816,6 +911,24 @@ pub(super) fn source_runs(metrics: &Metrics, text: &str) -> Vec<(bool, String)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mark_preview_and_apply_share_the_outline_face_decision() {
+        static JPAN: &[&str] = &["Jpan"];
+        let cmap_only = EmbeddedFace { family: "CmapOnly", style: "Regular", scripts: JPAN, index: 0, bytes: b"", role: None };
+        let outlined = EmbeddedFace { family: "Outlined", style: "Regular", scripts: JPAN, index: 0, bytes: b"", role: None };
+        // A stub predicate proves the shared plan follows outline availability, not just a
+        // character-map presence: the cmap-only face is skipped for the face with an outline.
+        let has = |face: &EmbeddedFace, ch: char| ch == '中' && face.family == "Outlined";
+        let faces = [&cmap_only, &outlined];
+        assert!(matches!(mark_plan(&faces, "中", has), MarkPlan::Ready { face, .. } if face.family == "Outlined"));
+        // The same predicate makes preview refuse what apply cannot draw, and accepts no
+        // variation selector on its own.
+        assert!(matches!(mark_plan(&[&cmap_only], "中", has), MarkPlan::Unavailable));
+        assert!(matches!(mark_plan(&[&outlined], "中文", has), MarkPlan::Unavailable));
+        assert!(matches!(mark_plan(&faces, "abc", has), MarkPlan::Empty));
+        assert!(matches!(mark_plan(&[&outlined], "\u{FE0F}", has), MarkPlan::Unavailable));
+    }
 
     #[test]
     fn variation_selectors_show_an_empty_glyph_at_zero_spacing() {
