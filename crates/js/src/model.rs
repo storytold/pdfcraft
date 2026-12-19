@@ -67,6 +67,11 @@ pub struct FieldState {
     pub page_crop: [f64; 4],
     pub stroke_color: Option<std::sync::Arc<[String]>>,
     pub text_size: f64,
+    /// First widget's effective text alignment (`/Q`): 0 left, 1 center, 2 right.
+    pub quadding: i64,
+    /// A field or another widget has a different alignment; an explicit write updates all of them.
+    pub quadding_mixed: bool,
+    pub quadding_written: bool,
     pub line_width: f64,
     pub border_style: String,
     pub user_name: String,
@@ -106,6 +111,9 @@ impl FieldState {
             page_crop: [0.0; 4],
             stroke_color: None,
             text_size: 0.0,
+            quadding: 0,
+            quadding_mixed: false,
+            quadding_written: false,
             line_width: 1.0,
             border_style: "solid".into(),
             user_name: String::new(),
