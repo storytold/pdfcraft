@@ -28,7 +28,9 @@ These bounds do not establish a hard JavaScript heap quota.
 
 `calculateNow()` evaluates the current calculation list synchronously, in `/CO` order, using
 pending writes. Later statements in the same invocation see the new values. The caller's
-event is restored after calculation, including failure. Reentrancy is capped at eight levels.
+event is restored after calculation, including failure. A `calculateNow()` made while that
+pass runs (a calculate script that calls it, as forms made in Acrobat do) does nothing: the pass
+under way already computes every field, so it never recurses.
 Field writes and their dependent recalculation use the existing single undo transaction.
 Pure caption, geometry, style and visibility updates do not run the calculation chain.
 Page geometry is read once per edit runner. Calculation sources/order are analyzed once on its
@@ -123,7 +125,9 @@ the console and timers. This is how LaTeX `animate` animations start and stop.
 
 `app.setInterval`, `app.setTimeOut`, `app.clearInterval` and `app.clearTimeOut` keep up to 64
 timers per realm, each at least 10 ms apart. The viewer fires those that are due each frame (at
-most 16 per call; an interval that fell behind runs once and then counts from now). A timer
+most 16 per call, and no more once 8 ms of the frame have passed, though the first due timer
+always runs; those left run on later frames, earliest first; an interval that fell behind runs
+once and then counts from now). A timer
 runs unasked, so its alerts and requests go to the console. A fresh realm (after an edit
 resets it, Revert, or a full save) has no timers.
 
@@ -180,6 +184,9 @@ retained realm on its own worker.
 Document actions and widget triggers (ported from #344 by @DWAA1660) run through the same
 realm. On opening, the document scripts run, then the catalog `/OpenAction`'s JavaScript
 and its `/Next` chain (event `Doc/Open`); Revert runs them again in a fresh realm.
+Document events and page actions that are not a field's have the document as `event.target`
+(not enumerable on the event, as for links); console input has none, and a field's events,
+including a widget's page actions, keep that field.
 `Session::run_document_actions` runs `/AA /WS` before a save and `/AA /WP` before printing:
 the app's Save and Print and the `doc_save` and `doc_print` tools call it first. A failing
 action is reported and never stops the save or print. `Session::field_trigger` runs a

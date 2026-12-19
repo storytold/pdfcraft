@@ -576,7 +576,7 @@ fn tabs(ui: &mut Ui, d: &mut Draft) {
         TabItem::new(items.iter().find(|item| item.0 == *key).map_or_else(String::new, |item| item.1.clone()))
     });
     for event in out.response.events {
-        if let CollectionEvent::Selection(SelectionChange::Set(keys)) = event
+        if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
             && let Some(chosen) = keys.last()
         {
             d.tab = *chosen;
