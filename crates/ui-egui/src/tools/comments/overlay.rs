@@ -73,6 +73,8 @@ pub(crate) fn show(
                 on_page.push(a);
             }
         }
+        // A comment reshaped is drawn as it is going to be, over the page without it.
+        settling_ids.extend(session.comment_cover.overlay_body().filter(|id| bridge::key_of(*id).0 == page.page));
         let mut overlay = AnnotationOverlay::new(tl!("Comments"), &on_page, &selected).bodies(BodyPaint::Only(&settling_ids));
         if let Some(edit) = &in_flight {
             overlay = overlay.live(edit);

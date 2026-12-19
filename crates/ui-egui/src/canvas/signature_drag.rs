@@ -54,6 +54,9 @@ pub(crate) struct SignatureDrag {
     no_layer: Option<(u64, usize, usize)>,
     /// Textures of layers that were dropped where no context was at hand, freed by the next call that has one.
     retired: Vec<DragKey>,
+    /// The comment (page, index) whose old place isn't covered yet: its layer waits, so it never
+    /// shows twice.
+    cover_pending: Option<(usize, usize)>,
 }
 
 struct Moving {
@@ -61,6 +64,8 @@ struct Moving {
     layer: StampLayer,
     /// Released and applied: keep it where it went until the page shows it there.
     settling: bool,
+    /// Resized by a handle, not moved: the layer is stretched to the box as it goes.
+    resized: bool,
 }
 
 struct Layers {
@@ -189,6 +194,18 @@ impl SignatureDrag {
         self.key.is_some_and(|(_, p, i)| (p, i) == (page, index)) && self.layers.is_some()
     }
 
+    /// The comment whose old place is still to be covered (`CommentCover::pending`): its layer
+    /// isn't drawn until it is.
+    pub fn wait_for_cover(&mut self, pending: Option<(usize, usize)>) {
+        self.cover_pending = pending;
+    }
+
+    /// Whether the comment `index` on `page` is being moved with a layer of its own, drawn where
+    /// it goes while the page beneath still shows it where it was.
+    pub fn moves_with_layer(&self, page: usize, index: usize) -> bool {
+        self.moving.as_ref().is_some_and(|((_, p, i), _)| (*p, *i) == (page, index))
+    }
+
     /// Use the embedded image's proportions, even after an edge handle stretched its rectangle: its
     /// width over its height as the page is displayed (before the view's own rotation).
     pub fn aspect_ratio(&self, page: usize, index: usize) -> Option<f32> {
@@ -198,7 +215,7 @@ impl SignatureDrag {
     /// Movement/resizing only change this stamp's geometry, so its layers are reusable.
     pub fn committed(&mut self, edit: &Edit, generation: u64) {
         if let Some((key, m)) = self.moving.as_mut()
-            && matches!(edit, Edit::MoveAnnotation { page, index, .. } if (*page, *index) == (key.1, key.2))
+            && matches!(edit, Edit::MoveAnnotation { page, index, .. } | Edit::ResizeAnnotation { page, index, .. } if (*page, *index) == (key.1, key.2))
         {
             key.0 = generation;
             m.settling = true;
@@ -300,22 +317,22 @@ impl SignatureDrag {
         self.moving.as_ref().map(|((_, page, _), _)| *page)
     }
 
-    /// While a comment without stamp layers is moved, its own layer: rendered when the move
-    /// starts, kept after release until the page's raster shows it where it went (`stale`: the
-    /// page is still drawn as before its last change).
+    /// While a comment without stamp layers is moved or resized, its own layer: rendered when the
+    /// drag starts, kept after release until the page's raster shows it where it went (`stale`:
+    /// the page is still drawn as before its last change).
     pub fn prepare_move(&mut self, ctx: &egui::Context, doc: &Document, cv: &CommentView, pending: Option<&Edit>, stale: bool, scale: f32) {
         self.forget_retired(ctx);
         let generation = doc.edit_generation();
-        let dragged = match cv.tool.in_flight() {
-            Some(AnnotationEdit::Move { ids, .. }) => {
-                ids.first().map(|id| key_of(*id)).filter(|(page, index)| !self.contains(*page, *index)).map(|(page, index)| (generation, page, index))
-            }
-            _ => None,
+        let (dragged, resized) = match cv.tool.in_flight() {
+            Some(AnnotationEdit::Move { ids, .. }) => (ids.first().map(|id| key_of(*id)), false),
+            Some(AnnotationEdit::Resize { id, .. }) => (Some(key_of(id)), true),
+            _ => (None, false),
         };
+        let dragged = dragged.filter(|(page, index)| !self.contains(*page, *index)).map(|(page, index)| (generation, page, index));
         let keep = |key: (u64, usize, usize), m: &Moving| {
             let (_, page, index) = key;
             dragged == Some(key)
-                || matches!(pending, Some(Edit::MoveAnnotation { page: p, index: i, .. }) if (*p, *i) == (page, index))
+                || matches!(pending, Some(Edit::MoveAnnotation { page: p, index: i, .. } | Edit::ResizeAnnotation { page: p, index: i, .. }) if (*p, *i) == (page, index))
                 || m.settling && stale
         };
         if self.moving.as_ref().is_some_and(|(key, m)| !keep(*key, m)) {
@@ -337,12 +354,15 @@ impl SignatureDrag {
                     let rotation = doc.info.pages.get(page).map_or(0, |p| p.rotation);
                     let layer =
                         StampLayer { renderer: alone.renderer(), from: a.shown_rect(rotation), tag: None, pixels: None, failed: None, stored: None };
-                    self.moving = Some((key, Moving { layer, settling: false }));
+                    self.moving = Some((key, Moving { layer, settling: false, resized }));
                 }
                 _ => self.no_layer = Some(key),
             }
         }
         let Some(((generation, page, index), m)) = self.moving.as_mut() else { return };
+        if dragged == Some((*generation, *page, *index)) {
+            m.resized = resized;
+        }
         let Some(p) = doc.info.pages.get(*page) else { return };
         match m.layer.update(ctx, (*generation, *page, *index, Layer::Stamp), *page, p, scale) {
             Some(pending) => {
@@ -360,15 +380,16 @@ impl SignatureDrag {
     /// The comment being moved, drawn where it goes (as far as its frame has gone).
     pub fn paint_move(&self, draw: &Draw<'_>, cx: &PageCx<'_>, map: &PageMap<'_>, cv: &CommentView, pending: Option<&Edit>) {
         let Some(((_, page, index), m)) = &self.moving else { return };
-        if *page != cx.page || cx.hidden {
+        if *page != cx.page || cx.hidden || self.cover_pending == Some((*page, *index)) {
             return;
         }
         let Some(a) = cx.get(*index) else { return };
         // As far as its frame has gone from where the move started (once applied, its box is
-        // already where it went).
+        // already where it went); resized, stretched to the box, as a stamp's is.
         let rect = cx.adjusted_rect(map, a, cv.tool.in_flight(), pending);
         let from = cx.xf.user_rect(cx.info, *page, m.layer.from);
-        draw.clipped(cx.xf.rect, |draw| m.layer.paint(draw, cx, *page, from.translate(rect.min - from.min)));
+        let to = if m.resized { rect } else { from.translate(rect.min - from.min) };
+        draw.clipped(cx.xf.rect, |draw| m.layer.paint(draw, cx, *page, to));
     }
 }
 
@@ -549,7 +570,7 @@ fn paint_quad(draw: &Draw<'_>, corners: [Pos2; 4], texture: TextureId) {
 /// The scale and tile of the page raster that hold a stamp at `rect` (user space), a pixel to
 /// spare around it for its anti-aliased edges: at `scale`, or less to keep it within
 /// [`MAX_STAMP_SIDE`]. `None` for a page or stamp that has no finite box.
-fn stamp_tile(p: &PageInfo, rect: [f32; 4], scale: f32) -> Option<(f32, Tile)> {
+pub(super) fn stamp_tile(p: &PageInfo, rect: [f32; 4], scale: f32) -> Option<(f32, Tile)> {
     let [a, b] = [p.user_to_view(rect[0], rect[1]), p.user_to_view(rect[2], rect[3])];
     let (x0, y0, x1, y1) = (a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1]));
     let scale = scale.min(MAX_STAMP_SIDE / (x1 - x0).max(y1 - y0).max(1.0));

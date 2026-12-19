@@ -3869,8 +3869,8 @@ fn text_comments_can_save_a_zero_width_default() {
 }
 
 /// Moving a rectangle or an oval showed only its blue frame going while the shape stayed where
-/// it was until release. Now the comment itself is drawn where it goes (the page beneath shows it
-/// where it was until the move is applied), and the pointer frames change nothing.
+/// it was until release. Now the comment itself is drawn where it goes, and only there: the page
+/// beneath is covered where it was (#9534). The pointer frames change nothing.
 #[test]
 fn a_moved_comment_is_drawn_where_it_goes_before_release() {
     let _gpu = crate::gpu();
@@ -3924,7 +3924,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             let pixels = h.render().unwrap();
             if red(px(&pixels, goes)) {
                 shown = true;
-                assert!(red(px(&pixels, was)), "the page still shows it where it was");
+                assert!(!red(px(&pixels, was)), "the page doesn't show it where it was too");
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -5894,4 +5894,204 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
         }
     }
     attachment_page_menu_row();
+}
+
+/// A harness on [`TEXT_FIXTURE`] with the Select tool, whose jobs (the page renders among them)
+/// wait until the test runs them, as a page that takes seconds to draw holds its raster back.
+fn held_render_harness() -> (Harness<'static, PdfCraftApp>, std::sync::Arc<craft::host::ManualJobs>) {
+    let (app, jobs) = crate::control::app_with_manual_jobs();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = app;
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "text.pdf", None, TEXT_FIXTURE.to_vec()).expect("opens");
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app.set_option(&egui::Context::default(), "author", "Tester").unwrap();
+            app
+        }
+    });
+    h.set_render_cursor(false);
+    h.run_steps(4);
+    support::settle_held(&mut h, &jobs);
+    (h, jobs)
+}
+
+/// Red pixels inside the screen rectangle `r`: a red comment's ink there.
+fn red_pixels(img: &image::RgbaImage, r: egui::Rect) -> usize {
+    let r = r.intersect(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(img.width() as f32, img.height() as f32)));
+    (r.top() as u32..r.bottom() as u32)
+        .flat_map(|y| (r.left() as u32..r.right() as u32).map(move |x| img.get_pixel(x, y).0))
+        .filter(|p| p[0] > 180 && p[1] < 90 && p[2] < 90)
+        .count()
+}
+
+/// A red comment of `shape` on page 1, unselected, with the page drawn with it.
+fn add_red_comment(h: &mut Harness<'static, PdfCraftApp>, jobs: &craft::host::ManualJobs, shape: pdfcraft_engine::Shape) {
+    let ctx = h.ctx.clone();
+    let style = pdfcraft_engine::Style {
+        color: [1.0, 0.0, 0.0],
+        opacity: 1.0,
+        width: 4.0,
+        fill: Some([1.0, 0.0, 0.0]),
+        fill_opacity: None,
+        text_opacity: None,
+        border_color: None,
+        border_shape: pdfcraft_engine::BorderShape::Rectangle,
+    };
+    let comment = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: "WWWW".into(), author: "Tester".into() };
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(comment)));
+    h.state_mut().views[0].session.comments.clear_selection();
+    support::settle_held(h, jobs);
+}
+
+/// Presses at `from` and moves the pointer to `to` in a few frames, without releasing it.
+fn hold_and_move(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for k in 1..=4 {
+        h.hover_at(from + (to - from) * (k as f32 / 4.0));
+        h.run_steps(1);
+    }
+}
+
+/// #9534: a comment being dragged showed twice, where it goes and, in the page's raster, where it
+/// was, and still twice after release until the page was drawn again (seconds on a heavy page).
+/// Now where it was shows the page without it, from the press until the page is drawn again, for
+/// every kind of comment that moves. The page renders are held back here, as a slow page holds them.
+#[test]
+fn a_dragged_comment_shows_once_until_its_page_is_drawn_again() {
+    use pdfcraft_engine::{LineEnding, NoteIcon, Shape};
+    let _gpu = crate::gpu();
+    let (mut h, jobs) = held_render_harness();
+    // Each comment, a point on its ink to press, and its box (user space); all clear of the page's text.
+    // Ink is resized in the next test: the comments tool takes it by its frame, whose edges are handles.
+    let kinds: [(&str, Shape, (f32, f32), [f32; 4]); 5] = [
+        ("rectangle", Shape::Rectangle { rect: [20.0, 20.0, 60.0, 60.0] }, (40.0, 40.0), [20.0, 20.0, 60.0, 60.0]),
+        ("oval", Shape::Oval { rect: [20.0, 20.0, 60.0, 60.0] }, (40.0, 40.0), [20.0, 20.0, 60.0, 60.0]),
+        (
+            "line",
+            Shape::Line { from: [20.0, 40.0], to: [60.0, 40.0], start: LineEnding::None, end: LineEnding::OpenArrow },
+            (40.0, 40.0),
+            [16.0, 34.0, 64.0, 46.0],
+        ),
+        ("text box", Shape::TextBox { rect: [20.0, 20.0, 60.0, 60.0], font_size: 12.0 }, (40.0, 40.0), [20.0, 20.0, 60.0, 60.0]),
+        ("note", Shape::Note { at: [24.0, 56.0], icon: NoteIcon::Comment }, (32.0, 48.0), [24.0, 40.0, 40.0, 56.0]),
+    ];
+    let (dx, dy) = (150.0, 60.0);
+    for (kind, shape, (x, y), [x0, y0, x1, y1]) in kinds {
+        let id = h.state().views[0].id;
+        add_red_comment(&mut h, &jobs, shape);
+        let was = egui::Rect::from_two_pos(at(&h, x0, y0), at(&h, x1, y1));
+        let goes = was.translate(at(&h, x + dx, y + dy) - at(&h, x, y));
+        let before = h.render().unwrap();
+        assert!(red_pixels(&before, was) > 0 && red_pixels(&before, goes) == 0, "the {kind} is drawn where it is");
+        let generation = h.state().session.get(id).unwrap().edit_generation();
+        let (from, to) = (at(&h, x, y), at(&h, x + dx, y + dy));
+        hold_and_move(&mut h, from, to);
+        let mut left = 0;
+        let once = support::step_until(&mut h, |h| {
+            let pixels = h.render().unwrap();
+            left = red_pixels(&pixels, was);
+            red_pixels(&pixels, goes) > 0 && left == 0
+        });
+        assert!(once, "the dragged {kind} is drawn where it goes, and not where it was: {left} red pixels there");
+        assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "dragging does not edit the PDF");
+        h.drop_at(to);
+        h.run_steps(1);
+        assert_ne!(h.state().session.get(id).unwrap().edit_generation(), generation, "the {kind}'s move is applied");
+        // The page's raster is held back: it still has the comment where it was.
+        for frame in 0..4 {
+            let pixels = h.render().unwrap();
+            let (there, here) = (red_pixels(&pixels, was), red_pixels(&pixels, goes));
+            assert!(
+                here > 0 && there == 0,
+                "frame {frame} after release, before the page is drawn again: the {kind} has {there} red pixels where it was, {here} where it went"
+            );
+            h.run_steps(1);
+        }
+        support::settle_held(&mut h, &jobs);
+        let pixels = h.render().unwrap();
+        assert!(red_pixels(&pixels, goes) > 0 && red_pixels(&pixels, was) == 0, "the page drawn again has the {kind} where it went only");
+        // The next kind starts on a clean page.
+        let ctx = h.ctx.clone();
+        let index = comments(&h).iter().map(|a| a.index).max().unwrap();
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index }));
+        support::settle_held(&mut h, &jobs);
+    }
+}
+
+/// #9534, resized and reshaped: the comment shows as it is going to be, and not as it was, while
+/// its handle is dragged and after release until the page is drawn again. A box's corner handle is
+/// taken at its `/Rect`'s top right corner.
+#[test]
+fn a_resized_or_reshaped_comment_shows_once_until_its_page_is_drawn_again() {
+    use pdfcraft_engine::{LineEnding, Shape};
+    let _gpu = crate::gpu();
+    let (mut h, jobs) = held_render_harness();
+    // Each comment, the handle dragged (`None`: the box's top right corner) and how far, a part of
+    // where it was that it leaves, and a part of where it goes (user space).
+    type Case = (&'static str, Shape, Option<(f32, f32)>, (f32, f32), [f32; 4], [f32; 4]);
+    let cases: [Case; 3] = [
+        (
+            "rectangle",
+            Shape::Rectangle { rect: [20.0, 20.0, 140.0, 100.0] },
+            None,
+            (-60.0, -40.0),
+            [95.0, 70.0, 135.0, 95.0],
+            [22.0, 22.0, 78.0, 58.0],
+        ),
+        (
+            "ink",
+            Shape::Ink { strokes: vec![vec![[20.0, 40.0], [80.0, 100.0], [140.0, 40.0]]] },
+            None,
+            (-60.0, -30.0),
+            [100.0, 45.0, 135.0, 95.0],
+            [20.0, 36.0, 84.0, 74.0],
+        ),
+        (
+            "line",
+            Shape::Line { from: [20.0, 40.0], to: [140.0, 40.0], start: LineEnding::None, end: LineEnding::None },
+            Some((140.0, 40.0)),
+            (0.0, 70.0),
+            [90.0, 34.0, 135.0, 46.0],
+            [100.0, 70.0, 145.0, 105.0],
+        ),
+    ];
+    for (kind, shape, handle, (dx, dy), [l0, l1, l2, l3], [g0, g1, g2, g3]) in cases {
+        add_red_comment(&mut h, &jobs, shape);
+        let left = egui::Rect::from_two_pos(at(&h, l0, l1), at(&h, l2, l3));
+        let goes = egui::Rect::from_two_pos(at(&h, g0, g1), at(&h, g2, g3));
+        let comment = comments(&h).into_iter().max_by_key(|a| a.index).unwrap();
+        let index = comment.index;
+        h.state_mut().views[0].session.comments.select_only((0, index));
+        h.run_steps(2);
+        assert!(red_pixels(&h.render().unwrap(), left) > 0, "the {kind} is drawn where it is");
+        let (hx, hy) = handle.unwrap_or((comment.rect[2], comment.rect[3]));
+        let (from, to) = (at(&h, hx, hy), at(&h, hx + dx, hy + dy));
+        hold_and_move(&mut h, from, to);
+        let mut stale = 0;
+        let once = support::step_until(&mut h, |h| {
+            let pixels = h.render().unwrap();
+            stale = red_pixels(&pixels, left);
+            red_pixels(&pixels, goes) > 0 && stale == 0
+        });
+        assert!(once, "the {kind} is drawn as it is going to be, and not where it was: {stale} red pixels there");
+        h.drop_at(to);
+        h.run_steps(1);
+        for frame in 0..4 {
+            let pixels = h.render().unwrap();
+            let (there, here) = (red_pixels(&pixels, left), red_pixels(&pixels, goes));
+            assert!(here > 0 && there == 0, "frame {frame} after release: the {kind} has {there} red pixels where it was, {here} where it went");
+            h.run_steps(1);
+        }
+        support::settle_held(&mut h, &jobs);
+        let pixels = h.render().unwrap();
+        assert!(red_pixels(&pixels, goes) > 0 && red_pixels(&pixels, left) == 0, "the page drawn again has the changed {kind}");
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeleteAnnotation { page: 0, index }));
+        support::settle_held(&mut h, &jobs);
+    }
 }

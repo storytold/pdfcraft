@@ -138,3 +138,22 @@ impl Document {
         })?
     }
 }
+
+impl Document {
+    /// The page as it is displayed with only the comment `index` on `page` left out: what lies
+    /// under that comment, to cover it where it was while it is drawn where it goes. It reads the
+    /// display bytes as the page view does and only hides the comment, so nothing is copied or
+    /// written out. `None` for a comment the renderer can't tell apart (one written inline in the
+    /// page's /Annots).
+    pub fn page_without_comment(&self, page: usize, index: usize) -> Option<RenderPool> {
+        guard(|| {
+            let a = self.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))?;
+            let mut config = crate::live_scripts::screen_config(self);
+            let id = pdfcraft_render::annotation_object(&self.display, config.password.as_deref(), page, index, &a.subtype, a.rect)?;
+            Arc::make_mut(&mut config.annotations).insert(0, (id.0, id.1, false));
+            Some(RenderPool::new(self.display.clone(), 1, config))
+        })
+        .ok()
+        .flatten()
+    }
+}

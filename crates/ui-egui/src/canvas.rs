@@ -34,6 +34,7 @@ use crate::{PdfCraftApp, QuickTool, RightPanel, comments};
 mod area;
 pub(crate) mod bars;
 mod cache;
+mod comment_cover;
 pub(super) mod crop;
 mod find;
 pub(crate) use find::note_escape;
@@ -388,6 +389,8 @@ pub struct PageSession {
     pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey)>,
     pub(crate) text_background: crate::edit_text_ui::TextBackground,
     pub(crate) move_background: crate::content_ui::MoveBackground,
+    /// The page under a comment being moved, resized or reshaped, over where it was (#9534).
+    pub(crate) comment_cover: comment_cover::CommentCover,
     pub(crate) objects: crate::object_ui::ObjectSelection,
     pub image_selection: Option<crate::edit_text_ui::ImageSelection>,
     /// Tells each picture preview cut for a gesture from the one before it under the same name.
@@ -484,6 +487,7 @@ impl PageSession {
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
+            comment_cover: Default::default(),
             objects: Default::default(),
             image_selection: None,
             image_serials: Default::default(),
@@ -1546,6 +1550,25 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         .collect();
     for (page, xf, _) in &tabs {
         crate::shown_boxes::paint_shown(ui.painter(), xf, cx.info, *page, cx.shown_boxes);
+    }
+    // The page under where a comment being changed was, laid over the page with the overlays: the
+    // comment is drawn where it goes over it.
+    {
+        let revision = |page: usize| {
+            let (document, page) = cx.revisions.of(page);
+            craft::pages::ui::PageRevision { document, page }
+        };
+        let cover = comment_cover::CoverCx {
+            doc: cx.doc,
+            comments: &session.comments,
+            pending: session.pending_edit.as_ref(),
+            drag: &session.signature_drag,
+            pages: body.pages,
+            revision: &revision,
+            movable: matches!(cx.tool, QuickTool::Select | QuickTool::Fill(_)) && !cx.comments_hidden,
+        };
+        session.comment_cover.prepare(ui.ctx(), &cover);
+        session.signature_drag.wait_for_cover(session.comment_cover.pending());
     }
     // 5. The overlays.
     page_overlays::PageBackdrop::new(
