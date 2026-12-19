@@ -105,6 +105,11 @@ pub(super) fn notices(
     ui: &mut egui::Ui,
 ) -> Option<Notice> {
     let NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer } = flags;
+    // A page whose overprint preview found every separation slot busy is asked for again; the view
+    // draws again when one is due.
+    if let Some(wait) = view.reports.retry_due(std::time::Instant::now()) {
+        ui.ctx().request_repaint_after(wait);
+    }
     // Full screen shows the page and nothing else (#1459), so the notice bar above the pages waits
     // until it is left; filling the screen, a bar would push the page past its bottom (#576).
     if view.presenting() {

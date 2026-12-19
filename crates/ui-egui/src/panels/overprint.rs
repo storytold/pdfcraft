@@ -37,7 +37,7 @@ pub(super) fn switch(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let pdfx = app.active_ids().and_then(|(_, id)| app.session.is_pdfx(id)).unwrap_or(false);
     let out = Checkbox::new(Bind::given(state.unwrap_or(false))).label(tl!("Overprint preview").to_owned()).enabled(state.is_some()).show(ui);
     if out.events.landed().is_some() {
-        app.toggle_overprint_preview();
+        app.run_command(&ui.ctx().clone(), COMMAND);
     }
     let note = if state.is_none() {
         tl!("Open a PDF to preview how its inks print.")

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use craft::behavior::kurbo::Size;
 use craft::pages::ui::{PageRevision, PageSource};
@@ -49,6 +50,43 @@ impl PageRevisions {
     }
 }
 
+/// Which part of a page a render covers: the request's size step and the tile's region in the view, bit for
+/// bit (`None` for the whole page). Another size step is another zoom, whose tiles are not the same pictures.
+type Region = (u32, Option<[u32; 4]>);
+
+/// How long after a Busy fallback its picture is asked for again, when no other tile of the page drew.
+const RETRY_AFTER: Duration = Duration::from_millis(500);
+
+/// Busy retries one page gets before it is left as drawn, until its view is reset.
+const MAX_BUSY_RETRIES: u32 = 20;
+
+/// A fallback note: the render that reported it (by serial), the region it covered and why.
+struct PreviewNote {
+    serial: u64,
+    region: Region,
+    warning: RenderWarning,
+    /// For a Busy fallback not yet asked for again: when to ask.
+    retry_at: Option<Instant>,
+}
+
+fn is_busy(warning: RenderWarning) -> bool {
+    warning == RenderWarning::OverprintPreviewOff(InkFallback::Busy)
+}
+
+impl Reports {
+    /// Asks for `page`'s pictures again after a Busy fallback; `false` once it has had its share.
+    fn retry_busy(&mut self, page: usize) -> bool {
+        let n = self.busy_retries.entry(page).or_insert(0);
+        if *n >= MAX_BUSY_RETRIES {
+            return false;
+        }
+        *n += 1;
+        let r = self.redraws.entry(page).or_insert(0);
+        *r = r.wrapping_add(1);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Reports {
     errors: HashMap<usize, String>,
@@ -59,10 +97,15 @@ struct Reports {
     /// Pages whose overprint preview did not draw, with the render that said so (by its `serial`)
     /// and why. A later render that drew the preview takes the earlier ones' notes away, and
     /// they come back only if that render, or a newer one, falls back again.
-    preview_off: BTreeMap<usize, Vec<(u64, RenderWarning)>>,
+    preview_off: BTreeMap<usize, Vec<PreviewNote>>,
     /// The newest render that drew a page's preview: a fallback from an older render that
     /// reports after it is stale and writes nothing.
     preview_drawn: BTreeMap<usize, u64>,
+    /// The same per picture (page and tile region): a fallback is reported per request, so a draw speaks
+    /// only for the region it covered.
+    region_drawn: HashMap<(usize, Region), u64>,
+    /// Per page, the Busy retries asked for since it last had none waiting: capped at [`MAX_BUSY_RETRIES`].
+    busy_retries: HashMap<usize, u32>,
     /// Per page, how many times a drawn preview took an earlier fallback's note away. The
     /// pictures of the page's other tiles are versioned by it, so a tile that fell back is
     /// drawn again once the preview can be drawn, and one page never mixes both looks.
@@ -104,12 +147,13 @@ impl RenderReports {
     /// The writer for a render job of `page` that starts now. It writes only while the reports it
     /// was made under stand: a render that began before a [`clear`](Self::clear) or a
     /// [`forget`](Self::forget) of its page describes a picture that no longer applies.
-    pub fn at(&self, page: usize) -> PageReports {
+    pub fn at(&self, page: usize, region: Region) -> PageReports {
         let mut reports = self.lock();
         reports.serial = reports.serial.wrapping_add(1);
         PageReports {
             reports: Arc::downgrade(&self.0),
             page,
+            region,
             epoch: reports.epoch,
             page_epoch: reports.page_epochs.get(&page).copied().unwrap_or(0),
             serial: reports.serial,
@@ -123,6 +167,8 @@ impl RenderReports {
         *epoch = epoch.wrapping_add(1);
         reports.preview_off.remove(&page);
         reports.preview_drawn.remove(&page);
+        reports.region_drawn.retain(|(p, _), _| *p != page);
+        reports.busy_retries.remove(&page);
         reports.errors.remove(&page);
         reports.cut.remove(&page);
         reports.warned.remove(&page);
@@ -136,12 +182,38 @@ impl RenderReports {
         reports.warned.clear();
         reports.preview_off.clear();
         reports.preview_drawn.clear();
+        reports.region_drawn.clear();
+        reports.busy_retries.clear();
         reports.epoch = reports.epoch.wrapping_add(1);
     }
 
     /// How many times a drawn overprint preview replaced an earlier fallback on `page`.
     pub fn redraws(&self, page: usize) -> u64 {
         self.lock().redraws.get(&page).copied().unwrap_or(0)
+    }
+
+    /// Asks again for the pictures of pages whose Busy fallback has waited long enough that a separation
+    /// slot may be free, and returns how long until the next one is due (`ZERO` when it just asked, so the
+    /// caller should draw again now). `None` when no page waits.
+    pub fn retry_due(&self, now: Instant) -> Option<Duration> {
+        let mut reports = self.lock();
+        let (mut asked, mut next) = (Vec::new(), None::<Duration>);
+        for (page, notes) in &mut reports.preview_off {
+            for note in notes.iter_mut() {
+                let Some(at) = note.retry_at else { continue };
+                if at <= now {
+                    note.retry_at = None;
+                    asked.push(*page);
+                } else {
+                    let wait = at.duration_since(now);
+                    next = Some(next.map_or(wait, |n| n.min(wait)));
+                }
+            }
+        }
+        asked.sort_unstable();
+        asked.dedup();
+        let any = asked.iter().fold(false, |any, page| reports.retry_busy(*page) | any);
+        if any { Some(Duration::ZERO) } else { next }
     }
 
     /// The pages that could not be rendered with the reason, in page order.
@@ -163,7 +235,7 @@ impl RenderReports {
         let mut all: BTreeMap<usize, Vec<RenderWarning>> = reports.warned.clone();
         for (page, notes) in &reports.preview_off {
             let listed = all.entry(*page).or_default();
-            for (_, warning) in notes {
+            for PreviewNote { warning, .. } in notes {
                 if !listed.contains(warning) {
                     listed.push(*warning);
                 }
@@ -180,6 +252,7 @@ impl RenderReports {
 pub struct PageReports {
     reports: Weak<Mutex<Reports>>,
     page: usize,
+    region: Region,
     epoch: u64,
     page_epoch: u64,
     serial: u64,
@@ -225,40 +298,54 @@ impl PageReports {
     }
 
     /// This render asked for the overprint preview: `off` is the warning that it was not drawn,
-    /// or `None` when it was. A drawn preview takes away the notes of renders that began before it, and
-    /// a fallback reported by a render older than the newest drawn one is ignored.
+    /// or `None` when it was. Notes are per picture (page and region): a drawn render takes away the
+    /// older notes of its own region only, and a fallback from a render older than the newest one that
+    /// drew its region is stale. A Busy fallback is asked for again, at once when another tile of the
+    /// page drew the preview, else after [`RETRY_AFTER`] (see [`RenderReports::retry_due`]).
     pub fn preview(&self, off: Option<RenderWarning>) {
         self.write(|r| {
-            let drawn = r.preview_drawn.get(&self.page).copied().unwrap_or(0);
-            // A tile that found the slots busy next to a tile of the page that drew the preview, in
-            // either order, is drawn again; other fallbacks (too many inks, too slow) would only repeat.
-            let busy = matches!(off, Some(RenderWarning::OverprintPreviewOff(InkFallback::Busy)));
-            let mut redraw = busy && drawn > 0;
-            if off.is_some() && drawn > self.serial {
+            let (page, region, serial) = (self.page, self.region, self.serial);
+            let page_drawn = r.preview_drawn.get(&page).copied().unwrap_or(0);
+            let region_drawn = r.region_drawn.get(&(page, region)).copied().unwrap_or(0);
+            let busy = off.is_some_and(is_busy);
+            let mut redraw = busy && page_drawn > 0;
+            if off.is_some() && region_drawn > serial {
                 if redraw {
-                    let n = r.redraws.entry(self.page).or_insert(0);
-                    *n = n.wrapping_add(1);
+                    r.retry_busy(page);
                 }
                 return;
             }
             if off.is_none() {
-                let newest = r.preview_drawn.entry(self.page).or_insert(0);
-                *newest = (*newest).max(self.serial);
+                let newest = r.preview_drawn.entry(page).or_insert(0);
+                *newest = (*newest).max(serial);
+                let newest = r.region_drawn.entry((page, region)).or_insert(0);
+                *newest = (*newest).max(serial);
             }
-            let notes = r.preview_off.entry(self.page).or_default();
-            let before = notes.len();
-            notes.retain(|(serial, _)| *serial > self.serial);
-            redraw |= off.is_none() && notes.len() < before;
-            if let Some(warning) = off {
-                notes.retain(|(_, w)| *w != warning);
-                notes.push((self.serial, warning));
+            if off.is_none() {
+                // Tiles of an older zoom are not on screen any more: a later draw of this zoom ends their notes.
+                r.region_drawn.retain(|(p, other), at| *p != page || other.0 == region.0 || *at > serial);
             }
+            let notes = r.preview_off.entry(page).or_default();
+            notes.retain(|n| n.serial > serial || (n.region != region && (off.is_some() || n.region.0 == region.0)));
+            if off.is_none() {
+                // Another tile's Busy fallback not yet asked for again is asked for now.
+                for note in notes.iter_mut().filter(|n| n.region != region && is_busy(n.warning)) {
+                    redraw |= note.retry_at.take().is_some();
+                }
+            }
+            if let Some(warning) = off.filter(|_| !notes.iter().any(|n| n.region == region && n.serial > serial)) {
+                let retry_at = (busy && !redraw).then(|| Instant::now().checked_add(RETRY_AFTER).unwrap_or_else(Instant::now));
+                notes.push(PreviewNote { serial, region, warning, retry_at });
+            }
+            let any_busy = notes.iter().any(|n| is_busy(n.warning));
             if notes.is_empty() {
-                r.preview_off.remove(&self.page);
+                r.preview_off.remove(&page);
+            }
+            if !any_busy {
+                r.busy_retries.remove(&page);
             }
             if redraw {
-                let n = r.redraws.entry(self.page).or_insert(0);
-                *n = n.wrapping_add(1);
+                r.retry_busy(page);
             }
         });
     }
@@ -338,7 +425,8 @@ impl<'a> DocPages<'a> {
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
     fn render_page(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> ThumbRender {
-        let reports = self.reports.as_ref().map(|r| r.at(page));
+        let region_key = (request.side, request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]));
+        let reports = self.reports.as_ref().map(|r| r.at(page, region_key));
         let Some(info) = self.info.and_then(|i| i.pages.get(page)) else {
             return ThumbRender::Later(Box::new(|_| Err(LoadFailure::Missing)));
         };
@@ -515,7 +603,7 @@ mod tests {
     fn a_preview_that_draws_later_takes_the_earlier_fallback_note_away() {
         let reports = RenderReports::default();
         reports.warn(0, RenderWarning::ColourFallback);
-        let (first, second) = (reports.at(0), reports.at(0));
+        let (first, second) = (reports.at(0, (0, None)), reports.at(0, (0, None)));
         first.preview(Some(busy()));
         assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::ColourFallback, busy()])]);
         second.preview(None);
@@ -527,7 +615,7 @@ mod tests {
     #[test]
     fn an_older_render_that_draws_does_not_erase_a_newer_fallback() {
         let reports = RenderReports::default();
-        let (older, newer) = (reports.at(0), reports.at(0));
+        let (older, newer) = (reports.at(0, (0, None)), reports.at(0, (0, None)));
         newer.preview(Some(busy()));
         older.preview(None);
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])]);
@@ -538,11 +626,11 @@ mod tests {
     #[test]
     fn an_older_fallback_that_reports_after_a_newer_render_drew_writes_nothing() {
         let reports = RenderReports::default();
-        let (older, newer) = (reports.at(0), reports.at(0));
+        let (older, newer) = (reports.at(0, (0, None)), reports.at(0, (0, None)));
         newer.preview(None);
         older.preview(Some(busy()));
         assert!(reports.warned_pages().is_empty());
-        reports.at(0).preview(Some(busy()));
+        reports.at(0, (0, None)).preview(Some(busy()));
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "a render newer than the drawn one still reports");
     }
 
@@ -551,15 +639,15 @@ mod tests {
     #[test]
     fn a_render_that_began_before_the_reports_were_cleared_writes_nothing() {
         let reports = RenderReports::default();
-        let cleared = reports.at(0);
+        let cleared = reports.at(0, (0, None));
         reports.clear();
         cleared.preview(Some(busy()));
         cleared.warn(RenderWarning::ColourFallback);
         cleared.cut();
         cleared.error("late".into());
         assert!(reports.warned_pages().is_empty() && reports.cut_pages().is_empty() && reports.errors().is_empty());
-        let current = reports.at(0);
-        let stale = reports.at(1);
+        let current = reports.at(0, (0, None));
+        let stale = reports.at(1, (0, None));
         reports.forget(1);
         stale.preview(Some(busy()));
         stale.warn(RenderWarning::ColourFallback);
@@ -580,14 +668,16 @@ mod tests {
         let mut request = ThumbRequest::for_cell(256.0, 1.0);
         request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
         let first_look = pages.revision(&0usize, &request);
-        let (busy_tile, ready_tile) = (reports.at(0), reports.at(0));
+        let (busy_tile, ready_tile) = (reports.at(0, (0, Some([0; 4]))), reports.at(0, (0, Some([1; 4]))));
         busy_tile.preview(Some(busy()));
         assert_eq!(pages.revision(&0usize, &request), first_look, "a fallback alone changes nothing");
         ready_tile.preview(None);
         assert_ne!(pages.revision(&0usize, &request), first_look, "the earlier fallback tile is a new picture to draw");
-        assert!(reports.warned_pages().is_empty());
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "its note stays until that tile is drawn again");
         let after = pages.revision(&0usize, &request);
-        reports.at(0).preview(None);
+        reports.at(0, (0, Some([0; 4]))).preview(None);
+        assert!(reports.warned_pages().is_empty());
+        reports.at(0, (0, Some([1; 4]))).preview(None);
         assert_eq!(pages.revision(&0usize, &request), after, "tiles that all drew it stay as they are");
     }
 
@@ -603,15 +693,80 @@ mod tests {
         let mut request = ThumbRequest::for_cell(256.0, 1.0);
         request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
         let look = pages.revision(&0usize, &request);
-        let (began_first, began_second) = (reports.at(0), reports.at(0));
+        let (began_first, began_second) = (reports.at(0, (0, Some([0; 4]))), reports.at(0, (0, Some([1; 4]))));
         began_second.preview(None);
         let drawn = pages.revision(&0usize, &request);
         assert_eq!(drawn, look, "a draw with no fallback changes nothing");
         began_first.preview(Some(busy()));
         let after_late_fallback = pages.revision(&0usize, &request);
         assert_ne!(after_late_fallback, drawn, "an older render's fallback, reported after a draw");
-        reports.at(0).preview(Some(busy()));
+        reports.at(0, (0, Some([0; 4]))).preview(Some(busy()));
         assert_ne!(pages.revision(&0usize, &request), after_late_fallback, "a newer render's fallback, reported after a draw");
+    }
+
+    /// A tile that drew the preview speaks for its own region: another tile's fallback note stays.
+    #[test]
+    fn a_tile_that_draws_does_not_erase_another_tiles_fallback_note() {
+        let reports = RenderReports::default();
+        let (fell_back, drew) = (reports.at(0, (0, Some([0; 4]))), reports.at(0, (0, Some([1; 4]))));
+        fell_back.preview(Some(RenderWarning::OverprintPreviewOff(InkFallback::TooSlow)));
+        drew.preview(None);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::OverprintPreviewOff(InkFallback::TooSlow)])]);
+        reports.at(0, (0, Some([0; 4]))).preview(None);
+        assert!(reports.warned_pages().is_empty(), "the tile's own later draw clears it");
+    }
+
+    /// Tiles of an earlier zoom are no longer on screen: a draw at the new zoom ends their notes.
+    #[test]
+    fn a_draw_at_a_new_zoom_ends_the_notes_of_the_old_zoom() {
+        let reports = RenderReports::default();
+        let (old_tile, new_tile) = (reports.at(0, (256, Some([0; 4]))), reports.at(0, (512, Some([1; 4]))));
+        old_tile.preview(Some(busy()));
+        assert!(!reports.warned_pages().is_empty());
+        new_tile.preview(None);
+        assert!(reports.warned_pages().is_empty(), "the old zoom's tile never renders again");
+        assert_eq!(reports.retry_due(Instant::now() + RETRY_AFTER * 2), None, "and is not asked for again");
+    }
+
+    /// Renders 1, 2, 3 of one tile: 3 reports Busy, then 1 reports Busy, then 2 draws. The older
+    /// report must not take the newer one's place, so 2's draw leaves 3's note.
+    #[test]
+    fn an_older_fallback_does_not_replace_a_newer_one_of_the_same_tile() {
+        let reports = RenderReports::default();
+        let (first, second, third) = (reports.at(0, (0, None)), reports.at(0, (0, None)), reports.at(0, (0, None)));
+        third.preview(Some(busy()));
+        first.preview(Some(busy()));
+        second.preview(None);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])]);
+    }
+
+    /// A page whose every tile found the slots busy, with none drawn, is asked for again after a wait,
+    /// and not forever.
+    #[test]
+    fn a_page_that_found_every_slot_busy_is_asked_for_again_later() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let request = ThumbRequest::for_cell(256.0, 1.0);
+        let look = pages.revision(&0usize, &request);
+        reports.at(0, (0, None)).preview(Some(busy()));
+        let now = Instant::now();
+        let wait = reports.retry_due(now).expect("a retry is waiting");
+        assert!(wait > Duration::ZERO && wait <= RETRY_AFTER);
+        assert_eq!(pages.revision(&0usize, &request), look, "not yet");
+        assert_eq!(reports.retry_due(now + RETRY_AFTER), Some(Duration::ZERO), "now it is due");
+        assert_ne!(pages.revision(&0usize, &request), look, "the page is a new picture to draw");
+        assert_eq!(reports.retry_due(now + RETRY_AFTER), None, "asked for once per fallback");
+        for _ in 0..MAX_BUSY_RETRIES + 2 {
+            reports.at(0, (0, None)).preview(Some(busy()));
+            reports.retry_due(now + RETRY_AFTER * 100);
+        }
+        let capped = pages.revision(&0usize, &request);
+        reports.at(0, (0, None)).preview(Some(busy()));
+        reports.retry_due(now + RETRY_AFTER * 200);
+        assert_eq!(pages.revision(&0usize, &request), capped, "a page stays as drawn after its share of retries");
     }
 
     /// Fallbacks that would only repeat do not make the page draw again, or a page that is
@@ -624,9 +779,9 @@ mod tests {
         let reports = RenderReports::default();
         let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
         let request = ThumbRequest::for_cell(256.0, 1.0);
-        reports.at(0).preview(None);
+        reports.at(0, (0, None)).preview(None);
         let look = pages.revision(&0usize, &request);
-        reports.at(0).preview(Some(RenderWarning::OverprintPreviewOff(InkFallback::TooSlow)));
+        reports.at(0, (0, None)).preview(Some(RenderWarning::OverprintPreviewOff(InkFallback::TooSlow)));
         assert_eq!(pages.revision(&0usize, &request), look);
     }
 
