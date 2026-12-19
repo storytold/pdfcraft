@@ -377,3 +377,100 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
     assert_eq!(log(&s, id), "second;");
 }
+
+/// On Focus (`/Fo`) and On Blur (`/Bl`) receive the target field's current value in `event.value`,
+/// so Acrobat-style dynamic field styling (`if (event.value) ... fillColor = color.white else
+/// color.transparent`) keeps the white `/MK /BG` fill when non-empty and clears it when empty (#269).
+#[test]
+fn focus_and_blur_populate_event_value_for_dynamic_fill_color() {
+    use crate::js::FieldFocus;
+    use crate::{Edit, FieldValue};
+
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (Instructions) /V () /MK <<>> /Rect [100 250 500 360] /P 3 0 R /F 4 /AA << /Fo 6 0 R /Bl 7 0 R >> >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /S /JavaScript /JS (event.target.fillColor = color.white;) >>".into(),
+        "<< /S /JavaScript /JS (if \\(event.value\\) { event.target.fillColor = color.white; } else { event.target.fillColor = color.transparent; }) >>"
+            .into(),
+    ];
+
+    let fill_of = |s: &Session, id: crate::DocId| {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let field = pdfcraft_forms::fields(cos).into_iter().find(|f| f.name == "Instructions").unwrap();
+        pdfcraft_forms::look(cos, &field).fill
+    };
+    let ap_stream_of = |s: &Session, id: crate::DocId| {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let field = pdfcraft_forms::fields(cos).into_iter().find(|f| f.name == "Instructions").unwrap();
+        let w = cos.get(field.widgets[0].obj);
+        let ap_ref = w
+            .as_dict()
+            .unwrap()
+            .get(b"AP")
+            .map(|v| cos.resolve(v))
+            .and_then(|v| v.as_dict()?.get(b"N").and_then(pdfcraft_cos::Object::as_ref))
+            .unwrap();
+        let pdfcraft_cos::Object::Stream(st) = &*cos.get(ap_ref) else { panic!("expected /AP /N stream") };
+        String::from_utf8_lossy(&st.decoded().unwrap()).into_owned()
+    };
+
+    let mut s = Session::new();
+    let id = s.open("instructions.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    assert_eq!(fill_of(&s, id), None, "starts transparent");
+
+    // Focus while empty -> white background covers ruled lines while typing.
+    assert!(s.field_focus(id, "Instructions", 0, FieldFocus::Enter).unwrap());
+    assert_eq!(fill_of(&s, id), Some([1.0, 1.0, 1.0]));
+
+    // Blur while still empty -> event.value is "" -> reverts to transparent.
+    assert!(s.field_focus(id, "Instructions", 0, FieldFocus::Exit).unwrap());
+    assert_eq!(fill_of(&s, id), None);
+
+    // Focus, type text, then blur -> event.value is non-empty -> stays white in /MK /BG and /AP /N.
+    assert!(s.field_focus(id, "Instructions", 0, FieldFocus::Enter).unwrap());
+    assert_eq!(fill_of(&s, id), Some([1.0, 1.0, 1.0]));
+    s.apply(id, Edit::SetFieldValue { name: "Instructions".into(), value: FieldValue::Text("One-time payment of $".into()) }).unwrap();
+    s.field_focus(id, "Instructions", 0, FieldFocus::Exit).unwrap();
+    assert_eq!(fill_of(&s, id), Some([1.0, 1.0, 1.0]), "blur with text keeps white fill");
+    assert!(ap_stream_of(&s, id).contains("1 1 1 rg"), "appearance stream paints white background");
+
+    // Persists across save and reopen.
+    let saved = s.save_bytes(id).unwrap();
+    let mut reopened_session = Session::new();
+    let reopened = reopened_session.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(fill_of(&reopened_session, reopened), Some([1.0, 1.0, 1.0]));
+
+    // Clearing the text and blurring -> event.value is "" -> reverts to transparent.
+    s.apply(id, Edit::SetFieldValue { name: "Instructions".into(), value: FieldValue::Text(String::new()) }).unwrap();
+    assert!(s.field_focus(id, "Instructions", 0, FieldFocus::Exit).unwrap());
+    assert_eq!(fill_of(&s, id), None, "blur after clearing reverts to transparent");
+}
+
+/// Both `Focus` and `Blur` pass the targeted field's own value in `event.value`, including when
+/// two fields share a name.
+#[test]
+fn focus_and_blur_event_value_matches_the_targeted_field() {
+    use crate::js::FieldFocus;
+    let action = |key: &str| format!("/{key} << /S /JavaScript /JS (getField\\('log'\\).value += event.name + '=' + event.value + ';';) >>");
+    let aa = format!("/AA << {} {} >>", action("Fo"), action("Bl"));
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (alpha) /Rect [20 200 180 220] /P 3 0 R /F 4 {aa} >>"),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (beta) /Rect [20 150 180 170] /P 3 0 R /F 4 {aa} >>"),
+    ];
+    let mut s = Session::new();
+    let id = s.open("dup_val.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let second = crate::js::field_object_id(pdfcraft_cos::ObjRef::new(7, 0));
+    assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
+    assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Exit).unwrap());
+    assert_eq!(log(&s, id), "Focus=beta;Blur=beta;");
+}
