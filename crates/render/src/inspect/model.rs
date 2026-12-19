@@ -801,6 +801,8 @@ pub struct Layer {
     pub visible: bool,
     /// Shown as the file opens: the default configuration (`/OCProperties /D`).
     pub initial: bool,
+    /// Effective `/Intent` names (default View); `None` when malformed or beyond inspection limits.
+    pub intents: Option<std::sync::Arc<[String]>>,
 }
 
 /// One row of the Layers panel ([`DocInfo::layer_order`]).

@@ -139,7 +139,11 @@ or icon a button writes into the document takes over from the view's. A value or
 a page action or timer is one undoable edit.
 
 `this.getOCGs()` lists the document's layers (`name`, `state`, `initState`); setting
-`ocg.state` turns a layer as the Layers panel does.
+`ocg.state` turns a layer as the Layers panel does. `ocg.getIntent()` returns the
+layer's effective intent names, including custom names and the default `View` when the PDF
+omits `/Intent`. Compare these names with `ocg.constants.intents.view` and `.design`.
+Reading them changes neither the document nor its layer visibility. Malformed or oversized
+intent data raises a script error.
 
 ## Automation
 
