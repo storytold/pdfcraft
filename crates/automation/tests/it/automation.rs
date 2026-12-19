@@ -3624,6 +3624,157 @@ fn signing_an_encrypted_form_through_tools() {
     assert_eq!((list["all_valid"].as_bool(), list["signatures"][0]["status"].as_str()), (Some(true), Some("valid")), "{list}");
 }
 
+/// #9476: form_fields tells a signed signature field from an empty one, with the signer, date
+/// and reason sign_list reports; its value stays null either way.
+/// A signature field whose value is a document timestamp (`/Type /DocTimeStamp`, as Documenso writes `Timestamp_1`)
+/// reads as signed, as sign_list lists it, and says it is a timestamp (#9476 review).
+#[test]
+fn form_fields_read_a_document_timestamp_field_as_signed() {
+    let dir = workdir("form-fields-doc-timestamp");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Timestamp_1) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>".into(),
+        "<< /Type /DocTimeStamp /SubFilter /ETSI.RFC3161 /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
+    ];
+    std::fs::write(dir.join("stamped.pdf"), pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "stamped.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "sign_list", json!({ "doc": doc }))["signatures"][0].clone();
+    assert_eq!(listed["signed"], json!(true), "sign_list lists the timestamp as signed: {listed}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"].clone();
+    let field = fields.as_array().unwrap().iter().find(|f| f["type"] == "signature").cloned().expect("the signature field");
+    assert_eq!(field["signed"], json!(true), "the field is filled, as sign_list says: {field}");
+    assert_eq!(field["doc_timestamp"], json!(true), "and it is a document timestamp: {field}");
+    assert_eq!(field["signer"], listed["signer"], "the same signer as sign_list: {field}");
+}
+
+/// The signature list stops at its bounds and passes over a field named longer than it reads: such a field
+/// has no row there, and form_fields reads it from its own /V instead of calling it unsigned (#9476 review).
+#[test]
+fn form_fields_read_a_signature_field_the_signature_list_passes_over() {
+    let dir = workdir("form-fields-unlisted-signature");
+    let (name, stamp) = ("s".repeat(5000), "t".repeat(5000));
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 6 0 R 7 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({name}) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>"),
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Empty) /Rect [0 0 0 0] /P 3 0 R /F 132 >>".into(),
+        // A document timestamp typed /Sig, as some signers write it.
+        format!("<< /Type /Annot /Subtype /Widget /FT /Sig /T ({stamp}) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 8 0 R >>"),
+        "<< /Type /Sig /SubFilter /ETSI.RFC3161 /ByteRange [0 10 20 10] /Contents <3080> >>".into(),
+    ];
+    std::fs::write(dir.join("long.pdf"), pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "long.pdf" }))["doc"].as_u64().unwrap();
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"].clone();
+    let field = |n: &str| fields.as_array().unwrap().iter().find(|f| f["name"] == n).cloned().unwrap_or_else(|| panic!("{n}: {fields}"));
+    let long = field(&name);
+    assert_eq!((long["signed"].clone(), long["doc_timestamp"].clone()), (json!(true), json!(false)), "signed, by its /V: {long}");
+    assert_eq!(field("Empty")["signed"], json!(false), "the empty field stays unsigned");
+    let stamped = field(&stamp);
+    assert_eq!((stamped["signed"].clone(), stamped["doc_timestamp"].clone()), (json!(true), json!(true)), "a timestamp typed /Sig: {stamped}");
+}
+
+/// A second field holding a listed field's signature dictionary (a dynamic XFA form's scripts make one when the
+/// document opens; here a widget the form's /Fields leaves out, read from the page): one signature, reached from two
+/// fields. It reads as that signature, with its signer, and names the listed field, so a count can take it once
+/// (#9476 review, PDFBOX-3714-2).
+#[test]
+fn form_fields_read_a_second_field_on_a_listed_signature_as_that_signature() {
+    let dir = workdir("form-fields-shared-signature");
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Listed) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>",
+        "<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached /Name (Ada) /ByteRange [0 10 20 10] /Contents <3080> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Twin) /Rect [0 0 0 0] /P 3 0 R /F 132 /V 5 0 R >>",
+    ];
+    std::fs::write(dir.join("twin.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "twin.pdf" }))["doc"].as_u64().unwrap();
+    let listed = ok(&mut a, "sign_list", json!({ "doc": doc }))["signatures"].clone();
+    assert_eq!(listed.as_array().map(Vec::len), Some(1), "one signature: {listed}");
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"].clone();
+    let twin = fields.as_array().unwrap().iter().find(|f| f["name"] == "Twin").cloned().unwrap_or_else(|| panic!("the twin field: {fields}"));
+    assert_eq!(twin["signed"], json!(true), "{twin}");
+    assert_eq!(twin["signature_of"], json!("Listed"), "it names the field the signature is listed under: {twin}");
+    assert_eq!(twin["signer"], listed[0]["signer"], "with that signature's signer: {twin}");
+}
+
+#[test]
+fn form_fields_tell_a_signed_signature_field_from_an_empty_one() {
+    let dir = workdir("form-fields-signed");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let field = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "signature", "rect": [20, 200, 180, 250] }))["field"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "form.pdf" }));
+    let signature = |a: &mut Automation, doc: u64| {
+        let fields = ok(a, "form_fields", json!({ "doc": doc }));
+        fields
+            .as_array()
+            .or_else(|| fields["fields"].as_array())
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "signature")
+            .cloned()
+            .expect("signature field")
+    };
+    let empty = signature(&mut a, doc);
+    assert_eq!((empty["value"].clone(), empty["signed"].clone()), (Value::Null, json!(false)), "{empty}");
+    assert!(empty.get("signer").is_none(), "{empty}");
+    let form = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    ok(
+        &mut a,
+        "sign_document",
+        json!({ "doc": form, "id": "ada.p12", "password": "secret12", "field": field, "reason": "Approved", "out": "signed.pdf" }),
+    );
+    let signed_doc = ok(&mut a, "doc_open", json!({ "path": "signed.pdf" }))["doc"].as_u64().unwrap();
+    let signed = signature(&mut a, signed_doc);
+    let listed = ok(&mut a, "sign_list", json!({ "doc": signed_doc }))["signatures"][0].clone();
+    assert_eq!(signed["value"], Value::Null, "the value stays null: {signed}");
+    assert_eq!(signed["signed"], json!(true), "{signed}");
+    assert_eq!(signed["signer"], json!("Ada Lovelace"), "{signed}");
+    assert_eq!(
+        (signed["date"].clone(), signed["reason"].clone()),
+        (listed["date"].clone(), listed["reason"].clone()),
+        "as sign_list has them: {signed}"
+    );
+    assert_eq!(signed["reason"], json!("Approved"), "{signed}");
+    assert_eq!(signed["doc_timestamp"], json!(false), "a signature, not a timestamp: {signed}");
+
+    // A field name with a trailing space: the signature list trims it, the form keeps it. The
+    // field is matched by its dictionary, so it still reads as signed.
+    {
+        use pdfcraft_cos::{Document, Object, PdfString, SaveOptions, write_full};
+        let mut d = Document::open(std::sync::Arc::new(std::fs::read(dir.join("signed.pdf")).unwrap())).unwrap();
+        let root = d.root().unwrap();
+        let acro = d.get(root).as_dict().unwrap().get(b"AcroForm").cloned().unwrap();
+        let acro = d.resolve(&acro).as_dict().cloned().unwrap();
+        let fields = d.resolve(acro.get(b"Fields").unwrap()).as_array().cloned().unwrap();
+        let sig_field = fields
+            .iter()
+            .filter_map(Object::as_ref)
+            .find(|r| d.get(*r).as_dict().is_some_and(|f| f.name(b"FT") == Some(b"Sig")))
+            .expect("signature field");
+        d.update_dict(sig_field, |f| f.set(b"T".to_vec(), Object::String(PdfString::text(&format!("{field} "))))).unwrap();
+        std::fs::write(dir.join("spaced.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    }
+    let spaced_doc = ok(&mut a, "doc_open", json!({ "path": "spaced.pdf" }))["doc"].as_u64().unwrap();
+    let spaced = signature(&mut a, spaced_doc);
+    assert_eq!(spaced["name"], json!(format!("{field} ")), "the form keeps the space: {spaced}");
+    assert_eq!((spaced["signed"].clone(), spaced["signer"].clone()), (json!(true), json!("Ada Lovelace")), "{spaced}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn combine_opens_protected_files_with_their_passwords() {
     let dir = workdir("combine-passwords");
