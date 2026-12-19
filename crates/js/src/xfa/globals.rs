@@ -151,14 +151,27 @@ fn response(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::null())
 }
 
-/// `xfa.layout.page(…)`: the current page, 1-based, whatever the argument.
-fn layout_page(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(host(ctx)?.borrow().doc.page as f64 + 1.0))
+/// The requested layout node. A missing or unsuitable explicit argument has no placement.
+fn layout_node(args: &[JsValue], ctx: &mut Context) -> Option<usize> {
+    args.first().and_then(|node| node_index(node, ctx).ok())
 }
 
-/// `xfa.layout.absPage(…)`: the current page, 0-based, whatever the argument.
-fn layout_page0(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::from(host(ctx)?.borrow().doc.page as f64))
+/// `xfa.layout.page(node)`: the node's first page, 1-based.
+fn layout_page(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let node = layout_node(args, ctx);
+    Ok(JsValue::from(host(ctx)?.borrow().layout_page(node, !args.is_empty(), true)))
+}
+
+/// `xfa.layout.absPage(node)` (or sheet): the node's first page, 0-based.
+fn layout_page0(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let node = layout_node(args, ctx);
+    Ok(JsValue::from(host(ctx)?.borrow().layout_page(node, !args.is_empty(), false)))
+}
+
+/// `xfa.layout.pageSpan(node)`: the number of pages covered by the node's widgets.
+fn layout_span(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let node = layout_node(args, ctx);
+    Ok(JsValue::from(host(ctx)?.borrow().layout_span(node)))
 }
 
 /// `xfa.layout.pageCount()` and `absPageCount()`: the document's page count.
@@ -166,7 +179,7 @@ fn layout_page_count(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::from(host(ctx)?.borrow().doc.page_count as f64))
 }
 
-/// The `xfa.layout` measures `h`, `w`, `x`, `y` and `pageSpan`: always 0.
+/// The `xfa.layout` measures `h`, `w`, `x` and `y`: always 0.
 fn zero(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(0.0))
 }
@@ -253,7 +266,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(zero), js_string!("w"), 2)
         .function(NativeFunction::from_fn_ptr(zero), js_string!("x"), 2)
         .function(NativeFunction::from_fn_ptr(zero), js_string!("y"), 2)
-        .function(NativeFunction::from_fn_ptr(zero), js_string!("pageSpan"), 1)
+        .function(NativeFunction::from_fn_ptr(layout_span), js_string!("pageSpan"), 1)
         .property(js_string!("ready"), JsValue::from(true), Attribute::READONLY)
         .build();
     // Two event objects: `xfa.event`, named by the activity, whose target is the form node the
