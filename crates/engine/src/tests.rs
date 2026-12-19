@@ -14280,6 +14280,39 @@ fn xfa_scripts_see_the_field_event_name_type_and_page_count_in_event() {
     assert_eq!(value(&s, "left"), ["Blur|Field"], "{out:?}");
 }
 
+#[test]
+fn xfa_scripts_query_the_pages_of_other_fields() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="first" layout="tb">
+  <field name="go" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">
+   var other = xfa.resolveNode('form.second.later'); var missing = xfa.resolveNode('form.second.absent');
+   log.rawValue = [xfa.layout.page(this),xfa.layout.page(other),xfa.layout.absPage(other),xfa.layout.sheet(other),xfa.layout.pageSpan(other),xfa.layout.page(missing),xfa.layout.pageSpan(missing)].join('|');
+  </script></event></field>
+  <field name="fc" w="2in" h="0.3in"><ui><button/></ui><event activity="click"><script contentType="application/x-formcalc">
+   log = Concat($layout.page($), "|", $layout.page(form.second.later), "|", $layout.absPage(form.second.later), "|", $layout.pageSpan(form.second.later))
+  </script></event></field>
+  <field name="log" w="4in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+ <subform name="second" layout="tb"><breakBefore targetType="pageArea"/>
+  <field name="later" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="absent" presence="hidden" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ </subform>
+</subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("positions.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    let value = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
+    let out = s.run_javascript(id, "", Some("go")).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(value(&s), ["1|2|1|1|1|-1|0"], "{out:?}");
+    let out = s.run_javascript(id, "", Some("fc")).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(value(&s), ["1|2|1|1"], "{out:?}");
+}
+
 /// A field whose layout:ready script only reads the page count keeps the value its script gives
 /// it: only a field the script gives the page call's result is numbered by the layout.
 #[test]
