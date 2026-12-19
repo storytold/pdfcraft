@@ -537,9 +537,11 @@ struct Piece {
     /// [`ROW_HEIGHT_RATIO`] of `height` (the words `height` was taken from, less any stretched
     /// one). A row across a skewed scan slants, so a piece is measured where the next one meets
     /// it, not at its middle. Leftmost by position, not first in the line: Tesseract writes a
-    /// right-to-left line's words right to left, so its first word is the piece's right end.
+    /// right-to-left line's words right to left, so its first word is the piece's right end. Of
+    /// such words sharing the edge, the upper one.
     start: f32,
-    /// The vertical centre at the piece's end, of its rightmost such word.
+    /// The vertical centre at the piece's end, of its rightmost such word (the upper of those
+    /// sharing the edge).
     end: f32,
     /// The piece's left edge: its leftmost word's.
     left: f32,
@@ -565,8 +567,12 @@ impl Piece {
         pool.sort_by(|a, b| height(a).total_cmp(&height(b)));
         let median = pool.get(pool.len().saturating_sub(1) / 2).map_or(0.0, |w| height(w));
         let ends = || words.iter().filter(|w| (!text || !is_mark(w)) && height(w) <= ROW_HEIGHT_RATIO * median);
-        let start = ends().min_by(|a, b| a.rect[0].total_cmp(&b.rect[0])).map_or(0.0, centre);
-        let end = ends().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2])).map_or(start, centre);
+        // Words sharing an edge (stacked) are told apart by the upper one, so the measure does not
+        // depend on the order Tesseract wrote them in: `min_by` keeps the first of a tie, `max_by`
+        // the last. Centres grow downward, so the upper word is the lesser by centre.
+        let by_centre = |a: &&Word, b: &&Word| centre(a).total_cmp(&centre(b));
+        let start = ends().min_by(|a, b| a.rect[0].total_cmp(&b.rect[0]).then_with(|| by_centre(a, b))).map_or(0.0, centre);
+        let end = ends().max_by(|a, b| a.rect[2].total_cmp(&b.rect[2]).then_with(|| by_centre(a, b).reverse())).map_or(start, centre);
         let left = words.iter().map(|w| w.rect[0]).fold(f32::INFINITY, f32::min);
         let right = words.iter().map(|w| w.rect[2]).fold(f32::NEG_INFINITY, f32::max);
         Piece { words, height: median, start, end, left, right, is_mark: !text }
@@ -1628,7 +1634,9 @@ mod tests {
     /// taking the first and last words for the ends would measure the piece at the wrong edges.
     /// On a slanted row (one word's centre 15 px above the next's) a piece to the right of such a
     /// line joins it when measured at its right end and would be refused when measured at its
-    /// left; the words stay in Tesseract's order. The boxes are the ones a review raised.
+    /// left; the words stay in Tesseract's order. Two words stacked at one edge are measured by
+    /// the upper one in either order, where the first or last of the tie would give a measure
+    /// that depends on the order. The boxes are the ones two reviews raised.
     #[test]
     fn a_piece_s_ends_are_its_outer_words_whatever_their_order() {
         let word = |text: &str, rect: [f32; 4]| Word::new(text, rect, "tesseract");
@@ -1636,6 +1644,19 @@ mod tests {
         let left_to_right = Piece::new(Line { words: vec![word("A", [0.0, 10.0, 40.0, 30.0]), word("B", [50.0, 25.0, 90.0, 45.0])] });
         assert_eq!((right_to_left.start, right_to_left.end), (20.0, 35.0), "A's centre, then B's");
         assert_eq!((left_to_right.start, left_to_right.end), (20.0, 35.0));
+        let ends = |a: Word, b: Word| {
+            let pair = format!("{:?} and {:?}", a.rect, b.rect);
+            let one = Piece::new(Line { words: vec![a.clone(), b.clone()] });
+            let other = Piece::new(Line { words: vec![b, a] });
+            assert_eq!((one.start, one.end), (other.start, other.end), "the order must not tell: {pair}");
+            (one.start, one.end)
+        };
+        // X above Y, sharing the right edge: the end is X's centre either way (the last of the tie
+        // would be Y's in one order).
+        assert_eq!(ends(word("X", [0.0, 0.0, 100.0, 20.0]), word("Y", [60.0, 20.0, 100.0, 40.0])), (10.0, 10.0));
+        // Sharing the left edge: the start is the upper word's (the first of the tie would be Y's in
+        // one order).
+        assert_eq!(ends(word("X", [0.0, 0.0, 40.0, 20.0]), word("Y", [0.0, 20.0, 100.0, 40.0])), (10.0, 30.0));
         let row = |block: u32, word: u32, left: u32, top: u32, w: u32, h: u32, text: &str| {
             format!("5\t1\t{block}\t1\t1\t{word}\t{left}\t{top}\t{w}\t{h}\t90\t{text}\n")
         };
