@@ -13,7 +13,19 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
         })
         .unwrap_or(picture)
         .trim();
-    if inner.is_empty() || inner.chars().any(|c| !"YMDEJ-/., :".contains(c)) {
+    if inner.is_empty() {
+        return None;
+    }
+    // An East Asian picture (full-width characters or an era token): the era system comes from
+    // the clause's locale, encoded as a prefix the pattern functions strip (see `asian::decode`).
+    if super::asian::is_asian(inner) {
+        let locale = picture.find('(').and_then(|a| {
+            let rest = picture.get(a + 1..)?;
+            rest.find(')').and_then(|b| rest.get(..b))
+        });
+        return Some(super::asian::encode(super::asian::era_system(locale)) + inner);
+    }
+    if inner.chars().any(|c| !"YMDEJ-/., :".contains(c)) {
         return None;
     }
     Some(inner.replace('E', "d").to_ascii_lowercase())
@@ -110,6 +122,14 @@ pub(crate) fn date_tokens(pattern: &str) -> Vec<String> {
 /// `2001-02-03` shown in `pattern` (`mm/dd/yyyy` → `02/03/2001`, `mmm d, yyyy` →
 /// `Feb 3, 2001`). Patterns with a token this doesn't know and non-dates come back as they are.
 pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
+    // An East Asian pattern (the prefix `date_letters` adds): show it in the locale's style.
+    if pattern.starts_with(super::asian::PREFIX) {
+        let (pattern, era) = super::asian::decode(pattern);
+        let parts: Vec<&str> = iso.trim().splitn(3, '-').collect();
+        let [y, m, d] = parts[..] else { return iso.to_string() };
+        let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i64>(), m.parse::<u32>(), d.parse::<u32>()) else { return iso.to_string() };
+        return super::asian::format_asian(y, m, d, pattern, era);
+    }
     let parts: Vec<&str> = iso.trim().splitn(3, '-').collect();
     let [y, m, d] = parts[..] else { return iso.to_string() };
     let (Ok(y), Ok(m), Ok(d)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) else { return iso.to_string() };
@@ -145,6 +165,12 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
 
 /// A date typed as `pattern` back to `yyyy-mm-dd`. `None` when it doesn't match.
 pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
+    // An East Asian pattern (the prefix `date_letters` adds): read it in the locale's style.
+    if pattern.starts_with(super::asian::PREFIX) {
+        let (pattern, era) = super::asian::decode(pattern);
+        let (y, m, d) = super::asian::parse_asian(text, pattern, era)?;
+        return (1..=12).contains(&m).then(|| format!("{y:04}-{m:02}-{d:02}")).filter(|_| (1..=31).contains(&d));
+    }
     let text = text.trim();
     let (mut y, mut m, mut d) = (None, None, None);
     let mut day_name = None;

@@ -19,6 +19,7 @@ use crate::xfa::{
 use crate::{Limits, Message, MessageButtons, MessageIcon};
 
 mod access;
+mod asian;
 mod ast;
 mod builtins;
 mod dates;
