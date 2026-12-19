@@ -2,7 +2,7 @@ use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, bui
 use super::import::{ImportNode, serialize_nodes};
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
-use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
+use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS, XSI_NS, explicitly_nil};
 
 /// What a rewrite of the datasets packet does.
 #[derive(Clone, Copy)]
@@ -73,6 +73,37 @@ fn replace_edit(src: &str, node: crate::xml::Node, text: &str) -> Option<Edit> {
     (close > tag_end).then(|| Edit { start: tag_end + 1, end: close, text: text.to_string() })
 }
 
+/// Remove just the existing nil attribute from a parser-validated start tag. Match its
+/// expanded name through the node's namespace bindings and skip quoted attribute values,
+/// so unrelated attributes (including ones containing the spelling `xsi:nil`) stay literal.
+fn clear_nil_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
+    let range = node.range();
+    let end = start_tag_end(src, &range)?;
+    let mut at = range.start + 1 + qname(src, &range)?.len();
+    while at < end {
+        let whitespace = at;
+        let rest = src.get(at..end)?.trim_start();
+        if rest.is_empty() || rest.starts_with('/') {
+            break;
+        }
+        let name_end = rest.find(|c: char| c.is_whitespace() || c == '=')?;
+        let name = rest.get(..name_end)?;
+        let value = rest.get(name_end..)?.trim_start().strip_prefix('=')?.trim_start();
+        let quote = value.chars().next()?;
+        if !matches!(quote, '\'' | '"') {
+            return None;
+        }
+        let after = value.get(1..)?.find(quote)? + 2;
+        at = end - value.len() + after;
+        if let Some((prefix, "nil")) = name.split_once(':')
+            && node.lookup_namespace_uri(Some(prefix)) == Some(XSI_NS)
+        {
+            return Some(Edit { start: whitespace, end: at, text: String::new() });
+        }
+    }
+    None
+}
+
 /// What merging the values into a packet's text came to.
 enum Merged {
     /// The data already holds every value.
@@ -89,7 +120,7 @@ pub(super) enum Within {
     Xdp,
 }
 
-pub(super) const WRAP_OPEN: &str = "<pdfcraft-wrap xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xmlns:xdp=\"http://ns.adobe.com/xdp/\">";
+pub(super) const WRAP_OPEN: &str = "<pdfcraft-wrap xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" xmlns:xdp=\"http://ns.adobe.com/xdp/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">";
 
 pub(super) const WRAP_CLOSE: &str = "</pdfcraft-wrap>";
 
@@ -348,6 +379,22 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             if w.ensure && w.text.is_empty() {
                 continue;
             }
+            // The bound value is null even when its XML contains text. Ordinary empty writes
+            // leave that text and marker intact, whereas password cleanup must scrub the text.
+            let nil_edit = if explicitly_nil(node) && !w.scrub_nil_text {
+                if w.text.is_empty() {
+                    continue;
+                }
+                match clear_nil_edit(src, node) {
+                    Some(edit) => Some(edit),
+                    None => {
+                        skipped(warnings, STRUCTURED, &w.som);
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
             let current: String = node.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
             // A multi-select choice list is bound to a data group of `value` elements, one per
             // pick, and its value is theirs joined by newlines (XFA 3.3 p. 198); a new pick
@@ -363,6 +410,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 // Pick by pick: one `value` holding a line break is not two picks.
                 let wanted: Vec<&str> = w.text.split('\n').filter(|v| !v.is_empty()).collect();
                 if held.iter().map(String::as_str).eq(wanted.iter().copied()) {
+                    edits.extend(nil_edit);
                     continue;
                 }
                 let inner: String = wanted.iter().map(|v| format!("<value>{}</value>", escape(v).0)).collect();
@@ -378,6 +426,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 match replace_edit(src, node, &inner) {
                     Some(e) => {
                         edits.extend(mark);
+                        edits.extend(nil_edit);
                         edits.push(e);
                     }
                     None => skipped(warnings, STRUCTURED, &w.som),
@@ -391,16 +440,20 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 let all: String = node.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
                 // Ignore existing XML indentation, but not whitespace in the accepted value.
                 // A skipped mismatch must warn: relayout would otherwise use stale data.
-                if all.trim() != w.text {
+                if all.trim() != w.text || nil_edit.is_some() {
                     skipped(warnings, STRUCTURED, &w.som);
                 }
                 continue;
             }
             if current == w.text {
+                edits.extend(nil_edit);
                 continue;
             }
             match replace_edit(src, node, &escaped) {
-                Some(e) => edits.push(e),
+                Some(e) => {
+                    edits.extend(nil_edit);
+                    edits.push(e);
+                }
                 None => skipped(warnings, STRUCTURED, &w.som),
             }
         } else {

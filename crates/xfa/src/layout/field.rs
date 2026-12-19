@@ -74,11 +74,11 @@ impl Layouter<'_> {
             Ui::ImageEdit => {
                 // The picture the data holds (base64, as Designer saves it) or the template's.
                 let field_name = f.common.name.clone().unwrap_or_else(|| "an image field".into());
-                let text: Vec<u8> = self
-                    .data
-                    .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
-                    .map(|t| t.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
-                    .unwrap_or_default();
+                let path = data_path(self.tpl, &som_path());
+                let bound = self.data.and_then(|d| d.get(&path));
+                let nil = bound.is_some_and(|n| n.nil);
+                let text: Vec<u8> =
+                    bound.filter(|n| !n.nil).map(|n| n.text.bytes().filter(|b| !b.is_ascii_whitespace()).collect()).unwrap_or_default();
                 let from_data = if text.is_empty() {
                     None
                 } else if text.len() > MAX_DATA_IMAGE / 3 * 4 + 4 {
@@ -100,7 +100,7 @@ impl Layouter<'_> {
                 let box_ = ui.inset(&f.ui_margin);
                 match (&from_data, &f.value) {
                     (Some(d), _) => self.draw_image(d, "", box_)?,
-                    (None, Value::Image { content_type, data, .. }) => self.draw_image(data, content_type, box_)?,
+                    (None, Value::Image { content_type, data, .. }) if !nil => self.draw_image(data, content_type, box_)?,
                     _ => {}
                 }
                 // Then the field itself, which clicking gives a new picture.
@@ -110,7 +110,7 @@ impl Layouter<'_> {
                 self.warn_once("barcode fields show their value as text, not as bars");
                 let value = self
                     .data
-                    .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
+                    .and_then(|d| d.effective_text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
@@ -143,20 +143,18 @@ impl Layouter<'_> {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            let data_value = f
-                .draws_data_as_text()
-                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
-                .flatten()
-                .filter(|t| !t.trim().is_empty())
-                .map(|v| match f.ui {
-                    // The display picture (`<format>`) says how the page shows a date; the
-                    // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
-                        &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
-                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
-                    )),
-                    Ui::ChoiceList => Value::Text(labels(&v)),
-                    _ => Value::Text(v.to_string()),
+            let data_value =
+                f.draws_data_as_text().then(|| self.data.and_then(|d| d.binding_value_at(&data_path(self.tpl, &som_path())))).flatten().map(|v| {
+                    match f.ui {
+                        // The display picture (`<format>`) says how the page shows a date; the
+                        // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                        Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                            &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
+                            &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
+                        )),
+                        Ui::ChoiceList => Value::Text(labels(&v)),
+                        _ => Value::Text(v.to_string()),
+                    }
                 });
             // Without data, a list's template value is a saved value too, shown by its label.
             let default_label = match (&data_value, &f.ui, &f.value) {
@@ -169,8 +167,7 @@ impl Layouter<'_> {
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+            let value = self.data.and_then(|d| d.binding_value_at(&data_path(self.tpl, &som_path()))).or_else(|| f.value.plain());
             if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
@@ -200,8 +197,7 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value: Option<String> = self.data.and_then(|d| d.binding_value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string());
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());

@@ -8,7 +8,7 @@ fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     // container's own text is whitespace.
     let text = if children.is_empty() { n.children().filter(|c| c.is_text()).filter_map(|c| c.text()).collect::<String>() } else { String::new() };
     let group = n.attribute((XFA_DATA_NS, "dataNode")) == Some("dataGroup");
-    DataNode { name, text, children, group }
+    DataNode { name, text, children, group, nil: super::explicitly_nil(n) }
 }
 
 /// The `xfa:data` element of the datasets packet in `xdp` (or a bare datasets document), as a
