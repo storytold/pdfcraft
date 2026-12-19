@@ -415,10 +415,10 @@ fn a_local_gotor_link_opens_in_a_tab_and_applies_its_destination() {
     assert!(support::step_collecting_urls(&mut h, 1).is_empty(), "no URL or external launcher is involved");
 }
 
-/// Three 300×400 pages whose catalog /Dests names `there` (page 3) and `here` (page 2).
+/// Three pages with a key in both tables and one additional legacy-only destination.
 fn named_pages() -> Vec<u8> {
     let objs = [
-        "<< /Type /Catalog /Pages 2 0 R /Dests << /there [5 0 R /Fit] /here [4 0 R /Fit] >> >>",
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /there [5 0 R /Fit] /legacy-only [5 0 R /Fit] >> /Names << /Dests << /Names [(there) [4 0 R /Fit]] >> >> >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 400] >>",
         "<< /Type /Page /Parent 2 0 R >>",
         "<< /Type /Page /Parent 2 0 R >>",
@@ -446,20 +446,25 @@ fn a_gotor_link_to_a_named_destination_opens_at_its_page() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-ui-gotor-named-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("target.pdf"), named_pages()).unwrap();
-    for (destination, page) in [("/there", 2), ("(here)", 1)] {
+    for (destination, page) in [("/there", 2), ("(there)", 1), ("/legacy-only", 2)] {
         let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", destination);
         click_and_allow_remote_link(&mut h);
         // The name is looked up off the UI thread, so the tab may open before it moves there.
         support::wait_until(&mut h, "remote document at its destination", |app| app.views.len() == 2 && app.views[1].current() == page);
         assert!(support::shown_notice(&h).is_none(), "{destination}: applied, so nothing to warn about");
     }
-    // A name the target doesn't define opens it at its first page, with the warning.
-    let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", "/elsewhere");
-    click_and_allow_remote_link(&mut h);
-    assert!(support::step_until(&mut h, |h| h.state().views.len() == 2 && support::shown_notice(h).is_some()), "remote document and the warning");
-    assert_eq!(h.state().views[1].current(), 0);
-    let notice = support::shown_notice(&h);
-    assert!(notice.as_deref().is_some_and(|text| text.contains("named destination was not applied")), "{notice:?}");
+    // An absent key in the link's table does not jump to the other table's page.
+    for destination in ["/elsewhere", "(legacy-only)"] {
+        let mut h = remote_harness(Some(dir.join("source.pdf").to_string_lossy().into_owned()), "target.pdf", destination);
+        click_and_allow_remote_link(&mut h);
+        assert!(
+            support::step_until(&mut h, |h| h.state().views.len() == 2 && support::shown_notice(h).is_some()),
+            "{destination}: remote document and the warning"
+        );
+        assert_eq!(h.state().views[1].current(), 0, "{destination}");
+        let notice = support::shown_notice(&h);
+        assert!(notice.as_deref().is_some_and(|text| text.contains("named destination was not applied")), "{destination}: {notice:?}");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

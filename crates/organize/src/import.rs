@@ -29,13 +29,16 @@ use crate::{INHERITABLE, OrganizeError, pages_root, rebuild, walk};
 mod carry;
 mod combine;
 mod copy;
+mod destinations;
+#[cfg(test)]
+pub(crate) use destinations::take_visits as take_destination_visits;
 mod fields;
 
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
-    CombineOutcome, Combiner, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with, combine_with,
-    extract_pages, split, split_ranges,
+    CombineOutcome, Combiner, Extractor, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with,
+    combine_with, extract_pages, split, split_ranges,
 };
 pub(crate) use copy::{Copier, copy_object};
 use copy::{MAX_COPY_DEPTH, SKIP_ON_PAGE};
@@ -466,17 +469,20 @@ fn resources_with_ancestors(src: &Document, page: &Dict) -> Option<Object> {
     merged.filter(|_| added).map(Object::Dict)
 }
 
-/// Look up a named destination in the source (`/Dests` dictionary or `/Names /Dests` tree).
-fn named_dest(src: &Document, name: &[u8]) -> Option<Object> {
+/// Match the renderer: a typed destination names its exact key in one table. Do not
+/// rewire a missing key to an independent target from the other table.
+fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> {
     let catalog = src.get(src.root()?).as_dict().cloned()?;
-    if let Some(dests) = catalog.get(b"Dests").map(|d| src.resolve(d))
-        && let Some(v) = dests.as_dict().and_then(|d| d.get(name))
-    {
-        return Some(src.resolve(v).as_ref().clone());
-    }
-    let names = src.resolve(catalog.get(b"Names")?);
-    let tree = names.as_dict()?.get(b"Dests")?.clone();
-    name_tree_lookup(src, &tree, name, 0, &mut HashSet::new())
+    let legacy = || {
+        let dests = src.resolve(catalog.get(b"Dests")?);
+        Some(src.resolve(dests.as_dict()?.get(name)?).as_ref().clone())
+    };
+    let tree = || {
+        let names = src.resolve(catalog.get(b"Names")?);
+        let tree = names.as_dict()?.get(b"Dests")?;
+        name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
+    };
+    if legacy_name { legacy() } else { tree() }
 }
 
 /// Name trees are read once per node: a node listed twice (or a cycle) is skipped.
@@ -503,6 +509,10 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
 
 /// All (key, value) pairs of a name tree, in order, each node read once.
 pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, out: &mut Vec<(Vec<u8>, Object)>) {
+    visit_name_tree(src, node, depth, seen, &mut |key, value| out.push((key.to_vec(), value.clone())));
+}
+
+fn visit_name_tree(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, visit: &mut impl FnMut(&[u8], &Object)) {
     if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
         return;
     }
@@ -510,17 +520,21 @@ pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: 
     crate::work(1);
     let node = src.resolve(node);
     let Some(d) = node.as_dict() else { return };
-    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n)).and_then(|n| n.as_array().cloned()) {
-        for pair in names.chunks(2) {
-            if let [k, v] = pair
-                && let Some(k) = src.resolve(k).as_string()
-            {
-                out.push((k.bytes.clone(), v.clone()));
+    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n))
+        && let Some(pairs) = names.as_array()
+    {
+        for [key, value] in pairs.as_chunks::<2>().0 {
+            if let Some(key) = src.resolve(key).as_string() {
+                visit(&key.bytes, value);
             }
         }
     }
-    for k in d.get(b"Kids").map(|k| src.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default() {
-        name_tree_entries(src, &k, depth + 1, seen, out);
+    if let Some(kids) = d.get(b"Kids").map(|k| src.resolve(k))
+        && let Some(kids) = kids.as_array()
+    {
+        for k in kids {
+            visit_name_tree(src, k, depth + 1, seen, visit);
+        }
     }
 }
 

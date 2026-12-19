@@ -1,7 +1,7 @@
 #[cfg(test)]
 use super::core::inspect;
 use super::core::{load_options, spend};
-use super::model::{DestView, LinkTarget, OutlineItem, PageInfo};
+use super::model::{DestView, DestinationName, LinkTarget, OutlineItem, PageInfo};
 use super::{
     Arc, AssertUnwindSafe, BTreeMap, Dictionary, Document, HashMap, HashSet, Inspector, LazyStructure, MAX_LABEL_BYTES, MAX_LABEL_TOTAL_BYTES,
     MAX_LABEL_TREE_DEPTH, MAX_LABEL_TREE_WORK, MAX_PREFIX_BYTES, MAX_PREFIX_TOTAL_BYTES, Object, ObjectId, Structure, alpha, catch_unwind, roman,
@@ -58,32 +58,80 @@ impl<'a> Inspector<'a> {
                 Some((page, DestView::from_operands(kind, &operands)))
             }
             Object::Dictionary(d) => d.get(b"D").ok().and_then(|d| self.dest(d, depth + 1)),
-            Object::String(key, _) | Object::Name(key) => self.named_dest(key).and_then(|d| self.dest(d, depth + 1)),
+            Object::String(key, _) => self.raw_named_target(key, false).and_then(|dest| self.dest(dest, depth + 1)),
+            Object::Name(key) => self.raw_named_target(key, true).and_then(|dest| self.dest(dest, depth + 1)),
             _ => None,
         }
     }
 
-    fn named_dest(&self, key: &[u8]) -> Option<&'a Object> {
-        let catalog = self.doc.catalog().ok()?;
-        if let Some(v) = self.named.get(key) {
-            return Some(v);
+    /// Untyped open parameters have no namespace. Pick each table's best text match
+    /// independently and apply it only if both complete tables can agree.
+    fn untyped_named_dest(&self, name: &str) -> Option<(usize, DestView)> {
+        if !self.named_complete {
+            return None;
         }
-        // PDF 1.1 style /Dests dictionary.
-        catalog.get(b"Dests").ok().and_then(|o| self.dict(o)).and_then(|d| d.get(key).ok())
+        let legacy = self.doc.legacy_destinations().ok()?;
+        let pdfdoc: Option<Vec<u8>> = name.chars().map(pdfcraft_cos::pdfdoc_byte).collect();
+        let tree_exact = self.named.get(name.as_bytes()).or_else(|| pdfdoc.as_deref().and_then(|key| self.named.get(key))).copied();
+        let legacy_exact = legacy.and_then(|d| d.get(name.as_bytes()).or_else(|| pdfdoc.as_deref().and_then(|key| d.get(key))));
+        let resolve = |dest| self.destination_page(dest);
+        let tree = if let Some(exact) = tree_exact {
+            Some(resolve(exact)?)
+        } else {
+            Self::decoded_text_target(name, self.named.iter().map(|(key, value)| (key.as_slice(), *value)), resolve).ok()?
+        };
+        let older = if let Some(exact) = legacy_exact {
+            Some(resolve(exact)?)
+        } else {
+            Self::decoded_text_target(name, legacy.into_iter().flat_map(|table| table.iter()), resolve).ok()?
+        };
+        if let (Some(a), Some(b)) = (tree, older)
+            && a != b
+        {
+            return None;
+        }
+        tree.or(older)
     }
 
-    /// The destination whose key, read as a text string (UTF-16 or PDFDocEncoding), is `name`:
-    /// a name tree key, then a key of the PDF 1.1 `/Dests` dictionary, whose names older files
-    /// write in PDFDocEncoding rather than UTF-8.
-    fn named_dest_by_text(&self, name: &str) -> Option<&'a Object> {
-        if let Some((_, dest)) = self.named.iter().find(|(key, _)| text_string(key) == name) {
-            return Some(dest);
+    /// The existing index bounds tree allocation. Bound decoding work for either table too,
+    /// including visits to empty names, and never decide from a truncated set of matches.
+    fn decoded_text_target<'key>(
+        text: &str,
+        entries: impl Iterator<Item = (&'key [u8], &'a Object)>,
+        resolve: impl Fn(&'a Object) -> Option<(usize, DestView)>,
+    ) -> Result<Option<(usize, DestView)>, ()> {
+        let mut left = pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES;
+        let mut found = None;
+        for (key, value) in entries {
+            left = left.checked_sub(key.len().max(1)).ok_or(())?;
+            if text_string(key) == text {
+                let target = resolve(value).ok_or(())?;
+                if found.is_some_and(|found| found != target) {
+                    return Err(());
+                }
+                found = Some(target);
+            }
         }
-        let dests = self.doc.catalog().ok()?.get(b"Dests").ok().and_then(|o| self.dict(o))?;
-        dests.iter().find(|(key, _)| text_string(key) == name).map(|(_, dest)| dest)
+        Ok(found)
     }
 
-    /// A name tree's leaves keyed by their raw key bytes (first occurrence wins).
+    fn destination_page(&self, dest: &Object) -> Option<(usize, DestView)> {
+        self.dest(dest, 1).filter(|(page, _)| *page < self.page_ids.len())
+    }
+
+    /// Keep a typed link bound to its own table and raw key. Extracting pages can remove
+    /// that key while leaving another encoding or table's independent target intact.
+    fn raw_named_target(&self, key: &[u8], is_name: bool) -> Option<&'a Object> {
+        if is_name { self.doc.legacy_destinations().ok()??.get(key) } else { self.named.get(key).copied() }
+    }
+
+    fn typed_named_dest(&self, key: &[u8], is_name: bool) -> Option<(usize, DestView)> {
+        self.destination_page(self.raw_named_target(key, is_name)?)
+    }
+
+    /// A name tree's leaves keyed by raw key bytes (first occurrence wins), within the catalog
+    /// budget. Report whether every key was indexed unambiguously; established lookups retain
+    /// their existing behavior even when this traversal cannot establish completeness.
     pub(super) fn name_tree_raw(
         &self,
         node: &'a Dictionary,
@@ -91,36 +139,56 @@ impl<'a> Inspector<'a> {
         depth: u32,
         out: &mut HashMap<Vec<u8>, &'a Object>,
         key_budget: &mut usize,
-    ) {
+    ) -> bool {
         if depth > 32 || !seen.insert(node as *const _) {
-            return;
+            return false;
         }
-        if let Ok(Object::Array(pairs)) = node.get(b"Names").map(|o| self.resolve(o)) {
-            for pair in pairs.chunks(2) {
-                if let [k, v] = pair {
-                    let key = match self.resolve(k) {
-                        Object::String(s, _) => s,
-                        Object::Name(n) => n,
-                        _ => continue,
-                    };
-                    // Every key is hashed, so its bytes are spent from one allowance for the whole
-                    // tree (a key repeated by reference is charged each time); one past it is
-                    // not indexed. Only a first occurrence is copied.
-                    let Some(left) = key_budget.checked_sub(key.len()) else { continue };
-                    *key_budget = left;
-                    if !out.contains_key(key.as_slice()) {
-                        out.insert(key.clone(), v);
-                    }
+        let mut complete = match node.get(b"Names").map(|o| self.resolve(o)) {
+            Ok(Object::Array(pairs)) => self.index_name_tree_pairs(pairs, out, key_budget),
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        match node.get(b"Kids").map(|o| self.resolve(o)) {
+            Ok(Object::Array(kids)) => {
+                for kid in kids {
+                    // Do not skip other entries after an error; ordinary lookups still use the index.
+                    complete &= self.dict(kid).is_some_and(|d| self.name_tree_raw(d, seen, depth + 1, out, key_budget));
                 }
             }
+            Ok(_) => complete = false,
+            Err(_) => {}
         }
-        if let Ok(Object::Array(kids)) = node.get(b"Kids").map(|o| self.resolve(o)) {
-            for k in kids {
-                if let Some(d) = self.dict(k) {
-                    self.name_tree_raw(d, seen, depth + 1, out, key_budget);
+        complete
+    }
+
+    fn index_name_tree_pairs(&self, pairs: &'a [Object], out: &mut HashMap<Vec<u8>, &'a Object>, key_budget: &mut usize) -> bool {
+        let (pairs, remainder) = pairs.as_chunks::<2>();
+        let mut complete = remainder.is_empty();
+        for [k, v] in pairs {
+            let key = match self.resolve(k) {
+                Object::String(s, _) => s,
+                Object::Name(n) => {
+                    complete = false;
+                    n
                 }
+                _ => {
+                    complete = false;
+                    continue;
+                }
+            };
+            // Each key is hashed, including repeated references, and must fit the shared budget.
+            let Some(left) = key_budget.checked_sub(key.len()) else {
+                complete = false;
+                continue;
+            };
+            *key_budget = left;
+            if out.contains_key(key.as_slice()) {
+                complete = false;
+            } else {
+                out.insert(key.clone(), v);
             }
         }
+        complete
     }
 
     /// The entries of an embedded-files name tree. Each string key is spent from `text_budget`
@@ -474,24 +542,30 @@ fn label_work(left: &mut usize, count: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The (0-based page, view) of the named destination `name` (ISO 32000-2 §12.3.2.4): a key of
-/// the `/Names /Dests` name tree or of the PDF 1.1 catalog `/Dests` dictionary, as a link's or
-/// `/OpenAction`'s name resolves. `None` when the document can't be read, has no such name, or
-/// the name leads to no page of it. A key matches `name` written in UTF-8 or in PDFDocEncoding,
-/// or as a text string (UTF-16 or PDFDocEncoding) that reads as `name`, the way a link's string
-/// destination is read.
-/// Read like [`inspect`]: the lazy reader first, lopdf's tolerant one when the lazy reader fails.
+/// Look up an untyped name from an open parameter. If the matching name denotes different
+/// page/views in the two catalog tables, no named destination is applied.
 pub fn named_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &str) -> Option<(usize, DestView)> {
-    // PDFDocEncoding bytes that are also UTF-8 read as UTF-8, so only this finds "Ã©" written C3 A9.
-    let pdfdoc: Option<Vec<u8>> = name.chars().map(pdfcraft_cos::pdfdoc_byte).collect();
-    let find = |doc: &dyn Structure| {
-        let insp = Inspector::new(doc);
-        let dest = insp
-            .named_dest(name.as_bytes())
-            .or_else(|| pdfdoc.as_deref().and_then(|key| insp.named_dest(key)))
-            .or_else(|| insp.named_dest_by_text(name))?;
-        insp.dest(dest, 1).filter(|(page, _)| *page < insp.page_ids.len())
-    };
+    read_destination(bytes, password, |insp| insp.untyped_named_dest(name))
+}
+
+/// Look up the original token from a remote/embedded Go-To, or an untyped open parameter by
+/// text. A typed link uses only its own catalog table and exact bytes: an absent entry is not
+/// replaced by another key or namespace.
+pub fn lookup_destination(bytes: Arc<Vec<u8>>, password: Option<&str>, name: &DestinationName) -> Option<(usize, DestView)> {
+    read_destination(bytes, password, |insp| match name {
+        DestinationName::Text(name) => insp.untyped_named_dest(name),
+        DestinationName::PdfName(key) => insp.typed_named_dest(key, true),
+        DestinationName::PdfString(key) => insp.typed_named_dest(key, false),
+    })
+}
+
+/// Read like `inspect`: lazy first, then lopdf's tolerant reader if needed.
+fn read_destination(
+    bytes: Arc<Vec<u8>>,
+    password: Option<&str>,
+    lookup: impl Fn(&Inspector<'_>) -> Option<(usize, DestView)>,
+) -> Option<(usize, DestView)> {
+    let find = |doc: &dyn Structure| lookup(&Inspector::new(doc));
     let lazy = catch_unwind(AssertUnwindSafe(|| {
         let doc = LazyStructure::new(bytes.clone(), password).ok()?;
         let found = find(&doc);
@@ -598,6 +672,86 @@ mod open_dest_tests {
         assert_eq!(named("/Dests << /loop /loop >>", &[], "loop"), None);
         assert_eq!(named("", &[], "there"), None);
         assert_eq!(super::named_destination(Arc::new(b"not a pdf".to_vec()), None, "there"), None);
+    }
+
+    #[test]
+    fn typed_destinations_choose_their_table_and_untyped_conflicts_stay_unapplied() {
+        use super::{DestinationName, lookup_destination};
+
+        let catalog = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [(there) [5 0 R /Fit]] >> >>";
+        assert_eq!(open_dest(&format!("/OpenAction /there {catalog}"), &[]), Some((1, DestView::Fit)));
+        assert_eq!(open_dest(&format!("/OpenAction (there) {catalog}"), &[]), Some((2, DestView::Fit)));
+        let bytes = Arc::new(pdf(catalog, &[]));
+        assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfName(b"there".to_vec())), Some((1, DestView::Fit)));
+        assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfString(b"there".to_vec())), Some((2, DestView::Fit)));
+        assert_eq!(lookup_destination(bytes, None, &DestinationName::Text("there".into())), None);
+        let same_target = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [(there) [4 0 R /Fit]] >> >>";
+        assert_eq!(named(same_target, &[], "there"), Some((1, DestView::Fit)));
+    }
+
+    #[test]
+    fn untyped_text_requires_agreement_after_each_table_matches_its_own_encoding() {
+        let two = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [<FEFF00740068006500720065> [5 0 R /Fit]] >> >>";
+        assert_eq!(named(two, &[], "there"), None);
+        let one = "/Dests << /there [4 0 R /Fit] >> /Names << /Dests << /Names [<FEFF00740068006500720065> [4 0 R /Fit]] >> >>";
+        assert_eq!(named(one, &[], "there"), Some((1, DestView::Fit)));
+    }
+
+    #[test]
+    fn an_incomplete_index_cannot_establish_untyped_agreement() {
+        let bytes = pdf("/Dests << /there [4 0 R /Fit] >>", &[]);
+        let doc = super::Document::load_mem(&bytes).unwrap();
+        let mut inspector = super::Inspector::new(&doc);
+        assert_eq!(inspector.untyped_named_dest("there"), Some((1, DestView::Fit)));
+        // A bounded traversal's completion state is enough to test this policy, without a
+        // special PDF to make that traversal stop.
+        inspector.named_complete = false;
+        assert_eq!(inspector.untyped_named_dest("there"), None);
+    }
+
+    #[test]
+    fn typed_links_do_not_substitute_another_encoding_of_a_removed_key() {
+        use super::{DestinationName, lookup_destination};
+
+        let catalog = "/Dests << /th#C3#A9 [4 0 R /Fit] >> /Names << /Dests << /Names [(th\\351) [5 0 R /Fit]] >> >>";
+        let bytes = Arc::new(pdf(catalog, &[]));
+        let utf16 = vec![0xFE, 0xFF, 0, b't', 0, b'h', 0, 0xE9];
+        assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfString(utf16)), None);
+        assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfName(b"th\xE9".to_vec())), None);
+        assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfString(b"th\xE9".to_vec())), Some((2, DestView::Fit)));
+        assert_eq!(lookup_destination(bytes, None, &DestinationName::PdfName("thé".as_bytes().to_vec())), Some((1, DestView::Fit)));
+    }
+
+    #[test]
+    fn a_legacy_destination_named_piece_info_is_not_page_metadata() {
+        use super::{DestinationName, lookup_destination};
+
+        let tree = "/Names << /Dests << /Names [(PieceInfo) [5 0 R /Fit]] >> >>";
+        let indirect = ["<< /PieceInfo [4 0 R /Fit] >>".to_string()];
+        for (legacy, entries) in [("/Dests << /PieceInfo [4 0 R /Fit] >>", &[][..]), ("/Dests 6 0 R", indirect.as_slice())] {
+            let bytes = Arc::new(pdf(&format!("{legacy} {tree}"), entries));
+            assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfName(b"PieceInfo".to_vec())), Some((1, DestView::Fit)));
+            assert_eq!(lookup_destination(bytes.clone(), None, &DestinationName::PdfString(b"PieceInfo".to_vec())), Some((2, DestView::Fit)));
+            assert_eq!(lookup_destination(bytes, None, &DestinationName::Text("PieceInfo".into())), None);
+        }
+    }
+
+    #[test]
+    fn a_missing_typed_key_does_not_jump_to_a_surviving_target_in_the_other_table() {
+        use super::{DestinationName, lookup_destination};
+
+        let only_string = "/Names << /Dests << /Names [(there) [5 0 R /Fit]] >> >>";
+        let only_name = "/Dests << /there << /D [4 0 R /Fit] >> >>";
+        for (catalog, missing, retained, page) in [
+            (only_string, DestinationName::PdfName(b"there".to_vec()), DestinationName::PdfString(b"there".to_vec()), 2),
+            (only_name, DestinationName::PdfString(b"there".to_vec()), DestinationName::PdfName(b"there".to_vec()), 1),
+        ] {
+            let bytes = Arc::new(pdf(catalog, &[]));
+            assert_eq!(lookup_destination(bytes.clone(), None, &missing), None);
+            assert_eq!(lookup_destination(bytes, None, &retained), Some((page, DestView::Fit)));
+            assert_eq!(named(catalog, &[], "there"), Some((page, DestView::Fit)));
+        }
+        assert_eq!(open_dest(&format!("/OpenAction /there {only_string}"), &[]), None);
     }
 
     #[test]

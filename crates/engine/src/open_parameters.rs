@@ -29,7 +29,7 @@ pub fn split(path: &str, is_file: impl Fn(&str) -> bool) -> Option<(String, Remo
 /// parameter is applied in turn. A page before the first, or one that isn't a number, is ignored.
 fn destination(fragment: &str) -> RemoteDestination {
     if !fragment.contains('=') {
-        return if fragment.is_empty() { RemoteDestination::Default } else { RemoteDestination::Named(fragment.to_string()) };
+        return if fragment.is_empty() { RemoteDestination::Default } else { RemoteDestination::Named(fragment.into()) };
     }
     let mut destination = RemoteDestination::Default;
     for (key, value) in fragment.split(['&', '#']).filter_map(|p| p.split_once('=')) {
@@ -38,7 +38,7 @@ fn destination(fragment: &str) -> RemoteDestination {
                 destination = RemoteDestination::Page { page, view: DestView::Top };
             }
         } else if key.eq_ignore_ascii_case("nameddest") && !value.is_empty() {
-            destination = RemoteDestination::Named(value.to_string());
+            destination = RemoteDestination::Named(value.into());
         }
     }
     destination
@@ -57,7 +57,7 @@ mod tests {
     }
 
     fn named(name: &str) -> RemoteDestination {
-        RemoteDestination::Named(name.to_string())
+        RemoteDestination::Named(name.into())
     }
 
     #[test]
