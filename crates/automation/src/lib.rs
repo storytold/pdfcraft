@@ -105,10 +105,11 @@ pub struct Automation {
     /// Review sessions held for `ocr_words` (a guard and the pages read), by document.
     ocr_reviews: HashMap<DocId, OcrReview>,
     /// The Mark-of-the-Web of documents opened from a file, read by `doc_open` (#7887): the zone
-    /// the file had, or why a zone it has couldn't be read. A copy the document is saved or signed
-    /// to carries it, even once the file was moved, deleted or saved in place. No entry for a
+    /// the file had, or why a zone it has couldn't be read and the file it opened from, to read it
+    /// from again. A copy the document is saved or signed to carries it, even once the file was
+    /// moved, deleted or saved in place, or the document was saved to another file. No entry for a
     /// local file or off Windows.
-    opened_zones: HashMap<DocId, std::result::Result<Vec<u8>, String>>,
+    opened_zones: HashMap<DocId, std::result::Result<Vec<u8>, (String, std::path::PathBuf)>>,
     next_ocr_review: u64,
     /// What object_copy copied, for object_paste into any open document.
     objects_clipboard: Option<pdfcraft_engine::ObjectClipboard>,

@@ -488,9 +488,14 @@ fn doc_save_keeps_the_documents_zone() {
         let held = hold();
         let id = json(&mut a, "doc_open", json!({"path": "from mail.pdf"}))["doc"].as_u64().unwrap();
         let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "unread zone.pdf"}));
-        drop(held);
         assert_eq!(read_zone(&root.join("unread zone.pdf")).as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "{saved}");
         assert!(saved["warnings"].to_string().contains("could not be read"), "{saved}");
+        // The document is now that copy, whose Internet zone is a stand-in: a later copy still
+        // reads the file it opened from, and says the zone is still unknown.
+        let again = json(&mut a, "doc_save", json!({"doc": id, "path": "unread again.pdf"}));
+        drop(held);
+        assert_eq!(read_zone(&root.join("unread again.pdf")).as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "{again}");
+        assert!(again["warnings"].to_string().contains("could not be read"), "the stand-in was taken for the document's zone: {again}");
     }
     let local = root.join("local.pdf");
     std::fs::write(&local, numbered_pages(1)).unwrap();

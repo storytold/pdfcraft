@@ -1113,17 +1113,21 @@ impl Automation {
         match pdfcraft_platform::zone::zone_of(path) {
             Ok(Some(zone)) => self.opened_zones.insert(id, Ok(zone)),
             Ok(None) => self.opened_zones.remove(&id),
-            Err(e) => self.opened_zones.insert(id, Err(e.to_string())),
+            Err(e) => self.opened_zones.insert(id, Err((e.to_string(), path.to_path_buf()))),
         };
     }
 
     /// The zone a copy of document `id` (a file other than its own) gets, taken before the copy
     /// is written: what [`Self::record_opened_zone`] recorded, and, when the zone couldn't be read
-    /// then, the document's file to read it from again, held to the read root as `doc_open` held
-    /// it. `None` for a local document or one opened from no file.
+    /// then, the file the document opened from to read it from again, held to the read root as
+    /// `doc_open` held it. Not the document's path now: once saved to a copy, that is the copy,
+    /// whose zone may be only the Internet zone put in place of the unread one. `None` for a
+    /// local document or one opened from no file.
     pub(crate) fn copy_zone(&self, id: DocId) -> Option<CopyZone> {
-        let zone = self.opened_zones.get(&id)?.clone();
-        let file = zone.is_err().then(|| self.session.get(id).and_then(|d| d.path.clone())).flatten().and_then(|p| self.resolve(&p, false).ok());
+        let (zone, file) = match self.opened_zones.get(&id)? {
+            Ok(zone) => (Ok(zone.clone()), None),
+            Err((why, opened)) => (Err(why.clone()), self.resolve(&opened.to_string_lossy(), false).ok()),
+        };
         Some(CopyZone { zone, file })
     }
 
@@ -1143,7 +1147,7 @@ impl Automation {
 pub(crate) struct CopyZone {
     /// The zone the document's file had when it opened, or why a zone it had couldn't be read.
     zone: std::result::Result<Vec<u8>, String>,
-    /// The document's file, to read an unread zone from again.
+    /// The file the document opened from, to read an unread zone from again.
     file: Option<PathBuf>,
 }
 
