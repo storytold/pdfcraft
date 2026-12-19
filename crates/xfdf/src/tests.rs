@@ -1028,6 +1028,27 @@ fn empty_value_of_a_one_field_form_round_trips_through_csv() {
     assert!(values(&dst)[0].1.is_empty(), "{csv:?}");
 }
 
+/// Text export writes an empty value as an empty line, which is the value row when nothing follows it (#9874).
+#[test]
+fn empty_value_of_a_one_field_form_round_trips_through_text() {
+    let exported = export_data(&one_field(), Format::Txt);
+    assert_eq!(exported, "Name\n\n");
+    for data in [exported.as_str(), "Name\r\n\r\n", "\u{feff}Name\n\n"] {
+        let mut dst = one_field();
+        set_value(&mut dst, "Name", &FieldValue::Text("Ada".into())).unwrap();
+        let report = import(&mut dst, data.as_bytes()).unwrap_or_else(|e| panic!("{data:?} -> {e:?}"));
+        assert_eq!(report.fields, 1, "{data:?}");
+        assert!(values(&dst)[0].1.is_empty(), "{data:?}");
+    }
+    // Names with no value row are still no form data, and clear nothing.
+    for data in ["Name", "Name\n", "Name,Other\n\n"] {
+        let mut dst = one_field();
+        set_value(&mut dst, "Name", &FieldValue::Text("Ada".into())).unwrap();
+        assert_eq!(import(&mut dst, data.as_bytes()), Err(DataError::UnknownFormat), "{data:?}");
+        assert_eq!(values(&dst)[0].1, ["Ada"], "{data:?}");
+    }
+}
+
 #[test]
 fn multi_select_lists_round_trip_through_xml_csv_and_text() {
     let src = filled();

@@ -343,13 +343,14 @@ fn import_table(doc: &mut Document, text: &str) -> Result<Report, DataError> {
         // quoted empty value is a record that clears a field.
         let mut records =
             records.into_iter().filter(|(r, has_quotes)| *has_quotes || !matches!(r.as_slice(), [only] if only.is_empty())).map(|(r, _)| r);
-        let (Some(head), Some(row)) = (records.next(), records.next()) else { return Err(DataError::UnknownFormat) };
+        let Some(head) = records.next() else { return Err(DataError::UnknownFormat) };
         // Text exported from a one-field form has no tab to show for it (#1321). CSV quotes a
-        // value with a comma, so one name over several unquoted cells is that text, not CSV.
-        if head.len() == 1 && row.len() > 1 {
-            tab_delimited(t)?
-        } else {
-            head.into_iter().zip(row).map(|(k, v)| (csv_text(k), vec![csv_text(v)])).collect()
+        // value with a comma, so one name over several unquoted cells is that text, not CSV. So is
+        // one name over an empty line alone: an empty value, which CSV quotes too (#9874).
+        match records.next() {
+            Some(row) if head.len() > 1 || row.len() == 1 => head.into_iter().zip(row).map(|(k, v)| (csv_text(k), vec![csv_text(v)])).collect(),
+            None if head.len() > 1 => return Err(DataError::UnknownFormat),
+            _ => tab_delimited(t)?,
         }
     };
     apply_values(doc, &values, &mut report);
