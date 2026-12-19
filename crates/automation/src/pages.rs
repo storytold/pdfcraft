@@ -128,7 +128,7 @@ impl Automation {
     /// per point (1.0 = 72 dpi). For an embedder that paints the result straight onto a canvas:
     /// the `page_render` tool only returns PNG, and encoding one to decode it again is wasted
     /// work on every scroll. It uses the same renderer, and the same per-document cache, as
-    /// `page_render`.
+    /// `page_render`, so it follows the document's overprint preview setting as `page_render` does.
     pub fn render_pixels(&mut self, doc: u64, page: usize, scale: f32) -> Result<(u32, u32, pdfcraft_render::Pixels)> {
         if !(scale.is_finite() && scale > 0.0 && scale <= (MAX_DPI / 72.0) as f32) {
             return Err(ToolError::InvalidArgs(format!("scale must be between 0 and {}", MAX_DPI / 72.0)));

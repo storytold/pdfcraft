@@ -36,7 +36,7 @@ use super::{MAX_SIDE, PRINT_TAG, RenderConfig, RenderRequest, RenderWarning, Req
 use crate::{Pixels, ReadingColors};
 
 /// How long a page may take ink by ink before it is drawn the usual way: under the pool's
-/// watchdog ([`super::pool::STUCK_AFTER`]), so the fallback still renders in time.
+/// watchdog ([`super::pool::STUCK_AFTER`]); the pool gives the fallback a fresh budget.
 pub(super) const DEADLINE: Duration = Duration::from_secs(8);
 
 /// Separations running at once in the process, those of abandoned requests and rebuilt pools
@@ -94,6 +94,8 @@ struct Composite {
     width: u32,
     height: u32,
     rgb: Vec<u8>,
+    /// The resolution the plates rendered at, after their caps.
+    dpi: f32,
     /// What the interpreter reported for the page ([`diagnosed`]), each once.
     warnings: Vec<RenderWarning>,
 }
@@ -105,6 +107,8 @@ const DIAGNOSTIC_SIDE: f32 = 256.0;
 struct MemoState {
     /// Pages that missed the deadline: drawn the usual way from then on.
     slow: HashSet<usize>,
+    /// Pages that paint more spot inks than are separated, whatever the resolution.
+    too_many: HashSet<usize>,
     /// Separations that failed, and why.
     failed: HashMap<Key, InkFallback>,
     /// Separations running, abandoned ones included.
@@ -129,9 +133,9 @@ impl Default for Memo {
 ///
 /// Renderers given it through [`crate::PageRenderer::share_inks`] separate a page once per zoom
 /// between them and the pool, and a page marked too slow stays on the usual raster for all of
-/// them. Get one from [`crate::RenderPool::ink_memo`] each time it is needed: a held memo keeps
-/// its marks and up to six composites after its pool is rebuilt or dropped. A renderer for other
-/// bytes ignores it.
+/// them. Get one from [`crate::RenderPool::ink_memo`] each time it is needed: once its pool is
+/// rebuilt or dropped, a held memo keeps no composites and every render through it is drawn the
+/// usual way. A renderer for other bytes ignores it.
 #[derive(Clone)]
 pub struct InkMemo {
     pub(super) memo: Memo,
@@ -160,13 +164,14 @@ impl Memo {
 struct Running {
     memo: Memo,
     key: Key,
-    made: Result<Composite, InkFallback>,
+    /// `None` while nothing was tried: a separation that never started files nothing.
+    made: Option<Result<Composite, InkFallback>>,
 }
 
 impl Running {
     /// What the separation made; dropping `self` then files it.
     fn finish(&mut self, made: Result<Composite, InkFallback>) {
-        self.made = made;
+        self.made = Some(made);
     }
 }
 
@@ -175,15 +180,19 @@ impl Drop for Running {
         self.memo.1.fetch_sub(1, Ordering::AcqRel);
         let mut state = lock(&self.memo.0);
         state.running.remove(&self.key);
-        match std::mem::replace(&mut self.made, Err(InkFallback::Failed)) {
-            Ok(_) if state.closed => {}
-            Ok(made) => {
+        match self.made.take() {
+            Some(Ok(made)) if !state.closed => {
                 state.kept.insert(0, Arc::new(made));
                 state.kept.truncate(KEPT);
             }
-            Err(why) => {
+            Some(Err(InkFallback::TooManyInks)) => {
+                state.too_many.insert(self.key.page);
+            }
+            Some(Err(why)) => {
                 state.failed.insert(self.key, why);
             }
+            // Nothing was tried, or the memo is closed.
+            _ => {}
         }
     }
 }
@@ -194,6 +203,9 @@ impl Drop for Running {
 pub(super) struct Route<'r> {
     pub(super) memo: &'r Memo,
     pub(super) cancelled: &'r dyn Fn() -> bool,
+    /// Called when the route gives the request back to the usual raster, so a caller that bounds
+    /// a request's time can give the fallback its own budget.
+    pub(super) handed_back: &'r dyn Fn(),
 }
 
 /// [`super::render_page`], ink by ink when [`wanted`]. When the ink route can't draw the page it
@@ -211,9 +223,14 @@ pub(super) fn render_page<'a>(
     if !wanted(config, &req) {
         return (super::render_page(pdf, cache, settings, config, req), Vec::new());
     }
-    match draw(bytes, pdf, config, &req, route.memo, route.cancelled) {
+    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| draw(bytes, pdf, config, &req, route.memo, route.cancelled)));
+    // A panic in the page lookup is the page not drawable this way; the usual route guards its own.
+    match drawn.unwrap_or(Ok(Err(InkFallback::Failed))) {
         Ok(Ok((width, height, pixels, warnings))) => (Ok((width, height, pixels, None)), warnings),
-        Ok(Err(why)) => (super::render_page(pdf, cache, settings, config, req), vec![RenderWarning::OverprintPreviewOff(why)]),
+        Ok(Err(why)) => {
+            (route.handed_back)();
+            (super::render_page(pdf, cache, settings, config, req), vec![RenderWarning::OverprintPreviewOff(why)])
+        }
         Err(e) => (Err(e), Vec::new()),
     }
 }
@@ -243,6 +260,8 @@ struct Target {
     height: u32,
     offset: [f32; 2],
     page: [f32; 2],
+    /// The page's size in points.
+    points: [f32; 2],
     /// Device pixels per point.
     scale: f32,
 }
@@ -258,7 +277,7 @@ fn target(pdf: &Pdf, req: &RenderRequest) -> Result<Target, (String, bool)> {
     Ok(match req.tile {
         Some(t) => {
             let scale = req.scale.clamp(0.01, 400.0);
-            Target { width: t.w.clamp(1, 4096), height: t.h.clamp(1, 4096), offset: [t.x as f32, t.y as f32], page: [w * scale, h * scale], scale }
+            Target { width: t.w.clamp(1, 4096), height: t.h.clamp(1, 4096), offset: [t.x as f32, t.y as f32], page: [w * scale, h * scale], points: [w, h], scale }
         }
         None => {
             let scale = effective_scale(w, h, req.scale);
@@ -269,7 +288,7 @@ fn target(pdf: &Pdf, req: &RenderRequest) -> Result<Target, (String, bool)> {
             if shared_raster::dimensions(p, &sized).is_err() {
                 return Err((format!("page {page} raster size {width}x{height} exceeds renderer pixel limit"), false));
             }
-            Target { width, height, offset: [0.0, 0.0], page: [w * scale, h * scale], scale }
+            Target { width, height, offset: [0.0, 0.0], page: [w * scale, h * scale], points: [w, h], scale }
         }
     })
 }
@@ -287,14 +306,22 @@ pub(super) fn draw(
         return Ok(Err(InkFallback::ViewSettings));
     }
     let target = target(pdf, req)?;
-    // The plates' own cap reduces this to fit; asking at the view's resolution keeps every tile
-    // of one zoom on one composite.
-    let asked = target.scale * 72.0;
+    // The resolution the plates will use, so every tile of a zoom, and every zoom past the plates'
+    // caps, shares one composite.
+    let asked = plate_scale(target.points, target.scale) * 72.0;
     let composite = match separated(bytes, Key { page: req.page, asked: asked.to_bits() }, memo, cancelled)? {
         Ok(c) => c,
         Err(why) => return Ok(Err(why)),
     };
     Ok(resample(&composite, &target).map(|pixels| (target.width, target.height, pixels, composite.warnings.clone())).ok_or(InkFallback::Failed))
+}
+
+/// The scale the plates render at for a page `points` across when `scale` is asked: reduced to
+/// the plates' pixel and side caps, as craft-prepress does.
+fn plate_scale([w, h]: [f32; 2], scale: f32) -> f32 {
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let fitted = scale.min((craft_prepress::MAX_PLATE_PIXELS / (w * h)).sqrt()).min(shared_raster::MAX_SIDE as f32 / w.max(h));
+    if fitted.is_finite() && fitted > 0.0 { fitted } else { f32::MIN_POSITIVE }
 }
 
 /// What waiting for a composite found.
@@ -317,6 +344,9 @@ fn look(memo: &Memo, key: Key, waited: u128) -> Look {
     // separation finished late: every resolution of it must look the same.
     if state.slow.contains(&key.page) {
         return Look::Refused(InkFallback::TooSlow);
+    }
+    if state.too_many.contains(&key.page) {
+        return Look::Refused(InkFallback::TooManyInks);
     }
     if let Some(at) = state.kept.iter().position(|c| c.key == key) {
         // The most recently used stays longest.
@@ -348,8 +378,9 @@ fn separated(bytes: &Arc<Vec<u8>>, key: Key, memo: &Memo, cancelled: &dyn Fn() -
             Look::Done(c) => return Ok(Ok(c)),
             Look::Refused(why) => return Ok(Err(why)),
             Look::Start => {
-                if !start_separation(bytes, Running { memo: memo.clone(), key, made: Err(InkFallback::Failed) }) {
-                    return Ok(Err(InkFallback::Failed));
+                if !start_separation(bytes, Running { memo: memo.clone(), key, made: None }) {
+                    // No thread to run it on, usually for a moment: nothing is remembered.
+                    return Ok(Err(InkFallback::Busy));
                 }
                 continue;
             }
@@ -388,7 +419,7 @@ fn claim(live: &AtomicUsize) -> bool {
 }
 
 /// Run `job` on a thread of its own; `false` when no thread could be started (`job` is then
-/// dropped, filing the separation as failed).
+/// dropped, giving back its slot and filing nothing).
 #[cfg(not(target_arch = "wasm32"))]
 fn start_separation(bytes: &Arc<Vec<u8>>, mut job: Running) -> bool {
     let source = bytes.clone();
@@ -437,7 +468,7 @@ fn composite(bytes: &Arc<Vec<u8>>, key: Key) -> Result<Composite, InkFallback> {
     let rgb = plates.composite(&[], &Bundled);
     let expected = usize::try_from(plates.width).ok().zip(usize::try_from(plates.height).ok()).and_then(|(w, h)| w.checked_mul(h)?.checked_mul(3));
     match expected {
-        Some(n) if n > 0 && rgb.len() == n => Ok(Composite { key, width: plates.width, height: plates.height, rgb, warnings }),
+        Some(n) if n > 0 && rgb.len() == n => Ok(Composite { key, width: plates.width, height: plates.height, rgb, dpi: plates.dpi, warnings }),
         _ => Err(InkFallback::Failed),
     }
 }
@@ -472,8 +503,10 @@ fn on_page(at: f32, extent: f32) -> bool {
 fn resample(c: &Composite, t: &Target) -> Option<Pixels> {
     let (w, h) = (usize::try_from(t.width).ok()?, usize::try_from(t.height).ok()?);
     let mut pixels = Pixels::zeroed(w, h)?;
-    let (cw, ch) = (c.width as f32, c.height as f32);
-    let (sx, sy) = (cw / t.page[0].max(f32::MIN_POSITIVE), ch / t.page[1].max(f32::MIN_POSITIVE));
+    // Plate pixels per target pixel: the plates are floored to whole pixels, so the page's size
+    // in either raster is not the other's.
+    let sx = (c.dpi / 72.0) / t.scale.max(f32::MIN_POSITIVE);
+    let sy = sx;
     let max_x = c.width.saturating_sub(1) as f32;
     let max_y = c.height.saturating_sub(1) as f32;
     let at = |x: usize, y: usize| -> [f32; 3] {
@@ -538,7 +571,7 @@ mod tests {
         assert!(matches!(look(&memo, key, late), Look::Wait), "a late request starts nothing");
         assert_eq!(FREE.load(Ordering::Acquire), 0, "and takes no slot");
         assert!(lock(&memo.0).running.is_empty());
-        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
+        lock(&memo.0).kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], dpi: 72.0, warnings: Vec::new() }));
         assert!(matches!(look(&memo, key, late), Look::Done(_)), "but it still finds a kept composite");
     }
 
@@ -548,12 +581,12 @@ mod tests {
         let key = Key { page: 3, asked: 72 };
         {
             let mut state = lock(&memo.0);
-            state.kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
+            state.kept.push(Arc::new(Composite { key, width: 1, height: 1, rgb: vec![0; 3], dpi: 72.0, warnings: Vec::new() }));
             state.slow.insert(3);
         }
         assert!(matches!(look(&memo, key, 0), Look::Refused(InkFallback::TooSlow)));
         let other = Key { page: 4, asked: 72 };
-        lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
+        lock(&memo.0).kept.push(Arc::new(Composite { key: other, width: 1, height: 1, rgb: vec![0; 3], dpi: 72.0, warnings: Vec::new() }));
         assert!(matches!(look(&memo, other, 0), Look::Done(_)), "pages that did not time out reuse their composite");
     }
 
@@ -563,12 +596,78 @@ mod tests {
         let memo = Memo(Arc::default(), &ONE);
         let key = Key { page: 0, asked: 72 };
         lock(&memo.0).running.insert(key);
-        let mut job = Running { memo: memo.clone(), key, made: Err(InkFallback::Failed) };
+        let mut job = Running { memo: memo.clone(), key, made: None };
         memo.close();
-        job.finish(Ok(Composite { key, width: 1, height: 1, rgb: vec![0; 3], warnings: Vec::new() }));
+        job.finish(Ok(Composite { key, width: 1, height: 1, rgb: vec![0; 3], dpi: 72.0, warnings: Vec::new() }));
         drop(job);
         assert_eq!(memo.kept(), 0, "a closed memo holds no composite");
         assert_eq!(ONE.load(Ordering::Acquire), 0, "the slot is given back");
         assert!(matches!(look(&memo, key, 0), Look::Refused(InkFallback::Busy)), "and nothing new is separated");
+    }
+
+    #[test]
+    fn zooms_past_the_plate_cap_ask_for_the_same_resolution() {
+        let page = [595.0, 842.0];
+        assert!((plate_scale(page, 1.0) - 1.0).abs() < f32::EPSILON, "under the caps the asked scale is kept");
+        let (a, b) = (plate_scale(page, 6.0), plate_scale(page, 9.0));
+        assert!(a < 6.0 && (a - b).abs() < f32::EPSILON, "{a} {b}: past the pixel cap every zoom is one resolution");
+        let strip = plate_scale([10.0, 4000.0], 8.0);
+        assert!(strip * 4000.0 <= shared_raster::MAX_SIDE as f32 + 0.5, "the side cap applies too: {strip}");
+        assert!(plate_scale([0.0, 0.0], f32::NAN) > 0.0, "a degenerate page still gives a usable scale");
+    }
+
+    #[test]
+    fn a_composite_floored_to_whole_pixels_lands_on_the_page_it_covers() {
+        // A 10 pt wide page at 1.25 is 12.5 px; the plates keep 12, one per column, red = 10 * column.
+        let key = Key { page: 0, asked: 90.0f32.to_bits() };
+        let rgb = (0..12u8).flat_map(|x| [x * 10, 0, 0]).collect();
+        let c = Composite { key, width: 12, height: 1, rgb, dpi: 90.0, warnings: Vec::new() };
+        let t = Target { width: 12, height: 1, offset: [0.0, 0.0], page: [12.5, 1.25], points: [10.0, 1.0], scale: 1.25 };
+        let pixels = resample(&c, &t).expect("allocates");
+        let red = |x: usize| pixels.get(x * 4).copied();
+        assert_eq!(red(7), Some(70), "target pixel 7 is plate pixel 7, not a blend of 6 and 7");
+        assert_eq!(red(11), Some(110));
+    }
+
+    #[test]
+    fn a_page_with_too_many_inks_is_refused_at_every_resolution() {
+        static ONE: AtomicUsize = AtomicUsize::new(1);
+        let memo = Memo(Arc::default(), &ONE);
+        let key = Key { page: 2, asked: 72 };
+        lock(&memo.0).running.insert(key);
+        let mut job = Running { memo: memo.clone(), key, made: None };
+        job.finish(Err(InkFallback::TooManyInks));
+        drop(job);
+        let other = Key { page: 2, asked: 144 };
+        assert!(matches!(look(&memo, other, 0), Look::Refused(InkFallback::TooManyInks)), "another zoom is not separated again");
+        assert!(matches!(look(&memo, Key { page: 3, asked: 72 }, 0), Look::Start), "other pages are");
+    }
+
+    #[test]
+    fn a_separation_that_never_started_files_nothing_and_gives_its_slot_back() {
+        static ONE: AtomicUsize = AtomicUsize::new(1);
+        let memo = Memo(Arc::default(), &ONE);
+        let key = Key { page: 0, asked: 72 };
+        lock(&memo.0).running.insert(key);
+        drop(Running { memo: memo.clone(), key, made: None });
+        assert_eq!(ONE.load(Ordering::Acquire), 0);
+        let state = lock(&memo.0);
+        assert!(state.running.is_empty() && state.failed.is_empty(), "a passing resource limit is not a failure of the page");
+    }
+
+    #[test]
+    fn the_route_says_when_it_hands_a_request_back_to_the_usual_raster() {
+        let pdf = b"%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 20 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+        let bytes = Arc::new(pdf.to_vec());
+        let parsed = super::super::load(&bytes, None).expect("parses");
+        let config = RenderConfig { overprint_preview: true, hide_comments: true, ..RenderConfig::default() };
+        let (memo, handed) = (Memo::default(), std::cell::Cell::new(0));
+        let (settings, cache) = (InterpreterSettings::default(), RenderCache::new());
+        let route = Route { memo: &memo, cancelled: &|| false, handed_back: &|| handed.set(handed.get() + 1) };
+        let req = RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, preview: false };
+        let (out, warnings) = render_page(&bytes, &parsed, &cache, &settings, &config, req, route);
+        assert!(out.is_ok());
+        assert!(warnings.contains(&RenderWarning::OverprintPreviewOff(InkFallback::ViewSettings)));
+        assert_eq!(handed.get(), 1, "the pool gives the fallback a fresh watchdog budget");
     }
 }
