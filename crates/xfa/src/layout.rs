@@ -27,14 +27,18 @@ mod draw;
 mod field;
 mod flow;
 mod items;
+mod leaders;
 mod measure;
+mod options;
 mod pages;
+mod split;
 
 pub(crate) use common::date_pattern;
 pub use common::formatted_value;
 use common::{clamp_opt, collect_names, collect_values};
 pub(crate) use items::UNDERLINE_DROP;
 pub use items::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetBorder, WidgetKind};
+pub use options::{BreakLeaders, LayoutOptions, LeaderWithoutOccur, LineConflict, MovedWhole, NestedOverflow};
 
 /// Most pages a form may lay out to.
 pub const MAX_PAGES: usize = 500;
@@ -73,6 +77,11 @@ const MAX_DATA_IMAGE: usize = 32 << 20;
 const MAX_IMAGE_BYTES: usize = 256 << 20;
 /// Placeholder for the page count in text laid out before the count is known.
 const PAGE_COUNT_MARK: char = '\u{E000}';
+
+/// The area content goes in before the first page is made: a US Letter page, 612 by 792 points.
+fn no_page_rect() -> Rect {
+    Rect::new(0.0, 0.0, 612.0, 792.0)
+}
 
 /// Inherited text defaults and the SOM path of the enclosing containers.
 #[derive(Clone)]
@@ -177,6 +186,10 @@ struct Splitting {
     pieces: Vec<(usize, usize, Rect)>,
 }
 
+/// A field or draw of the block being placed: (first item, one past the last, top, bottom, the
+/// fewest lines a break leaves above and below its text).
+type Leaf = (usize, usize, f64, f64, (u32, u32));
+
 struct Layouter<'t> {
     tpl: &'t Template,
     data: Option<&'t DataNode>,
@@ -212,9 +225,12 @@ struct Layouter<'t> {
     measures: Cell<usize>,
     /// Characters the draw phase has laid out, each pass counted (see [`MAX_DRAW_CHARS`]).
     drawn_chars: Cell<usize>,
-    /// The fields and draws of the block being placed: (first item, one past the last, top,
-    /// bottom) on the last page. A page break keeps each whole (see `split_block`).
-    leaves: Vec<(usize, usize, f64, f64)>,
+    /// The fields and draws of the block being placed, on the last page. A page break keeps each
+    /// whole (see `split_block`).
+    leaves: Vec<Leaf>,
+    /// The anchor the positioned draw being drawn turns about, and its box upright (see
+    /// `draw_turned`).
+    turn_about: Option<((f64, f64), Rect)>,
     /// The empty field a page break is splitting (see `flow_block` and `split_block`).
     splitting: Option<Splitting>,
     /// The items `draw_field` drew for the border of the field drawn last: (first, one past the last).
@@ -235,6 +251,20 @@ struct Layouter<'t> {
     /// The pages' copies of master content that overrides changed, kept for the whole layout so
     /// their addresses stay unique (the measurement cache keys on them).
     master_copies: Vec<Rc<Vec<Node>>>,
+    /// The readings taken where the specification leaves a choice.
+    options: LayoutOptions,
+    /// The overflow leaders and trailers the flowed subforms in [`Self::frames`] assert, outermost
+    /// first; only those that assert any have one.
+    levels: Vec<leaders::Level<'t>>,
+    /// Leader and trailer lookups made so far ([`Self::find_subform`]).
+    found: HashMap<String, Option<&'t Node>>,
+    /// The bookends being laid out, innermost last, so one inside itself is skipped.
+    bookends: Vec<usize>,
+    /// The leader and trailer of the break being made ([`Self::break_frames_into`]).
+    break_extras: Option<leaders::BreakExtras<'t>>,
+    /// Whether [`Self::cursor`] keeps room for the trailers of the next overflow; not while a
+    /// break lays them out.
+    reserving: bool,
 }
 
 /// How many instances of a repeating subform to lay out: what the data holds once it holds
@@ -258,17 +288,27 @@ pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Su
 
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).
 pub fn layout(tpl: &Template, data: Option<&DataNode>) -> Result<Form, XfaError> {
-    layout_inner(tpl, data, None)
+    layout_inner(tpl, data, None, LayoutOptions::default())
 }
 
 /// [`layout`], with what scripts set (`ov`) applied to page-master content page by page: a
 /// field hidden on the second page made from a page area is hidden there only. The rest of the
 /// template takes `ov` before this ([`crate::script::apply_overrides`]).
 pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate::script::Overrides) -> Result<Form, XfaError> {
-    layout_inner(tpl, data, Some(ov))
+    layout_inner(tpl, data, Some(ov), LayoutOptions::default())
 }
 
-fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crate::script::Overrides>) -> Result<Form, XfaError> {
+/// [`layout`], taking `options` where the specification leaves a choice ([`LayoutOptions`]).
+pub fn layout_with_options(tpl: &Template, data: Option<&DataNode>, options: LayoutOptions) -> Result<Form, XfaError> {
+    layout_inner(tpl, data, None, options)
+}
+
+fn layout_inner(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    overrides: Option<&crate::script::Overrides>,
+    options: LayoutOptions,
+) -> Result<Form, XfaError> {
     let areas = match &tpl.root.page_set {
         Some(ps) if !ps.areas.is_empty() => ps.areas.clone(),
         _ => vec![PageArea {
@@ -283,43 +323,9 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
             occur_min: 0,
         }],
     };
-    let values = collect_values(tpl, data);
     // One copy of the root for the whole layout: measurements are cached by node address.
     let root_node = Node::Subform(Box::new(tpl.root.clone()));
-    let mut template_names = HashSet::new();
-    collect_names(std::slice::from_ref(&root_node), &mut template_names, 0);
-    let mut l = Layouter {
-        tpl,
-        data,
-        uses: vec![0; areas.len()],
-        areas: Rc::new(areas),
-        pages: Vec::new(),
-        cur: None,
-        names: HashMap::new(),
-        page_fields: 0,
-        page_names: HashMap::new(),
-        page_taken: Vec::new(),
-        taken: HashSet::new(),
-        template_names,
-        values,
-        warnings: Vec::new(),
-        warned: HashSet::new(),
-        fields: 0,
-        items: 0,
-        image_bytes: 0,
-        measured: RefCell::new(HashMap::new()),
-        measures: Cell::new(0),
-        drawn_chars: Cell::new(0),
-        leaves: Vec::new(),
-        splitting: None,
-        field_border: None,
-        views: Views::ALL,
-        frames: Vec::new(),
-        preferred_area: None,
-        preferred_epoch: 0,
-        overrides,
-        master_copies: Vec::new(),
-    };
+    let mut l = Layouter::new(tpl, data, areas, &root_node, overrides, options);
     let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
     l.new_page()?;
     if tpl.root.common.presence.occupies() {
@@ -337,6 +343,61 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     #[cfg(test)]
     LAID_OUT_ITEMS.with(|c| c.set(l.items));
     Ok(Form { pages: l.pages, fields: l.fields, warnings: l.warnings })
+}
+
+impl<'t> Layouter<'t> {
+    /// A layouter with nothing laid out yet, for `root_node` (the copy of `tpl.root` laid out).
+    fn new(
+        tpl: &'t Template,
+        data: Option<&'t DataNode>,
+        areas: Vec<PageArea>,
+        root_node: &Node,
+        overrides: Option<&'t crate::script::Overrides>,
+        options: LayoutOptions,
+    ) -> Self {
+        let values = collect_values(tpl, data);
+        let mut template_names = HashSet::new();
+        collect_names(std::slice::from_ref(root_node), &mut template_names, 0);
+        Layouter {
+            tpl,
+            data,
+            uses: vec![0; areas.len()],
+            areas: Rc::new(areas),
+            pages: Vec::new(),
+            cur: None,
+            names: HashMap::new(),
+            page_fields: 0,
+            page_names: HashMap::new(),
+            page_taken: Vec::new(),
+            taken: HashSet::new(),
+            template_names,
+            values,
+            warnings: Vec::new(),
+            warned: HashSet::new(),
+            fields: 0,
+            items: 0,
+            image_bytes: 0,
+            measured: RefCell::new(HashMap::new()),
+            measures: Cell::new(0),
+            drawn_chars: Cell::new(0),
+            leaves: Vec::new(),
+            turn_about: None,
+            splitting: None,
+            field_border: None,
+            views: Views::ALL,
+            frames: Vec::new(),
+            preferred_area: None,
+            preferred_epoch: 0,
+            overrides,
+            master_copies: Vec::new(),
+            options,
+            levels: Vec::new(),
+            found: HashMap::new(),
+            bookends: Vec::new(),
+            break_extras: None,
+            reserving: true,
+        }
+    }
 }
 
 /// Puts the page count, known once every page is, where `items` left room for it.

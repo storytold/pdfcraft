@@ -1,8 +1,8 @@
-use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
+use super::common::{WidgetRest, clamp_opt, flows_as_subform, is_row, moved, solid_extent, split_line};
 use super::items::Item;
+use super::split::{Rest, Sorted, break_keeping_lines, divide_rest, sort_leaves};
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
-    subform_instances,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path, subform_instances,
 };
 
 impl Layouter<'_> {
@@ -114,11 +114,12 @@ impl Layouter<'_> {
     }
 
     /// Remember that the items the last page got since `start` are one field or draw at
-    /// `rect`, to be kept together by a page break.
-    pub(super) fn keep_whole(&mut self, start: usize, rect: Rect) {
+    /// `rect`, to be kept together by a page break; one too tall for that breaks between its
+    /// lines, leaving at least `lines` (orphans, widows) of them above and below the break.
+    pub(super) fn keep_whole(&mut self, start: usize, rect: Rect, lines: (u32, u32)) {
         let end = self.pages.last().map_or(0, |p| p.items.len());
         if end > start {
-            self.leaves.push((start, end, rect.y, rect.bottom()));
+            self.leaves.push((start, end, rect.y, rect.bottom(), lines));
         }
     }
 
@@ -141,21 +142,14 @@ impl Layouter<'_> {
         // Each item with the extent of the field or draw it belongs to: such a leaf moves
         // whole (its border with its text), unless it is taller than a content area.
         let area_h = self.cursor().0.h;
-        let mut extents: Vec<Option<(f64, f64)>> = vec![None; items.len()];
-        for (start, end, top, bottom) in std::mem::take(&mut self.leaves) {
-            if bottom - top <= area_h + 0.01
-                && let Some(slots) = start.checked_sub(first).and_then(|s| extents.get_mut(s..end.saturating_sub(first)))
-            {
-                slots.fill(Some((top, bottom)));
-            }
-        }
+        let Sorted { extents, groups, tall } = sort_leaves(&std::mem::take(&mut self.leaves), first, items.len(), area_h);
         // The empty field being split: its widget is no solid item, so the break may go through it.
         let (som, field) = match &self.splitting {
             Some(s) => (Some(s.som.clone()), Some(s.rect)),
             None => (None, None),
         };
         let loose = |item: &Item| matches!((item, &som), (Item::Widget(w), Some(som)) if w.som == *som);
-        let mut rest: Vec<(Item, Option<(f64, f64)>)> = items.into_iter().zip(extents).collect();
+        let mut rest: Vec<Rest> = items.into_iter().zip(extents).zip(groups).map(|((i, e), g)| (i, e, g)).collect();
         let origin_x = self.cursor().0.x;
         // An item's place on the current page is its drawn place moved by (dx, -shift).
         let (mut dx, mut shift) = (0.0, 0.0);
@@ -167,93 +161,23 @@ impl Layouter<'_> {
             // content areas, and so across very many pages, would do this once per page, costing
             // time quadratic in its items; the still-unplaced count spends the work budget so a
             // crafted template stops rather than run for seconds before the page limit catches it.
-            self.measures.set(self.measures.get().saturating_add(rest.len()));
-            if self.measures.get() > MAX_MEASURES {
-                return Err(XfaError::TooLarge("a subform is split across too many content areas to lay out".into()));
-            }
+            // The line rule reads every item for each tall draw, each time the break moves, so
+            // that is charged as well.
+            self.charge_split(rest.len())?;
             let (rect, _, placed) = self.cursor();
-            // A field being split leaves room for the bottom margins of the flowed subforms round it.
-            let margins = if field.is_some() { self.frames_bottom() } else { 0.0 };
-            let mut limit = rect.bottom() - margins + shift;
-            if field.is_some() && !first_segment && limit <= seg_top + 0.01 {
-                // The subforms' margins leave nothing of this content area (a smaller one than
-                // the field started in): breaking on would leave the same nothing in each like it.
-                // The field goes on past their bottom margins, and from the top of the area when
-                // their top margins took all of it, and they, which can't hold it here, are drawn
-                // without their border, as round anything that runs out of them.
-                limit = rect.bottom() + shift;
-                if limit <= seg_top + 0.01 {
-                    shift = seg_top - rect.y;
-                    limit = rect.bottom() + shift;
-                }
-                for f in &mut self.frames {
-                    f.lost = true;
-                }
-            }
+            let limit = self.split_limit(rect, field.is_some(), first_segment, seg_top, &mut shift);
             let cut = if rect.h < 1.0 {
                 // No room to split into: leave the rest here.
                 f64::INFINITY
             } else {
-                let solid = rest.iter().filter(|(item, _)| !loose(item)).filter_map(|(item, kept)| kept.or_else(|| solid_extent(item)));
-                lowest_break(solid, limit, seg_top, first_segment && placed && seg_top > rect.y + 0.01)
+                let fresh = first_segment && placed && seg_top > rect.y + 0.01;
+                let (cut, reads) = break_keeping_lines(&rest, &tall, &loose, limit, seg_top, fresh, self.options.line_conflict);
+                self.charge_split(rest.len().saturating_mul(tall.len()).saturating_mul(reads))?;
+                cut
             };
-            let mut here = Vec::new();
-            let mut below = Vec::new();
-            // The rest of the split widget's box: a piece down to this break, closed on every
-            // side, and what is left of it goes on.
-            if let Some((r, border)) = widget_rest.take() {
-                let bottom = r.bottom().min(cut);
-                if bottom - r.y > 0.01 {
-                    here.extend(widget_box(Rect::new(r.x, r.y, r.w, bottom - r.y), &border));
-                }
-                if r.bottom() > cut + 0.01 {
-                    let y = cut.max(r.y);
-                    widget_rest = Some((Rect::new(r.x, y, r.w, r.bottom() - y), border));
-                }
-            }
-            for (item, kept) in rest {
-                if loose(&item) {
-                    let (upper, whole, rest_box) = split_widget(item, cut);
-                    here.extend(upper);
-                    below.extend(whole.map(|it| (it, None)));
-                    if rest_box.is_some() {
-                        widget_rest = rest_box;
-                    }
-                    continue;
-                }
-                if let Some((top, _)) = kept {
-                    if top < cut - 0.01 {
-                        here.push(item)
-                    } else {
-                        below.push((item, kept))
-                    }
-                    continue;
-                }
-                match divide(item, cut) {
-                    (Some(a), None) => here.push(a),
-                    (None, Some(b)) => below.push((b, None)),
-                    (Some(a), Some(b)) => {
-                        here.push(a);
-                        below.push((b, None));
-                    }
-                    (None, None) => {}
-                }
-            }
-            // The piece of the field being split on this page, where its border goes.
+            let (here, below) = divide_rest(rest, cut, &loose, &mut widget_rest);
             if let Some(f) = field {
-                let (from, to) = (f.y.max(seg_top), f.bottom().min(cut));
-                let page = self.pages.len().saturating_sub(1);
-                let at = self.pages.last().map_or(0, |p| p.items.len());
-                if to - from > 0.01
-                    && let Some(s) = &mut self.splitting
-                {
-                    s.pieces.push((page, at, Rect::new(f.x + dx, from - shift, f.w, to - from)));
-                    // The flowed subforms round it hold this piece here, even if it draws nothing.
-                    let here: Vec<bool> = self.frames.iter().map(|fr| self.on_area(&fr.part)).collect();
-                    for (fr, here) in self.frames.iter_mut().zip(here) {
-                        fr.held |= here;
-                    }
-                }
+                self.hold_piece(f, seg_top, cut, dx, shift);
             }
             if let Some(p) = self.pages.last_mut() {
                 p.items.extend(here.into_iter().map(|it| moved(it, dx, -shift)));
@@ -271,28 +195,7 @@ impl Layouter<'_> {
             rest = below;
             seg_top = cut;
             first_segment = false;
-            let (rect, y) = if field.is_some() || flows_on {
-                // A field breaks the flowed subforms round it as a field moving on whole does, and
-                // so does a flowing subform: each closes its part at the break, after its bottom
-                // margin, and opens a new one, after its top margin, in the next content area.
-                let area_h = self.cursor().0.h;
-                if let Some(c) = &mut self.cur {
-                    c.y = (cut - shift).min(c.rect.bottom()).max(c.y);
-                    if field.is_some() {
-                        c.placed = true;
-                    }
-                }
-                // A flowing subform's rest that fits an area has the top margins give way to it,
-                // as `make_room` does.
-                let left = (end - cut).max(0.0);
-                self.break_frames(if flows_on && left <= area_h + 0.01 { left } else { 0.0 }, false)?;
-                let (rect, y, _) = self.cursor();
-                (rect, y)
-            } else {
-                self.next_area()?;
-                let (rect, _, _) = self.cursor();
-                (rect, rect.y)
-            };
+            let (rect, y) = self.area_after_break(field.is_some(), flows_on, cut, end, shift)?;
             shift = cut - y;
             dx = rect.x - origin_x;
         }
@@ -332,7 +235,7 @@ impl Layouter<'_> {
             self.measures.set(self.measures.get().saturating_add(1));
             self.check_measures()?;
             // Each instance breaks on its own.
-            self.break_before(sf, depth == 0)?;
+            self.break_before(sf, ctx_parent, depth)?;
             // Overflow steers pages created while this instance (and its descendants) is open.
             // Putting the previous selection back afterwards keeps a later sibling's untargeted
             // break off this master. A descendant's explicit break bumps `preferred_epoch` and
@@ -347,7 +250,7 @@ impl Layouter<'_> {
             if overflow_area.is_some() && self.preferred_epoch == epoch_at_overflow {
                 self.preferred_area = preferred_before_overflow;
             }
-            self.break_after(sf)?;
+            self.break_after(sf, ctx_parent, depth)?;
         }
         Ok(())
     }
@@ -398,38 +301,72 @@ impl Layouter<'_> {
             None => false,
         };
         self.advance(m.top);
-        let mut cur_rect = rect;
-        let mut inner_x = x + m.left;
-        let mut inner_w = (w - m.horizontal()).max(1.0);
-        match sf.layout {
-            Layout::Table => self.flow_table(sf, inner_x, inner_w, &ctx, depth)?,
-            _ => {
-                let sibs = SomIndices::of(&sf.children);
-                for (ci, child) in sf.children.iter().enumerate() {
-                    if !child.common().presence.occupies() {
-                        continue;
-                    }
-                    let (r, _, _) = self.cursor();
-                    if r != cur_rect && sf.common.w.is_none() {
-                        cur_rect = r;
-                        if framed && let Some(f) = self.frames.last() {
-                            (inner_x, inner_w) = f.inner_width();
-                        }
-                    }
-                    let csib = sibs.at(ci);
-                    if flows_as_subform(child) {
-                        self.flow_subform(child, Some((inner_x, inner_w)), &ctx, depth + 1, csib)?;
-                        continue;
-                    }
-                    self.flow_instances(child, inner_x, inner_w, &ctx, depth + 1, csib)?;
-                }
-            }
+        let inner = (rect, x + m.left, (w - m.horizontal()).max(1.0));
+        let cols = (sf.layout == Layout::Table).then(|| self.columns(sf, inner.2));
+        let leveled = framed && self.push_level(sf, &ctx, depth + 1, inner.2, cols);
+        let flowed = self.flow_children(sf, &ctx, depth, inner, framed);
+        if leveled {
+            self.levels.pop();
         }
+        flowed?;
         self.advance(m.bottom);
         if framed && let Some(frame) = self.frames.pop() {
             self.finish_frame(frame)?;
         }
         Ok(())
+    }
+
+    /// The children of flowed subform `sf`, laid out from `inner_x`, `inner_w` wide, while the
+    /// flow is in `cur_rect`: its bookend leader first and its bookend trailer last.
+    fn flow_children(
+        &mut self,
+        sf: &Subform,
+        ctx: &Ctx,
+        depth: usize,
+        (mut cur_rect, mut inner_x, mut inner_w): (Rect, f64, f64),
+        framed: bool,
+    ) -> Result<(), XfaError> {
+        self.lay_bookend(sf.bookend_leader.as_deref(), (inner_x, inner_w), ctx, depth + 1)?;
+        if sf.layout == Layout::Table {
+            // The leader may have moved the table to a content area of another width.
+            let (r, _, _) = self.cursor();
+            if r != cur_rect
+                && sf.common.w.is_none()
+                && framed
+                && let Some(f) = self.frames.last()
+            {
+                (inner_x, inner_w) = f.inner_width();
+                // Its overflow leader and trailer rows take the columns at that width too.
+                let cols = self.columns(sf, inner_w);
+                self.set_level_cols(cols);
+            }
+            self.flow_table(sf, inner_x, inner_w, ctx, depth)?;
+        } else {
+            let sibs = SomIndices::of(&sf.children);
+            for (ci, child) in sf.children.iter().enumerate() {
+                if !child.common().presence.occupies() {
+                    continue;
+                }
+                let (r, _, _) = self.cursor();
+                if r != cur_rect && sf.common.w.is_none() {
+                    cur_rect = r;
+                    if framed && let Some(f) = self.frames.last() {
+                        (inner_x, inner_w) = f.inner_width();
+                    }
+                }
+                let csib = sibs.at(ci);
+                if flows_as_subform(child) {
+                    self.flow_subform(child, Some((inner_x, inner_w)), ctx, depth + 1, csib)?;
+                    continue;
+                }
+                self.flow_instances(child, inner_x, inner_w, ctx, depth + 1, csib)?;
+            }
+        }
+        // The trailer goes across the subform where it ends, which a move may have changed.
+        if framed && let Some(f) = self.frames.last() {
+            (inner_x, inner_w) = f.inner_width();
+        }
+        self.lay_bookend(sf.bookend_trailer.as_deref(), (inner_x, inner_w), ctx, depth + 1)
     }
 
     pub(super) fn columns(&self, sf: &Subform, inner_w: f64) -> Vec<f64> {
@@ -442,8 +379,7 @@ impl Layouter<'_> {
 
     fn flow_table(&mut self, sf: &Subform, x: f64, inner_w: f64, ctx: &Ctx, depth: usize) -> Result<(), XfaError> {
         let cols = self.columns(sf, inner_w);
-        let leader =
-            sf.overflow_leader.as_ref().and_then(|name| sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c)));
+        let leader = sf.overflow_leader.as_ref().and_then(|name| table_leader(sf, name));
         // The overflow leader starts each part after the first, before the row that moved.
         let lead = leader.and_then(|li| match sf.children.get(li) {
             Some(Node::Subform(l)) => Some((li, l.as_ref())),
@@ -490,7 +426,7 @@ impl Layouter<'_> {
     /// repeating positioned subform gets one for each row the data or its `occur` gives it, XFA
     /// 3.3, "Repeating Elements using Occurrence Limits", p. 263), each as tall as its own
     /// content; the data rows past them are reported.
-    fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
+    pub(super) fn flow_instances(&mut self, node: &Node, x: f64, inner_w: f64, ctx: &Ctx, depth: usize, sib: usize) -> Result<(), XfaError> {
         for instance in 0..self.laid_out_instances(node, &ctx.som) {
             // Every instance spends budget, so nested repeats that place nothing still stop.
             self.measures.set(self.measures.get().saturating_add(1));
@@ -552,7 +488,7 @@ impl Layouter<'_> {
 /// passed. When that leaves nothing below `seg_top` (an item taller than what is left), the
 /// item starts in a fresh area if this one already holds something (`fresh`); otherwise the
 /// break cuts through it at `limit`.
-fn lowest_break(solid: impl Iterator<Item = (f64, f64)>, limit: f64, seg_top: f64, fresh: bool) -> f64 {
+pub(super) fn lowest_break(solid: impl Iterator<Item = (f64, f64)>, limit: f64, seg_top: f64, fresh: bool) -> f64 {
     let mut solid: Vec<(f64, f64)> = solid.filter(|e| e.0 < limit - 0.01).collect();
     solid.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut cut = limit;
@@ -568,4 +504,10 @@ fn lowest_break(solid: impl Iterator<Item = (f64, f64)>, limit: f64, seg_top: f6
     } else {
         limit
     }
+}
+
+/// The row of table `sf` that its overflow leader `name` names, which the table repeats itself
+/// (`flow_table`).
+pub(super) fn table_leader(sf: &Subform, name: &str) -> Option<usize> {
+    sf.children.iter().position(|c| c.common().name.as_deref() == Some(name) && is_row(c))
 }
