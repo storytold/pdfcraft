@@ -3,9 +3,9 @@
 //!
 //! Each visible annotation's normal appearance (for check boxes and radio buttons, the one its
 //! `/AS` selects) is drawn into the page with the matrix of ISO 32000-2 §12.5.5 (Algorithm 8.1:
-//! the appearance's bounding box, transformed by its `/Matrix`, mapped onto `/Rect`). Hidden
-//! annotations and replies are left alone (a reply is not shown on the page: [`is_reply`]);
-//! links are kept (they have no ink and stay clickable). Flattened
+//! the appearance's bounding box, transformed by its `/Matrix`, mapped onto `/Rect`). Annotations
+//! the page doesn't show ([`not_shown`]) and replies are left alone (a reply is not shown on the
+//! page either: [`is_reply`]); links are kept (they have no ink and stay clickable). Flattened
 //! comments take their pop-ups and replies with them; flattened widgets are removed from the
 //! form's field tree. An annotation whose appearance cannot be drawn is not flattened: it stays
 //! as it is, so no comment or field value is lost with nothing in its place.
@@ -13,13 +13,12 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
+use pdfcraft_annot::not_shown;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::{EditError, check, n, page_list, place_tagged};
 
-const HIDDEN: i64 = 2;
 const NO_ROTATE: i64 = 16;
-const NO_VIEW: i64 = 32;
 
 /// A reply of type R: a markup annotation with an `/IRT` to the annotation it answers and an
 /// `/RT` other than `/Group` (R is the default, so a missing, unknown or malformed `/RT` reads as
@@ -335,9 +334,8 @@ fn undrawn_on(doc: &Document, all: &[pdfcraft_model::Page], pages: &[usize], whi
                 continue;
             }
             let Some(d) = doc.resolve(entry).as_dict().cloned() else { continue };
-            let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
             // A reply is never drawn into the page (`is_reply`), so its text can't bake in a `?`.
-            if !selected(doc, &d, which) || flags & (HIDDEN | NO_VIEW) != 0 || !transferable(doc, &d, usable_properties) || is_reply(doc, &d) {
+            if !selected(doc, &d, which) || not_shown(doc, &d) || !transferable(doc, &d, usable_properties) || is_reply(doc, &d) {
                 continue;
             }
             let widget = d.name(b"Subtype") == Some(b"Widget");
@@ -363,9 +361,8 @@ fn prepare_appearances(doc: &mut Document, list: &[Object], which: Which, retain
         if subtype == b"Widget" || !selected(doc, &d, which) || !transferable(doc, &d, usable_properties) {
             continue;
         }
-        let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
         // A reply is not shown on the page (`is_reply`), so it gets no appearance either.
-        if flags & (HIDDEN | NO_VIEW) != 0 || is_reply(doc, &d) || appearance(doc, &d).is_some() {
+        if not_shown(doc, &d) || is_reply(doc, &d) || appearance(doc, &d).is_some() {
             continue;
         }
         // A subtype this build cannot draw fails here and is kept below, so the comment is not
@@ -497,7 +494,7 @@ fn flatten_in(doc: &mut Document, pages: &[usize], which: Which) -> Result<usize
             }
             let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
             // Not on the page, so not drawn into it; a reply goes with its comment (below).
-            if flags & (HIDDEN | NO_VIEW) != 0 || is_reply(doc, d) {
+            if not_shown(doc, d) || is_reply(doc, d) {
                 continue;
             }
             let rect = nums(doc, d.get(b"Rect")).filter(|r| r.len() == 4).map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);

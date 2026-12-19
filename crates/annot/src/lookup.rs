@@ -1,5 +1,5 @@
-use super::info::{is_comment_subtype, text_value};
-use super::types::{FLAG_HIDDEN, FLAG_NO_ROTATE, FLAG_NO_VIEW, Shape};
+use super::info::{is_comment_subtype, is_standard_subtype, text_value};
+use super::types::{FLAG_HIDDEN, FLAG_INVISIBLE, FLAG_NO_ROTATE, FLAG_NO_VIEW, Shape};
 use super::{AnnotError, Dict, Document, ObjRef, Object, appearance};
 
 // ── pages and /Annots ───────────────────────────────────────────────────────────────────────
@@ -226,15 +226,25 @@ pub(crate) fn drawn_upright(doc: &Document, d: &Dict) -> bool {
     u32::try_from(f).is_ok_and(|f| i64::from(f) & FLAG_NO_ROTATE != 0)
 }
 
-/// Whether any page has a Fill & Sign annotation that flatten would bake in (not hidden).
+/// Whether the page doesn't show annotation `d`, so flatten neither draws it into the page nor
+/// removes it: Hidden or NoView, or Invisible with a type that isn't standard (ISO 32000-2 Table
+/// 167), which the renderer and print leave out too. A missing type isn't standard; `/Subtype` is
+/// read through references.
+pub fn not_shown(doc: &Document, d: &Dict) -> bool {
+    let flags = annotation_flags(doc, d);
+    let standard = || d.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name().is_some_and(is_standard_subtype));
+    flags & (FLAG_HIDDEN | FLAG_NO_VIEW) != 0 || (flags & FLAG_INVISIBLE != 0 && !standard())
+}
+
+/// Whether any page has a Fill & Sign annotation that flatten would bake in (one the page shows:
+/// [`not_shown`]).
 pub fn has_visible_fill_sign(doc: &Document) -> bool {
     let Ok(pages) = page_refs(doc) else { return false };
     for page in pages {
         for entry in annots(doc, page) {
             let obj = doc.resolve(&entry);
             let Some(d) = obj.as_dict() else { continue };
-            let flags = annotation_flags(doc, d);
-            if flags & (FLAG_HIDDEN | FLAG_NO_VIEW) != 0 {
+            if not_shown(doc, d) {
                 continue;
             }
             if is_fill_sign(doc, d) {

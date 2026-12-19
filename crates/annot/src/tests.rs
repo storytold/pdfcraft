@@ -2432,6 +2432,28 @@ fn document_of(objs: &[&[u8]]) -> Document {
     Document::open(Arc::new(out)).expect("opens")
 }
 
+/// #10146: a Fill & Sign mark the page doesn't show (Invisible with a type that isn't standard,
+/// ISO 32000-2 Table 167) is one flatten leaves alone, so there is no visible mark to bake in;
+/// the engine skips such a flatten to keep undo history and the dirty flag unchanged. Invisible
+/// says nothing about a standard type, read through a reference.
+#[test]
+fn an_invisible_fill_sign_mark_of_an_unknown_type_is_not_visible() {
+    let visible = |mark: &[u8]| {
+        let doc = document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            mark,
+            b"/Stamp",
+        ]);
+        has_visible_fill_sign(&doc)
+    };
+    assert!(!visible(b"<< /Type /Annot /Subtype /MyMark /PCFillSign true /F 5 /Rect [0 0 10 10] >>"), "Invisible, unknown type");
+    assert!(!visible(b"<< /Type /Annot /PCFillSign true /F 1 /Rect [0 0 10 10] >>"), "Invisible, no type");
+    assert!(visible(b"<< /Type /Annot /Subtype /MyMark /PCFillSign true /F 4 /Rect [0 0 10 10] >>"), "unknown type, not Invisible");
+    assert!(visible(b"<< /Type /Annot /Subtype 5 0 R /PCFillSign true /F 5 /Rect [0 0 10 10] >>"), "Invisible standard type by reference");
+}
+
 #[test]
 fn comments_without_appearances_get_one_for_display_only() {
     let doc = document_of(&[
