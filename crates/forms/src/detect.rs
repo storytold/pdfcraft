@@ -615,27 +615,44 @@ fn ballot_square(word: &Word) -> Option<[f64; 4]> {
     Some([left, bottom, left + side, bottom + side])
 }
 
-/// Borders are sorted by height. Bound the search even on a page with thousands
-/// of coincident strokes. All rules are still eligible to propose a field.
-fn borders_in(borders: &[[f64; 4]], bottom: f64, top: f64) -> impl Iterator<Item = &[f64; 4]> {
-    let start = borders.partition_point(|b| b[1] < bottom);
+/// Share a page allowance across rule, occupied-edge and underscore searches.
+/// Charge before checking alignment, including borders that produce no fields.
+const MAX_BORDER_VISITS: usize = 64 * MAX_DETECTION_BOXES;
+
+fn visit_border(remaining: &mut usize) -> Option<()> {
+    *remaining = remaining.checked_sub(1)?;
+    #[cfg(test)]
+    work_bound_tests::record_border_visit();
+    Some(())
+}
+
+/// Seek past excluded strokes before applying the per-search limit.
+fn borders_in(borders: &[[f64; 4]], skip: impl Fn(&[f64; 4]) -> bool, top: f64) -> impl Iterator<Item = &[f64; 4]> {
+    let start = borders.partition_point(skip);
     borders[start..].iter().take_while(move |b| b[1] <= top).take(MAX_DETECTION_BOXES)
 }
 
-fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: &[Word]) -> Option<[f64; 4]> {
+fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: &[Word], remaining: &mut usize) -> Option<[f64; 4]> {
     let [left, y, right, _] = r;
-    // Skip the other stroke of a double border, but don't jump over a short row.
-    // Adjacent rows can span different numbers of columns. Require the right edge
-    // to match only for the caption exception, checking every stroke at that height.
-    // Seek past coincident strokes before spending the bounded scan on possible row borders.
-    let higher = borders_in(borders, y + 3.0, y + 60.0);
-    #[cfg(test)]
-    let higher = higher.inspect(|_| work_bound_tests::record_border_visit());
-    let mut higher = higher.filter(|b| b[1] - y > 3.0 && (b[0] - left).abs() <= 1.0);
-    let above = higher.next().filter(|b| b[1] - y >= 12.0);
+    // Skip both strokes of a double border. Even a short row must constrain the field.
+    let mut higher = borders_in(borders, |b| b[1] <= y + 3.0, y + 60.0);
+    let mut above = None;
+    for b in higher.by_ref() {
+        visit_border(remaining)?;
+        if (b[0] - left).abs() <= 1.0 {
+            above = Some(b);
+            break;
+        }
+    }
+    let top = above.map_or(y + 17.0, |b| (y + 17.0).min(b[1] - 1.0));
+    let rect = [left, y + 1.0, right, top];
+    if top - rect[1] < 9.0 {
+        return None;
+    }
     let mut covered = false;
     let start = occupied.partition_point(|b| b[0] < left - 1.0);
     for b in occupied[start..].iter().take_while(|b| b[0] <= left + 1.0) {
+        visit_border(remaining)?;
         if (b[2] - right).abs() > 1.0 {
             continue;
         }
@@ -648,14 +665,23 @@ fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: 
             covered = true;
         }
     }
-    let top = above.map_or(y + 17.0, |b| (y + 17.0).min(b[1] - 1.0));
-    let rect = [left, y + 1.0, right, top];
     if !covered && !labels.iter().any(|w| rectangles_overlap(w.rect, rect)) {
         return Some(rect);
     }
-    let border = above?;
-    if (border[2] - right).abs() > 1.0 && !higher.take_while(|b| b[1] <= border[1] + 1.0).any(|b| (b[2] - right).abs() <= 1.0) {
-        return None;
+    // A caption needs a taller row and a matching right edge at the same height.
+    let border = above.filter(|b| b[1] - y >= 12.0)?;
+    if (border[2] - right).abs() > 1.0 {
+        let mut matched = false;
+        for b in higher.take_while(|b| b[1] <= border[1] + 1.0) {
+            visit_border(remaining)?;
+            if (b[0] - left).abs() <= 1.0 && (b[2] - right).abs() <= 1.0 {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return None;
+        }
     }
     // Check the entire caption against a fixed cell. Shrinking the region after
     // each word could hide the rest of a long line depending on extraction order.
@@ -678,6 +704,8 @@ fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: 
 ///
 /// Box detection considers only the first [`MAX_DETECTION_BOXES`] drawn rectangles in input
 /// order, and check-box labelling considers at most that many drawn/existing rectangles and glyphs combined.
+/// Rule and underscore searches share a page limit on border visits. After exhaustion,
+/// explicit blanks remain eligible and no further rule fields are proposed.
 /// Limits apply before pairwise comb/overlap/label work, not just to accepted candidates. This
 /// heuristic can return a partial set on unusually complex pages, like raster shape detection;
 /// the retained candidates are still returned in reading order. Every existing widget remains
@@ -701,13 +729,25 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
     let labels: Vec<Word> = labels.into_iter().cloned().collect();
     let mut borders: Vec<_> = shapes.rules.iter().copied().filter(|r| r[2] - r[0] >= 40.0 && r[1].is_finite()).collect();
     borders.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+    let mut remaining = MAX_BORDER_VISITS;
     for b in blanks {
         let [left, y, right, top] = b.rect;
         let h = (top - y).max(10.0);
         let end = y + (h * 1.4).clamp(12.0, 22.0);
         // Don't expand an underscore run through a shared border into the next row.
-        let border = borders_in(&borders, top, end).find(|r| r[0] <= left + 1.0 && r[2] >= right - 1.0);
-        let rect = [left, y, right, border.map_or(end, |r| r[1])];
+        let mut ceiling = end;
+        for r in borders_in(&borders, |r| r[1] < top, end) {
+            if visit_border(&mut remaining).is_none() {
+                // Keep the explicit blank, but don't expand it through an unchecked border.
+                ceiling = top;
+                break;
+            }
+            if r[0] <= left + 1.0 && r[2] >= right - 1.0 {
+                ceiling = r[1];
+                break;
+            }
+        }
+        let rect = [left, y, right, ceiling];
         let l = label_for(&labels, rect);
         push(Kind::Text, rect, l, &mut out);
     }
@@ -759,10 +799,13 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
     }
     occupied.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
     for r in &shapes.rules {
+        if remaining == 0 {
+            break;
+        }
         if r[2] - r[0] < 40.0 {
             continue;
         }
-        let Some(rect) = rule_field(*r, &borders, &occupied, &labels) else { continue };
+        let Some(rect) = rule_field(*r, &borders, &occupied, &labels, &mut remaining) else { continue };
         let l = label_for(&labels, rect);
         push(Kind::Text, rect, l, &mut out);
     }
@@ -824,12 +867,31 @@ mod work_bound_tests {
         let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 74.0, 110.0, 74.0], [10.0, 52.0, 110.0, 52.0]] };
         let expected = detect(&words, &shapes, &[], &[]);
         assert_eq!(expected.len(), 1);
+        let mut offset = shapes.clone();
+        offset.rules.extend(std::iter::repeat_n([10.0, 55.0, 110.0, 55.0], MAX_DETECTION_BOXES));
+        assert_eq!(detect(&words, &offset, &[], &[]), expected);
         for count in [MAX_DETECTION_BOXES, 10 * MAX_DETECTION_BOXES] {
             shapes.rules.resize(count + 1, [10.0, 52.0, 110.0, 52.0]);
             BORDER_VISITS.set(0);
             assert_eq!(detect(&words, &shapes, &[], &[]), expected);
             assert!(BORDER_VISITS.get() > 0 && BORDER_VISITS.get() <= 2 * count);
         }
+    }
+
+    #[test]
+    fn dense_rules_share_a_page_allowance() {
+        let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 52.0, 110.0, 52.0]; 100] };
+        // Every lower rule has a full window of unrelated borders to its right.
+        shapes.rules.extend(std::iter::repeat_n([150.0, 74.0, 250.0, 74.0], MAX_DETECTION_BOXES));
+        BORDER_VISITS.set(0);
+        let fields = detect(&[], &shapes, &[], &[]);
+        let visits = BORDER_VISITS.get();
+        assert!(!fields.is_empty());
+        assert!(visits > MAX_DETECTION_BOXES && visits <= MAX_BORDER_VISITS);
+        shapes.rules.extend_from_within(..);
+        BORDER_VISITS.set(0);
+        assert_eq!(detect(&[], &shapes, &[], &[]), fields);
+        assert!(BORDER_VISITS.get() <= MAX_BORDER_VISITS);
     }
 
     #[test]
@@ -1015,6 +1077,29 @@ mod printed_form_tests {
 
     fn rule(y: f64) -> [f64; 4] {
         [10.0, y, 110.0, y]
+    }
+
+    #[test]
+    fn short_rows_clamp_in_both_orders_and_reject_tiny_gaps() {
+        let mut shapes = Shapes { boxes: vec![], rules: vec![rule(52.0), rule(63.0)] };
+        let fields = detect(&[], &shapes, &[], &[]);
+        assert_eq!(fields.len(), 2);
+        assert!(fields[1].rect[3] < 63.0 && fields[0].rect[1] > 63.0);
+        shapes.rules.reverse();
+        assert_eq!(detect(&[], &shapes, &[], &[]), fields);
+
+        let heading = word("Heading", [15.0, 70.0, 58.0, 79.0]);
+        shapes.rules = vec![rule(52.0), rule(56.0)];
+        assert!(detect(&[heading], &shapes, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn underscore_stops_at_a_border_exactly_at_its_top() {
+        let words = [word("____", [15.0, 42.0, 55.0, 52.0])];
+        let shapes = Shapes { boxes: vec![], rules: vec![rule(52.0)] };
+        let fields = detect(&words, &shapes, &[], &[]);
+        assert_eq!(fields.len(), 2);
+        assert!(fields[1].rect[3] <= 52.0);
     }
 
     #[test]
