@@ -534,6 +534,13 @@ impl PdfCraftApp {
         }
     }
 
+    /// Keeps `why` under the Header & Footer lines, in the dialog's words, and returns it.
+    fn keep_running_refusal(&mut self, note_key: &'static str, why: &str) -> String {
+        let why = running::dialog_wording(why);
+        self.print_draft.refuse_running(note_key, &why);
+        why
+    }
+
     /// Print (or save) with the dialog's settings. `Err` is the reason the held OK shows. Save as
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
@@ -558,14 +565,12 @@ impl PdfCraftApp {
         if let Some(why) = self.session.get(id).and_then(|doc| running::document_refusal(&self.print_draft, doc)) {
             return Err(why);
         }
-        // A line too wide is kept for the Header & Footer section too: the dialog shows the reason
-        // below its settings, out of view while the section is open. Other refusals aren't about
-        // the lines' width, so the section keeps none of them.
+        // A line too wide, or off its page, is kept for the Header & Footer section too: the dialog
+        // shows the reason below its settings, out of view while the section is open. Other refusals
+        // aren't about the lines themselves, so the section keeps none of them.
         match running::page_refusal(&self.print_draft, &self.session, id) {
-            Err(pdfcraft_engine::RunningRefusal::TooWide(why)) => {
-                self.print_draft.refuse_running(&why);
-                return Err(why);
-            }
+            Err(pdfcraft_engine::RunningRefusal::TooWide(why)) => return Err(self.keep_running_refusal(running::TOO_WIDE, &why)),
+            Err(pdfcraft_engine::RunningRefusal::OffPage(why)) => return Err(self.keep_running_refusal(running::OFF_PAGE, &why)),
             Err(other) => return Err(other.to_string()),
             Ok(()) => {}
         }

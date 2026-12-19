@@ -24,20 +24,20 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
         Param::new(ALIGN, row_label(tl!("Align:")), ParamKind::choice(align, Some(current.to_owned()))),
     ];
     // Short, and next to the lines: the dialog's full reason sits at the foot of its scroll area.
-    if d.running_refused().is_some() {
-        params.push(note(
-            "note.running_too_wide",
-            tl!("A line is too wide for a page it prints on and would be cut off. Shorten it, or choose smaller margins."),
-        ));
+    if let Some((key, _)) = d.running_refused() {
+        let short = if key == OFF_PAGE {
+            tl!("A line would print above or below a page too short for it. Print other pages, or clear the line.")
+        } else {
+            tl!("A line is too wide for a page it prints on and would be cut off. Shorten it.")
+        };
+        params.push(note(key, short));
     }
-    params.extend([
-        note(
-            "note.running",
-            tl!(
-                "Printed on this copy only; the document is not changed and the preview does not show it. For example, <<1>> prints each page's number and <<n>> the page count."
-            ),
+    params.push(note(
+        "note.running",
+        tl!(
+            "Printed on this copy only; the document is not changed and the preview does not show it. For example, <<1>> prints the page's place among the pages printed, counting from 1, and <<n>> the document's page count."
         ),
-    ]);
+    ));
     if let Some(why) = refusal(d) {
         params.push(note("note.running_refused", why));
     }
@@ -88,6 +88,25 @@ pub(super) fn page_refusal(
     // A draft that names no job is refused by Print itself, not as a header or footer refusal.
     let Ok(settings) = d.settings(doc.info.pages.len(), &labels) else { return Ok(()) };
     session.check_header_footer(id, &settings.pages, &running, settings.content)
+}
+
+/// The note key for a line too wide for its page.
+pub(super) const TOO_WIDE: &str = "note.running_too_wide";
+/// The note key for a line that would print above or below its page.
+pub(super) const OFF_PAGE: &str = "note.running_off_page";
+
+/// The engine's reason for a refused line in the dialog's words: the engine offers the margins and
+/// the font size, which the dialog has no controls for, so only what the dialog can change is left.
+pub(super) fn dialog_wording(why: &str) -> String {
+    const TOO_WIDE_FIX: &str = ": shorten it, or choose a smaller font size or margins";
+    const OFF_PAGE_FIX: &str = ": choose smaller top and bottom margins or a smaller font size";
+    if let Some(head) = why.strip_suffix(TOO_WIDE_FIX) {
+        format!("{head}: shorten it")
+    } else if let Some(head) = why.strip_suffix(OFF_PAGE_FIX) {
+        format!("{head}: print other pages, or clear the line")
+    } else {
+        why.to_owned()
+    }
 }
 
 /// The header and footer to print, `None` while both lines are empty.

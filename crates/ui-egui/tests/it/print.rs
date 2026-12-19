@@ -2251,15 +2251,18 @@ trailer << /Root 1 0 R >>
     let ctx_h = h.ctx.clone();
     let why = h.state_mut().print_now(&ctx_h).expect_err("the footer is refused");
     assert!(why.contains("wide") && why.contains("page 1"), "{why}");
+    assert!(why.ends_with("shorten it") && !why.contains("margins"), "the dialog has no margins control to send the person to: {why}");
     h.ok();
     assert!(h.is_open(), "the dialog stays open");
     h.settle();
     assert!(h.has_note("note.running_too_wide"), "the reason shows under the lines, not only below the settings");
+    assert!(h.get_by_role_and_label(Role::Button, "Save as PDF").accesskit_node().is_disabled(), "Save waits while the reason stands");
     assert_eq!(log(&h), "", "Will Print didn't run");
     assert_eq!(h.state().session.get(id).unwrap().export_source().bytes, before, "the document is unchanged");
     h.set("running_footer", json!("<<Page 1 of n>>"));
     h.settle();
     assert!(!h.has_note("note.running_too_wide"), "a changed footer drops the old reason");
+    assert!(!h.get_by_role_and_label(Role::Button, "Save as PDF").accesskit_node().is_disabled(), "and Save is back");
     h.ok();
     assert!(!h.is_open());
     assert_eq!(log(&h), "print;");
@@ -2350,4 +2353,30 @@ fn a_refusal_other_than_width_isnt_kept_under_header_and_footer() {
     assert!(!why.contains("wide"), "{why}");
     h.settle();
     assert!(!h.has_note("note.running_too_wide"), "a refusal not about width isn't kept as one");
+}
+
+/// A line that would print above or below a short page is kept under the lines too, in the dialog's
+/// words: it names no margins to choose, and Print waits.
+#[test]
+fn an_off_page_line_is_kept_under_header_and_footer() {
+    let pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF".to_vec();
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "short.pdf", None, pdf).expect("opens");
+    });
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Proof"));
+    h.pick(None);
+    let ctx_h = h.ctx.clone();
+    let why = h.state_mut().print_now(&ctx_h).expect_err("the footer is off the page");
+    assert!(why.contains("above or below") && why.ends_with("clear the line") && !why.contains("margins"), "{why}");
+    h.ok();
+    assert!(h.is_open(), "the dialog stays open");
+    h.settle();
+    assert!(h.has_note("note.running_off_page"), "the reason shows under the lines");
+    assert!(!h.has_note("note.running_too_wide"));
+    assert!(h.get_by_role_and_label(Role::Button, "Save as PDF").accesskit_node().is_disabled(), "Save waits while the reason stands");
+    h.set("running_footer", json!(""));
+    h.settle();
+    assert!(!h.has_note("note.running_off_page"), "a changed footer drops the reason");
 }

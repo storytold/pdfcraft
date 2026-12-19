@@ -169,7 +169,7 @@ pub struct PrintDraft {
     pub running_align: usize,
     /// Why the last Print refused a header or footer line as too wide for its page, and the
     /// lines and pages it was refused for: shown under the lines until those change.
-    pub running_too_wide: Option<(RunningKey, String)>,
+    pub running_too_wide: Option<(RunningKey, &'static str, String)>,
     /// The printer driver's own options and the printer they were read for (Properties…, CUPS).
     pub driver_options: Option<(String, Vec<spool::PrinterOption>)>,
     /// Driver options set away from the printer's defaults, for `driver_options`' printer.
@@ -282,13 +282,13 @@ impl PrintDraft {
     }
 
     /// Keeps `why` to show under the header and footer while they and the pages are unchanged.
-    pub(super) fn refuse_running(&mut self, why: &str) {
-        self.running_too_wide = Some((self.running_key(), why.to_owned()));
+    pub(super) fn refuse_running(&mut self, note_key: &'static str, why: &str) {
+        self.running_too_wide = Some((self.running_key(), note_key, why.to_owned()));
     }
 
     /// The kept refusal, while the header, footer and pages are still the ones it was for.
-    pub(super) fn running_refused(&self) -> Option<&str> {
-        self.running_too_wide.as_ref().filter(|(key, _)| *key == self.running_key()).map(|(_, why)| why.as_str())
+    pub(super) fn running_refused(&self) -> Option<(&'static str, &str)> {
+        self.running_too_wide.as_ref().filter(|(key, ..)| *key == self.running_key()).map(|(_, note, why)| (*note, why.as_str()))
     }
 
     /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
