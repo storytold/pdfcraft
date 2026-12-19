@@ -50,7 +50,7 @@ pub(crate) use geometry::page_rotation;
 pub(crate) use geometry::snapped_caret;
 pub use geometry::{drawn_text_box_rect, snug_text_box_rect, text_box_rect};
 pub use menu::CanvasAction;
-pub(crate) use menu::{CommentMenuCx, MenuRights, context_rows, popover_from, quick_bar_controls};
+pub(crate) use menu::{CommentMenuCx, MenuRights, context_rows, pin_button, popover_from, quick_bar_controls};
 pub(crate) use overlay::{Hover, show};
 pub(crate) use popups::note_popups;
 pub(crate) use state::PageCx;
