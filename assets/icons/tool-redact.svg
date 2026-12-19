@@ -1,0 +1,21 @@
+<!-- PdfCraft original drawing for "tool-redact": the Redact a PDF tool.
+     Drawn for PdfCraft from the glyph conventions observed in Adobe Acrobat's published interface
+     (Adobe Help Center screenshots, 2026-12-18); clean-room per clean-room.md: not traced, sampled
+     or copied from Acrobat, and licensed under the repository's licences (MIT OR Apache-2.0). -->
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="1.75"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M3.5 5h17" />
+  <path d="M3.5 9h17" />
+  <rect x="3.5" y="12" width="9.5" height="3.5" rx="0.75" fill="currentColor" stroke="none" />
+  <path d="M16.5 13.75h4" />
+  <path d="M3.5 19h17" />
+</svg>
