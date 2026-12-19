@@ -175,6 +175,13 @@ pub enum Edit {
         name: String,
         scale: measure::Scale,
     },
+    /// Store the same physical drawing scale across the visible region of every page, calibrated
+    /// on the source page.
+    SetDocumentMeasurementScale {
+        source_page: usize,
+        name: String,
+        scale: measure::Scale,
+    },
     /// Add, rename or delete a measurement group, or move measurements into one.
     MeasurementGroup(measure::groups::GroupEdit),
     /// Add a comment (sticky note, highlight, shape, drawing, text box…).

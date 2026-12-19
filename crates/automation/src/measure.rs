@@ -122,6 +122,10 @@ impl Automation {
         Ok(json!({"count":measurements.len(),"measurements":measurements,"unsupported":unsupported,"truncated":all.truncated}))
     }
     pub(crate) fn measurement_scale(&mut self, a: &Args) -> Result<Value> {
+        let all_pages = a.opt_bool("all_pages")?.unwrap_or(false);
+        if all_pages && a.get("rect").is_some() {
+            return Err(failed("all_pages uses each page's entire visible region; omit rect"));
+        }
         let page = self.page(a)?;
         let info = self.doc(a)?.info.pages.get(page).ok_or_else(|| failed("no such page"))?.clone();
         let precision = u8::try_from(a.opt_int("precision")?.unwrap_or(2)).map_err(|_| failed("precision must be between 0 and 6"))?;
@@ -162,20 +166,31 @@ impl Automation {
                 Scale::calibrate(from, to, factor, unit, precision).and_then(|scale| scale.worded_per_point(factor)).map_err(failed)?
             }
         } else {
+            if all_pages {
+                return Err(failed("all_pages applies when setting a measurement scale"));
+            }
             let at = a.nums::<2>("at")?.unwrap_or([0.0, 0.0]);
             let [x, y] = self.doc(a)?.measurement_to_user(page, at).map_err(failed)?;
             return Ok(json!({"scale":self.doc(a)?.measurement_scale(page,[x,y]).map_err(failed)?}));
         };
-        let rect = a.nums::<4>("rect")?.unwrap_or([0.0, 0.0, f64::from(info.width), f64::from(info.height)]);
-        if rect.iter().any(|v| v.abs() > 1e9) {
-            return Err(failed("viewport coordinates must be within 1e9 points"));
-        }
-        let from = self.doc(a)?.measurement_to_user(page, [rect[0], rect[1]]).map_err(failed)?;
-        let to = self.doc(a)?.measurement_to_user(page, [rect[2], rect[3]]).map_err(failed)?;
-        let bbox = [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])];
-        let mut out = self
-            .apply(a, Edit::SetMeasurementScale { page, bbox, name: a.opt_str("name")?.unwrap_or("Drawing scale").into(), scale: scale.clone() })?;
+        let name = a.opt_str("name")?.unwrap_or("Drawing scale").to_string();
+        let edit = if all_pages {
+            Edit::SetDocumentMeasurementScale { source_page: page, name, scale: scale.clone() }
+        } else {
+            let rect = a.nums::<4>("rect")?.unwrap_or([0.0, 0.0, f64::from(info.width), f64::from(info.height)]);
+            if rect.iter().any(|v| v.abs() > 1e9) {
+                return Err(failed("viewport coordinates must be within 1e9 points"));
+            }
+            let from = self.doc(a)?.measurement_to_user(page, [rect[0], rect[1]]).map_err(failed)?;
+            let to = self.doc(a)?.measurement_to_user(page, [rect[2], rect[3]]).map_err(failed)?;
+            let bbox = [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])];
+            Edit::SetMeasurementScale { page, bbox, name, scale: scale.clone() }
+        };
+        let mut out = self.apply(a, edit)?;
         out["scale"] = json!(scale);
+        if all_pages {
+            out["pages_scaled"] = json!(self.doc(a)?.info.pages.len());
+        }
         Ok(out)
     }
     pub(crate) fn measurement_snap(&self, a: &Args) -> Result<Value> {

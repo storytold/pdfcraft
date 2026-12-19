@@ -8803,6 +8803,10 @@ fn measurement_edits_are_transactional_and_honour_annotation_permissions() {
         ),
         Err(EditError::NotPermitted("comments"))
     );
+    assert_eq!(
+        check_permission(&Edit::SetDocumentMeasurementScale { source_page: 0, name: "Drawing".into(), scale: measure::Scale::default() }, &p),
+        Err(EditError::NotPermitted("comments"))
+    );
 }
 
 /// The synthetic focus form ([`pdfcraft_xfa::fixtures::focus_template`]).

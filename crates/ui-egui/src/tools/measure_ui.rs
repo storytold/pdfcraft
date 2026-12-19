@@ -84,6 +84,7 @@ pub struct MeasureView {
     pub precision: u8,
     pub name: String,
     pub whole_page: bool,
+    pub all_pages: bool,
     pub rect: [f64; 4],
     pub label: String,
     seeded_page: Option<usize>,
@@ -123,6 +124,7 @@ impl Default for MeasureView {
             precision: 2,
             name: "Drawing scale".into(),
             whole_page: true,
+            all_pages: false,
             rect: [0.0, 0.0, 100.0, 100.0],
             label: String::new(),
             seeded_page: None,
@@ -723,7 +725,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         tool = Some(Tool::Calibrate);
     }
     Checkbox::new(Bind::bound(&mut state.whole_page)).label(tl!("Entire page")).show(ui);
-    if !state.whole_page {
+    if state.whole_page {
+        Checkbox::new(Bind::bound(&mut state.all_pages)).label(tl!("Apply to all pages")).show(ui);
+    } else {
+        state.all_pages = false;
         Notice::new(Tone::Neutral, tl!("Viewport rectangle in page points (x, y, width, height)")).show(ui);
         for (i, name) in [tl!("X"), tl!("Y"), tl!("Width"), tl!("Height")].into_iter().enumerate() {
             if let Some(v) = state.rect.get_mut(i) {
@@ -807,15 +812,21 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             });
         match result {
             Ok(scale) => {
-                let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
-                let a = info.view_to_user(x as f32, y as f32);
-                let b = info.view_to_user((x + w) as f32, (y + h) as f32);
-                app.views[index].session.pending_edit = Some(Edit::SetMeasurementScale {
-                    page,
-                    bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
-                    name: state.name.clone(),
-                    scale,
-                });
+                let name = state.name.clone();
+                let edit = if state.whole_page && state.all_pages {
+                    Edit::SetDocumentMeasurementScale { source_page: page, name, scale }
+                } else {
+                    let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
+                    let a = info.view_to_user(x as f32, y as f32);
+                    let b = info.view_to_user((x + w) as f32, (y + h) as f32);
+                    Edit::SetMeasurementScale {
+                        page,
+                        bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
+                        name,
+                        scale,
+                    }
+                };
+                app.views[index].session.pending_edit = Some(edit);
             }
             Err(e) => state.error = Some(e.to_string()),
         }

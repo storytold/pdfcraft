@@ -1515,6 +1515,27 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
 }
 
 #[test]
+fn measurement_scale_checkbox_calibrates_all_pages() {
+    let (mut h, c) = harness_pages(3);
+    let doc = h.state().views[0].id;
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    h.state_mut().views[0].session.measure.drawing_points = 10.0;
+    h.state_mut().views[0].session.measure.page_unit = Some(pdfcraft_engine::measure::PageUnit::Pt);
+    h.state_mut().views[0].session.measure.real_distance = 1.0;
+    h.state_mut().views[0].session.measure.unit = "m".into();
+    h.get_by_label("Apply to all pages").click_accesskit();
+    h.run_steps(3);
+    assert!(h.state().views[0].session.measure.all_pages);
+    h.get_by_label("Apply scale").click_accesskit();
+    h.run_steps(3);
+    for page in 0..3 {
+        let scale = h.state().session.get(doc).unwrap().measurement_scale(page, [20.0, 20.0]).unwrap();
+        assert!((scale.x - 0.1).abs() < 1e-10, "page {page}");
+    }
+}
+
+#[test]
 fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     // #2752: a plan drawn at 1:50 is "1 mm = 50 mm". The page side of the scale was fixed in
     // points, so this stored 1 pt = 50 mm, 72 / 25.4 = 2.835 times too big.

@@ -66,6 +66,63 @@ fn viewport_precedence_first_point_user_unit_and_roundtrip() {
     assert_eq!(scale_at(&reopened, 0, [25.0, 35.0]).unwrap().precision, 4);
 }
 #[test]
+fn document_scale_uses_each_visible_box_and_user_unit_without_changing_shared_viewports() {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 500] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /CropBox [10 20 110 120] /VP 5 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /UserUnit 2 /Rotate 90 /CropBox [20 30 180 230] /VP 5 0 R >>")
+        .obj("[]");
+    let mut doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let old_scale = Scale::new(0.5, "m", 2).unwrap();
+    set_scale(&mut doc, 0, [10.0, 20.0, 110.0, 120.0], "original", &old_scale).unwrap();
+    let mut measurement = new(Kind::Distance, vec![[25.0, 35.0], [45.0, 35.0]]);
+    measurement.scale = old_scale;
+    add(&mut doc, &measurement, &Meta::default()).unwrap();
+    let old_reading = list(&doc).measurements[0].reading.value;
+    let scale = Scale::new(0.25, "m", 2).unwrap().worded_per_point(0.125).unwrap();
+    set_document_scale(&mut doc, 1, "all", &scale).unwrap();
+    assert_eq!(doc.get(ObjRef::new(5, 0)).as_array().unwrap().len(), 1);
+    let reopened = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let pages = pdfcraft_model::pages(&reopened);
+    let mut old_refs = Vec::new();
+    for (p, page) in pages.iter().enumerate() {
+        let user_unit = page.user_unit(&reopened);
+        let current = scale_at(&reopened, p, [50.0, 50.0]).unwrap();
+        close(current.x / user_unit, 0.125);
+        close(current.y / user_unit, 0.125);
+        assert_eq!(current.ratio, scale.ratio);
+        let viewports = reopened.resolve(page.dict.get(b"VP").unwrap());
+        let entries = viewports.as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        old_refs.push(entries[0].as_ref().unwrap());
+        let last = entries.last().unwrap().as_dict().unwrap();
+        let bbox = last.get(b"BBox").unwrap().as_array().unwrap();
+        assert_eq!(bbox.len(), 4);
+        for (coordinate, expected) in bbox.iter().zip(page.crop(&reopened)) {
+            close(coordinate.as_f64().unwrap(), expected);
+        }
+    }
+    assert_eq!(old_refs[0], old_refs[1], "shared old viewport is stored once");
+    close(list(&reopened).measurements[0].reading.value, old_reading);
+    // The second page has a wider crop than the first, so its scale extends past the first.
+    close(scale_at(&reopened, 1, [170.0, 220.0]).unwrap().x, 0.25);
+}
+
+#[test]
+fn document_scale_does_not_change_any_page_if_a_later_viewport_is_invalid() {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 500] >>")
+        .obj("<< /Type /Page /Parent 2 0 R >>")
+        .obj("<< /Type /Page /Parent 2 0 R /VP /Invalid >>");
+    let mut doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(set_document_scale(&mut doc, 0, "all", &Scale::new(0.5, "m", 2).unwrap()).is_err());
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
+#[test]
 fn standard_annotations_captions_restyle_move_and_unknown_keys() {
     let mut d = fixture("", "", &[]);
     let meta = Meta { date: None, id: String::new() };
