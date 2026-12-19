@@ -3212,7 +3212,17 @@ fn copying_out_of_a_document_honours_its_security() {
     let (mut h, copies) = open("pw");
     assert!(!copy(&mut h, &copies), "⌘C copies nothing");
     assert_eq!(support::shown_notice(&h).as_deref(), refused);
-    for command in ["edit.snapshot", "export.image", "export.text", "export.docx", "export.pptx", "export.html", "export.rtf", "export.all_images"] {
+    for command in [
+        "edit.snapshot",
+        "edit.snapshot_vector",
+        "export.image",
+        "export.text",
+        "export.docx",
+        "export.pptx",
+        "export.html",
+        "export.rtf",
+        "export.all_images",
+    ] {
         // A fresh window per command: the notice of the one before would still be showing.
         let (mut h, _) = open("pw");
         assert!(!h.execute(command), "{command} is refused");
@@ -3220,17 +3230,23 @@ fn copying_out_of_a_document_honours_its_security() {
         assert_eq!(support::shown_notice(&h).as_deref(), refused, "{command} says why");
         assert!(h.state().dialogs.is_empty(), "no export dialog");
     }
-    // The snapshot tool, chosen on another tab, takes nothing here either.
-    h.set_option("quick", "snapshot").unwrap();
-    snapshot(&mut h);
-    assert!(h.state().last_snapshot.is_none());
-    assert_eq!(support::shown_notice(&h).as_deref(), refused);
+    // The snapshot tools, chosen on another tab, take nothing here either.
+    for tool in ["snapshot", "vector-snapshot"] {
+        let (mut h, _) = open("pw");
+        h.set_option("quick", tool).unwrap();
+        snapshot(&mut h);
+        assert!(h.state().last_snapshot.is_none() && h.state().last_copied_svg.is_none(), "{tool}");
+        assert_eq!(support::shown_notice(&h).as_deref(), refused, "{tool}");
+    }
 
     let (mut h, copies) = open("owner");
     assert!(copy(&mut h, &copies), "the owner may copy");
     assert!(h.execute("edit.snapshot"));
     snapshot(&mut h);
     assert!(h.state().last_snapshot.is_some());
+    assert!(h.execute("edit.snapshot_vector"));
+    snapshot(&mut h);
+    assert!(h.state().last_copied_svg.as_deref().is_some_and(|s| s.starts_with("<svg viewBox=")));
 }
 
 #[test]

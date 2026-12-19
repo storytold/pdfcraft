@@ -942,6 +942,10 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Snapshot;
                 self.notify_tr("Drag a rectangle around the area to copy");
             }
+            "edit.snapshot_vector" => {
+                self.quick_tool = crate::QuickTool::VectorSnapshot;
+                self.notify_tr("Drag a rectangle around the area to copy as vectors");
+            }
             "comment.copy" => {
                 let Some(i) = active else { return Some(false) };
                 return Some(self.copy_selected_comments(i));

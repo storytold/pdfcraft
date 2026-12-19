@@ -564,6 +564,10 @@ fn take_warnings(warnings: &Mutex<Vec<RenderWarning>>) -> Vec<RenderWarning> {
     std::mem::take(&mut *lock(warnings))
 }
 
+/// Largest SVG, in estimated bytes, that [`PageRenderer::svg`] and [`PageRenderer::svg_region`]
+/// write: the SVG is held whole in memory.
+pub const MAX_SVG_BYTES: u64 = craft_pdf_svg::svg::MAX_BYTES;
+
 /// A single-threaded renderer over one parsed document (used by the CLI and tests).
 pub struct PageRenderer {
     bytes: Arc<Vec<u8>>,
@@ -596,6 +600,56 @@ impl PageRenderer {
         self.stats.text_interpretations = self.stats.text_interpretations.saturating_add(1);
         catch_unwind(AssertUnwindSafe(|| crate::text::extract_page_filtered(pdf, page, &self.settings, filter)))
             .map_err(|e| format!("text extraction failed: {}", panic_message(&e)))?
+    }
+
+    /// One page as a standalone SVG document over white, sized like `render` from the crop box
+    /// and rotation. Text is drawn as glyph outlines, so it is not selectable. A page whose SVG
+    /// would pass about [`MAX_SVG_BYTES`] is an error. Never panics.
+    pub fn svg(&mut self, page: usize) -> Result<String, String> {
+        self.svg_of(page, None)
+    }
+
+    /// The part of page `page` inside `rect` ([x0, y0, x1, y1] in points, origin at the top-left
+    /// of the displayed page after `/Rotate`, as `render`'s tiles are) as a standalone SVG over
+    /// white: its view box is the part of `rect` on the page and its size is in points. What lies
+    /// wholly outside is left out and the rest is clipped to it; an object crossing the edge keeps
+    /// its whole geometry under the clip, so this is not redaction. A rect that is not finite, is
+    /// empty or inverted, or misses the page is an error. Never panics.
+    pub fn svg_region(&mut self, page: usize, rect: [f32; 4]) -> Result<String, String> {
+        let [x0, y0, x1, y1] = rect;
+        if !rect.iter().all(|v| v.is_finite()) {
+            return Err("the area's corners must be finite numbers".into());
+        }
+        if !(x1 > x0 && y1 > y0) {
+            return Err(format!("the area [{x0}, {y0}, {x1}, {y1}] is empty or inverted (x0 < x1 and y0 < y1 are needed)"));
+        }
+        self.svg_of(page, Some(rect))
+    }
+
+    fn svg_of(&mut self, page: usize, region: Option<[f32; 4]>) -> Result<String, String> {
+        use craft_pdf_svg::svg::{Error, Options, page_to_svg};
+        let pdf = self.pdf.as_ref().map_err(String::clone)?;
+        let pages = pdf.pages();
+        let p = pages.get(page).ok_or_else(|| format!("page {} does not exist", page.saturating_add(1)))?;
+        let (w, h) = p.render_dimensions();
+        // The estimate and the write each interpret the page.
+        self.stats.page_interpretations = self.stats.page_interpretations.saturating_add(2);
+        let options = Options { region, max_bytes: MAX_SVG_BYTES, ..Options::default() };
+        match page_to_svg(p, &self.settings, &options) {
+            Ok(svg) => Ok(svg),
+            Err(Error::InvalidPage) => Err(format!("page {} has an empty or invalid page box ({w}×{h} pt)", page.saturating_add(1))),
+            Err(Error::RegionOffPage) => Err(format!("the area misses page {} ({w}×{h} pt)", page.saturating_add(1))),
+            Err(Error::OutputLimit) => {
+                Err(format!("too complex to export as SVG (over {} MiB); export it as PNG or JPEG instead", MAX_SVG_BYTES >> 20))
+            }
+            Err(Error::BackendPanic) => {
+                // A fresh parser, as `render` takes after a crash.
+                self.pdf = load(&self.bytes, self.config.password.as_deref());
+                self.stats.parser_builds = self.stats.parser_builds.saturating_add(1);
+                Err(format!("SVG export crashed on page {}", page.saturating_add(1)))
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     /// Render one page. Never panics.

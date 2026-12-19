@@ -1,10 +1,11 @@
-//! Edit ▸ Take a Snapshot (drag a rectangle to copy that area as an image) and Fit Visible.
+//! Edit ▸ Take a Snapshot / Take a Vector Snapshot (drag a rectangle to copy that area as an
+//! image, or as SVG with a picture alongside) and Fit Visible.
 
 use craft::behavior::{CancelReason, Cursor, CursorIcon};
 use craft::host::PickRequest;
 use craft::pages::Fit;
 use craft::pages::ui::{GoTo, PlacedPage};
-use craft::platform::clipboard::ClipboardImage;
+use craft::platform::clipboard::{ClipboardImage, Flavor, PNG, SVG};
 use craft::print::ui::HostedPrint;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolPath, ToolPointer};
 use craft::ui::canvas_controls::TaskBar;
@@ -132,6 +133,26 @@ impl PdfCraftApp {
         if self.views.get(index).map(|v| v.id).is_some_and(|id| !self.may_copy(id)) {
             return;
         }
+        if self.quick_tool == crate::QuickTool::VectorSnapshot {
+            match self.vector_snapshot(ctx, index, page, view_rect) {
+                // X11's clipboard holds only the picture: say so rather than claim vectors.
+                Ok([w, h]) if x11_session() => self.notify_fmt(
+                    "The selected area has been copied as a picture ({w} × {h} pt): this desktop's clipboard can't hold vectors",
+                    &[("w", &format!("{w:.0}")), ("h", &format!("{h:.0}"))],
+                ),
+                // Wayland keeps the SVG only where the compositor offers data-control.
+                Ok([w, h]) if wayland_session() => self.notify_fmt(
+                    "The selected area has been copied ({w} × {h} pt), as vectors where this desktop's clipboard holds them",
+                    &[("w", &format!("{w:.0}")), ("h", &format!("{h:.0}"))],
+                ),
+                Ok([w, h]) => self.notify_fmt(
+                    "The selected area has been copied as vectors ({w} × {h} pt)",
+                    &[("w", &format!("{w:.0}")), ("h", &format!("{h:.0}"))],
+                ),
+                Err(e) => self.notify_fmt("Couldn't take the vector snapshot: {e}", &[("e", &e)]),
+            }
+            return;
+        }
         match self.snapshot(ctx, index, page, view_rect) {
             Ok((w, h)) => {
                 self.views[index].session.area_pick = Some((page, view_rect));
@@ -239,6 +260,32 @@ impl PdfCraftApp {
         Ok((w, h))
     }
 
+    /// Edit ▸ Take a Vector Snapshot: `view_rect` (page view points) of `page` as an SVG sized in
+    /// points, kept in `last_copied_svg` and put on the clipboard with a PNG and a bitmap of the
+    /// same area, for applications that don't read SVG. Text becomes outlines, and an object
+    /// crossing the edge keeps its hidden part (this is not redaction). Returns the area's size in
+    /// points.
+    pub fn vector_snapshot(&mut self, ctx: &egui::Context, index: usize, page: usize, view_rect: [f32; 4]) -> Result<[f32; 2], String> {
+        let view = self.views.get(index).ok_or("no document")?;
+        let doc = self.session.get(view.id).ok_or("no document")?;
+        if cfg!(target_arch = "wasm32") {
+            return Err("the web version can't copy vectors yet; use Take a Snapshot".into());
+        }
+        let config = RenderConfig { password: doc.password.as_deref().map(std::sync::Arc::from), ..RenderConfig::default() };
+        let svg = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), config).svg_region(page, view_rect)?;
+        let size = svg_size_pt(&svg).ok_or("the SVG has no size")?;
+        let (w, h, rgba) = self.render_area(ctx, index, page, view_rect)?;
+        // The drawing's resolution, so a reader sizes the picture as the area: pixels per point
+        // times 72 points per inch, per 0.0254 m.
+        let per_metre = (f64::from(w) / f64::from(size[0]).max(1.0) * 72.0 / 0.0254).round().clamp(1.0, 1e9) as u32;
+        let png = pdfcraft_engine::export::encode_png_at(w, h, &rgba, Some(per_metre))?;
+        let image = ClipboardImage { width: w, height: h, rgba: rgba.to_vec() };
+        let flavors = [Flavor::rgba8(&image), Flavor::new(SVG, svg.clone().into_bytes()), Flavor::new(PNG, png)];
+        self.clipboard.write(&flavors).map(|_| ()).map_err(|e| e.to_string())?;
+        self.last_copied_svg = Some(svg);
+        Ok(size)
+    }
+
     /// Render `view_rect` (page view points) of `page` in view `index` at its current zoom:
     /// (width, height, premultiplied RGBA).
     fn render_area(
@@ -268,6 +315,23 @@ impl PdfCraftApp {
         }
         Ok((out.width, out.height, out.rgba))
     }
+}
+
+/// Whether this is an X11 desktop, whose clipboard takes the bitmap and drops the SVG beside it.
+fn x11_session() -> bool {
+    cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))) && std::env::var_os("WAYLAND_DISPLAY").is_none()
+}
+
+/// Whether this is a Wayland desktop, whose clipboard keeps the SVG only with data-control.
+fn wayland_session() -> bool {
+    cfg!(all(unix, not(target_os = "macos"), not(target_arch = "wasm32"))) && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
+/// The `width` and `height` in points that `svg_region` writes on the root element.
+fn svg_size_pt(svg: &str) -> Option<[f32; 2]> {
+    let head = svg.split_once('>')?.0;
+    let attr = |name: &str| head.split_once(&format!(" {name}=\"")).and_then(|(_, v)| v.split_once("pt\"")).and_then(|(n, _)| n.parse().ok());
+    Some([attr("width")?, attr("height")?])
 }
 
 /// The fewest pixels per point a snapshot is drawn at: 300 ppi, so what it copies stays readable

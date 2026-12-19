@@ -390,6 +390,7 @@ Estimates unchanged.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-17 | minor | M10 #2879: Export to SVG (one file per page, text as glyph outlines) from Export to Image… and `doc_export_images`, and Edit ▸ Take a Vector Snapshot; no multi-page file, layers or selectable text. Estimates unchanged. |
 | 2026-11-04 | patch | M7 #6145: a paragraph holding a tab edits when rewritten run by run (the tab is written as a space) |
 | 2026-11-20 | patch | M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged. |
 | 2026-11-04 | patch | M7 #6145: Form artwork whose /BBox gives its top first is listed and picked in Edit text & images |

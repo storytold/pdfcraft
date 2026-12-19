@@ -1417,13 +1417,14 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_remove_marks", "Remove header & footer, Bates numbering, watermark, background or printer marks", "Remove every header and footer, watermark, background or printer marks PdfCraft (or a compatible tool) added. kind bates removes only the headers and footers marked as drawing Bates numbers (doc_header_footer with a Bates token, doc_bates_multi), leaving other headers and footers, but it takes the shrink the Bates numbers made room for, so a header kept from the same call can sit over full-size content, and a box holding both text and a Bates token goes whole; Bates numbers without that marker stay. Kind header_footer removes the ones PdfCraft (or a compatible tool) added as headers and footers before it marked them; Bates numbers drawn as ordinary page content (by other tools) stay under every kind. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "kind": { "type": "string", "enum": ["header_footer", "bates", "watermark", "background", "printer_marks"] } }), &["doc", "kind"])),
-        t("doc_export_images", "Export pages as images", "Write pages as PNG, JPEG or TIFF files (`<name>_page_<n>.png|jpg|tif`) into a folder, at a resolution (default 150 dpi). JPEG and TIFF are flattened onto white paper. A page too large for the renderer at that resolution is drawn at the most it allows, listed in `lower_dpi` ({page, dpi}). Includes unsaved edits.")
+        t("doc_export_images", "Export pages as images", "Write pages as PNG, JPEG, TIFF or SVG files (`<name>_page_<n>.png|jpg|tif|svg`) into a folder, at a resolution (default 150 dpi). JPEG and TIFF are flattened onto white paper. SVG is vector, one file per page with text as outlines, and ignores dpi and quality. A page too large for the renderer at that resolution is drawn at the most it allows, listed in `lower_dpi` ({page, dpi}). With `rect` (SVG only), each file is just that area of its page, sized in points: what lies wholly outside is left out and the rest is clipped, so an object crossing the edge keeps its hidden part (not redaction). Includes unsaved edits.")
             .cmd("export.image")
             .with(schema(
                 json!({
                     "doc": doc(),
                     "folder": { "type": "string" },
-                    "format": { "type": "string", "enum": ["png", "jpeg", "tiff"] },
+                    "format": { "type": "string", "enum": ["png", "jpeg", "tiff", "svg"] },
+                    "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "SVG only: export just this area, [x0, y0, x1, y1] in points from the top-left of the displayed page, cut to the page. An area that misses a page is an error." },
                     "quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality (default 85)." },
                     "dpi": { "type": "number", "minimum": 18, "maximum": 1200 },
                     "pages": pages("to export (default: all)"),

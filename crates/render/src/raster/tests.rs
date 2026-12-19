@@ -1978,6 +1978,89 @@ fn missing_page_and_garbage_input_fail_gracefully() {
     assert!(g.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale: 1.0, tag: 0, ..Default::default() }).error.is_some());
 }
 
+/// A one-page document with the page attributes `page` (boxes, rotation), the content stream
+/// `content` and Helvetica as `/F1`.
+fn svg_page(page: &str, content: &str) -> PageRenderer {
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R {page} /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj
+4 0 obj << /Length {} >> stream
+{content}
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        content.len()
+    );
+    PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default())
+}
+
+#[test]
+fn svg_export_of_a_missing_page_garbage_or_an_infinite_page_box_is_an_error() {
+    assert!(svg_page("/MediaBox [0 0 200 100]", "").svg(9).is_err_and(|e| e.contains("page 10 does not exist")));
+    let mut garbage = PageRenderer::new(Arc::new(b"not a pdf at all".to_vec()), RenderConfig::default());
+    assert!(garbage.svg(0).is_err());
+    // A box f32 can hold that /UserUnit takes past f32 range in points. (A box without area, or
+    // one too wide to read, is no error: it is read as missing, and the page is US Letter.)
+    let wide = format!("/MediaBox [0 0 3{} 100] /UserUnit 2", "0".repeat(38));
+    let infinite = svg_page(&wide, "").svg(0);
+    assert!(infinite.is_err_and(|e| e.contains("empty or invalid page box")));
+}
+
+/// A page drawing a form of a 70,000-segment path 1,000 times is about 600 MB of SVG text by
+/// `SvgSize`'s estimate. That is an error, not a String that grows until memory runs out.
+#[test]
+fn svg_export_of_a_page_too_big_for_svg_is_an_error() {
+    let path: String = (0..70_000).map(|i| format!("{} {} l ", i % 200, i % 97)).collect();
+    let form = format!("0 0 m {path}S");
+    let content = "/Fm0 Do\n".repeat(1000);
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /XObject << /Fm0 5 0 R >> >> >> endobj
+4 0 obj << /Length {} >> stream
+{content}
+endstream endobj
+5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 200 100] /Length {} >> stream
+{form}
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        content.len(),
+        form.len()
+    );
+    let mut r = PageRenderer::new(Arc::new(pdf.into_bytes()), RenderConfig::default());
+    assert!(r.svg(0).is_err_and(|e| e.contains("too complex to export as SVG")));
+}
+
+/// A 200×100 page with a red square at 10,10–30,30 (view space: top-left origin, y down), a
+/// green bar at 40,20–80,40 and a blue square at 150,70–170,90.
+fn three_squares() -> PageRenderer {
+    svg_page("/MediaBox [0 0 200 100]", "1 0 0 rg 10 70 20 20 re f 0 1 0 rg 40 60 40 20 re f 0 0 1 rg 150 10 20 20 re f")
+}
+
+#[test]
+fn svg_region_of_a_bad_area_page_or_file_is_an_error() {
+    let mut r = three_squares();
+    for bad in [[f32::NAN, 0.0, 10.0, 10.0], [0.0, 0.0, f32::INFINITY, 10.0], [0.0, f32::NEG_INFINITY, 10.0, 10.0]] {
+        assert!(r.svg_region(0, bad).is_err_and(|e| e.contains("finite")), "{bad:?}");
+    }
+    for bad in [[10.0, 10.0, 10.0, 20.0], [10.0, 10.0, 20.0, 10.0], [20.0, 10.0, 10.0, 20.0], [10.0, 20.0, 20.0, 10.0]] {
+        assert!(r.svg_region(0, bad).is_err_and(|e| e.contains("empty or inverted")), "{bad:?}");
+    }
+    assert!(r.svg_region(0, [210.0, 0.0, 300.0, 50.0]).is_err_and(|e| e.contains("misses page 1")));
+    assert!(r.svg_region(0, [-50.0, -50.0, -10.0, -10.0]).is_err_and(|e| e.contains("misses page 1")));
+    assert!(r.svg_region(9, [0.0, 0.0, 10.0, 10.0]).is_err_and(|e| e.contains("page 10 does not exist")));
+    let mut garbage = PageRenderer::new(Arc::new(b"not a pdf at all".to_vec()), RenderConfig::default());
+    assert!(garbage.svg_region(0, [0.0, 0.0, 10.0, 10.0]).is_err());
+    // An area partly off the page is cut to the page.
+    let cut = r.svg_region(0, [150.0, 50.0, 400.0, 400.0]).expect("an SVG");
+    assert!(cut.starts_with("<svg viewBox=\"150 50 50 50\" width=\"50pt\" height=\"50pt\" "), "{cut}");
+}
+
 #[test]
 fn scale_is_clamped_for_huge_pages() {
     // A 200-inch-square page at 4x would be 57,600 px per side.

@@ -505,6 +505,7 @@ impl PdfCraftApp {
             last_snapshot_of: None,
             last_copied_image: None,
             last_copied_file: None,
+            last_copied_svg: None,
             clipboard,
             page_props_draft: None,
             delete_pages_draft: None,

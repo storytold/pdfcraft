@@ -2089,6 +2089,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-pdf"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=04b2af14700ca0c360d0e7b5db62e318fbe12205#04b2af14700ca0c360d0e7b5db62e318fbe12205"
+dependencies = [
+ "hayro-interpret",
+ "hayro-svg",
+ "hayro-syntax",
+ "kurbo 0.13.1",
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-pkcs7"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
@@ -2212,7 +2225,7 @@ dependencies = [
  "craft-behavior",
  "craft-host",
  "craft-jpeg",
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "craft-plist",
  "craft-theme",
  "craft-ui",
@@ -2533,7 +2546,7 @@ dependencies = [
  "craft-host",
  "craft-i18n",
  "craft-keymap",
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "craft-platform",
  "craft-theme",
  "craft-ui-macros",
@@ -4371,6 +4384,19 @@ dependencies = [
 name = "hayro-postscript"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+
+[[package]]
+name = "hayro-svg"
+version = "0.7.0"
+source = "git+https://github.com/storytold/craft-libs?rev=04b2af14700ca0c360d0e7b5db62e318fbe12205#04b2af14700ca0c360d0e7b5db62e318fbe12205"
+dependencies = [
+ "base64 0.22.1",
+ "hayro-interpret",
+ "image",
+ "kurbo 0.13.1",
+ "siphasher",
+ "xmlwriter",
+]
 
 [[package]]
 name = "hayro-syntax"
@@ -6522,7 +6548,7 @@ version = "0.23.1"
 name = "pdfcraft-content"
 version = "0.23.1"
 dependencies = [
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "hayro-syntax",
 ]
 
@@ -6530,7 +6556,7 @@ dependencies = [
 name = "pdfcraft-cos"
 version = "0.23.1"
 dependencies = [
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "hayro-syntax",
  "pdfcraft-crypt",
  "pdfcraft-filters",
@@ -6564,7 +6590,7 @@ dependencies = [
 name = "pdfcraft-crypt"
 version = "0.23.1"
 dependencies = [
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "proptest",
 ]
 
@@ -6572,7 +6598,7 @@ dependencies = [
 name = "pdfcraft-edit"
 version = "0.23.1"
 dependencies = [
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "hayro-syntax",
  "icu_segmenter",
  "kurbo 0.13.1",
@@ -6656,7 +6682,7 @@ dependencies = [
 name = "pdfcraft-filters"
 version = "0.23.1"
 dependencies = [
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "proptest",
  "weezl 0.2.1",
 ]
@@ -6666,7 +6692,7 @@ name = "pdfcraft-fonts"
 version = "0.23.1"
 dependencies = [
  "craft-fonts-build",
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
  "harfrust 0.12.0",
  "pdfcraft-cos",
  "skrifa 0.44.0",
@@ -6855,7 +6881,8 @@ name = "pdfcraft-render"
 version = "0.23.1"
 dependencies = [
  "bytemuck",
- "craft-pdf",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=04b2af14700ca0c360d0e7b5db62e318fbe12205)",
  "flate2",
  "getrandom 0.4.3",
  "hayro",
