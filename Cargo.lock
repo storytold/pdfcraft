@@ -1804,10 +1804,10 @@ dependencies = [
 [[package]]
 name = "craft-host"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "bitflags 2.13.2",
- "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
+ "craft-i18n 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
  "serde",
  "toml",
  "web-time",
@@ -1854,7 +1854,7 @@ dependencies = [
 [[package]]
 name = "craft-i18n"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "brotli 9.1.3",
  "brotli-decompressor 6.3.2",
@@ -1937,7 +1937,7 @@ dependencies = [
 [[package]]
 name = "craft-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2140,11 +2140,11 @@ dependencies = [
 [[package]]
 name = "craft-pdf"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "aes",
  "chrono",
- "craft-stream-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
+ "craft-stream-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
  "flate2",
  "hayro-syntax",
  "js-sys",
@@ -2243,7 +2243,7 @@ dependencies = [
 [[package]]
 name = "craft-plist"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2312,12 +2312,12 @@ dependencies = [
 [[package]]
 name = "craft-print"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
- "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
- "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
- "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
- "craft-plist 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
+ "craft-pdf 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
+ "craft-plist 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
  "craft-winprint-gdi 0.1.0 (git+https://github.com/storytold/winprint.rs?rev=74f630be45b711594abf990c76f9c5fac0d61b00)",
  "js-sys",
  "log",
@@ -2409,11 +2409,11 @@ dependencies = [
 [[package]]
 name = "craft-stream-codecs"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "fax",
  "hayro-ccitt",
- "hayro-jbig2 0.3.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
+ "hayro-jbig2 0.3.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
  "thiserror 2.0.21",
 ]
 
@@ -4481,7 +4481,7 @@ dependencies = [
 [[package]]
 name = "hayro-jbig2"
 version = "0.3.0"
-source = "git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a#dddf52970a4b00b247798ac7fd7eca8418c8120a"
+source = "git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6#47b331aabddf5fb280d2cbadcf35821af3b66ac6"
 dependencies = [
  "hayro-ccitt",
 ]
@@ -6943,9 +6943,9 @@ name = "pdfcraft-print"
 version = "0.23.1"
 dependencies = [
  "craft-cms",
- "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
+ "craft-host 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
  "craft-print 0.1.0 (git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee)",
- "craft-print 0.1.0 (git+https://github.com/storytold/craft-libs?rev=dddf52970a4b00b247798ac7fd7eca8418c8120a)",
+ "craft-print 0.1.0 (git+https://github.com/storytold/craft-libs?rev=47b331aabddf5fb280d2cbadcf35821af3b66ac6)",
  "log",
  "pdfcraft-content",
  "pdfcraft-cos",

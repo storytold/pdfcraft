@@ -859,7 +859,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "print_recordings",
             "List recorded print jobs",
-            "The jobs doc_print sent to the recording printer this session, oldest first, without their PDFs: what (what a recording is: what PdfCraft submitted, not what a printer printed) and jobs. save_dir writes each job's print-ready PDF (job-1.pdf …; these hold the document's content) and recording.json (the settings and sheets, no content, no printer or job name) there; a name already taken, by a file or a link, is never replaced or written through: the file takes the next free name (job-1 (2).pdf …), and recording.json names each PDF as written. clear empties the recorder afterwards. The recorder keeps at most 256 jobs or 512 MiB of PDFs; past that doc_print with record fails and records nothing.",
+            "The jobs doc_print sent to the recording printer this session, oldest first, without their PDFs: what (what a recording is: what PdfCraft submitted, not what a printer printed) and jobs. save_dir writes each job's print-ready PDF (job-1.pdf …; these hold the document's content) and recording.json (the settings and sheets, no content, no printer or job name) there; a name already taken, by a file or a link, is never replaced or written through: the file takes the next free name (job-1 (2).pdf …), and recording.json names each PDF as written. clear empties the recorder afterwards. The recorder keeps at most 256 jobs or 512 MiB of PDFs; past that doc_print with record fails and records nothing; a job too big for the room left is refused only after its document's Will Print actions have run.",
         )
         .with(schema(
             json!({

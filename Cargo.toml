@@ -31,10 +31,10 @@ craft-i18n = { git = "https://github.com/storytold/craft-libs", version = "0.1.0
 # Shared system spooler; document composition remains in pdfcraft-print.
 craft-print = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 # The recording print target (craft_print::record), pinned on its own at storytold/craft-libs#9349's
-# review commit; the rest of craft-libs stays at the pin above. Fold into craft-print once its
+# head commit (kept current with it); the rest of craft-libs stays at the pin above. Fold into craft-print once its
 # pin includes #9349.
-craft-print-record = { package = "craft-print", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "dddf52970a4b00b247798ac7fd7eca8418c8120a" }
-craft-host-record = { package = "craft-host", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "dddf52970a4b00b247798ac7fd7eca8418c8120a" }
+craft-print-record = { package = "craft-print", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "47b331aabddf5fb280d2cbadcf35821af3b66ac6" }
+craft-host-record = { package = "craft-host", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "47b331aabddf5fb280d2cbadcf35821af3b66ac6" }
 # ICC transforms for app-managed print colour; at craft-print's commit, so one craft-libs checkout.
 craft-cms = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
 craft-zip = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "3d597d241e1480be136940bfa5b5ec39f19d73ee" }
