@@ -10,6 +10,8 @@ pub(super) enum Expr {
     Ident(String),
     /// `base.name`
     Member(Box<Expr>, String),
+    /// `base.*`: all direct children, regardless of name.
+    Wildcard(Box<Expr>),
     /// `base[n]`, `base[*]`, `base[-n]`
     Index(Box<Expr>, Idx),
     /// `base..name`
