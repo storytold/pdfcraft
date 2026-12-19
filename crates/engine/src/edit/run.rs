@@ -309,7 +309,7 @@ pub(crate) struct EditCtx {
     /// log and the undo label.
     pub(crate) renamed_fields: Vec<(String, String)>,
     /// The actions that run code or reach outside the document which the edit's inserted pages
-    /// brought with them, for the repair log and the edit's notices.
+    /// brought with them, for the edit's notices.
     pub(crate) actions_carried: pdfcraft_organize::CarriedActions,
     /// The overlay streams the edit's applied redactions added, which alone the renderer's check
     /// leaves out.

@@ -51,12 +51,14 @@ fn insert(s: &mut Session, id: pdfcraft_engine::DocId, bytes: Arc<Vec<u8>>) {
 }
 
 /// The inserted scripted page's actions are a notice of the edit (what the interface shows and
-/// tools return) and a line of the repair log; a plain file's pages bring neither.
+/// tools return), not a repair: the document is no more damaged for carrying them, so the repair
+/// log gains no line and the damaged-file bar stays away. A plain file's pages bring no notice.
 #[test]
 fn inserting_scripted_pages_says_which_actions_came_with_them() {
     let mut s = Session::new();
     let id = s.open("doc.pdf", None, page_pdf("", &[]), None).unwrap();
-    let log_before = s.get(id).unwrap().repair_log().len();
+    let log_before = s.get(id).unwrap().repair_log();
+    assert!(!s.get(id).unwrap().structure_repaired(), "{log_before:?}");
     insert(&mut s, id, scripted());
     let doc = s.get(id).unwrap();
     let carried = doc.edit_notices.iter().find_map(|n| match n {
@@ -65,8 +67,8 @@ fn inserting_scripted_pages_says_which_actions_came_with_them() {
     });
     let carried = carried.unwrap_or_else(|| panic!("no notice of the carried actions: {:?}", doc.edit_notices));
     assert_eq!((carried.javascript, carried.launch), (3, 1), "{carried:?}");
-    let added: Vec<String> = doc.repair_log().into_iter().skip(log_before).collect();
-    assert!(added.iter().any(|l| l.contains("Launch") && l.contains("JavaScript")), "{added:?}");
+    assert_eq!(doc.repair_log(), log_before, "carried actions are not a repair");
+    assert!(!doc.structure_repaired(), "{:?}", doc.repair_log());
 
     insert(&mut s, id, page_pdf("", &[]));
     let doc = s.get(id).unwrap();

@@ -349,12 +349,10 @@ impl Session {
         if let Some(note) = renamed_note(&cx.renamed_fields) {
             next.note_repair(note);
         }
-        // So are the scripts and launch actions the inserted pages brought: kept, as they belong
-        // to the pages, but said, in the repair log and as a notice (#9785).
+        // The scripts and launch actions the inserted pages brought are kept, as they belong to
+        // the pages, and said as a notice (#9785). Not in the repair log: the document is not
+        // damaged for carrying them, and any line there shows the damaged-file bar.
         let carried = (!cx.actions_carried.is_empty()).then_some(EditNotice::ActionsCarried(cx.actions_carried));
-        if let Some(notice) = &carried {
-            next.note_repair(notice.to_string());
-        }
         // Only Insert from File renames fields; its label says so in a wording the interface
         // translates (the count lives in the repair note).
         let label = match (&edit, cx.renamed_fields.len()) {
