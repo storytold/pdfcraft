@@ -64,7 +64,12 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let ops = pieces.parse().ops;
     let first = target.ops.first().copied().filter(|i| *i < ops.len()).ok_or_else(|| EditError::Invalid("the page's content changed".into()))?;
     // The line's own font, when it can show every character.
-    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= target.visual_order;
+        m
+    });
     let visual_indic = font.as_ref().is_some_and(|m| m.visual_order) || target.visual_order;
     let indic_text = if visual_indic { crate::indic::to_visual(&text) } else { text.clone() };
     // Typed in logical order; drawn left to right (right-to-left runs reversed).
@@ -78,6 +83,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
         Some(metrics) => replacement.extend(source_show(
             metrics,
             &shown,
+            Some(&crate::bidi::to_visual(&text)),
             target.origin.state.font.as_ref().map_or(target.size, |(_, size)| *size),
             source_space(doc, &fonts_res, metrics),
             target.origin.state.char_spacing,
@@ -143,6 +149,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
                                     replacement.extend(source_show(
                                         m,
                                         &run,
+                                        Some(&run),
                                         target.origin.state.font.as_ref().map_or(target.size, |(_, size)| *size),
                                         space,
                                         target.origin.state.char_spacing,
@@ -351,9 +358,16 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // Text in a font drawn in Indic visual order is written back by the single-style path too,
+    // which has no formatted ranges or document font: refuse rather than drop them (#2509).
+    if visual_indic && (!style.ranges.is_empty() || style.resource.is_some()) {
+        return Err(EditError::Invalid(
+            "formatting part of Indic text in a font drawn in visual order, or choosing a document font for it, isn't supported yet".into(),
+        ));
+    }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
-    if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
+    if !upright && !style.ranges.is_empty() {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
     }
     let has_special_text = text.is_some_and(|draft| {
@@ -917,8 +931,8 @@ impl LineWriter<'_> {
         let visual = crate::bidi::to_visual(shown);
         // Partial reuse must reach show_piece: its missing spaces and glyphs belong to the fallback.
         if let Some(metrics) = self.source.filter(|m| self.partial_chars.is_none() && m.encode(" ").is_none()) {
-            let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual };
-            ops.extend(source_show(metrics, &indic_line, self.size, self.space, self.char_spacing, tw + stretch)?);
+            let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual.clone() };
+            ops.extend(source_show(metrics, &indic_line, Some(&visual), self.size, self.space, self.char_spacing, tw + stretch)?);
         } else {
             // Stretched without word spacing: shown up to and including each space, then moved on.
             let pieces: Vec<&str> = if stretch > 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
@@ -945,7 +959,7 @@ impl LineWriter<'_> {
                     cursor.shown_font = self.source_name.to_owned();
                 }
                 let indic_piece = if metrics.visual_order { crate::indic::to_visual(run) } else { run.to_owned() };
-                ops.extend(source_show(metrics, &indic_piece, self.size, self.space, self.char_spacing, tw)?);
+                ops.extend(source_show(metrics, &indic_piece, Some(run), self.size, self.space, self.char_spacing, tw)?);
             } else {
                 for run in (self.encode)(run).ok_or_else(|| EditError::Invalid(format!("\"{line}\" can't be shown")))? {
                     if run.name != cursor.shown_font {
@@ -1096,8 +1110,13 @@ struct SourceFont {
 }
 
 fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLine, flat: &str, style: &BlockStyle) -> SourceFont {
-    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| Metrics::from_dict(doc, &d));
-    let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order) || first.visual_order;
+    // A font the page shows is drawn in Indic visual order is written in that order (#2509).
+    let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
+        let mut m = Metrics::from_dict(doc, &d);
+        m.visual_order |= first.visual_order;
+        m
+    });
+    let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order);
     let indic_text = if visual_indic { crate::indic::to_visual(flat) } else { flat.to_owned() };
     let reuse = style.family.is_none() && style.bold.is_none() && metrics.as_ref().is_some_and(|m| source_encodes(m, &indic_text));
     let space = metrics.as_ref().map_or(0.33, |m| source_space(doc, fonts_res, m));

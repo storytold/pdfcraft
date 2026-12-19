@@ -761,9 +761,30 @@ pub(super) fn source_character_advance(metrics: &Metrics, ch: char, size: f64, c
     Some(metrics.codes(&bytes).iter().map(|(code, _)| metrics.width(*code) * size + char_spacing).sum())
 }
 
-pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, char_spacing: f64, word_spacing: f64) -> Result<Vec<Op>, EditError> {
+/// Shows `text`, already in the order the font draws it. For a font drawn in Indic visual order,
+/// `typed` is the same text before [`crate::indic::to_visual`]: it becomes the `/ActualText`, so the
+/// line reads back as typed. Without it, the typing order is rebuilt from `text`.
+pub(crate) fn source_show(
+    metrics: &Metrics,
+    text: &str,
+    typed: Option<&str>,
+    size: f64,
+    space: f64,
+    char_spacing: f64,
+    word_spacing: f64,
+) -> Result<Vec<Op>, EditError> {
     if let Some(bytes) = metrics.encode(text) {
-        return Ok(vec![Op::new("Tj", vec![Object::String(PdfString::literal(bytes))])]);
+        let shown = Op::new("Tj", vec![Object::String(PdfString::literal(bytes))]);
+        // Indic text written in visual order carries its typing order, so it reads back as typed
+        // even when nothing else on the page shows the font's order (#2509). Text drawn as typed needs
+        // it too when reading would reorder it: a word ending in a dead RA (पुनर्) is not a reph.
+        let logical = if metrics.visual_order { typed.map_or_else(|| crate::indic::to_logical(text), str::to_owned) } else { String::new() };
+        if !metrics.visual_order || (logical == text && crate::indic::to_logical(text) == text) {
+            return Ok(vec![shown]);
+        }
+        let mut properties = Dict::new();
+        properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&crate::bidi::to_logical(&logical))));
+        return Ok(vec![Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]), shown, Op::new("EMC", Vec::new())]);
     }
     let adjustment = -1000.0 * (space + (char_spacing + word_spacing) / size);
     if !adjustment.is_finite() {
@@ -780,7 +801,11 @@ pub(crate) fn source_show(metrics: &Metrics, text: &str, size: f64, space: f64, 
         }
     }
     if out.iter().any(|op| op.is("Tj")) {
-        let logical = crate::bidi::to_logical(&if metrics.visual_order { crate::indic::to_logical(text) } else { text.to_owned() });
+        let logical = crate::bidi::to_logical(&if metrics.visual_order {
+            typed.map_or_else(|| crate::indic::to_logical(text), str::to_owned)
+        } else {
+            text.to_owned()
+        });
         let mut properties = Dict::new();
         properties.set(b"ActualText".to_vec(), Object::String(PdfString::text(&logical)));
         out.insert(0, Op::new("BDC", vec![Object::name("Span"), Object::Dict(properties)]));

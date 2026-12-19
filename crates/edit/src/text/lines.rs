@@ -609,6 +609,7 @@ fn text_lines_in(
         }
         last = Some((si, Pen::after(&s)));
     }
+    mark_visual_indic_fonts(&mut lines);
     // Content streams draw right-to-left lines in visual order; the editor works in typing order.
     for l in lines.iter_mut().filter(|l| !l.logical_order) {
         // A visual-order Indic font draws pre-base vowel signs before their consonant.
@@ -625,6 +626,29 @@ fn text_lines_in(
     // Lines of only spaces aren't editable text.
     lines.retain(|l| !l.text.trim().is_empty());
     Ok(lines)
+}
+
+/// Flags every line in a font whose text on this page shows Indic visual order
+/// ([`crate::indic::shows_visual_order`]) as `visual_order`, so it is read in typing order and
+/// edits are written back in drawing order. A Unicode font shaped by its producer has no legacy
+/// name to go by, and one line seldom shows the order on its own ("बढ़िया" drawn as ब ि ढ़ या
+/// reads as valid text): the font's other lines on the page do (#2509). `/ActualText` is
+/// already in typing order and shows nothing by itself; a line already known to be in visual
+/// order (a legacy font, or glyphs drawn as the visual order of their `/ActualText`) does.
+fn mark_visual_indic_fonts(lines: &mut [TextLine]) {
+    let visual: std::collections::HashSet<(String, String)> = lines
+        .iter()
+        .filter(|l| l.visual_order || (!l.actual_text && !l.logical_order && crate::indic::shows_visual_order(&l.text)))
+        .map(|l| (l.font.clone(), l.base_font.clone()))
+        .collect();
+    if visual.is_empty() {
+        return;
+    }
+    for l in lines.iter_mut() {
+        if visual.contains(&(l.font.clone(), l.base_font.clone())) {
+            l.visual_order = true;
+        }
+    }
 }
 
 /// Joining independent text objects is safe only when they use the same text and graphics
@@ -966,6 +990,7 @@ pub(super) fn reading_lines(doc: &Document, page: usize) -> Result<(Vec<TextLine
     carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
     let mut lines = w.lines;
+    mark_visual_indic_fonts(&mut lines);
     // A visual-order Indic font draws pre-base vowel signs before their consonant.
     for l in lines.iter_mut().filter(|l| l.visual_order && !l.actual_text) {
         let shown = l.text.clone();
