@@ -23,6 +23,15 @@ pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 pub use setups::PrinterSetup;
 pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
 
+impl PdfCraftApp {
+    pub(crate) fn capture_print_access_key(&self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        use craft::ui::dialog::StackDialog as _;
+
+        let is_top = self.dialogs.get::<HostedPrint>().is_some_and(|print| self.dialogs.stack().is_top(print.id()));
+        body::capture_access_key(ctx, raw, is_top);
+    }
+}
+
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
 /// the UI thread); further pages print whole.
 pub(crate) const LABEL_CROP_PAGES: usize = 50;
