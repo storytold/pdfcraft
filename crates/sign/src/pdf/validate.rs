@@ -606,6 +606,13 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
             info.status = Status::Valid;
         }
     }
+    note_judging_time(info, unverified_time, stamped);
+}
+
+/// Say where the time `info`'s signature was judged at came from: its own trusted timestamp, the
+/// earliest trusted document timestamp that covers it (`stamped`), or now, with an untrusted
+/// timestamp (`unverified_time`) passed over.
+fn note_judging_time(info: &mut SignatureInfo, unverified_time: Option<Time>, stamped: Option<Time>) {
     if info.timestamp {
         info.details.push(Detail::plain("The signature includes an embedded timestamp."));
     } else {
