@@ -453,7 +453,18 @@ impl PdfCraftApp {
                 {
                     crate::forms_ui::refresh_draft(draft, (&before.0, &before.1), (crate::forms_ui::draft_text(f), &f.value));
                 }
+            } else if timers {
+                // An animation's frame or layer turn changes the picture and can change the
+                // text under it, but not what the reader is selecting (#10323).
+                if run.layers {
+                    self.views[i].text_changed();
+                } else {
+                    for p in &run.pages {
+                        self.views[i].page_text_changed(*p);
+                    }
+                }
             } else if run.layers {
+                // A page action's layer turn (not a timer's) takes the full invalidation.
                 self.views[i].invalidate_content();
             } else {
                 for p in &run.pages {
