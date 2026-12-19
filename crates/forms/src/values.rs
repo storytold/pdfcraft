@@ -366,7 +366,7 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             // value is the on state of the kid that is on (ISO 32000-2 §12.7.5.2.3, Table 230).
             // "Checked" keeps the state that is on, else takes the first kid's.
             let first = f.widgets.iter().find_map(|w| w.on_state.clone()).unwrap_or_else(|| "Yes".into());
-            let checked = || (0..f.widgets.len()).find(|&i| f.widget_on(i)).and_then(|i| f.widgets.get(i)?.on_state.clone()).unwrap_or(first.clone());
+            let checked = || checked_checkbox_state(f).to_owned();
             let state = match v {
                 FieldValue::Check(on) => on.then(checked),
                 // An on-state name (or `/Opt` export value) turns on the kids that have it; a
@@ -552,16 +552,58 @@ pub(crate) fn scroll_widgets(doc: &mut Document, f: &Field, picked: &[usize], co
     Ok(())
 }
 
+/// The on state a check box's boolean true takes: the active widget's state or the first.
+fn checked_checkbox_state(f: &Field) -> &str {
+    f.widgets
+        .iter()
+        .enumerate()
+        .find(|(i, _)| f.widget_on(*i))
+        .and_then(|(_, w)| w.on_state.as_deref())
+        .or_else(|| f.widgets.iter().find_map(|w| w.on_state.as_deref()))
+        .unwrap_or("Yes")
+}
+
 /// The one widget of an exclusive radio group that turns on when `on` is chosen (`pick` when it has
 /// that state, else the one already on, else the first); `None` when `on` is `None` or the group
 /// turns every widget with that state on together.
 fn chosen_widget(f: &Field, on: Option<&str>, pick: Option<usize>) -> Option<usize> {
-    let exclusive = f.kind == FieldKind::Radio && !f.has(flags::RADIOS_IN_UNISON);
-    on.filter(|_| exclusive).and_then(|c| {
-        let has = |i: &usize| f.widgets.get(*i).is_some_and(|w| w.on_state.as_deref() == Some(c));
-        let n = f.widgets.len();
-        pick.filter(has).or_else(|| (0..n).filter(has).find(|&i| f.widget_on(i))).or_else(|| (0..n).find(has))
-    })
+    let on = on.filter(|_| f.kind == FieldKind::Radio && !f.has(flags::RADIOS_IN_UNISON))?;
+    if let Some(i) = pick.filter(|&i| f.widgets.get(i).is_some_and(|w| w.on_state.as_deref() == Some(on))) {
+        return Some(i);
+    }
+    let mut first = None;
+    let mut first_without_as = None;
+    let value_is_on = f.value.first().map(String::as_str) == Some(on);
+    for (i, widget) in f.widgets.iter().enumerate().filter(|(_, w)| w.on_state.as_deref() == Some(on)) {
+        first.get_or_insert(i);
+        // An explicit AS wins over a missing AS even when the latter comes first. This is
+        // the same rule as widget_on, found in one pass over the group.
+        match widget.state.as_deref() {
+            Some(state) if state == on => return Some(i),
+            None if value_is_on => {
+                first_without_as.get_or_insert(i);
+            }
+            _ => {}
+        }
+    }
+    first_without_as.or(first)
+}
+
+/// Each actual widget's default checked state, in widget order, using the same on-state
+/// resolution and radio-group choice as Reset. `None` for a non-button or unknown radio default.
+/// The caller checks [`default_value_known`] before interpreting an empty default as Off.
+pub fn default_button_checks(f: &Field) -> Option<impl Iterator<Item = bool> + '_> {
+    let stored = f.default.first().map(String::as_str).filter(|v| !v.is_empty() && *v != "Off");
+    let on = match f.kind {
+        FieldKind::CheckBox => stored.map(|v| f.state_for(v).unwrap_or_else(|| checked_checkbox_state(f))),
+        FieldKind::Radio => match stored {
+            Some(v) => Some(f.state_for(v)?),
+            None => None,
+        },
+        _ => return None,
+    };
+    let chosen = chosen_widget(f, on, None);
+    Some(f.widgets.iter().enumerate().map(move |(i, w)| on.is_some() && w.on_state.as_deref() == on && chosen.is_none_or(|k| k == i)))
 }
 
 /// Whether setting a radio group to `on` (through widget `pick`, when the caller chose a widget)
