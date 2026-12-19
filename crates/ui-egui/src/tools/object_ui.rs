@@ -154,33 +154,23 @@ impl ObjectSelection {
             self.cache.clear();
             self.recent.clear();
             let expected = self.pending.take();
-            let by_index = std::mem::take(&mut self.pending_by_index);
-            let moved = std::mem::take(&mut self.pending_move);
+            let _ = std::mem::take(&mut self.pending_by_index);
+            let _ = std::mem::take(&mut self.pending_move);
             let remapped = self.page.zip(expected).and_then(|(page, expected)| {
                 let inventory = doc.editable_objects(page).ok()?;
-                let moved_graphics = moved.then(|| doc.moved_graphics(page)).flatten();
+                let moved_graphics = doc.moved_graphics(page);
                 let mut out = Vec::new();
                 for old in expected {
                     let mut matches = inventory.iter().filter(|o| {
-                        let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
-                        if by_index && old.target.kind == ObjectKind::Graphic && o.target.kind == ObjectKind::Graphic {
-                            // The graphic is the same drawing: a resize keeps its index and the
-                            // page's graphic count, or is refused. Its listed box is the one it asked
-                            // for cut to the crop box (and any clip), so it lies inside it; the box
-                            // only checks that, so an enclosed independent graphic can't match.
-                            return o.target == old.target
-                                && o.rect[0] >= old.rect[0] - 0.01
-                                && o.rect[1] >= old.rect[1] - 0.01
-                                && o.rect[2] <= old.rect[2] + 0.01
-                                && o.rect[3] <= old.rect[3] + 0.01;
-                        }
-                        if moved && old.target.kind == ObjectKind::Graphic {
-                            // The move reports the verified new index of each moved graphic.
+                        if old.target.kind == ObjectKind::Graphic {
+                            // A graphic is found again only through the verified report of the edit:
+                            // its index, or the box it was listed with, is not its identity.
                             let target = moved_graphics
                                 .and_then(|map| map.iter().find(|(old_index, _)| *old_index == old.target.index))
                                 .and_then(|(_, new_index)| *new_index);
                             return target.is_some_and(|index| o.target == ObjectTarget { kind: ObjectKind::Graphic, index });
                         }
+                        let near = |r: [f64; 4]| o.rect.iter().zip(r).all(|(a, b)| (a - b).abs() < 0.01);
                         o.target.kind == old.target.kind && o.content_type == old.content_type && o.text == old.text && near(old.rect)
                     });
                     let object = matches.next()?;

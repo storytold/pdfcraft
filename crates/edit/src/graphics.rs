@@ -41,6 +41,8 @@ const MAX_CLIP_EDGES: usize = 100_000;
 /// The most edge tests one page's graphics may need to find what its clips hide. Without it,
 /// graphics times clip edges is quadratic on hostile input.
 const MAX_CLIP_WORK: usize = 20_000_000;
+/// The most dash entries one page's graphics scan retains across all ExtGState aliases.
+const MAX_DASH_ENTRIES: usize = 100_000;
 /// A path is listed when its box comes this close to a clip's outline: a flattened curve's chord
 /// lies inside the arc, so the test errs toward listing.
 const CLIP_SLACK: f64 = 0.5;
@@ -57,9 +59,15 @@ pub struct PageGraphic {
     /// The operators it occupies in the page's joined streams (zero-based, end exclusive).
     pub(crate) start: usize,
     pub(crate) end: usize,
-    /// The clip in effect where the graphic is painted (page space). A direct path rewrite cannot
-    /// move a clip set before it, so a resize checks this against the page box.
+    /// The clip in effect where the graphic is painted (page space), intersected with the page crop.
+    /// A direct path rewrite cannot move a clip set before it, so a resize checks this against the
+    /// page box.
     clip: [f64; 4],
+    /// The clip in effect before it is intersected with the page crop: moving an own clip shifts
+    /// this, then intersects the shifted box with the crop.
+    clip_before_crop: [f64; 4],
+    /// The page crop this graphic was listed against.
+    crop: [f64; 4],
     /// A whole `q … Q` scope (rather than a path painted in a shared scope).
     whole_scope: bool,
     /// The painted paths it groups, as operator ranges (zero-based, end exclusive) and the
@@ -71,6 +79,8 @@ pub struct PageGraphic {
     /// Each run's path box and stroke-expanded painted box, in the same order as `runs`: a
     /// resize fits every run's own reach, so the run that determines an outer edge can change.
     run_boxes: Vec<([f64; 4], [f64; 4])>,
+    /// Each run's dash pattern, phase and stroke reach, when it paints a dashed stroke only.
+    run_dashes: Vec<Option<(Arc<[f64]>, f64, [f64; 2])>>,
     /// The transform in effect just before `start`, so a whole scope can be wrapped by a `cm`
     /// that acts in page user space (as an image's own scope is transformed).
     matrix: Matrix,
@@ -101,7 +111,7 @@ impl PageGraphic {
     pub(crate) fn matches_move_of(&self, old: &PageGraphic, offset: [f64; 2]) -> bool {
         let near = |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 0.01);
         let shifted = |r: [f64; 4]| [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
-        let old_clip = if old.own_clip { shifted(old.clip) } else { old.clip };
+        let old_clip = if old.own_clip { intersection(shifted(old.clip_before_crop), self.crop).unwrap_or([0.0; 4]) } else { old.clip };
         near(self.painted_rect, shifted(old.painted_rect))
             && near(self.path_rect, shifted(old.path_rect))
             && near(self.clip, old_clip)
@@ -178,8 +188,14 @@ struct Run {
     matrix: Matrix,
     /// The clip in effect where the path is painted.
     clip: [f64; 4],
+    /// The clip in effect before intersecting the page crop.
+    clip_before_crop: Option<[f64; 4]>,
     /// The operator that set the clip in effect where the path is painted.
     clip_origin: Option<usize>,
+    /// The dash pattern and phase of a dashed stroke-only path.
+    dash: Option<(Arc<[f64]>, f64)>,
+    /// The page-space stroke reach on each axis.
+    reach: [f64; 2],
     /// A filled rectangle covering the page: background artwork, not an object to click.
     background: bool,
     /// A non-rectangular clip is in effect: its box is not the visible region's bounds.
@@ -220,6 +236,7 @@ struct Saved {
     matrix: Matrix,
     matrix_ok: bool,
     clip: [f64; 4],
+    clip_before_crop: Option<[f64; 4]>,
     clip_origin: Option<usize>,
     stroke_width: f64,
     dash: Arc<[f64]>,
@@ -1793,11 +1810,13 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
     let mut matrix = Matrix::IDENTITY;
     let mut matrix_ok = true;
     let mut clip = crop;
+    let mut clip_before_crop: Option<[f64; 4]> = None;
     let mut clip_origin: Option<usize> = None;
     let mut stroke_width = 1.0f64;
     let mut dash: Arc<[f64]> = Arc::from([]);
     let mut dash_phase = 0.0f64;
     let mut dash_cache: HashMap<Vec<u8>, Option<(Arc<[f64]>, f64)>> = HashMap::new();
+    let mut dash_entries = 0usize;
     let gstates = extgstates(doc, &p.dict);
     let oc_cfg = oc_config(doc, layers);
     let mut hidden_oc = 0usize;
@@ -1860,6 +1879,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     matrix,
                     matrix_ok,
                     clip,
+                    clip_before_crop,
                     clip_origin,
                     stroke_width,
                     dash: Arc::clone(&dash),
@@ -1877,6 +1897,7 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     matrix = s.matrix;
                     matrix_ok = s.matrix_ok;
                     clip = s.clip;
+                    clip_before_crop = s.clip_before_crop;
                     clip_origin = s.clip_origin;
                     stroke_width = s.stroke_width;
                     dash = s.dash;
@@ -1949,12 +1970,23 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     Some(Object::Name(name)) => Some(name.as_slice().to_vec()),
                     _ => None,
                 };
-                let cached = name.map(|key| {
-                    dash_cache
-                        .entry(key)
-                        .or_insert_with(|| dash_state_operator(doc, gstates.as_ref(), op).map(|(array, phase)| (Arc::<[f64]>::from(array), phase)))
-                        .clone()
-                });
+                let cached = if let Some(key) = name {
+                    if let Some(entry) = dash_cache.get(&key) {
+                        Some(entry.clone())
+                    } else {
+                        let parsed = dash_state_operator(doc, gstates.as_ref(), op).map(|(array, phase)| (Arc::<[f64]>::from(array), phase));
+                        if let Some((array, _)) = &parsed {
+                            dash_entries = dash_entries.saturating_add(array.len());
+                            if dash_entries > MAX_DASH_ENTRIES {
+                                return Err(EditError::Invalid("the page uses too many dash entries, so its graphics can't be listed".into()));
+                            }
+                        }
+                        dash_cache.insert(key, parsed.clone());
+                        Some(parsed)
+                    }
+                } else {
+                    None
+                };
                 if let Some(Some((array, phase))) = cached {
                     dash = array;
                     dash_phase = phase;
@@ -2173,7 +2205,10 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                                 scope,
                                 matrix: path_matrix,
                                 clip,
+                                clip_before_crop,
                                 clip_origin,
+                                dash: (stroking && !fills && !dash.is_empty()).then(|| (Arc::clone(&dash), dash_phase)),
+                                reach,
                                 background,
                                 outline: shape_head.is_some(),
                             });
@@ -2195,7 +2230,10 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                             scope,
                             matrix: path_matrix,
                             clip,
+                            clip_before_crop,
                             clip_origin,
+                            dash: (stroking && !fills && !dash.is_empty()).then(|| (Arc::clone(&dash), dash_phase)),
+                            reach,
                             background,
                             outline: shape_head.is_some(),
                         });
@@ -2216,9 +2254,9 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                     let polygons = subpaths(&segments.segs, &mut points).ok_or_else(|| {
                         EditError::Invalid("a clip on this page is too detailed to tell what it hides, so its graphics can't be listed".into())
                     })?;
-                    if polygons.len() == 1
-                        && let Some(rect) = axis_rect(&polygons[0])
-                    {
+                    let axis = if polygons.len() == 1 { axis_rect(&polygons[0]) } else { None };
+                    let raw_clip = axis.or(path_box);
+                    if let Some(rect) = axis {
                         clip = intersection(clip, rect).unwrap_or([0.0; 4]);
                     } else {
                         clip = path_box.and_then(|path| intersection(clip, path)).unwrap_or([0.0; 4]);
@@ -2239,12 +2277,18 @@ pub fn page_graphics_with_layers(doc: &Document, page: usize, layers: &[(ObjRef,
                         shapes.push(ClipShape { edges, even_odd: pending_even_odd, bbox, parent: shape_head });
                         shape_head = Some(shapes.len() - 1);
                     }
+                    clip_before_crop = Some(match (clip_before_crop, raw_clip) {
+                        (Some(old), Some(rect)) => intersection(old, rect).unwrap_or([0.0; 4]),
+                        (None, Some(rect)) => rect,
+                        _ => [0.0; 4],
+                    });
                 }
             } else if pending_clip {
                 if path_bad || segments.bad || path_ctm_bad {
                     return Err(EditError::Invalid("a clip on this page can't be read, so its graphics can't be listed".into()));
                 }
                 clip = [0.0; 4];
+                clip_before_crop = Some([0.0; 4]);
             }
             if pending_clip {
                 clip_origin = Some(index);
@@ -2338,10 +2382,13 @@ fn collect_graphics(
                         start: runs[i].start,
                         end: runs[i].end,
                         clip: runs[i].clip,
+                        clip_before_crop: runs[i].clip_before_crop.unwrap_or(runs[i].clip),
+                        crop,
                         whole_scope: false,
                         runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                         members: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                         run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
+                        run_dashes: vec![runs[i].dash.clone().map(|(dash, phase)| (dash, phase, runs[i].reach))],
                         matrix: runs[i].matrix,
                         outline: runs[i].outline,
                         own_clip: false,
@@ -2353,6 +2400,7 @@ fn collect_graphics(
             let s = &scopes[scope];
             let paths = members.iter().map(|i| (runs[*i].start, runs[*i].end, runs[*i].matrix)).collect();
             let run_boxes = members.iter().map(|i| (runs[*i].path_rect, runs[*i].painted_rect)).collect();
+            let run_dashes = members.iter().map(|i| runs[*i].dash.clone().map(|(dash, phase)| (dash, phase, runs[*i].reach))).collect();
             let path_rect = members.iter().fold(runs[members[0]].path_rect, |u, i| union(u, runs[*i].path_rect));
             let painted_rect = members.iter().fold(runs[members[0]].painted_rect, |u, i| union(u, runs[*i].painted_rect));
             out.push(PageGraphic {
@@ -2362,10 +2410,13 @@ fn collect_graphics(
                 start: s.start,
                 end: s.end,
                 clip: runs[members[0]].clip,
+                clip_before_crop: runs[members[0]].clip_before_crop.unwrap_or(runs[members[0]].clip),
+                crop,
                 whole_scope: true,
                 runs: paths,
                 members: scope_members(scope),
                 run_boxes,
+                run_dashes,
                 matrix: s.matrix,
                 outline: members.iter().any(|i| runs[*i].outline),
                 own_clip: runs[members[0]].clip_origin.is_some_and(|origin| s.start <= origin && origin < s.end)
@@ -2383,10 +2434,13 @@ fn collect_graphics(
                 start: runs[i].start,
                 end: runs[i].end,
                 clip: runs[i].clip,
+                clip_before_crop: runs[i].clip_before_crop.unwrap_or(runs[i].clip),
+                crop,
                 whole_scope: false,
                 runs: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                 members: vec![(runs[i].start, runs[i].end, runs[i].matrix)],
                 run_boxes: vec![(runs[i].path_rect, runs[i].painted_rect)],
+                run_dashes: vec![runs[i].dash.clone().map(|(dash, phase)| (dash, phase, runs[i].reach))],
                 matrix: runs[i].matrix,
                 outline: runs[i].outline,
                 own_clip: false,
@@ -3009,6 +3063,122 @@ fn sets_clip(ops: &[Op], start: usize, end: usize) -> bool {
     ops.get(start..end).unwrap_or_default().iter().any(|op| op.is("W") || op.is("W*"))
 }
 
+/// A dashed stroke run kept for fitting a resize against its painted dash extent.
+struct DashedRunGeometry {
+    segs: Vec<Seg>,
+    dash: Arc<[f64]>,
+    phase: f64,
+    closed: bool,
+    reach: [f64; 2],
+    matrix: Matrix,
+}
+
+fn transform_seg(seg: &Seg, sx: f64, sy: f64, tx: f64, ty: f64) -> Seg {
+    let point = |p: P| (sx * p.0 + tx, sy * p.1 + ty);
+    match *seg {
+        Seg::Move(a) => Seg::Move(point(a)),
+        Seg::Line(a) => Seg::Line(point(a)),
+        Seg::Curve(a, b, c) => Seg::Curve(point(a), point(b), point(c)),
+        Seg::Close => Seg::Close,
+    }
+}
+
+/// The page-space segments and painting state of each visible dashed run of `graphic`.
+fn dashed_run_geometries(ops: &[Op], graphic: &PageGraphic) -> Result<Vec<Option<DashedRunGeometry>>, EditError> {
+    let invalid = || EditError::Invalid("a dashed stroke on this page can't be measured".into());
+    let mut out = Vec::with_capacity(graphic.run_dashes.len());
+    for (i, dash) in graphic.run_dashes.iter().enumerate() {
+        let Some((dash, phase, reach)) = dash else {
+            out.push(None);
+            continue;
+        };
+        let Some((start, end, matrix)) = graphic.runs.get(i).copied() else { return Err(invalid()) };
+        let range = ops.get(start..end).ok_or_else(invalid)?;
+        let mut path = PathSegs::default();
+        for op in range {
+            let keyword = op.op.as_slice();
+            if matches!(keyword, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re") {
+                path.record(op, keyword, &matrix);
+            }
+        }
+        if path.bad {
+            return Err(invalid());
+        }
+        let closed = range.last().is_some_and(|op| matches!(op.op.as_slice(), b"s" | b"b" | b"b*"));
+        out.push(Some(DashedRunGeometry { segs: path.segs, dash: dash.clone(), phase: *phase, closed, reach: *reach, matrix }));
+    }
+    Ok(out)
+}
+
+/// The union of the visible runs' painted boxes under the affine transform `(sx, sy, tx, ty)`,
+/// evaluating each dashed run's real painted dash extent.
+fn transformed_dashed_bounds(
+    runs: &[Option<DashedRunGeometry>],
+    boxes: &[([f64; 4], [f64; 4])],
+    sx: f64,
+    sy: f64,
+    tx: f64,
+    ty: f64,
+) -> Option<[f64; 4]> {
+    let mut out: Option<[f64; 4]> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let b = if let Some(run) = run {
+            let segs: Vec<Seg> = run.segs.iter().map(|seg| transform_seg(seg, sx, sy, tx, ty)).collect();
+            let mut work = 0usize;
+            match dashed_stroke_bounds(&segs, &run.dash, run.phase, run.closed, run.reach, &run.matrix, &mut work)? {
+                Some(bounds) => bounds,
+                None => continue,
+            }
+        } else {
+            let (_, painted) = boxes.get(i).copied()?;
+            [sx * painted[0] + tx, sy * painted[1] + ty, sx * painted[2] + tx, sy * painted[3] + ty]
+        };
+        out = Some(match out {
+            Some(old) => union(old, b),
+            None => b,
+        });
+    }
+    out
+}
+
+/// Solve one axis' scale so the painted dashed extent (with no translation) equals `target`.
+fn fit_dashed_scale(mut extent: impl FnMut(f64) -> Option<f64>, target: f64, guess: f64) -> Result<f64, EditError> {
+    let tol = 1e-6 * target.max(1.0);
+    let width = |extent: &mut dyn FnMut(f64) -> Option<f64>, s: f64| extent(s).unwrap_or(0.0);
+    let at_guess = width(&mut extent, guess);
+    if (at_guess - target).abs() <= tol {
+        return Ok(guess);
+    }
+    let mut hi = guess.max(1e-6);
+    let mut hi_width = at_guess;
+    let mut tries = 0usize;
+    while hi_width < target - tol {
+        if tries >= 80 || hi >= MAX_COORDINATE {
+            return Err(EditError::Invalid("the graphic resize is out of range".into()));
+        }
+        hi = (hi * 2.0).min(MAX_COORDINATE);
+        hi_width = width(&mut extent, hi);
+        tries += 1;
+    }
+    let mut lo = 0.0;
+    for _ in 0..100 {
+        let mid = (lo + hi) / 2.0;
+        let w = width(&mut extent, mid);
+        if w < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let scale = (lo + hi) / 2.0;
+    let got = width(&mut extent, scale);
+    if (got - target).abs() <= 1e-4 * target.max(1.0) {
+        Ok(scale)
+    } else {
+        Err(EditError::Invalid("the dashed graphic can't reach the requested box".into()))
+    }
+}
+
 /// Resize graphic `index` (from [`page_graphics`]) so its box becomes `rect` (user space): the
 /// paths are scaled and moved to fill `rect`, so a point keeps its relative position inside the
 /// box. Stroke widths, dashes and colours keep their size; only the drawn geometry scales. A graphic that is stroked has its path coordinates
@@ -3049,16 +3219,47 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
     // run's own reach is fitted instead of one aggregate value.
     let (sx, sy, change) = if is_stroked {
         let (x0, y0) = (graphic.path_rect[0], graphic.path_rect[1]);
-        let (sx, left) = fit_stroke_extent(&graphic.run_boxes, 0, 2, x0, rect[0], rect[2] - rect[0])?;
-        let (sy, bottom) = fit_stroke_extent(&graphic.run_boxes, 1, 3, y0, rect[1], rect[3] - rect[1])?;
-        (sx, sy, Matrix([sx, 0.0, 0.0, sy, left - sx * x0, bottom - sy * y0]))
+        let (fit_sx, left) = fit_stroke_extent(&graphic.run_boxes, 0, 2, x0, rect[0], rect[2] - rect[0])?;
+        let (fit_sy, bottom) = fit_stroke_extent(&graphic.run_boxes, 1, 3, y0, rect[1], rect[3] - rect[1])?;
+        let fast = Matrix([fit_sx, 0.0, 0.0, fit_sy, left - fit_sx * x0, bottom - fit_sy * y0]);
+        if graphic.run_dashes.iter().any(Option::is_some) {
+            let dashed = dashed_run_geometries(&ops, graphic)?;
+            let bounds_at = |sx: f64, sy: f64, tx: f64, ty: f64| transformed_dashed_bounds(&dashed, &graphic.run_boxes, sx, sy, tx, ty);
+            let (mut sx, mut sy) = (fit_sx, fit_sy);
+            let (target_w, target_h) = (rect[2] - rect[0], rect[3] - rect[1]);
+            let mut fitted = (sx, sy, fast);
+            for _ in 0..4 {
+                let current = bounds_at(sx, sy, 0.0, 0.0);
+                let width = current.map_or(0.0, |b| b[2] - b[0]);
+                if (width - target_w).abs() > 1e-6 * target_w.max(1.0) {
+                    let mut eval = |s: f64| bounds_at(s, sy, 0.0, 0.0).map(|b| b[2] - b[0]);
+                    sx = fit_dashed_scale(&mut eval, target_w, sx)?;
+                }
+                let current = bounds_at(sx, sy, 0.0, 0.0);
+                let height = current.map_or(0.0, |b| b[3] - b[1]);
+                if (height - target_h).abs() > 1e-6 * target_h.max(1.0) {
+                    let mut eval = |s: f64| bounds_at(sx, s, 0.0, 0.0).map(|b| b[3] - b[1]);
+                    sy = fit_dashed_scale(&mut eval, target_h, sy)?;
+                }
+                let Some(b) = bounds_at(sx, sy, 0.0, 0.0) else {
+                    return Err(EditError::Invalid("a dashed stroke on this page can't be measured".into()));
+                };
+                fitted = (sx, sy, Matrix([sx, 0.0, 0.0, sy, rect[0] - b[0], rect[1] - b[1]]));
+                if (b[2] - b[0] - target_w).abs() <= 1e-4 * target_w.max(1.0) && (b[3] - b[1] - target_h).abs() <= 1e-4 * target_h.max(1.0) {
+                    break;
+                }
+            }
+            fitted
+        } else {
+            (fit_sx, fit_sy, fast)
+        }
     } else {
         // The transform moves the whole painted geometry, not the part fixed boundaries show:
         // where the crop or a clip that stays put cuts the graphic, fit its painted edge. A clip
         // that moves with the artwork, like the scope's own clip, keeps using its visible edge.
         let ctms = ctm_states(&ops);
-        let moving_clip =
-            graphic.whole_scope && transformed_own_clip(&ops, graphic.start, graphic.rect, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), &ctms).is_some();
+        let moving_clip = graphic.whole_scope
+            && (graphic.own_clip || transformed_own_clip(&ops, graphic.start, graphic.rect, Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), &ctms).is_some());
         let mut fit = graphic.rect;
         if !moving_clip {
             for i in 0..4 {

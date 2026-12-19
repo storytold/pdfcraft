@@ -206,26 +206,35 @@ fn push_crop(out: &mut Vec<Op>, ctm: Matrix, ctm_ok: bool, crop: [f64; 4]) -> Re
 
 /// Convert buffered path operators to the coordinates of the current transform `ctm`, keeping
 /// each operator's construction-time geometry when a transform intervened before its paint.
-fn path_in_ctm(path: &[(Op, Option<Matrix>)], ctm: Option<Matrix>) -> Vec<Op> {
+fn path_in_ctm(path: &[(Op, Option<Matrix>)], ctm: Option<Matrix>) -> Result<Vec<Op>, EditError> {
     let path_operator = |op: &Op| matches!(op.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h");
+    let out_of_range = || EditError::Invalid("the copied objects can't be converted to the page coordinates".into());
     let mut out = Vec::with_capacity(path.len());
     for (op, from) in path {
         if path_operator(op)
             && let (Some(from), Some(to)) = (from, &ctm)
             && from.0 != to.0
-            && let Some(inverse) = to.invert()
         {
+            let inverse = to.invert().ok_or_else(out_of_range)?;
             let local = from.then(&inverse);
-            if local.0.iter().all(|v| v.is_finite())
-                && let Some(transformed) = crate::graphics::transform_path_op(op, &local)
-            {
-                out.extend(transformed);
-                continue;
+            if !local.0.iter().all(|v| v.is_finite()) {
+                return Err(out_of_range());
             }
+            let transformed = crate::graphics::transform_path_op(op, &local).ok_or_else(out_of_range)?;
+            if transformed
+                .iter()
+                .flat_map(|op| op.operands.iter())
+                .filter_map(|operand| operand.as_f64())
+                .any(|v| !v.is_finite() || v.abs() > MAX_COORDINATE)
+            {
+                return Err(out_of_range());
+            }
+            out.extend(transformed);
+            continue;
         }
         out.push(op.clone());
     }
-    out
+    Ok(out)
 }
 
 /// The page's operators up to the last of `keep`, painting only `keep` (see the module docs).
@@ -365,7 +374,7 @@ fn replay(
             }
             b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" => {
                 if kept || clips {
-                    let mut emitted = path_in_ctm(&path, ctm_ok.then_some(ctm));
+                    let mut emitted = path_in_ctm(&path, ctm_ok.then_some(ctm))?;
                     // A clip set by copied artwork may outlive the graphic's crop wrapper: replay
                     // it again after the wrapper when its original graphics-state scope still holds.
                     if kept && clips && !in_scope_ranges.iter().any(|r| r.contains(&i)) && wrapped_ranges.iter().any(|r| r.contains(&i)) {

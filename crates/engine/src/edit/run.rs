@@ -1133,6 +1133,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::ResizePageGraphic { page, index, rect } => {
             pdfcraft_edit::resize_graphic_with_layers(doc, *page, *index, *rect, &cx.layers)?;
+            cx.moved_graphics = Some((*page, vec![(*index, Some(*index))]));
         }
         Edit::MoveObjects { page, objects, offset } => {
             let moved = pdfcraft_edit::move_objects_with_layers(doc, *page, objects, *offset, &cx.layers)?;
