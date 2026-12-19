@@ -385,7 +385,7 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
 }
 
 /// A restack replay wrapper around a content entry: `(owner, owner entry occurrence, closing)`.
-fn replay_wrapper(doc: &Document, entry: &Object) -> Option<(ObjRef, usize, bool)> {
+fn replay_wrapper(doc: &Document, entry: &Object, incoming_path: bool) -> Option<(ObjRef, usize, bool)> {
     let resolved = doc.resolve(entry);
     let dict = resolved.as_dict()?;
     if dict.get(b"PCWrap").is_none() {
@@ -395,7 +395,7 @@ fn replay_wrapper(doc: &Document, entry: &Object) -> Option<(ObjRef, usize, bool
     let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
     let Object::Stream(stream) = &*resolved else { return None };
     let bytes = stream.decoded_within(crate::restack::MAX_REPLAY_BYTES).ok()?;
-    let closing = if crate::restack::replay_opening_valid(&bytes, false) {
+    let closing = if crate::restack::replay_opening_valid(&bytes, incoming_path) {
         false
     } else if crate::restack::replay_closing_valid(&bytes) {
         true
@@ -417,8 +417,18 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
             _ => None,
         })
         .collect();
-    let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> =
-        raw.iter().map(|entry| replay_wrapper(doc, entry).map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))).collect();
+    let streams = crate::text::content_streams(doc, &p.dict)?;
+    let pieces = crate::text::joined(&streams);
+    let ops = pieces.parse().ops;
+    let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
+    let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = raw
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| {
+            replay_wrapper(doc, entry, entry_path_open.get(i).copied().unwrap_or(false))
+                .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))
+        })
+        .collect();
     let mut remove = std::collections::BTreeSet::new();
     for (i, entry) in raw.iter().enumerate() {
         if entry.as_ref() != Some(a.obj) {
@@ -479,22 +489,30 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
                 _ => None,
             })
             .collect();
+        let streams = crate::text::content_streams(doc, &p.dict)?;
+        let pieces = crate::text::joined(&streams);
+        let ops = pieces.parse().ops;
+        let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
         let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = raw
             .iter()
-            .map(|entry| replay_wrapper(doc, entry).map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing)))
+            .enumerate()
+            .map(|(i, entry)| {
+                replay_wrapper(doc, entry, entry_path_open.get(i).copied().unwrap_or(false))
+                    .map(|(owner, occurrence, closing)| (owner, Some(occurrence), !closing, closing))
+            })
             .collect();
         if let (Some(open), Some(close)) = (pos.checked_sub(1), pos.checked_add(1))
             && close < raw.len()
             && crate::restack::replay_owner_at(&entry_refs, &wrappers, open) == Some(pos)
             && crate::restack::replay_owner_at(&entry_refs, &wrappers, close) == Some(pos)
         {
-            match crate::restack::added_preview_opening(doc, page, index).ok().flatten() {
+            match crate::restack::added_preview_opening(doc, page, index)? {
                 Some(bytes) if bytes.is_empty() => isolated = vec![raw[pos].clone()],
                 Some(bytes) => {
                     let opener = doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)));
                     isolated = vec![Object::Ref(opener), raw[pos].clone(), raw[close].clone()];
                 }
-                None => isolated = vec![raw[open].clone(), raw[pos].clone(), raw[close].clone()],
+                None => return Err(EditError::Invalid("the item's preview state can't be reconstructed".into())),
             }
         }
     }

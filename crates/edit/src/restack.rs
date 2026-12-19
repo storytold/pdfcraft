@@ -172,6 +172,31 @@ pub(crate) fn replay_closing_valid(data: &[u8]) -> bool {
     data.iter().copied().filter(|b| !b.is_ascii_whitespace()).eq(b"Q".iter().copied())
 }
 
+/// Whether a path is open before each content entry, across the joined page stream.
+pub(crate) fn entry_path_open(ops: &[Op], pieces: &Pieces, entry_count: usize) -> Vec<bool> {
+    let mut entry_path_open = vec![false; entry_count];
+    let Some(last) = entry_count.checked_sub(1) else { return entry_path_open };
+    let mut path_open = false;
+    let mut next_entry = 0usize;
+    for op in ops {
+        let e = pieces.pieces_of(op).0.min(last);
+        while next_entry <= e && next_entry < entry_count {
+            entry_path_open[next_entry] = path_open;
+            next_entry += 1;
+        }
+        match op.op.as_slice() {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => path_open = true,
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => path_open = false,
+            _ => {}
+        }
+    }
+    while next_entry < entry_count {
+        entry_path_open[next_entry] = path_open;
+        next_entry += 1;
+    }
+    entry_path_open
+}
+
 /// The start of the outermost compatibility section (`BX ... EX`) that is open at `pos`, if any.
 fn compat_section_before(ops: &[Op], pos: usize) -> Option<usize> {
     let mut open = Vec::new();
@@ -947,25 +972,7 @@ impl Sheet {
                 entry_ops[e] = entry_ops[e + 1];
             }
         }
-        let mut entry_path_open = vec![false; entries.len()];
-        let mut path_open = false;
-        let mut next_entry = 0usize;
-        for (i, op) in ops.iter().enumerate() {
-            let e = op_entry[i];
-            while next_entry <= e && next_entry < entries.len() {
-                entry_path_open[next_entry] = path_open;
-                next_entry += 1;
-            }
-            match op.op.as_slice() {
-                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*" => path_open = true,
-                b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => path_open = false,
-                _ => {}
-            }
-        }
-        while next_entry < entries.len() {
-            entry_path_open[next_entry] = path_open;
-            next_entry += 1;
-        }
+        let entry_path_open = entry_path_open(&ops, &pieces, entries.len());
         let wrapper_meta: Vec<Option<(Object, Option<usize>)>> = entries
             .iter()
             .map(|entry| {
@@ -1899,6 +1906,9 @@ impl Sheet {
                 return Ok(Vec::new());
             }
             let step = to.then(&from.invert().ok_or_else(degenerate)?);
+            if !step.0.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+                return Err(EditError::Invalid("the object can't be restacked there: its transform is out of range".into()));
+            }
             Ok(serialize_ops(&[Op::new("cm", step.0.map(Object::Real).to_vec())]))
         };
         for clip in replayed_clips(frame, insert) {
@@ -2489,16 +2499,26 @@ fn restack_inner(
     let same_text = |a: usize, b: usize| matches!((text_scopes[a], text_scopes[b]), (Some(x), Some(y)) if x == y);
     let unselected_levels: Vec<(usize, &Level)> = levels.iter().enumerate().filter(|(i, _)| !selected_level[*i]).collect();
     let crosses_unselected = |op: usize, unchecked: &[&Level]| -> bool {
+        let cross = |range: &std::ops::Range<usize>, occupied: std::ops::Range<usize>| -> bool {
+            let old_before = range.end <= occupied.start;
+            let old_after = range.start >= occupied.end;
+            let new_before = occupied.start >= op;
+            let new_after = occupied.end <= op;
+            if !(old_before || old_after) || !(new_before || new_after) {
+                return true;
+            }
+            (old_before && new_after) || (old_after && new_before)
+        };
         moved_ranges.iter().any(|range| {
             unchecked.iter().any(|level| {
-                let old_before = range.end <= level.first;
-                let old_after = range.start >= level.end;
-                let new_before = level.first >= op;
-                let new_after = level.end <= op;
-                if !(old_before || old_after) || !(new_before || new_after) {
-                    return true;
+                if !level.paints.is_empty() {
+                    level.paints.iter().any(|&paint| cross(range, paint..paint.saturating_add(1)))
+                } else {
+                    match &level.unit {
+                        Unit::Ops(ranges) => ranges.iter().any(|occupied| cross(range, occupied.clone())),
+                        _ => cross(range, level.first..level.end),
+                    }
                 }
-                (old_before && new_after) || (old_after && new_before)
             })
         })
     };
