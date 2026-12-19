@@ -1536,6 +1536,7 @@ fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
             style: Style::default(),
             label: label.into(),
             author: String::new(),
+            leader_length: 0.0,
         });
         assert!(h.state_mut().apply_edit(&ctx, edit));
     }

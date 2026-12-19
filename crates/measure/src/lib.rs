@@ -637,7 +637,12 @@ pub fn set_leader_length(doc: &mut Document, page_index: usize, index: usize, le
         if let Ok(pts) = vertices(doc, &d, Kind::Distance)
             && let [a, b] = pts.as_slice()
         {
-            let w = d.get(b"BS").and_then(|o| doc.resolve(o).as_dict().and_then(|bs| bs.get(b"W")).and_then(Object::as_f64)).unwrap_or(1.0).max(0.0);
+            let w = match d.get(b"BS").and_then(|o| doc.resolve(o).as_dict().cloned()) {
+                Some(bs) => bs.get(b"W").and_then(|o| doc.resolve(o).as_f64()),
+                None => d.get(b"Border").and_then(|o| doc.resolve(o).as_array().and_then(|b| b.get(2)).and_then(|o| doc.resolve(o).as_f64())),
+            }
+            .filter(|w| w.is_finite() && *w >= 0.0)
+            .unwrap_or(1.0);
             let has_ending = d
                 .get(b"LE")
                 .and_then(|o| doc.resolve(o).as_array().cloned())
@@ -743,8 +748,11 @@ fn read_measurement(
         None => points.first().and_then(|at| scale_on(doc, p, *at, 1.0 / 72.0, "in").ok()).unwrap_or_default(),
     };
     let reading = reading(kind, &points, &scale)?;
-    let leader_length =
-        if kind == Kind::Distance { d.get(b"LL").and_then(|o| doc.resolve(o).as_f64()).filter(|v| v.is_finite()).unwrap_or(0.0) } else { 0.0 };
+    let leader_length = if kind == Kind::Distance {
+        d.get(b"LL").and_then(|o| doc.resolve(o).as_f64()).filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(-MAX_LEADER_LENGTH, MAX_LEADER_LENGTH))
+    } else {
+        0.0
+    };
     Ok(Measurement {
         page,
         index,

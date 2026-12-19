@@ -995,4 +995,20 @@ fn resetting_offset_to_zero_restores_caption_rect_and_position() {
     let td = content.split(" Td ").next().unwrap();
     let y: f64 = td.split_whitespace().next_back().unwrap().parse().unwrap();
     close(y, zero_y);
+
+    // Without /BS, resetting to 0.0 uses /Border's width (10.0), not the default 1.0.
+    let (r, _) = annot(&d, 0, idx).unwrap();
+    d.update_dict(r, |target| {
+        target.remove(b"BS");
+        target.set(b"Border".to_vec(), nums([0.0, 0.0, 10.0]));
+        target.set(b"LL".to_vec(), Object::Real(25_000.0));
+    })
+    .unwrap();
+    close(list(&d).measurements[idx].leader_length, MAX_LEADER_LENGTH);
+    set_leader_length(&mut d, 0, idx, 0.0).unwrap();
+    let (_, bordered) = annot(&d, 0, idx).unwrap();
+    let bordered_rect: Vec<f64> = bordered.get(b"Rect").unwrap().as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let expected_pad = 5.0 + pdfcraft_annot::appearance::arrow_size(10.0) + 1.0;
+    close(bordered_rect[1], 100.0 - expected_pad);
+    close(bordered_rect[3], 100.0 + expected_pad + 16.0);
 }
