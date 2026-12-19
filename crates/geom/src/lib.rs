@@ -5,8 +5,12 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod page_frame;
 pub mod perspective;
 pub mod quad_points;
+pub mod snap;
+
+pub use page_frame::PageFrame;
 
 /// An axis-aligned rectangle in PDF user space (points).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

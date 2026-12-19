@@ -268,6 +268,18 @@ pub fn tools() -> Vec<ToolDef> {
             }), &["doc", "page"])),
         t("object_list", "List editable objects", "List existing paragraphs, Image/Form artwork and added content once, with source kind/index references, displayed rectangles and document generation. Indexes change when content changes; use generation in object_move to reject stale references.")
             .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc","page"])),
+        t("guides_snap", "Snap a moved box to alignment guides", "Where a box moved to rect on a page lands once it snaps to alignment guides (the desktop canvas does not snap yet): its left, centre and right line up with those of the page and of every paragraph, Image/Form artwork, added item, comment and shown form field widget on the page, and its top, middle and bottom likewise, each axis on its own. The nearest line within tolerance screen pixels at zoom wins; ties go to edges before centres, then to the nearer box, objects before the page. Returns the landed rect, the offset, which axes snapped and the guides to draw, each naming the moved box's edge and the target and edge it lines up with. Leave out the boxes being moved with ignore. For a resize, resize names the edges the handle drags; only they snap and move. Read-only. Rectangles are displayed points from the page's top-left, as object_list gives them.")
+            .ro().with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},
+                "rect":{"type":"array","items":{"type":"number"},"minItems":4,"maxItems":4,"description":"The moved box [x0, y0, x1, y1] before snapping, displayed points."},
+                "ignore":{"type":"array","maxItems":1000,"items":{"type":"object","properties":{
+                    "kind":{"type":"string","enum":["text","image","added","comment","field"]},
+                    "index":{"type":"integer","minimum":1,"description":"text, image or added: index from object_list; comment: index from comment_list."},
+                    "name":{"type":"string","description":"field: the field's full name from form_fields."},
+                    "widget":{"type":"integer","minimum":1,"description":"field: one widget of the field (default every widget)."}},
+                    "required":["kind"],"additionalProperties":false},"description":"Boxes to leave out, usually the ones being moved."},
+                "zoom":{"type":"number","exclusiveMinimum":0,"description":"Screen pixels per point (default 1)."},
+                "tolerance":{"type":"number","minimum":0,"description":"How near a line must be to snap, in screen pixels (default 6)."},
+                "resize":{"type":"array","minItems":1,"maxItems":2,"uniqueItems":true,"items":{"type":"string","enum":["left","right","top","bottom"]},"description":"Snap a resize instead of a move: the edges the handle drags, at most one of left/right and one of top/bottom."}}), &["doc","page","rect"])),
         t("object_move", "Move objects together", "Atomically translate 1–1000 mixed references from object_list (or with all: true every object on the page) by [dx, dy] in displayed points (right/down). Preserves glyph codes, fonts, image data and relative spacing; success is one undo step. Text used as a clipping path and vertical text are refused. A bad/stale reference refuses the entire move.")
             .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},
                 "objects":{"type":"array","minItems":1,"maxItems":1000,"uniqueItems":true,"items":{
