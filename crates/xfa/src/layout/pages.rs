@@ -1,10 +1,11 @@
 #[cfg(test)]
 use super::EMBED_COPIED;
-use super::items::{Item, Page, UNDERLINE_DROP};
+use super::items::{Dash, Item, Page, UNDERLINE_DROP};
 use super::{
     Block, Border, Common, Ctx, Cursor, FlowMark, Font, Frame, Layouter, MAX_DRAW_CHARS, MAX_ITEMS, MAX_MEASURES, MAX_PAGES, Node, PAGE_COUNT_MARK,
     PageRole, Para, Rc, Rect, SomIndices, Views, XfaError, data_path, text,
 };
+use crate::model::Cap;
 
 /// What a break `target` names: an `#id`, or a name or a SOM path whose last segment is one.
 #[derive(Clone, Copy)]
@@ -142,7 +143,14 @@ impl Layouter<'_> {
             if s.face.underline {
                 let w = s.face.width(&s.text);
                 let y = s.baseline + s.face.size * UNDERLINE_DROP;
-                self.push(Item::Line { from: (s.x, y), to: (s.x + w, y), width: (s.face.size * 0.06).max(0.3), color: s.face.color, dashed: false })?;
+                self.push(Item::Line {
+                    from: (s.x, y),
+                    to: (s.x + w, y),
+                    width: (s.face.size * 0.06).max(0.3),
+                    color: s.face.color,
+                    dash: Dash::Solid,
+                    cap: Cap::Butt,
+                })?;
             }
             if !s.text.trim().is_empty() {
                 self.push(Item::Text(s))?;

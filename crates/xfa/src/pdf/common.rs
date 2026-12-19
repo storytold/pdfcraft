@@ -1,4 +1,6 @@
 use super::{Dict, Document, Family, Object, PdfString, Rect, Rounded, Stream};
+use crate::layout::{Dash, Tones};
+use crate::model::Cap;
 
 /// Width and height of a JPEG from its first frame header (SOF0–SOF15, not the DNL/JPG/DAC/DHT
 /// markers). `None` for anything else.
@@ -107,6 +109,34 @@ pub(super) fn all_faces() -> Vec<(&'static str, &'static str)> {
     out
 }
 
+/// The cap and dash operators, each followed by a space, for a stroke `w` wide: none for a
+/// solid line with butt ends. A dash's pattern is what shows, in widths of the line; a round
+/// or square cap reaches half the width past each end of a dash, so each dash is shortened and
+/// each gap widened by the width, which keeps the period and what shows (a dotted line becomes
+/// round or square dots).
+pub(crate) fn stroke_style(dash: Dash, cap: Cap, w: f64) -> String {
+    let mut s = String::from(match cap {
+        Cap::Butt => "",
+        Cap::Round => "1 J ",
+        Cap::Square => "2 J ",
+    });
+    let pattern = dash.pattern();
+    if !pattern.is_empty() {
+        let reach = cap != Cap::Butt;
+        let lengths: Vec<String> = pattern
+            .iter()
+            .enumerate()
+            .map(|(i, u)| match (reach, i % 2 == 0) {
+                (true, true) => n((u * w - w).max(0.0)),
+                (true, false) => n(u * w + w),
+                _ => n(u * w),
+            })
+            .collect();
+        s.push_str(&format!("[{}] 0 d ", lengths.join(" ")));
+    }
+    s
+}
+
 /// The content that draws rounded box `r` on a page `page_h` tall: its fill along its curves,
 /// then its edge inside it. A side a page break cut has no edge.
 pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
@@ -114,20 +144,81 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
     if let Some(color) = r.fill {
         c.push_str(&format!("{} rg {}f\n", rgb(color), outline(r.rect, r.radii, r.inverted, (false, false), page_h)));
     }
-    if let Some((w, color, dashed)) = r.edge {
-        // The edge's centre line, half its width inside the box, so the edge stays in: a corner
-        // curving around the box tightens by as much, and one curving into it widens.
-        let inset = Rect::new(r.rect.x + w / 2.0, r.rect.y + w / 2.0, (r.rect.w - w).max(0.0), (r.rect.h - w).max(0.0));
-        let most = inset.w.min(inset.h) / 2.0;
-        let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
-            (v, _) if v <= 0.0 => 0.0,
-            (v, true) => (v + w / 2.0).min(most),
-            (v, false) => (v - w / 2.0).clamp(0.0, most),
-        });
-        let path = outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h);
-        c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), if dashed { "[2 2] 0 d " } else { "" }));
+    if let Some((w, color, dash)) = r.edge {
+        match r.tones {
+            None => {
+                let path = edge_path(r, w / 2.0, page_h);
+                c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), stroke_style(dash, Cap::Butt, w)));
+            }
+            // As a square box's bevel: the outer half of the edge in the outer step's greys, the
+            // inner half in the inner bevel's. Each tone is clipped to its side of the whole box's
+            // top-right to bottom-left diagonal.
+            Some(Tones { upper, lower, outer, frame }) => {
+                let h = w / 2.0;
+                let style = stroke_style(dash, Cap::Butt, h);
+                let [above, below] = tone_clips(frame, w);
+                for ((up, low), centre) in [(outer, h / 2.0), ((upper, lower), 1.5 * h)] {
+                    let path = edge_path(r, centre, page_h);
+                    for (side, tone) in [(&above, up), (&below, low)] {
+                        let clip = path_of(side, page_h);
+                        c.push_str(&format!("q {clip}W n {} RG {} w {style}{path}S Q\n", rgb(tone), n(h)));
+                    }
+                }
+            }
+        }
     }
     c
+}
+
+/// The parts of the plane above and below the diagonal of `frame` from its top-right to its
+/// bottom-left corner, each as far as a stroke `w` wide around the frame reaches: two
+/// parallelograms on the diagonal itself, so a box that isn't square splits its tones where its
+/// own corners are.
+fn tone_clips(frame: Rect, w: f64) -> [[(f64, f64); 4]; 2] {
+    let (fw, fh) = if frame.w + frame.h > 0.0 { (frame.w, frame.h) } else { (w, w) };
+    // Along the diagonal (to the top-right), past both corners by at least the stroke's reach.
+    let s = if fw + fh > 0.0 { 2.0 * w / (fw + fh) } else { 0.0 };
+    let (vx, vy) = (fw * s, -fh * s);
+    let a = (frame.right() + vx, frame.y + vy);
+    let b = (frame.x - vx, frame.bottom() - vy);
+    // Away from the diagonal, towards the top-left, past the farthest corner and the stroke.
+    let t = 1.0 + s;
+    let (nx, ny) = (-fh * t, -fw * t);
+    [[a, b, (b.0 + nx, b.1 + ny), (a.0 + nx, a.1 + ny)], [a, b, (b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny)]]
+}
+
+/// The path of a line `d` inside rounded box `r`, on a page `page_h` tall: a corner curving
+/// around the box tightens by as much, and one curving into it widens. A side a page break cut
+/// is left out, and the line runs to the cut there.
+fn edge_path(r: &Rounded, d: f64, page_h: f64) -> String {
+    let top = if r.open_top { 0.0 } else { d };
+    let bottom = if r.open_bottom { 0.0 } else { d };
+    let inset = Rect::new(r.rect.x + d, r.rect.y + top, (r.rect.w - 2.0 * d).max(0.0), (r.rect.h - top - bottom).max(0.0));
+    let most = inset.w.min(inset.h) / 2.0;
+    let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
+        (v, _) if v <= 0.0 => 0.0,
+        (v, true) => (v + d).min(most),
+        (v, false) => (v - d).clamp(0.0, most),
+    });
+    outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h)
+}
+
+/// Polygon `points` (top-left based, on a page `page_h` tall) filled in `color`.
+pub(crate) fn polygon(points: &[(f64, f64)], color: [f64; 3], page_h: f64) -> String {
+    if points.len() < 3 {
+        return String::new();
+    }
+    format!("{} rg {}f\n", rgb(color), path_of(points, page_h))
+}
+
+/// The closed path through `points`, ending with a space for the paint operator.
+fn path_of(points: &[(f64, f64)], page_h: f64) -> String {
+    let mut s = String::new();
+    for (i, p) in points.iter().enumerate() {
+        s.push_str(&format!("{} {} {} ", n(p.0), n(page_h - p.1), if i == 0 { "m" } else { "l" }));
+    }
+    s.push_str("h ");
+    s
 }
 
 /// The path around `rect` (top-left based, on a page `page_h` tall) with the corners `radii`
@@ -228,5 +319,81 @@ mod js_string_tests {
         assert_eq!(js_string("yyyy-mm-dd"), "\"yyyy-mm-dd\"");
         assert_eq!(js_string("x\");app.alert(1);//"), "\"x\\\");app.alert(1);//\"");
         assert_eq!(js_string("a\\\nb\u{2028}"), "\"a\\\\\\u000ab\\u2028\"");
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod edge_tests {
+    use super::{Rect, Rounded, rounded, tone_clips};
+    use crate::layout::{Dash, Tones};
+
+    /// Whether `p` is inside convex polygon `poly` (either winding).
+    pub(crate) fn inside(poly: &[(f64, f64)], p: (f64, f64)) -> bool {
+        let sides: Vec<f64> = (0..poly.len())
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+            })
+            .collect();
+        sides.iter().all(|s| *s >= 0.0) || sides.iter().all(|s| *s <= 0.0)
+    }
+
+    /// The points the `m` and `l` operators of `ops` go to.
+    pub(crate) fn path_points(ops: &str) -> Vec<(f64, f64)> {
+        let words: Vec<&str> = ops.split_whitespace().collect();
+        words.windows(3).filter(|w| matches!(w[2], "m" | "l")).map(|w| (w[0].parse().unwrap(), w[1].parse().unwrap())).collect()
+    }
+
+    /// A box wider than tall splits its tones on its own diagonal, and the two parts cover
+    /// everything its edge reaches.
+    #[test]
+    fn a_wide_box_splits_its_tones_on_its_own_diagonal() {
+        let [above, below] = tone_clips(Rect::new(0.0, 0.0, 200.0, 100.0), 20.0);
+        // The diagonal from (200, 0) to (0, 100) is at y 10 where x is 180.
+        assert!(inside(&above, (180.0, 5.0)) && !inside(&below, (180.0, 5.0)), "{above:?} {below:?}");
+        assert!(inside(&below, (180.0, 15.0)) && !inside(&above, (180.0, 15.0)));
+        for corner in [(-20.0, -20.0), (220.0, -20.0)] {
+            assert!(inside(&above, corner), "{corner:?} {above:?}");
+        }
+        for corner in [(220.0, 120.0), (-20.0, 120.0)] {
+            assert!(inside(&below, corner), "{corner:?} {below:?}");
+        }
+    }
+
+    /// A rounded edge cut by a page break runs to the cut in every pass, so its end is square.
+    #[test]
+    fn a_cut_rounded_edge_runs_to_the_cut() {
+        // Each stroke's path starts and ends at the cut, at y 742 on a 792pt page, once on each side.
+        let runs_to_the_cut = |part: &Rounded, strokes: usize| {
+            let ops = rounded(part, 792.0);
+            let lines: Vec<&str> = ops.lines().collect();
+            assert_eq!(lines.len(), strokes, "{ops}");
+            for line in lines {
+                let points = path_points(line.rsplit("W n").next().unwrap());
+                let (first, last) = (points[0], points[points.len() - 1]);
+                assert!((first.1 - 742.0).abs() < 1e-6 && (last.1 - 742.0).abs() < 1e-6, "{line}");
+                let (left, right) = (first.0.min(last.0), first.0.max(last.0));
+                assert!((0.0..10.0).contains(&left) && right > 90.0 && right <= 100.0, "{line}");
+            }
+        };
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let mut part = Rounded {
+            rect,
+            radii: [10.0, 10.0, 0.0, 0.0],
+            inverted: [false; 4],
+            fill: None,
+            edge: Some((2.0, [0.0; 3], Dash::Solid)),
+            tones: Some(Tones { upper: [0.0; 3], lower: [1.0; 3], outer: ([0.0; 3], [0.0; 3]), frame: Rect::new(0.0, 0.0, 100.0, 100.0) }),
+            open_top: false,
+            open_bottom: true,
+        };
+        // Two passes, each in two tones.
+        runs_to_the_cut(&part, 4);
+        part.tones = None;
+        runs_to_the_cut(&part, 1);
+        part.open_bottom = false;
+        part.open_top = true;
+        part.rect = Rect::new(0.0, 50.0, 100.0, 50.0);
+        runs_to_the_cut(&part, 1);
     }
 }
