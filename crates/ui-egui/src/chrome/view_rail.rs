@@ -66,7 +66,9 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     }
     if edit.submitted {
         let typed = view.page_input.clone();
-        view.go_to_typed(&typed, &labels);
+        if !view.go_to_typed(&typed, &labels) && !typed.trim().is_empty() {
+            app.posted_notices.push(craft::ui::notices::PostedNotice::new(tl!("No page matches what you typed")));
+        }
         view.page_input_draft = false;
     }
     if edit.escaped {

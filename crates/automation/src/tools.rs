@@ -28,6 +28,11 @@ fn doc() -> Value {
     json!({ "type": "integer", "minimum": 1, "description": "Document id from doc_open or doc_list." })
 }
 
+/// A PDF object reference as `[number, generation]`.
+fn obj_ref() -> Value {
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2, "description": "[object number, generation]" })
+}
+
 fn pages(what: &str) -> Value {
     json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "description": format!("1-based page numbers {what}.") })
 }
@@ -760,7 +765,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "redact_apply",
             "Apply redactions",
-            "Apply the redaction marks (all, or those on pages): text, images, vectors, comments and form fields under them are removed for good and boxes are drawn in their place. A verification pass fails the operation if anything readable remains. Document metadata (Info entries, the document's and pages' XMP) that repeats the removed text is removed too; when the document XMP goes, identification says what became of its PDF/A and PDF/UA claims (pdfa, pdfua: none, kept when written back in a packet holding only the identification, or lost). still_holding counts the places applying leaves as they are that still hold the removed text: bookmarks (titles), attachments (names, file names, descriptions), comments (text, rich text, subject or author of those that remain) and xmp (XMP on images, fonts, forms, annotations and other objects), with their total; doc_remove_hidden removes them. unsearched: true means the removed text couldn't be searched for, so every such place holding any text is counted. Undoable until saved; the saved file no longer contains the content. The result's save_as is the document's name with _Redacted before the extension (contract.pdf gives contract_Redacted.pdf; a name that already ends in _Redacted is unchanged); pass it to doc_save as path to save under that name.",
+            "Apply the redaction marks (all, or those on pages): text, images, vectors, comments and form fields under them are removed for good and boxes are drawn in their place. A verification pass fails the operation if anything readable remains. Document metadata (Info entries, the document's and pages' XMP) that repeats the removed text is removed too, and so is the document's and pages' XMP that carries a thumbnail (xmp:Thumbnails), a picture of the page as it was; when the document XMP goes, identification says what became of its PDF/A and PDF/UA claims (pdfa, pdfua: none, kept when written back in a packet holding only the identification, or lost). still_holding counts the places applying leaves as they are that still hold the removed text: bookmarks (titles), attachments (names, file names, descriptions), comments (text, rich text, subject or author of those that remain) and xmp (XMP on images, fonts, forms, annotations and other objects), with their total; doc_remove_hidden removes them. unsearched: true means the removed text couldn't be searched for, so every such place holding any text is counted. Undoable until saved; the saved file no longer contains the content. The result's save_as is the document's name with _Redacted before the extension (contract.pdf gives contract_Redacted.pdf; a name that already ends in _Redacted is unchanged); pass it to doc_save as path to save under that name.",
         )
         .destructive()
         .with(schema(json!({ "doc": doc(), "pages": pages("whose marks to apply (default: all)") }), &["doc"])),
@@ -1296,6 +1301,48 @@ pub fn tools() -> Vec<ToolDef> {
             &["doc"],
         )),
         t(
+            "page_scale",
+            "Scale pages to a size",
+            "Scale page contents to a new page size in points: fit (default) shrinks or enlarges the visible page to fit inside the size, centred; fill covers the size, and what overflows is clipped from view but stays in the PDF: it is not deleted or redacted. orientation match (default) turns the size to the page's own orientation as displayed; exact uses it as given. Comments, links, destinations and measuring scales move with the content; geospatial measures are left as they were, and what the scaling left so is listed in the result's repairs. Limits, also listed in the result's notes: content that pops more graphics states than it pushes can escape the scaling, and thumbnails are not rescaled. Undoable.",
+        )
+        .cmd("page.scale")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to scale (default: all)"),
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
+                "mode": { "type": "string", "enum": ["fit", "fill"] },
+                "orientation": { "type": "string", "enum": ["match", "exact"] },
+                "shared_measures": {
+                    "description": "What scaled pages use for a measuring scale that pages left as they are also use: \"split\" (default) gives them a rescaled copy of their own; a list of { measure, use } object references, each a match page_scale_shared_measures lists, points them at that existing scale instead. A use is checked as the list checks its matches, so one that reads as the rescaled copy is taken even when the list stopped before it (matches_complete false); one that does not is refused, with nothing changed.",
+                    "oneOf": [
+                        { "type": "string", "enum": ["split"] },
+                        { "type": "array", "items": { "type": "object", "properties": { "measure": obj_ref(), "use": obj_ref() }, "required": ["measure", "use"], "additionalProperties": false } }
+                    ]
+                },
+            }),
+            &["doc", "width", "height"],
+        )),
+        t(
+            "page_scale_shared_measures",
+            "List measuring scales a scaling would share",
+            "Before page_scale: the measuring scales (rectilinear /Measure dictionaries) that scaling these pages to this size would rescale on some pages while pages left as they are keep using them. Each lists its object reference, ratio, the pages scaled, the pages kept (1-based; the first 20, with kept_count giving them all), the scale factor (null when the pages are scaled by different amounts) and matches: other scales in the document, used by pages left as they are, that read as the rescaled copy to within rounding (same units, origin and number formats, every other factor equal, and the first factor close enough that a length up to 1000 user-space units, and an area up to its square, moves by at most half the step its coordinate, distance and area formats show, so a reading on a rounding boundary can show one step apart; at most 32 per scale, each with its first 20 pages and page_count; matches_complete is false when the search stopped early, at 32 or at its comparison budget, and a scale not listed may then still match). Pages, a size or measuring scales page_scale would refuse are refused here too; the document's security is not checked here (page_scale needs permission to change both the document and its comments). Pass a match to page_scale's shared_measures to reuse it; references hold until the document is next edited or saved. Read-only.",
+        )
+        .ro()
+        .cmd("page.scale")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to scale (default: all)"),
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
+                "mode": { "type": "string", "enum": ["fit", "fill"] },
+                "orientation": { "type": "string", "enum": ["match", "exact"] },
+            }),
+            &["doc", "width", "height"],
+        )),
+        t(
             "doc_header_footer",
             "Add header and footer",
             "Add a header and/or footer to pages. Text boxes: header_left/center/right, footer_left/center/right. Tokens: <<1>> page number, <<n>> page count, <<1 of n>>, <<Page 1 of n>>, <<1/n>>, dates <<m/d/yyyy>> <<yyyy-mm-dd>> <<mmmm d, yyyy>> <<dd.mm.yyyy>> (and more), Bates <<Bates Number#6#1#PREFIX#SUFFIX>>. shrink: true scales the page content down evenly into the room the header and footer leave free, so they don't cover it. font: Helvetica (default), Times or Courier; Thai is drawn from PdfCraft's built-in Thai face beside it (a build without one refuses it). replace: true swaps out every one on those pages. update: an id from doc_header_footers changes that one alone, on its own pages unless pages is given; settings left out go back to their defaults, and the result lists them again (the changed one under a new id). Undoable.",
@@ -1552,7 +1599,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("standards.pdfa")
             .with(schema(json!({ "doc": doc(), "level": { "type": "string", "enum": ["2b", "3b"], "description": "Default 2b." } }), &["doc"])),
-        t("print_readiness", "Print readiness", "Verification only. Reports effective image resolution where each image is drawn (not against the page size), page boxes and bleed past the trim, output intents, fonts that are not embedded, the PDF/A-2b structural result, and the first page whose drawing turns overprint on (or that this isn't proven when the bounded walk stopped short). Does not modify the document, embed fonts, invent a press profile, or check PDF/X.")
+        t("print_readiness", "Print readiness", "Verification only. Reports effective image resolution where each image is drawn (not against the page size), page boxes and bleed past the trim, output intents, fonts that are not embedded, the PDF/A-2b structural result, and the first page whose drawing turns overprint on (or that this isn't proven when the bounded walk stopped short). Does not modify the document, embed fonts, invent a press profile, or check PDF/X. Fails, rather than reporting a clean result, on a document whose objects could not be read.")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),
         t("print_inks", "List inks", "Read only. Every ink a Separation or DeviceN colour space names: its name, whether it is a process ink (Cyan, Magenta, Yellow, Black), the family of each alternate space it is defined with (more than one means the definitions disagree), and the 1-based pages whose resources, forms, patterns, Type 3 fonts or annotation appearances name it. A page counts whether or not its content paints with the ink; an ink no page draws from has no pages. All and None aren't inks. A name's # and any bytes that aren't UTF-8 are written #XX, as in a PDF name. At most 1024 spot inks are listed, the rest counted in dropped; a process ink that is named is always listed, as the limit counts only spot inks. complete is false when a walk stopped at a limit (its allowance, its depth, more than 16 alternates for one ink, or a DeviceN space naming more than 32 colorants, past which its names aren't read); it covers the pages the page tree yields, and a reference to a missing object counts as empty.")
@@ -1845,7 +1892,7 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "line": { "type": "integer", "minimum": 1 },
                     "paragraph": { "type": "integer", "minimum": 1 },
                     "font_resource": { "type": "string", "description": "Paragraphs: source/full page resource or bundled document-font choice from text_fonts (builtin:thai selects the bundled Thai face); also accepts text_font_import resources." },
-                    "ranges": { "type": "array", "maxItems": 1024, "items": { "type": "object", "properties": {"range":{"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2},"font":{"type":"string","enum":["helvetica","times","courier"]},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"font_resource":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0},"color":{"type":"string"},"underline":{"type":"boolean"},"char_spacing":{"type":"number"},"scale":{"type":"number"}},"required":["range"]}, "description":"Disjoint UTF-8 byte ranges in replacement text; unspecified source formatting survives." },
+                    "ranges": { "type": "array", "maxItems": 1024, "items": { "type": "object", "properties": {"range":{"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2},"font":{"type":"string","enum":["helvetica","times","courier"]},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"font_resource":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0},"color":{"type":"string"},"underline":{"type":"boolean"},"char_spacing":{"type":"number"},"scale":{"type":"number"},"rise":{"type":"number","description":"Text rise in points, positive up (superscript), negative down (subscript)."}},"required":["range"]}, "description":"Disjoint UTF-8 byte ranges in replacement text; unspecified source formatting survives." },
                     "text": { "type": "string" },
                     "font": { "type": "string", "enum": ["helvetica", "times", "courier"] },
                     "bold": { "type": "boolean" },
@@ -1864,11 +1911,15 @@ pub fn tools() -> Vec<ToolDef> {
                     "scale": { "type": "number", "description": "Horizontal scale in percent." } }),
                 &["doc", "page"],
             )),
-        t("text_script", "Superscript or subscript", "Format text ▸ Superscript or Subscript on one paragraph (paragraph, from text_paragraphs), or on range [start, end): UTF-8 byte offsets of its editor_text. The characters take the Unicode superscript or subscript forms (2 → ², 2 → ₂; the font must have those glyphs, and extracted text contains them); text already in that script goes back to plain characters. Characters Unicode has no such form for (q, a space) stay unchanged and do not determine the selection's script state. Mixed plain and target-script characters normalize to that script, then to plain text on the next call (H₂2 → H₂₂ → H22); a second toggle does not reconstruct the original mixture. Use Undo to restore the exact prior text. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Refused when no character would change. Undoable. Mathematical minus U+2212 has its own script mapping; ASCII hyphen-minus stays unchanged.")
+        t("text_script", "Superscript or subscript", "Format text ▸ Superscript or Subscript on one paragraph (paragraph, from text_paragraphs), or on range [start, end): UTF-8 byte offsets of its editor_text. By default (mode rise) the text keeps its characters and font and is drawn smaller (0.6 × the size around it) on a raised or lowered baseline (text rise Ts: +0.34 × that size for superscript, −0.18 for subscript; size_ratio, superscript_rise and subscript_drop change these), so Find, copy and extraction still read the plain characters; text whose every run is already in that script goes back to the baseline at the size around it, and a mixed selection takes the script. Mode characters instead converts the characters to their Unicode superscript or subscript forms (2 → ², 2 → ₂; the font must have those glyphs, and extracted text contains them); text already in that script goes back to plain characters. Characters Unicode has no such form for (q, a space) stay unchanged and do not determine the selection's script state. Mixed plain and target-script characters normalize to that script, then to plain text on the next call (H₂2 → H₂₂ → H22); use Undo to restore the exact prior text. Mathematical minus U+2212 has its own mapping; ASCII hyphen-minus stays unchanged. Refused when nothing would change, and in either mode on a paragraph with hidden text (rendering mode 3, an OCR layer) in any of its runs, which is left unchanged rather than drawn. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Undoable.")
             .cmd("edit.edit_text")
             .with(schema(
                 json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "paragraph": { "type": "integer", "minimum": 1 },
                     "script": { "type": "string", "enum": ["superscript", "subscript"] },
+                    "mode": { "type": "string", "enum": ["rise", "characters"], "description": "rise (default): raise or lower the run, characters unchanged. characters: convert to the Unicode superscript or subscript forms." },
+                    "size_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "mode rise: the run's size as a share of the size around it (default 0.6). The PDF standard sets no value." },
+                    "superscript_rise": { "type": "number", "minimum": 0, "maximum": 1, "description": "mode rise: how far a superscript is raised, as a share of the size around it (default 0.34); at least 0.01 to raise text as superscript (any value from 0 clears text already in superscript)." },
+                    "subscript_drop": { "type": "number", "minimum": 0, "maximum": 1, "description": "mode rise: how far a subscript is lowered, as a share of the size around it (default 0.18); at least 0.01 to lower text as subscript (any value from 0 clears text already in subscript)." },
                     "range": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2, "description": "UTF-8 byte offsets [start, end) of the paragraph's editor_text; the whole paragraph when omitted." } }),
                 &["doc", "page", "paragraph", "script"],
             )),

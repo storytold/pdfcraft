@@ -388,6 +388,8 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
+        // A callout has no `/TextBox`: its current text box (`/Rect` less `/RD`) is the floor.
+        None if callout && grow_only => h.max((tb[3] - tb[1]).abs()),
         _ => h,
     };
     let [left, bottom, right, top] = normalize(tb);

@@ -861,6 +861,54 @@ fn form_text_the_standard_fonts_cannot_draw_is_reported() {
     assert!(!render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("standard fonts")));
 }
 
+/// Thai in a dynamic form's own text is drawn from the Thai face, as PdfCraft's other text is:
+/// Type 3 glyphs with a ToUnicode map beside the standard font, with no `?` and no warning. A
+/// Thai sentence longer than its box breaks between letters, never before a vowel or tone mark.
+/// A build without a Thai face reports the text, as any text the standard fonts can't draw.
+#[test]
+fn thai_form_text_is_drawn_from_the_thai_face() {
+    let sentence = "กรุณากรอกข้อมูลให้ครบถ้วนก่อนยื่นคำร้อง";
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<draw w="3in" h="0.3in"><value><text>ชื่อ Name น้ำ</text></value></draw><draw w="0.6in" h="2in"><value><text>{sentence}</text></value></draw>
+</subform></template></xdp:xdp>"##
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let warned = report.warnings.iter().any(|w| w.contains("standard fonts can't draw"));
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        assert!(warned, "{:?}", report.warnings);
+        return;
+    }
+    assert!(!warned, "{:?}", report.warnings);
+    let root = doc.get(doc.root().unwrap());
+    let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
+    let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
+    let page = doc.resolve(&kid).as_dict().unwrap().clone();
+    let contents = doc.resolve(page.get(b"Contents").unwrap());
+    let Object::Stream(c) = &*contents else { panic!("a content stream") };
+    let ops = String::from_utf8_lossy(&c.decoded().unwrap()).into_owned();
+    assert!(ops.contains("/PCTh") && ops.contains("Name") && !ops.contains("(?"), "{ops}");
+    let res = doc.resolve(page.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let thai: Vec<Dict> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCTh")).map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone()).collect();
+    assert_eq!(thai.len(), 1, "one set of Thai fonts for the page");
+    assert_eq!(thai[0].name(b"Subtype"), Some(&b"Type3"[..]));
+    let Object::Stream(map) = &*doc.resolve(thai[0].get(b"ToUnicode").unwrap()) else { panic!("a ToUnicode stream") };
+    let mapped = String::from_utf8_lossy(&map.decoded().unwrap()).into_owned();
+    // น้ำ copies as typed.
+    assert!(mapped.contains("<0E190E490E33>"), "{mapped}");
+    // The sentence is laid out over several lines, each starting on a letter.
+    let form = layout_xml(&xdp).unwrap();
+    let lines: Vec<String> = texts(&form.pages[0]).into_iter().filter(|t| !t.contains("Name")).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.concat(), sentence);
+    assert!(lines.iter().all(|l| !l.starts_with(pdfcraft_fonts::shaped_text::joins_previous)), "{lines:?}");
+    // Nor does one end on a leading vowel (เ แ โ ใ ไ), which is written before its consonant.
+    assert!(lines.iter().all(|l| !l.ends_with(|c: char| ('\u{0E40}'..='\u{0E44}').contains(&c))), "{lines:?}");
+}
+
 /// A template whose page shows objects only on screen (`relevant="-print"`), only in print
 /// (`presence="invisible" relevant="+print"`) and everywhere, as fields and as draws, some of
 /// them inside a screen-only subform. `others` is put in the catalog (its own layers).
@@ -2393,14 +2441,18 @@ fn data_instances_are_added_and_removed_in_the_packet() {
     // Remove the second row: the third's value moves up.
     let mut second = parent.clone();
     second.push(("row".into(), 1));
-    assert!(remove_data_instance(&mut doc, &second).unwrap().written);
+    let removal = remove_data_instance(&mut doc, &second).unwrap();
+    assert!(removal.written);
+    assert_eq!(removal.removed, [second]);
     let data = crate::script::data_of(&doc).unwrap();
     assert_eq!(data.count(&parent, "row"), 3);
     assert_eq!(data.text_at(&p), None, "the row holding 42 is gone");
     // Removing what isn't there is nothing.
     let mut tenth = parent.clone();
     tenth.push(("row".into(), 9));
-    assert!(!remove_data_instance(&mut doc, &tenth).unwrap().written);
+    let skipped = remove_data_instance(&mut doc, &tenth).unwrap();
+    assert!(!skipped.written);
+    assert!(skipped.removed.is_empty());
     // The layout follows the data: three rows of fields.
     let (tpl, _) = parse(&scripted_template()).unwrap();
     rerender(&mut doc, &tpl).unwrap();
