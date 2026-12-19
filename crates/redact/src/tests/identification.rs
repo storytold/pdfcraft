@@ -39,7 +39,7 @@ fn the_identification_of_a_removed_packet_is_written_back() {
     let body = r#"<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/><rdf:Description rdf:about="" xmlns:ua="http://www.aiim.org/pdfua/ns/id/"><ua:part>1</ua:part></rdf:Description><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Bluefin report</dc:title><dc:creator>Ada Lovelace</dc:creator></rdf:Description>"#;
     let mut doc = page(format!("{DOC_XMP_HEAD}{body}{DOC_XMP_TAIL}").as_bytes());
     let (r, text) = redact(&mut doc);
-    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::Kept }, "{r:?}");
+    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::Kept, for_thumbnail: false }, "{r:?}");
     assert_eq!(r.metadata, 1, "{r:?}");
     let text = text.expect("a packet is written back");
     assert!(!text.to_lowercase().contains("bluefin") && !text.contains("Lovelace"), "{text}");
@@ -77,7 +77,7 @@ fn an_identification_that_cannot_be_kept_is_reported_lost() {
     let wordy = r#"<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="Bluefin"/>"#;
     let mut doc = page(format!("{DOC_XMP_HEAD}{wordy}{DOC_XMP_TAIL}").as_bytes());
     let (r, text) = redact(&mut doc);
-    assert_eq!((r.identification, text), (Identification { pdfa: Claim::Lost, pdfua: Claim::None }, None), "{r:?}");
+    assert_eq!((r.identification, text), (Identification { pdfa: Claim::Lost, pdfua: Claim::None, for_thumbnail: false }, None), "{r:?}");
 
     let latin1 = [
         DOC_XMP_HEAD.as_bytes(),
@@ -87,7 +87,7 @@ fn an_identification_that_cannot_be_kept_is_reported_lost() {
     .concat();
     let mut doc = page(&latin1);
     let (r, text) = redact(&mut doc);
-    assert_eq!((r.identification, text), (Identification { pdfa: Claim::None, pdfua: Claim::Lost }, None), "{r:?}");
+    assert_eq!((r.identification, text), (Identification { pdfa: Claim::None, pdfua: Claim::Lost, for_thumbnail: false }, None), "{r:?}");
     assert!(r.identification.lost());
 }
 
@@ -110,7 +110,7 @@ fn unsearched_text_keeps_only_one_character_codes() {
     let mut doc = Document::open(Arc::new(Pdf::new().objs(objs).build())).unwrap();
     mark(&mut doc, 0, &[[5.0, 95.0, 200.0, 110.0]], "");
     let r = apply(&mut doc, None).unwrap();
-    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::None }, "{r:?}");
+    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::None, for_thumbnail: false }, "{r:?}");
     let xmp = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"Metadata").cloned()).unwrap();
     let text = crate::metadata::xmp_text(&doc, &xmp).unwrap();
     assert!(text.contains("<pdfaid:part>4</pdfaid:part>") && !text.contains("2020") && !text.contains("Annual"), "{text}");
@@ -123,7 +123,7 @@ fn the_extension_schema_is_left_out_when_it_uses_a_redacted_word() {
     let body = r#"<rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="U"/><rdf:Description rdf:about="" xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/" pdfuaid:part="1"/><rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Schema notes</dc:title></rdf:Description>"#;
     let mut doc = page(format!("{DOC_XMP_HEAD}{body}{DOC_XMP_TAIL}").as_bytes());
     let s = crate::metadata::scrub_within(&mut doc, &["SCHEMA".into()], true, 1 << 28).unwrap();
-    assert_eq!(s.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::Lost });
+    assert_eq!(s.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::Lost, for_thumbnail: false });
     let xmp = doc.get(doc.root().unwrap()).as_dict().and_then(|c| c.get(b"Metadata").cloned()).unwrap();
     let text = crate::metadata::xmp_text(&doc, &xmp).unwrap();
     assert!(!text.to_lowercase().contains("schema") && text.contains("<pdfaid:conformance>U</pdfaid:conformance>"), "{text}");

@@ -52,6 +52,9 @@ pub struct Identification {
     pub pdfa: Claim,
     /// PDF/UA (`pdfuaid`: part, and revision when present).
     pub pdfua: Claim,
+    /// The packet went for a thumbnail it carried (a picture of the page before the marks), not for redacted text it
+    /// held (#10395).
+    pub for_thumbnail: bool,
 }
 
 impl Identification {
@@ -72,14 +75,16 @@ pub(crate) fn keep(doc: &Document, xmp: &Object, search: &Search) -> (Identifica
             if has(ns.as_bytes()) || has(prefix) { Claim::Lost } else { Claim::None }
         };
         let id = match &*doc.resolve(xmp) {
-            Object::Stream(s) => Identification { pdfa: seen(&s.raw, PDFA_ID, b"pdfaid:"), pdfua: seen(&s.raw, PDFUA_ID, b"pdfuaid:") },
+            Object::Stream(s) => {
+                Identification { pdfa: seen(&s.raw, PDFA_ID, b"pdfaid:"), pdfua: seen(&s.raw, PDFUA_ID, b"pdfuaid:"), ..Identification::default() }
+            }
             _ => Identification::default(),
         };
         return (id, None);
     };
     let Some(found) = read(&text) else {
         let seen = |ns: &str, prefix: &str| if text.contains(ns) || text.contains(prefix) { Claim::Lost } else { Claim::None };
-        return (Identification { pdfa: seen(PDFA_ID, "pdfaid:"), pdfua: seen(PDFUA_ID, "pdfuaid:") }, None);
+        return (Identification { pdfa: seen(PDFA_ID, "pdfaid:"), pdfua: seen(PDFUA_ID, "pdfuaid:"), ..Identification::default() }, None);
     };
     // A value is kept when it is a valid code and doesn't hold the removed text. One letter or
     // digit can't be a term, so it is kept even when everything counts as holding the text.

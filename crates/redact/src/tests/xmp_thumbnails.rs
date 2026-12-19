@@ -63,7 +63,8 @@ fn a_catalog_xmp_thumbnail_does_not_survive_apply() {
     let r = apply(&mut doc, None).unwrap();
     assert!(r.glyphs > 0, "{r:?}");
     assert_eq!(r.metadata, 1, "the catalog packet is counted: {r:?}");
-    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::None }, "{r:?}");
+    // The packet went for its thumbnail: the page's text held the marker, the packet didn't (#10395).
+    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::None, for_thumbnail: true }, "{r:?}");
 
     let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!has(&saved, PICTURE) && !has(&saved, "xmpGImg"), "the thumbnail is in the saved file");
