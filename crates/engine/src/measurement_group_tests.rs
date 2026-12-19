@@ -76,6 +76,7 @@ fn with_grouped_measurement() -> (Session, DocId) {
         style: Style::default(),
         label: "Wall".into(),
         author: AUTHOR.into(),
+        leader_length: 0.0,
     };
     s.apply(id, Edit::AddMeasurement(m)).unwrap();
     s.apply(id, Edit::MeasurementGroup(GroupEdit::Add { name: "Plan".into() })).unwrap();
