@@ -113,6 +113,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             .accept_stays_open(true)
             .extra_buttons(extras)
             .show(ui, |ui, _, d| {
+                ui.set_min_width(ui.available_width().min(640.0));
                 match d.step {
                     SignStep::Choose => choose(ui, d, ids, &mut asked),
                     SignStep::Configure => configure(ui, d, &mut asked),
