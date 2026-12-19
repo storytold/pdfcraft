@@ -210,16 +210,15 @@ fn unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
 }
 
-/// Escapes `s` for XML text, dropping the characters XML 1.0 forbids (C0 controls other than tab,
-/// line feed and carriage return, and U+FFFE/U+FFFF).
+/// Drops characters XML 1.0 forbids (C0 controls other than tab, line feed and carriage return,
+/// and U+FFFE/U+FFFF).
+pub(crate) fn strip_xml_illegal(s: &str) -> String {
+    s.chars().filter(|c| (*c >= '\u{20}' || matches!(c, '\t' | '\n' | '\r')) && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect()
+}
+
+/// Escapes `s` for XML text, dropping the characters XML 1.0 forbids.
 fn esc(s: &str) -> String {
-    s.chars()
-        .filter(|c| (*c >= '\u{20}' || matches!(c, '\t' | '\n' | '\r')) && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
-        .collect::<String>()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    strip_xml_illegal(s).replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// A PDF date (`D:YYYYMMDDHHmmSSOHH'mm'`) as an XMP (ISO 8601) date.

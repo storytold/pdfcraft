@@ -2548,6 +2548,24 @@ fn xmp_packet_drops_xml_illegal_characters_from_info() {
     assert_eq!(xmp::value(&packet, "dc:title").as_deref(), Some("AB"));
 }
 
+/// #9924: convert() strips XML-illegal control characters from /Info so verify() does not report
+/// an unfixable 6.6.3 title mismatch against the sanitized XMP dc:title.
+#[test]
+fn convert_strips_xml_illegal_characters_from_info_so_verify_passes() {
+    let mut doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [] /Count 0 >>",
+            "<< /Title <410142> /Author <410142> /Subject <410142> /Keywords <410142> /Producer <410142> /Creator <410142> >>",
+        ],
+        "/Info 3 0 R",
+    );
+    let report = convert(&mut doc, Level::A2b).unwrap();
+    let title_mismatch = report.remaining.iter().any(|i| i.clause == "6.6.3");
+    assert!(!title_mismatch, "convert() must not leave a 6.6.3 title mismatch: {:?}", report.remaining);
+    assert_eq!(info(&doc, "Title").as_deref(), Some("AB"));
+}
+
 /// A content stream of unclosed `[` (PDFBOX-4623 `poppler-43279-0.pdf` holds 7.3 MB of them) is
 /// read in time that grows with its length, not its square, and what follows the run is still
 /// read: here, a fill in DeviceRGB, found as device colour and not as content left unread.
