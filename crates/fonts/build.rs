@@ -3,8 +3,10 @@
 //! the local checkout (no network). On wasm32 it embeds only the UI faces (BIZ UDPGothic Regular
 //! and any `Arab`, `Telu`, `Hebr`, `Thai` or `Deva` face), to keep the web build within hosting
 //! limits (Cloudflare Pages: 25 MiB per file). Native builds also read the optional
-//! `fonts/simplified-chinese-manifest.txt` (LXGW WenKai Lite); it is never embedded on wasm.
-//! `CRAFT_FONTS_REQUIRED` makes both the checkout and that native manifest required.
+//! `fonts/simplified-chinese-manifest.txt` (LXGW WenKai Lite) and the optional
+//! `fonts/hebrew-manifest.txt` (document Hebrew faces); neither is embedded on wasm.
+//! `CRAFT_FONTS_REQUIRED` makes both the checkout and the Chinese native manifest required
+//! (`fonts/hebrew-manifest.txt` remains optional and logs a warning if missing or malformed).
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -35,12 +37,13 @@ fn main() {
     }
 }
 
-/// The main manifest, plus the native-only Simplified Chinese manifest. The latter is optional
-/// for ordinary builds and required when `CRAFT_FONTS_REQUIRED` is set, so a required build can
-/// never pass the Chinese UI tests only by skipping them.
+/// The main manifest, plus the native-only Simplified Chinese and optional Hebrew manifests. The
+/// Chinese manifest is optional for ordinary builds and required when `CRAFT_FONTS_REQUIRED` is
+/// set, so a required build can never pass the Chinese UI tests only by skipping them.
 fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> {
     let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
-    let mut out = manifest(dir, &dir.join("fonts/manifest.txt"), wasm, false)?;
+    let mut seen_file_scripts = std::collections::HashSet::new();
+    let mut out = manifest_dedup(dir, &dir.join("fonts/manifest.txt"), wasm, false, &mut seen_file_scripts)?;
     if !wasm {
         let chinese = dir.join("fonts/simplified-chinese-manifest.txt");
         println!("cargo::rerun-if-changed={}", chinese.display());
@@ -49,7 +52,7 @@ fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> 
                 return Err(format!("{}: CRAFT_FONTS_REQUIRED is set but the simplified-Chinese font manifest is missing", chinese.display()));
             }
             Ok(false) => {}
-            Ok(true) => match manifest(dir, &chinese, false, required) {
+            Ok(true) => match manifest_dedup(dir, &chinese, false, required, &mut seen_file_scripts) {
                 Ok(entries) => out.push_str(&entries),
                 // A broken optional addition must never discard the main Japanese/symbol/RTL faces.
                 Err(e) if required => return Err(e),
@@ -57,6 +60,16 @@ fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> 
             },
             Err(e) if required => return Err(format!("{}: {e}", chinese.display())),
             Err(e) => println!("cargo::warning=skipping optional Chinese fonts: {}: {e}", chinese.display()),
+        }
+        let hebrew = dir.join("fonts/hebrew-manifest.txt");
+        println!("cargo::rerun-if-changed={}", hebrew.display());
+        match hebrew.try_exists() {
+            Ok(false) => {}
+            Ok(true) => match manifest_dedup(dir, &hebrew, false, false, &mut seen_file_scripts) {
+                Ok(entries) => out.push_str(&entries),
+                Err(e) => println!("cargo::warning=skipping optional Hebrew fonts: {e}"),
+            },
+            Err(e) => println!("cargo::warning=skipping optional Hebrew fonts: {}: {e}", hebrew.display()),
         }
     }
     Ok(out)
@@ -67,10 +80,23 @@ fn craft_fonts(dir: &std::path::Path, required: bool) -> Result<String, String> 
 /// `strict_cap` is set for the required native Simplified Chinese manifest: a face that does not
 /// fit its cap must fail the build rather than be silently left out, so a required build cannot
 /// pass without the Chinese face it promises.
+#[cfg_attr(not(test), allow(dead_code))]
 fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool, strict_cap: bool) -> Result<String, String> {
+    let mut seen_file_scripts = std::collections::HashSet::new();
+    manifest_dedup(dir, manifest, wasm, strict_cap, &mut seen_file_scripts)
+}
+
+fn manifest_dedup(
+    dir: &std::path::Path,
+    manifest: &std::path::Path,
+    wasm: bool,
+    strict_cap: bool,
+    seen_file_scripts: &mut std::collections::HashSet<(String, String)>,
+) -> Result<String, String> {
     println!("cargo::rerun-if-changed={}", manifest.display());
     let text = std::fs::read_to_string(manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let entries = craft_fonts_build::parse_manifest(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let mut local_seen = seen_file_scripts.clone();
     let mut out = String::new();
     // A required native Chinese manifest must add the Hans face itself, not merely some other
     // CJK face that happens to fit: otherwise CRAFT_FONTS_REQUIRED would pass while the promised
@@ -102,10 +128,15 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool, stric
         if wasm && !web_face {
             continue;
         }
+        let new_scripts: Vec<&str> =
+            entry.scripts.iter().map(String::as_str).filter(|s| !s.is_empty() && local_seen.insert((file.to_string(), (*s).to_string()))).collect();
+        if new_scripts.is_empty() {
+            continue;
+        }
         has_hans |= cjk_scripts::has_script_tag(&entry.scripts, "Hans");
         let path = dir.join(file).canonicalize().map_err(|e| format!("{file}: {e}"))?;
         println!("cargo::rerun-if-changed={}", path.display());
-        let scripts: Vec<String> = entry.scripts.iter().map(|s| format!("{s:?}")).collect();
+        let scripts: Vec<String> = new_scripts.into_iter().map(|s| format!("{s:?}")).collect();
         let _ = writeln!(
             out,
             "    EmbeddedFace {{ family: {family:?}, style: {style:?}, scripts: &[{}], index: {}, bytes: include_bytes!({:?}), role: {:?} }},",
@@ -121,6 +152,7 @@ fn manifest(dir: &std::path::Path, manifest: &std::path::Path, wasm: bool, stric
             manifest.display()
         ));
     }
+    *seen_file_scripts = local_seen;
     Ok(out)
 }
 
@@ -146,6 +178,53 @@ mod manifest_tests {
         assert!(manifest(&root, &path, false, true).unwrap().contains("EmbeddedFace {"));
         std::fs::remove_file(root.join("face.ttf")).unwrap();
         assert!(manifest(&root, &path, false, true).is_err(), "a missing Hans asset cannot satisfy required input");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Regression test: on wasm, a non-web manifest row for a font file must not prevent a later
+    /// web-eligible (`Hebr`) row for the same file from being emitted.
+    #[test]
+    fn wasm_manifest_dedup_records_only_emitted_files() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-wasm-dedup-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("face.ttf"), b"synthetic manifest fixture").unwrap();
+        let path = root.join("manifest.txt");
+        std::fs::write(
+            &path,
+            "Fixture | Regular | face.ttf | Latn | OFL-1.1 | OFL.txt | 00 | fixture\n\
+             Fixture | Regular | face.ttf | Hebr,Latn | OFL-1.1 | OFL.txt | 00 | fixture\n",
+        )
+        .unwrap();
+        let emitted = manifest(&root, &path, true, false).unwrap();
+        assert!(emitted.contains("EmbeddedFace {"), "Hebr row must still be emitted on wasm");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Regression test: a failed optional manifest must not mutate `seen_file_scripts`, and a
+    /// duplicate file row on native builds preserves new script tags (`Hebr`).
+    #[test]
+    fn native_manifest_dedup_is_transactional_and_preserves_new_script_tags() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-native-dedup-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("face.ttf"), b"synthetic manifest fixture").unwrap();
+
+        let bad = root.join("bad-manifest.txt");
+        std::fs::write(&bad, "Fixture | Regular | face.ttf | Hebr | OFL-1.1 | OFL.txt | 00 | fixture\nmalformed line\n").unwrap();
+        let mut seen = std::collections::HashSet::new();
+        assert!(manifest_dedup(&root, &bad, false, false, &mut seen).is_err());
+        assert!(seen.is_empty(), "failed manifest must not commit deduplication state");
+
+        let main = root.join("manifest.txt");
+        std::fs::write(&main, "Fixture | Regular | face.ttf | Latn | OFL-1.1 | OFL.txt | 00 | fixture\n").unwrap();
+        let first = manifest_dedup(&root, &main, false, false, &mut seen).unwrap();
+        assert!(first.contains("&[\"Latn\"]"));
+
+        let hebrew = root.join("hebrew-manifest.txt");
+        std::fs::write(&hebrew, "Fixture | Regular | face.ttf | Hebr,Latn | OFL-1.1 | OFL.txt | 00 | fixture\n").unwrap();
+        let second = manifest_dedup(&root, &hebrew, false, false, &mut seen).unwrap();
+        assert!(second.contains("&[\"Hebr\"]"), "new Hebr script tag must be preserved: {second}");
+        assert!(!second.contains("\"Latn\""), "already-emitted Latn script tag should be deduplicated: {second}");
+
         std::fs::remove_dir_all(root).unwrap();
     }
 }
