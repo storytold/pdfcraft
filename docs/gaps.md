@@ -464,3 +464,7 @@ update the numbers.
 | 2026-10-10 | minor | Removed the alpha markers: with the cross-app gate rule, gaps 1 and 8 are partial sub-cases, not blockers; stage alpha |
 | 2026-10-10 | minor | Marked the alpha blockers (gap 1 and the Office part of gap 8) after the core-workflow gate put the stage at pre-alpha |
 | 2026-10-10 | major | Created. Ranked 24 gaps from the 2026-10-10 re-measure, the open GitHub issues and the former ROADMAP.md §Where we're lacking and where we're going (renderer, hardening, fidelity, editing, Pro workflows, 1.0 polish), which this file replaces |
+
+### Read out loud
+
+Local reading uses Windows WinRT, macOS system voices or Linux espeak-ng. The viewer and CLI/MCP expose bounded page selection and playback controls. Semantic reading order, physical macOS playback validation and FreeBSD/web playback remain open. See [Read out loud](read-aloud.md).

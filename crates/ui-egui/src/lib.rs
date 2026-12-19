@@ -106,6 +106,7 @@ pub(crate) mod icons;
 pub(crate) mod notices;
 mod persist;
 mod platform;
+pub mod read_aloud;
 #[cfg(not(target_arch = "wasm32"))]
 mod script_dialog;
 mod state;
@@ -233,6 +234,7 @@ struct OpeningNotice {
 }
 
 pub struct PdfCraftApp {
+    pub read_aloud: read_aloud::ReadAloud,
     /// The app's services: jobs, files, settings sections, commands. Every queue is built from it.
     pub(crate) host: std::sync::Arc<craft::host::Host>,
     host_date_language: Option<String>,
