@@ -344,8 +344,13 @@ impl Layouter<'_> {
             return 0.0;
         }
         let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
-        let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
+        let value = bound.and_then(|d| d.text_field_value_at(&data_path(self.tpl, &ctx.som))).or_else(|| {
+            f.value.plain().map(|mut text| {
+                text.truncate(text.trim_end().len());
+                text
+            })
+        });
+        let Some(value) = value.filter(|t| !t.is_empty()) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps
         // where it is drawn.
@@ -356,7 +361,7 @@ impl Layouter<'_> {
         let padding = if f.access == Access::NonInteractive { 0.0 } else { 4.0 };
         let w = (inner_w - beside - f.ui_margin.horizontal() - padding).max(1.0);
         let font = ctx.font.apply(&f.common.font);
-        text::measure_height(&text::plain(value.trim_end()), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
+        text::measure_height(&text::plain(&value), w, &ctx.para, &Self::field_text_face(f, &font), &|_, _| String::new())
     }
 
     /// The height of an exclusion group's fields at `inner_w`, by the group's layout: stacked

@@ -120,6 +120,28 @@ impl DataNode {
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
     }
 
+    /// A plain text field's bound value (XFA 3.3 pp. 138, 146). A leaf that exists supplies
+    /// its exact text, including an empty string or whitespace. An empty data group remains
+    /// distinct from an empty leaf.
+    pub(crate) fn text_field_value_at(&self, path: &[(String, usize)]) -> Option<String> {
+        let value = self.value_at(path)?;
+        if !value.trim().is_empty() {
+            return Some(value);
+        }
+        let node = self.get(path)?;
+        (!node.group && node.children.is_empty()).then_some(value)
+    }
+
+    /// The initial data value read by a widget or the script form tree. Typed controls
+    /// retain their existing conversion of blank and space-padded inputs.
+    pub(crate) fn field_value_at(&self, path: &[(String, usize)], field: &Field) -> Option<String> {
+        if field.ui == Ui::TextEdit {
+            self.text_field_value_at(path)
+        } else {
+            self.value_at(path).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+        }
+    }
+
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.
     pub(crate) fn holds_picks(&self) -> bool {
         !self.children.is_empty() && self.children.iter().all(|c| c.name == "value")
