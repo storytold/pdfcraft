@@ -4797,6 +4797,75 @@ fn hidden_ocmd_ve_with_unlisted_or_indirect_operand_falls_back_to_policy() {
 }
 
 #[test]
+fn hidden_ocmd_malformed_ve_uses_decisive_policy_and_depth_limit_32() {
+    use crate::sanitize::{Hidden, remove_hidden};
+
+    fn nested_not(leaf: ObjRef, levels: usize) -> Object {
+        let mut expr = Object::Ref(leaf);
+        for _ in 0..levels {
+            expr = Object::Array(vec![Object::name("Not"), expr]);
+        }
+        expr
+    }
+
+    // Object 7: listed G_on (ON)
+    // Object 8: listed G_off (OFF)
+    // Object 9: /MC0 -> /OCGs [7] /P /AnyOn /VE [/Or 10 0 R] (10 = [/Not 8 0 R], indirect -> malformed, /AnyOn keeps visible)
+    // Object 10: indirect nested expression [/Not 8 0 R]
+    // Object 11: /MC1 -> /OCGs [7] /P /AnyOn /VE with 33 nested Not around 7 (depth 32, valid -> odd Not hides G_on)
+    // Object 12: /MC2 -> /OCGs [7] /P /AnyOn /VE with 34 nested Not around 7 (depth 33 > 32, malformed -> /AnyOn keeps visible)
+    let mut doc = one_page(
+        concat!(
+            "/OC /MC0 BDC BT /F1 12 Tf 72 720 Td (VISIBLE-POLICY-FALLBACK) Tj ET EMC\n",
+            "/OC /MC1 BDC BT /F1 12 Tf 72 640 Td (SECRET-DEPTH-32) Tj ET EMC\n",
+            "/OC /MC2 BDC BT /F1 12 Tf 72 560 Td (VISIBLE-DEPTH-33) Tj ET EMC\n",
+        )
+        .as_bytes(),
+        "/Properties << /MC0 9 0 R /MC1 11 0 R /MC2 12 0 R >>",
+        vec![
+            b"<< /Type /OCG /Name (G_on) >>".to_vec(),
+            b"<< /Type /OCG /Name (G_off) >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn /VE [/Or 10 0 R] >>".to_vec(),
+            b"[/Not 8 0 R]".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+            b"<< /Type /OCMD /OCGs [7 0 R] /P /AnyOn >>".to_vec(),
+        ],
+    );
+    doc.update_dict(ObjRef::new(11, 0), |d| {
+        d.set(b"VE".to_vec(), nested_not(ObjRef::new(7, 0), 33));
+    })
+    .unwrap();
+    doc.update_dict(ObjRef::new(12, 0), |d| {
+        d.set(b"VE".to_vec(), nested_not(ObjRef::new(7, 0), 34));
+    })
+    .unwrap();
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |d| {
+        d.set(
+            b"OCProperties".to_vec(),
+            Object::Dict(Dict::from_iter([
+                (b"OCGs".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                (
+                    b"D".to_vec(),
+                    Object::Dict(Dict::from_iter([
+                        (b"Order".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(7, 0)), Object::Ref(ObjRef::new(8, 0))])),
+                        (b"OFF".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(8, 0))])),
+                    ])),
+                ),
+            ])),
+        );
+    })
+    .unwrap();
+
+    remove_hidden(&mut doc, &[Hidden::HiddenLayers]).unwrap();
+    let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = pdfcraft_edit::text_lines(&saved, 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("VISIBLE-POLICY-FALLBACK"), "explicit /AnyOn fallback must keep visible content: {text}");
+    assert!(!text.contains("SECRET-DEPTH-32"), "33 nested arrays (depth 32) must still be evaluated and hidden: {text}");
+    assert!(text.contains("VISIBLE-DEPTH-33"), "34 nested arrays (depth 33 > 32) must fall back to /AnyOn and stay visible: {text}");
+}
+
+#[test]
 fn redacting_an_xfa_field_drops_the_xfa_packet_so_its_value_cannot_survive() {
     // A static AcroForm+XFA form whose field value lives both in the widget /V and in the XFA
     // datasets packet (Designer-style /XFA array). Redacting the widget must delete the field and
