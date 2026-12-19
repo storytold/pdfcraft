@@ -619,6 +619,9 @@ fn ballot_square(word: &Word) -> Option<[f64; 4]> {
 /// Charge before checking alignment, including borders that produce no fields.
 const MAX_BORDER_VISITS: usize = 64 * MAX_DETECTION_BOXES;
 
+/// Limit repeated label scans for rules, including rejected and duplicate candidates.
+const MAX_RULE_LABEL_PAIRS: usize = MAX_DETECTION_BOXES * MAX_DETECTION_BOXES;
+
 fn visit_border(remaining: &mut usize) -> Option<()> {
     *remaining = remaining.checked_sub(1)?;
     #[cfg(test)]
@@ -626,16 +629,19 @@ fn visit_border(remaining: &mut usize) -> Option<()> {
     Some(())
 }
 
-/// Seek past excluded strokes before applying the per-search limit.
-fn borders_in(borders: &[[f64; 4]], skip: impl Fn(&[f64; 4]) -> bool, top: f64) -> impl Iterator<Item = &[f64; 4]> {
-    let start = borders.partition_point(skip);
-    borders[start..].iter().take_while(move |b| b[1] <= top).take(MAX_DETECTION_BOXES)
+/// The height index tells us whether unexamined borders remain in range. Exactly
+/// filling the allowance is safe if the next border is outside the search window.
+fn borders_in(borders: &[[f64; 4]], skip: impl Fn(&[f64; 4]) -> bool, top: f64) -> (&[[f64; 4]], bool) {
+    let rest = &borders[borders.partition_point(skip)..];
+    let count = rest.partition_point(|b| b[1] <= top);
+    (&rest[..count.min(MAX_DETECTION_BOXES)], count > MAX_DETECTION_BOXES)
 }
 
 fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: &[Word], remaining: &mut usize) -> Option<[f64; 4]> {
     let [left, y, right, _] = r;
     // Skip both strokes of a double border. Even a short row must constrain the field.
-    let mut higher = borders_in(borders, |b| b[1] <= y + 3.0, y + 60.0);
+    let (window, truncated) = borders_in(borders, |b| b[1] <= y + 3.0, y + 60.0);
+    let mut higher = window.iter();
     let mut above = None;
     for b in higher.by_ref() {
         visit_border(remaining)?;
@@ -643,6 +649,9 @@ fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: 
             above = Some(b);
             break;
         }
+    }
+    if above.is_none() && truncated {
+        return None;
     }
     let top = above.map_or(y + 17.0, |b| (y + 17.0).min(b[1] - 1.0));
     let rect = [left, y + 1.0, right, top];
@@ -706,6 +715,7 @@ fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: 
 /// order, and check-box labelling considers at most that many drawn/existing rectangles and glyphs combined.
 /// Rule and underscore searches share a page limit on border visits. After exhaustion,
 /// explicit blanks remain eligible and no further rule fields are proposed.
+/// A separate page limit bounds rule-label pairs for overlap, caption and naming passes.
 /// Limits apply before pairwise comb/overlap/label work, not just to accepted candidates. This
 /// heuristic can return a partial set on unusually complex pages, like raster shape detection;
 /// the retained candidates are still returned in reading order. Every existing widget remains
@@ -735,8 +745,9 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
         let h = (top - y).max(10.0);
         let end = y + (h * 1.4).clamp(12.0, 22.0);
         // Don't expand an underscore run through a shared border into the next row.
-        let mut ceiling = end;
-        for r in borders_in(&borders, |r| r[1] < top, end) {
+        let (window, truncated) = borders_in(&borders, |r| r[1] < top, end);
+        let mut ceiling = if truncated { top } else { end };
+        for r in window {
             if visit_border(&mut remaining).is_none() {
                 // Keep the explicit blank, but don't expand it through an unchecked border.
                 ceiling = top;
@@ -798,13 +809,16 @@ pub fn detect(words: &[Word], shapes: &Shapes, existing: &[[f64; 4]], taken: &[S
         }
     }
     occupied.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut label_pairs = MAX_RULE_LABEL_PAIRS;
     for r in &shapes.rules {
-        if remaining == 0 {
+        if remaining == 0 || labels.len() > label_pairs {
             break;
         }
         if r[2] - r[0] < 40.0 {
             continue;
         }
+        // Reserve a whole label set before validating or naming this rule.
+        label_pairs -= labels.len();
         let Some(rect) = rule_field(*r, &borders, &occupied, &labels, &mut remaining) else { continue };
         let l = label_for(&labels, rect);
         push(Kind::Text, rect, l, &mut out);
@@ -881,6 +895,7 @@ mod work_bound_tests {
     #[test]
     fn dense_rules_share_a_page_allowance() {
         let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 52.0, 110.0, 52.0]; 100] };
+        let lower_count = shapes.rules.len();
         // Every lower rule has a full window of unrelated borders to its right.
         shapes.rules.extend(std::iter::repeat_n([150.0, 74.0, 250.0, 74.0], MAX_DETECTION_BOXES));
         BORDER_VISITS.set(0);
@@ -888,10 +903,30 @@ mod work_bound_tests {
         let visits = BORDER_VISITS.get();
         assert!(!fields.is_empty());
         assert!(visits > MAX_DETECTION_BOXES && visits <= MAX_BORDER_VISITS);
-        shapes.rules.extend_from_within(..);
+        // Double the queries without changing a complete window into a truncated one.
+        shapes.rules.extend_from_within(..lower_count);
         BORDER_VISITS.set(0);
         assert_eq!(detect(&[], &shapes, &[], &[]), fields);
         assert!(BORDER_VISITS.get() <= MAX_BORDER_VISITS);
+    }
+
+    #[test]
+    fn repeated_captions_have_bounded_label_comparisons() {
+        let mut words = vec![Word { text: "Other".into(), rect: [150.0, 64.0, 175.0, 72.0] }; MAX_DETECTION_BOXES];
+        words[0] = Word { text: "Member".into(), rect: [15.0, 64.0, 39.0, 72.0] };
+        words[1] = Word { text: "Heading".into(), rect: [15.0, 75.0, 58.0, 84.0] };
+        let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 74.0, 110.0, 74.0]] };
+        shapes.rules.resize(MAX_DETECTION_BOXES + 1, [10.0, 52.0, 110.0, 52.0]);
+        COMPARISONS.set(0);
+        let fields = detect(&words, &shapes, &[], &[]);
+        let comparisons = COMPARISONS.get();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "Member");
+        assert!(comparisons > 0);
+        shapes.rules.extend_from_within(..);
+        COMPARISONS.set(0);
+        assert_eq!(detect(&words, &shapes, &[], &[]), fields);
+        assert_eq!(COMPARISONS.get(), comparisons);
     }
 
     #[test]
@@ -1077,6 +1112,31 @@ mod printed_form_tests {
 
     fn rule(y: f64) -> [f64; 4] {
         [10.0, y, 110.0, y]
+    }
+
+    #[test]
+    fn truncated_rule_search_skips_only_the_unverified_field() {
+        let mut shapes = Shapes { boxes: vec![], rules: vec![rule(52.0), rule(63.0)] };
+        let unrelated = [150.0, 56.0, 250.0, 56.0];
+        shapes.rules.extend(std::iter::repeat_n(unrelated, MAX_DETECTION_BOXES - 1));
+        let column = |s: &Shapes| detect(&[], s, &[], &[]).into_iter().filter(|f| f.rect[0] < 110.0).collect::<Vec<_>>();
+        let complete = column(&shapes);
+        assert_eq!(complete.len(), 2);
+        assert!(complete[1].rect[3] < 63.0);
+        shapes.rules.push(unrelated);
+        assert_eq!(column(&shapes), complete[..1]);
+    }
+
+    #[test]
+    fn truncated_underscore_search_keeps_the_original_blank() {
+        let words = [word("____", [15.0, 42.0, 55.0, 52.0])];
+        let unrelated = [150.0, 53.0, 250.0, 53.0];
+        let mut shapes = Shapes { boxes: vec![], rules: vec![unrelated; MAX_DETECTION_BOXES] };
+        // A full window with nothing more in range is still a complete search.
+        let blank = |s: &Shapes| detect(&words, s, &[], &[]).into_iter().find(|f| f.rect[0] == words[0].rect[0]).expect("underscore").rect;
+        assert!(blank(&shapes)[3] > words[0].rect[3]);
+        shapes.rules.push(rule(54.0));
+        assert_eq!(blank(&shapes), words[0].rect);
     }
 
     #[test]
