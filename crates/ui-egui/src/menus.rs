@@ -118,6 +118,7 @@ const FILE: &[&str] = &[
     "file.word_count",
     SEP,
     "print.dialog",
+    "file.send_email",
     QUIT,
 ];
 /// File ▸ Create in Acrobat's groups: PDFs from a source, PDFs from several files, a blank page.
@@ -488,7 +489,8 @@ impl PdfCraftApp {
     fn tools_menu(&self, used: &[&str], mac: bool, windows: bool) -> Vec<Node> {
         TOOL_GROUPS
             .iter()
-            .filter(|g| g.availability == Availability::Ready)
+            // Email already has a File entry and opens no sub-panel.
+            .filter(|g| g.availability == Availability::Ready && g.id != "send_email")
             .map(|group| {
                 let mut nodes = Vec::new();
                 let mut seen: Vec<&str> = Vec::new();

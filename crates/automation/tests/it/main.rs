@@ -13,6 +13,7 @@ mod bates_remove;
 mod button_caption;
 mod doc_info_boxes;
 mod document_actions;
+mod email;
 mod find_text;
 mod form_bulk;
 mod hostile_args;
