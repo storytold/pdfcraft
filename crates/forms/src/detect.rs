@@ -1,5 +1,5 @@
 //! Prepare a form ▸ automatic field detection: find where a printed form expects answers —
-//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells and small squares —
+//! underscore runs, rules (horizontal lines), empty boxes, rows of comb cells, small squares and empty ballot glyphs —
 //! and name each new field from the label next to it (Acrobat's auto-naming).
 //!
 //! [`detect`] is a pure function over the page's words and drawn shapes; [`page_shapes`] reads
@@ -627,7 +627,11 @@ fn rule_field(r: [f64; 4], borders: &[[f64; 4]], occupied: &[[f64; 4]], labels: 
     // Skip the other stroke of a double border, but don't jump over a short row.
     // Adjacent rows can span different numbers of columns. Require the right edge
     // to match only for the caption exception, checking every stroke at that height.
-    let mut higher = borders_in(borders, y, y + 60.0).filter(|b| b[1] - y > 3.0 && (b[0] - left).abs() <= 1.0);
+    // Seek past coincident strokes before spending the bounded scan on possible row borders.
+    let higher = borders_in(borders, y + 3.0, y + 60.0);
+    #[cfg(test)]
+    let higher = higher.inspect(|_| work_bound_tests::record_border_visit());
+    let mut higher = higher.filter(|b| b[1] - y > 3.0 && (b[0] - left).abs() <= 1.0);
     let above = higher.next().filter(|b| b[1] - y >= 12.0);
     let mut covered = false;
     let start = occupied.partition_point(|b| b[0] < left - 1.0);
@@ -797,6 +801,7 @@ mod work_bound_tests {
     // wall time: appending more hostile rectangles must not add pairwise comparisons.
     thread_local! {
         static COMPARISONS: Cell<usize> = const { Cell::new(0) };
+        static BORDER_VISITS: Cell<usize> = const { Cell::new(0) };
         static INDEX_VISITS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -806,6 +811,25 @@ mod work_bound_tests {
 
     pub(super) fn record_index_visit() {
         INDEX_VISITS.set(INDEX_VISITS.get() + 1);
+    }
+
+    pub(super) fn record_border_visit() {
+        BORDER_VISITS.set(BORDER_VISITS.get() + 1);
+    }
+
+    #[test]
+    fn coincident_rules_do_not_exhaust_the_search_for_the_next_row() {
+        let heading = Word { text: "Heading".into(), rect: [15.0, 75.0, 58.0, 84.0] };
+        let words = [heading, Word { text: "Member".into(), rect: [15.0, 64.0, 39.0, 72.0] }];
+        let mut shapes = Shapes { boxes: vec![], rules: vec![[10.0, 74.0, 110.0, 74.0], [10.0, 52.0, 110.0, 52.0]] };
+        let expected = detect(&words, &shapes, &[], &[]);
+        assert_eq!(expected.len(), 1);
+        for count in [MAX_DETECTION_BOXES, 10 * MAX_DETECTION_BOXES] {
+            shapes.rules.resize(count + 1, [10.0, 52.0, 110.0, 52.0]);
+            BORDER_VISITS.set(0);
+            assert_eq!(detect(&words, &shapes, &[], &[]), expected);
+            assert!(BORDER_VISITS.get() > 0 && BORDER_VISITS.get() <= 2 * count);
+        }
     }
 
     #[test]
@@ -996,11 +1020,8 @@ mod printed_form_tests {
     #[test]
     fn caption_checks_the_whole_line_in_either_word_order() {
         let shapes = Shapes { boxes: vec![], rules: vec![rule(52.0), rule(74.0)] };
-        let mut words = [
-            word("Heading", [15.0, 75.0, 58.0, 84.0]),
-            word("Member", [15.0, 64.0, 39.0, 72.0]),
-            word("Name", [42.0, 64.0, 57.0, 72.0]),
-        ];
+        let heading = word("Heading", [15.0, 75.0, 58.0, 84.0]);
+        let mut words = [heading, word("Member", [15.0, 64.0, 39.0, 72.0]), word("Name", [42.0, 64.0, 57.0, 72.0])];
         let fields = detect(&words, &shapes, &[], &[]);
         assert_eq!(fields.len(), 1);
         assert_eq!(fields[0].name, "Member Name");
