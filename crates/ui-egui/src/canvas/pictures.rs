@@ -10,7 +10,7 @@ use craft::ui::primitives::textures::{LoadFailure, LoadedPicture, Revision, Thum
 use egui::{Color32, ColorImage, Rect};
 use pdfcraft_engine::{DocId, Session};
 use pdfcraft_render::DocInfo;
-use pdfcraft_render::{InkMemo, PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
+use pdfcraft_render::{InkFallback, InkMemo, PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
 
 use super::cache::{grayscale, texture_image};
 
@@ -63,6 +63,11 @@ struct Reports {
     /// The newest render that drew a page's preview: a fallback from an older render that
     /// reports after it is stale and writes nothing.
     preview_drawn: BTreeMap<usize, u64>,
+    /// Per page, how many times a drawn preview took an earlier fallback's note away. The
+    /// pictures of the page's other tiles are versioned by it, so a tile that fell back is
+    /// drawn again once the preview can be drawn, and one page never mixes both looks.
+    /// Never reset: a revision must not repeat.
+    redraws: HashMap<usize, u64>,
     /// Bumped by [`RenderReports::clear`]: a job that began before it writes nothing.
     epoch: u64,
     /// Bumped per page by [`RenderReports::forget`], the same way.
@@ -132,6 +137,11 @@ impl RenderReports {
         reports.preview_off.clear();
         reports.preview_drawn.clear();
         reports.epoch = reports.epoch.wrapping_add(1);
+    }
+
+    /// How many times a drawn overprint preview replaced an earlier fallback on `page`.
+    pub fn redraws(&self, page: usize) -> u64 {
+        self.lock().redraws.get(&page).copied().unwrap_or(0)
     }
 
     /// The pages that could not be rendered with the reason, in page order.
@@ -220,7 +230,15 @@ impl PageReports {
     pub fn preview(&self, off: Option<RenderWarning>) {
         self.write(|r| {
             let drawn = r.preview_drawn.get(&self.page).copied().unwrap_or(0);
+            // A tile that found the slots busy next to a tile of the page that drew the preview, in
+            // either order, is drawn again; other fallbacks (too many inks, too slow) would only repeat.
+            let busy = matches!(off, Some(RenderWarning::OverprintPreviewOff(InkFallback::Busy)));
+            let mut redraw = busy && drawn > 0;
             if off.is_some() && drawn > self.serial {
+                if redraw {
+                    let n = r.redraws.entry(self.page).or_insert(0);
+                    *n = n.wrapping_add(1);
+                }
                 return;
             }
             if off.is_none() {
@@ -228,13 +246,19 @@ impl PageReports {
                 *newest = (*newest).max(self.serial);
             }
             let notes = r.preview_off.entry(self.page).or_default();
+            let before = notes.len();
             notes.retain(|(serial, _)| *serial > self.serial);
+            redraw |= off.is_none() && notes.len() < before;
             if let Some(warning) = off {
                 notes.retain(|(_, w)| *w != warning);
                 notes.push((self.serial, warning));
             }
             if notes.is_empty() {
                 r.preview_off.remove(&self.page);
+            }
+            if redraw {
+                let n = r.redraws.entry(self.page).or_insert(0);
+                *n = n.wrapping_add(1);
             }
         });
     }
@@ -307,7 +331,9 @@ impl<'a> DocPages<'a> {
     fn revision_of(&self, page: usize, request: &ThumbRequest, print: Option<bool>) -> Revision {
         let generation = self.revisions.map_or((self.generation, 0), |r| r.of(page));
         let region = request.region.map(|r| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()]);
-        Revision::of(&(self.id, generation, request.side, region, self.rotation, print, self.overprint))
+        // With the preview on, a tile that fell back is drawn again once another tile of the page drew it.
+        let redraws = self.reports.as_ref().filter(|_| self.overprint && print.is_none()).map_or(0, |r| r.redraws(page));
+        Revision::of(&(self.id, generation, request.side, region, self.rotation, print, self.overprint, redraws))
     }
 
     /// The job making `page` at `request`; `print` is `Some(grayscale)` for a print preview.
@@ -480,7 +506,7 @@ mod tests {
     }
 
     fn busy() -> RenderWarning {
-        RenderWarning::OverprintPreviewOff(pdfcraft_render::InkFallback::Busy)
+        RenderWarning::OverprintPreviewOff(InkFallback::Busy)
     }
 
     /// A render that fell back because every slot was busy is retried: the picture that then
@@ -541,6 +567,69 @@ mod tests {
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "only the page that was not forgotten");
     }
 
+    /// Two tiles of one page: the first finds every slot busy and is drawn the usual way, the
+    /// second then gets the separated composite. The first must be drawn again, or the page
+    /// would show both looks at once.
+    #[test]
+    fn a_tile_that_fell_back_is_drawn_again_once_a_later_tile_drew_the_preview() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut request = ThumbRequest::for_cell(256.0, 1.0);
+        request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
+        let first_look = pages.revision(&0usize, &request);
+        let (busy_tile, ready_tile) = (reports.at(0), reports.at(0));
+        busy_tile.preview(Some(busy()));
+        assert_eq!(pages.revision(&0usize, &request), first_look, "a fallback alone changes nothing");
+        ready_tile.preview(None);
+        assert_ne!(pages.revision(&0usize, &request), first_look, "the earlier fallback tile is a new picture to draw");
+        assert!(reports.warned_pages().is_empty());
+        let after = pages.revision(&0usize, &request);
+        reports.at(0).preview(None);
+        assert_eq!(pages.revision(&0usize, &request), after, "tiles that all drew it stay as they are");
+    }
+
+    /// The other orders of the same two tiles: the ready tile reports first and the busy one
+    /// later, whether it began before or after it. The busy tile is drawn again either way.
+    #[test]
+    fn a_busy_tile_is_drawn_again_whichever_order_the_two_tiles_report_in() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut request = ThumbRequest::for_cell(256.0, 1.0);
+        request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
+        let look = pages.revision(&0usize, &request);
+        let (began_first, began_second) = (reports.at(0), reports.at(0));
+        began_second.preview(None);
+        let drawn = pages.revision(&0usize, &request);
+        assert_eq!(drawn, look, "a draw with no fallback changes nothing");
+        began_first.preview(Some(busy()));
+        let after_late_fallback = pages.revision(&0usize, &request);
+        assert_ne!(after_late_fallback, drawn, "an older render's fallback, reported after a draw");
+        reports.at(0).preview(Some(busy()));
+        assert_ne!(pages.revision(&0usize, &request), after_late_fallback, "a newer render's fallback, reported after a draw");
+    }
+
+    /// Fallbacks that would only repeat do not make the page draw again, or a page that is
+    /// always too slow would draw forever.
+    #[test]
+    fn a_fallback_that_would_repeat_does_not_redraw_the_page() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let request = ThumbRequest::for_cell(256.0, 1.0);
+        reports.at(0).preview(None);
+        let look = pages.revision(&0usize, &request);
+        reports.at(0).preview(Some(RenderWarning::OverprintPreviewOff(InkFallback::TooSlow)));
+        assert_eq!(pages.revision(&0usize, &request), look);
+    }
+
     /// A page with more spot inks than are separated, `n` columns of one ink each.
     fn spot_inks_pdf(n: usize) -> Arc<Vec<u8>> {
         let spaces: String = (0..n).map(|i| format!("/C{i} [/Separation /Ink{i} /DeviceCMYK 5 0 R] ")).collect();
@@ -569,7 +658,7 @@ mod tests {
         request.region = Some(Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(0.5, 0.5)));
         let ThumbRender::Later(job) = pages.render(&0usize, &request) else { panic!("a page renders later") };
         assert!(job(&craft::host::queue::Cancel::new()).is_ok(), "the tile is drawn the usual way");
-        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::OverprintPreviewOff(pdfcraft_render::InkFallback::TooManyInks)])]);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![RenderWarning::OverprintPreviewOff(InkFallback::TooManyInks)])]);
     }
 
     /// A job whose view closed before it ran makes no picture: its view's loader is never read
