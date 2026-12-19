@@ -1265,6 +1265,46 @@ fn comment_colours_are_listed_as_drawn() {
     }
 }
 
+/// #10170: only a callout (`/IT /FreeTextCallout`, given by reference too) lists its leader
+/// line's arrow point and knee, as pdfcraft-annot draws and lists it: a text box or typewriter
+/// text that carries a `/CL` and `/RD` draws no leader line (ISO 32000-2 Table 177), so it has none
+/// to drag. All of them list the text box they are drawn in, inset by `/RD`.
+#[test]
+fn only_a_callout_lists_its_leader_line() {
+    let pdf = "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >> endobj
+             4 0 obj << /Type /Annot /Subtype /FreeText /IT /FreeTextCallout /Rect [10 10 200 60] /RD [100 0 0 0] /CL [20 20 60 40 110 40] /Contents (callout) >> endobj
+             5 0 obj << /Type /Annot /Subtype /FreeText /IT 8 0 R /Rect [10 100 200 150] /RD [100 0 0 0] /CL [20 110 60 130 110 130] /Contents (by reference) >> endobj
+             6 0 obj << /Type /Annot /Subtype /FreeText /IT /FreeTextTypeWriter /Rect [10 200 200 250] /RD [100 0 0 0] /CL [20 210 60 230 110 230] /Contents (typewriter) >> endobj
+             7 0 obj << /Type /Annot /Subtype /FreeText /Rect [10 300 200 350] /RD [100 0 0 0] /CL [20 310 60 330 110 330] /Contents (text box) >> endobj
+             8 0 obj /FreeTextCallout endobj
+             trailer << /Root 1 0 R >>
+%%EOF";
+    let mut doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let mut saved = Vec::new();
+    doc.save_to(&mut saved).expect("saves");
+    let lazy = LazyStructure::new(Arc::new(saved), None).expect("opens");
+    let page = PageInfo { width: 400.0, height: 400.0, crop: [0.0, 0.0, 400.0, 400.0], rotation: 0, label: String::new() };
+    for reader in [&doc as &dyn Structure, &lazy] {
+        let mut info = DocInfo { pages: vec![page.clone()], ..Default::default() };
+        Inspector::new(reader).fill(&mut info);
+        let of = |text: &str| info.annotations.iter().find(|a| a.contents.as_deref() == Some(text)).expect(text);
+        for callout in ["callout", "by reference"] {
+            let a = of(callout);
+            assert_eq!((a.points.len(), a.text_box.is_some()), (2, true), "{callout}: its arrow point, knee and text box");
+        }
+        for plain in ["typewriter", "text box"] {
+            let a = of(plain);
+            assert!(a.points.is_empty(), "{plain}: no leader line to drag");
+            // Drawn inset by its /RD, as a callout's box is: the frame goes around what is drawn.
+            let tb = a.text_box.expect(plain);
+            assert!(tb[0] > a.rect[0] && tb[2] <= a.rect[2] && tb[1] >= a.rect[1] && tb[3] <= a.rect[3], "{plain}: {tb:?} inside {:?}", a.rect);
+        }
+    }
+}
+
 /// A reply finds its comment where the listing keeps it: on the first page of a page-shared
 /// `/Annots` array, whether its `/IRT` names the comment or an object holding a reference to it.
 #[test]

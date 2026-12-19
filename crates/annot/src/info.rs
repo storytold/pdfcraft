@@ -1,7 +1,7 @@
 use super::create::finite;
 use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
-use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
+use super::modify::{callout_line, callout_text_box, fillable, is_callout, touch, unlocked};
 use super::text_style;
 use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
@@ -41,7 +41,9 @@ pub struct Summary {
     /// (`/Vertices`), or a callout's arrow point and knee (`/CL` without its end, which follows
     /// the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
-    /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
+    /// A callout's text box (`/Rect` inset by `/RD`), in user space; also that of a text box or
+    /// typewriter text drawn inset by its `/RD` because it carries a `/CL` (which it doesn't
+    /// draw); `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`), when it has one.
     pub popup: Option<PopupInfo>,
@@ -199,19 +201,22 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 })
                 .unwrap_or_default();
             // Keep in step with `pdfcraft_render::inspect`: a callout gives its points only with a
-            // readable text box, without which they can't be changed either.
-            let callout = (subtype == "FreeText").then(|| callout_line(doc, d).zip(callout_text_box(doc, d))).flatten();
+            // readable text box, without which they can't be changed either. A text box or
+            // typewriter text that carries a `/CL` is drawn inset by `/RD` like one, so it gives
+            // that text box, but it draws no leader line, so it has no points to give.
+            let boxed = (subtype == "FreeText").then(|| callout_line(doc, d).zip(callout_text_box(doc, d))).flatten();
             let points = match subtype.as_str() {
                 "Line" => Some(nums(b"L")).filter(|l| l.len() == 4).map(|l| l.as_chunks::<2>().0.to_vec()).unwrap_or_default(),
                 "PolyLine" | "Polygon" => nums(b"Vertices").as_chunks::<2>().0.to_vec(),
-                "FreeText" => callout
+                "FreeText" => boxed
                     .as_ref()
+                    .filter(|_| is_callout(doc, d))
                     .and_then(|(line, _)| line.split_last())
                     .map(|(_, lead)| lead.iter().map(|p| [p[0] as f32, p[1] as f32]).collect())
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
-            let text_box = callout.map(|(_, t)| t.map(|v| v as f32));
+            let text_box = boxed.map(|(_, t)| t.map(|v| v as f32));
             let irt = d.get(b"IRT").map(|o| o.as_ref().map_or_else(|| doc.resolve(o), |r| doc.get(final_ref(doc, r))));
             let in_reply_to = irt.and_then(|o| o.as_dict().cloned()).and_then(|p| text_value(doc, &p, b"NM"));
             let parent = d.get(b"IRT").and_then(Object::as_ref).and_then(|r| slots.get(&final_ref(doc, r)).copied());
@@ -415,7 +420,7 @@ pub(crate) fn line_endings_of(d: &Dict) -> Option<Vec<LineEnding>> {
             None => Some(vec![LineEnding::None, LineEnding::None]),
             Some(o) => o.as_array().filter(|a| a.len() == 2)?.iter().map(|e| parse(e.as_name()?)).collect(),
         },
-        b"FreeText" if d.contains(b"CL") => Some(vec![parse(d.name(b"LE").unwrap_or(b"None"))?]),
+        b"FreeText" if appearance::is_callout(d) => Some(vec![parse(d.name(b"LE").unwrap_or(b"None"))?]),
         _ => None,
     }
 }
