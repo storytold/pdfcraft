@@ -654,7 +654,7 @@ HostUrl=https://example.test/x.pdf
     h.run_steps(2);
     // The zone was read when the document opened: the original can go before the copy is made.
     std::fs::remove_file(&mail).unwrap();
-    files.picks.queue(craft::host::Picked::Paths(vec![copy.clone()]));
+    files.picks.queue(craft::host::Picked::Saved { path: copy.clone(), file_type: None });
     let ctx_h = h.ctx.clone();
     assert!(!h.state_mut().save_active(&ctx_h, pdfcraft_ui_egui::SaveTarget::As), "Save As awaits the picker");
     h.run_steps(3);
