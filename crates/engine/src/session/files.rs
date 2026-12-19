@@ -29,15 +29,19 @@ fn refuse_off_page(
     cx: &pdfcraft_edit::Context,
 ) -> Result<(), EditError> {
     match pdfcraft_edit::header_footer_off_page(cos, pages, running, cx)? {
-        Some(o) => Err(pdfcraft_edit::EditError::Invalid(format!(
-            "the header or footer line \"{}\" would print above or below page {}, which is {:.0} pt tall: choose smaller top and bottom margins or a smaller font size",
-            o.line,
-            o.page + 1,
-            o.height
-        ))
-        .into()),
+        Some(o) => Err(pdfcraft_edit::EditError::Invalid(off_page(&o)).into()),
         None => Ok(()),
     }
+}
+
+/// What [`refuse_off_page`] says of the line `o`.
+fn off_page(o: &pdfcraft_edit::OffPage) -> String {
+    format!(
+        "the header or footer line \"{}\" would print above or below page {}, which is {:.0} pt tall: choose smaller top and bottom margins or a smaller font size",
+        o.line,
+        o.page + 1,
+        o.height
+    )
 }
 
 /// What [`refuse_too_wide`] says of the line `t`.
@@ -376,8 +380,8 @@ impl Session {
     /// Why [`Session::print_pdf_with`] would refuse to print `running` on `pages` (0-based):
     /// the header and footer drawn on a throwaway copy, so a caller can refuse before anything
     /// that changes the document (the Will Print actions) runs. A line too wide for its page is
-    /// [`crate::RunningRefusal::TooWide`]; every other reason, a line above or below its page
-    /// among them, is `Other`.
+    /// [`crate::RunningRefusal::TooWide`], one above or below its page is
+    /// [`crate::RunningRefusal::OffPage`]; every other reason is `Other`.
     pub fn check_header_footer(
         &self,
         id: DocId,
@@ -407,7 +411,9 @@ impl Session {
         if let Some(t) = pdfcraft_edit::header_footer_too_wide(&cos, &pages, running, &cx).map_err(EditError::from)? {
             return Err(crate::RunningRefusal::TooWide(too_wide(&t)));
         }
-        refuse_off_page(&cos, &pages, running, &cx)?;
+        if let Some(o) = pdfcraft_edit::header_footer_off_page(&cos, &pages, running, &cx).map_err(EditError::from)? {
+            return Err(crate::RunningRefusal::OffPage(off_page(&o)));
+        }
         pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &cx).map_err(EditError::from)?;
         Ok(())
     }

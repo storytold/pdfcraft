@@ -132,7 +132,7 @@ fn a_header_or_footer_line_off_a_short_page_is_refused() {
         hf.text[slot] = "Proof".into();
         let off = |m: &str| m.contains("page 2") && m.contains("above or below");
         let checked = s.check_header_footer(id, &[1], &hf, print::Content::Document);
-        assert!(matches!(&checked, Err(RunningRefusal::Other(e)) if off(&e.to_string())), "slot {slot}: checked: {checked:?}");
+        assert!(matches!(&checked, Err(RunningRefusal::OffPage(m)) if off(m)), "slot {slot}: checked: {checked:?}");
         let printed = s.print_pdf_with(id, &actual(vec![1]), None, Some(&hf)).map(|_| ());
         assert!(matches!(printed, Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(m))) if off(&m)), "slot {slot}: printed");
         assert!(s.check_header_footer(id, &[0], &hf, print::Content::Document).is_ok(), "slot {slot}: fits the tall page");
