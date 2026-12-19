@@ -469,6 +469,14 @@ impl PdfCraftApp {
                 let percent = value.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("selection_footer_percent must be an integer from 0 to 100")?;
                 self.set_selection_footer_percent(percent);
             }
+            ("leave-new-highlights-unselected", _) => {
+                let unselected = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("leave-new-highlights-unselected must be true or false".into()),
+                };
+                self.set_live_leave_new_highlights_unselected(unselected);
+            }
             ("text-links", _) => {
                 self.text_links = match value {
                     "true" => true,
