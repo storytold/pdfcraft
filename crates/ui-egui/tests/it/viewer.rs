@@ -2250,6 +2250,24 @@ fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+#[test]
+fn pages_panel_size_controls_span_the_header_actions() {
+    let h = pages_panel_harness(&[(200, 300); 12]);
+    let close = h.get_by_label("Close Page thumbnails").rect();
+    let menu = h
+        .get_all_by_label("Panel Menu")
+        .map(|node| node.rect())
+        .filter(|rect| rect.y_range().contains(close.center().y))
+        .max_by(|a, b| a.left().total_cmp(&b.left()))
+        .expect("Pages menu on the same row as Close");
+    let smaller = h.get_by_label("Smaller Thumbnails").rect();
+    let larger = h.get_by_label("Larger Thumbnails").rect();
+    assert!(menu.right() < close.left());
+    assert!(smaller.x_range().contains(menu.center().x));
+    assert!(larger.x_range().contains(close.center().x));
+    assert!(smaller.y_range().contains(larger.center().y));
+}
+
 /// A thumbnail in the Pages panel (the panel lists pages as "Page n" buttons).
 fn thumbnail(h: &Harness<'static, PdfCraftApp>, label: &str) -> egui::Pos2 {
     h.get_all_by_label(label).find(is_thumbnail).expect("the Pages panel thumbnail").rect().center()

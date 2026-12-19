@@ -582,6 +582,9 @@ impl PanelSpecs<PanelId> for DockSpecs {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
                 let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
+                if *side == PanelId::Pages {
+                    spec = spec.menu_at_start();
+                }
                 let count = match side {
                     PanelId::Comments => self.comments,
                     PanelId::Layers => self.listed_layers,
