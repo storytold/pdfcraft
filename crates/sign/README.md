@@ -97,6 +97,25 @@ needs a prompt to open is listed and asks at signing (issue #179).
   identifiers, and a PDF signature's must be data. A signature with signed attributes but no
   content-type attribute is read anyway, with a note, although §11.1 requires one: then
   `eContentType` alone says that the content is data.
+- **One signature value, one message** (#9110). A CMS signature value is made over the signed
+  attributes when they are there and over the signed bytes when they are not, and nothing in the
+  value says which, so two rules keep it from serving two messages:
+  - A signature without signed attributes and without encapsulated content is invalid when the
+    bytes it signs start with a DER SET tag (0x31), as every set of signed attributes does. This
+    covers `adbe.x509.rsa_sha1`, which never has attributes, as well as CMS signatures. A PDF's
+    signed bytes normally start with its `%PDF-` header; a file without one whose first byte is
+    the digit `1` (0x31) is refused too. An `adbe.pkcs7.sha1` signature without attributes, whose
+    signed content is the encapsulated document digest, is not affected. An
+    `ETSI.CAdES.detached` signature without signed attributes is invalid whatever it signs, with
+    or without encapsulated content, since CAdES requires them.
+  - Signed attributes that hold an indirect object header are invalid: they may be another
+    document's signed bytes. A header is a number (a run of regular characters ending in a
+    digit), a separator, a generation (any run of digits, `.`, `+` and `-`), a separator or none,
+    and `obj` ending at a non-regular character, where a separator is any mix of whitespace and
+    comments: `1 0 obj`, `1 0obj`, `1 -0 obj`, `1 - obj` and `1 0.0 obj` all count.
+
+  A signature refused for either rule is still checked in full, so its details also name what
+  else is wrong, such as a change made after signing.
 - **Later changes are classified narrowly.** Only the catalog's own `/Metadata` stream is the
   document's XMP, and only objects reached through the `/DSS` keys above are the security store. A
   `/Type /Metadata` or `/Type /DSS` *label* on any other dictionary or stream (a page's Form

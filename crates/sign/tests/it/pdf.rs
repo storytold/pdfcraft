@@ -1752,20 +1752,42 @@ fn resigned_with_attributes(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &
 
 /// [`resigned_with_attributes`], with `econtent` encapsulated in the CMS when there is one.
 fn resigned_with_content(signed: &[u8], id: &pkcs12::DigitalId, encap_type: &str, econtent: Option<&[u8]>, attrs: &[Vec<u8>]) -> Vec<u8> {
+    let refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
+    let set = der::set_of(&refs);
+    let signature = id.key.sign(pdfcraft_sign::DigestAlg::Sha256, &set).unwrap();
+    with_cms(signed, id, Signer { attrs: Some(&set), signature: &signature, encap_type, econtent })
+}
+
+/// The parts of a one-signer CMS that a test chooses: the signed attributes as the DER SET that
+/// was signed (`None`: there are none), the signature value (made with SHA-256), and the
+/// encapsulated content and its type.
+struct Signer<'a> {
+    attrs: Option<&'a [u8]>,
+    signature: &'a [u8],
+    encap_type: &'a str,
+    econtent: Option<&'a [u8]>,
+}
+
+/// `signed` with its `/Contents` replaced by a CMS from `id` built of `parts`, the rest built as
+/// the signer builds it.
+fn with_cms(signed: &[u8], id: &pkcs12::DigitalId, parts: Signer<'_>) -> Vec<u8> {
     use pdfcraft_sign::DigestAlg;
     use pdfcraft_sign::der::tag;
     let alg = DigestAlg::Sha256;
-    let refs: Vec<&[u8]> = attrs.iter().map(Vec::as_slice).collect();
-    let set = der::set_of(&refs);
-    let signature = id.key.sign(alg, &set).unwrap();
-    let mut signed_attrs = set.clone();
-    signed_attrs[0] = tag::ctx(0);
     let cert = &id.certificate;
     let sid = der::seq(&[&cert.issuer.raw, &der::uint(&cert.serial)]);
-    let signer = der::seq(&[&der::int(1), &sid, &alg.algorithm(), &signed_attrs, &id.key.signature_algorithm(alg), &der::octets(&signature)]);
-    let encap = match econtent {
-        Some(c) => der::seq(&[&der::oid(encap_type), &der::explicit(0, &der::octets(c))]),
-        None => der::seq(&[&der::oid(encap_type)]),
+    let mut fields = vec![der::int(1), sid, alg.algorithm()];
+    if let Some(set) = parts.attrs {
+        let mut signed_attrs = set.to_vec();
+        signed_attrs[0] = tag::ctx(0);
+        fields.push(signed_attrs);
+    }
+    fields.extend([id.key.signature_algorithm(alg), der::octets(parts.signature)]);
+    let refs: Vec<&[u8]> = fields.iter().map(Vec::as_slice).collect();
+    let signer = der::seq(&refs);
+    let encap = match parts.econtent {
+        Some(c) => der::seq(&[&der::oid(parts.encap_type), &der::explicit(0, &der::octets(c))]),
+        None => der::seq(&[&der::oid(parts.encap_type)]),
     };
     let signed_data =
         der::seq(&[&der::int(1), &der::set_of(&[&alg.algorithm()]), &encap, &der::tlv(tag::ctx(0), &cert.raw), &der::set_of(&[&signer])]);
@@ -1843,6 +1865,128 @@ fn signed_attributes_must_bind_the_document() {
         assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
         assert!(unreadable_because(&s, "one content type with one value"), "{:?}", s.details);
     }
+}
+
+/// #9110: a CMS signature value covers the signed attributes when they are there and the signed
+/// content when they are not, so without a rule one value could be valid for two messages. A
+/// signature without signed attributes must not sign bytes that read as signed attributes (and a
+/// CAdES one must have them), and signed attributes must not be a PDF's signed bytes; an
+/// `adbe.pkcs7.detached` signature over a PDF, or an `adbe.pkcs7.sha1` one, whose signed content
+/// is the document's digest, may still go without them.
+#[test]
+fn a_signature_value_made_for_one_message_is_not_read_as_made_for_another() {
+    use pdfcraft_sign::DigestAlg;
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let check = |pdf: &[u8]| signatures(&open(pdf), pdf, &trust).into_iter().find(|s| s.signed).unwrap();
+    let said = |s: &pdfcraft_sign::SignatureInfo, sentence: &str| s.details.iter().any(|d| d.message == sentence);
+    let invalid_because = |pdf: &[u8], sentence: &str| {
+        let s = check(pdf);
+        assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+        assert!(said(&s, sentence), "{:?}", s.details);
+    };
+
+    // PdfCraft's own signature, with its signed attributes: valid, so the cases below differ
+    // only in the CMS.
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let s = check(&signed);
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    let (a, b) = contents_span(&signed);
+    let covered = |pdf: &[u8]| [&pdf[..a - 1], &pdf[b + 1..]].concat();
+
+    // A CAdES signature without signed attributes, over this document's signed bytes, as an
+    // attribute-less signer makes it: CAdES requires the attributes, so it is refused whatever it
+    // signs.
+    let cades_bare = "The signature has no signed attributes, which a CAdES signature (ETSI.CAdES.detached) requires.";
+    let signature = id.key.sign(DigestAlg::Sha256, &covered(&signed)).unwrap();
+    let bare = with_cms(&signed, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: None });
+    invalid_because(&bare, cades_bare);
+    // The same with encapsulated content, the document's SHA-1 digest as an `adbe.pkcs7.sha1`
+    // signer encapsulates it: still a CAdES signature without attributes, so still refused.
+    let econtent = DigestAlg::Sha1.digest(&[&covered(&signed)]);
+    let signature = id.key.sign(DigestAlg::Sha256, &econtent).unwrap();
+    invalid_because(&with_cms(&signed, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: Some(&econtent) }), cades_bare);
+    // Refused, it is still checked: a change after signing it does not permit is still named.
+    let changed = edit_after(&bare, change_text);
+    invalid_because(&changed, cades_bare);
+    let s = check(&changed);
+    assert!(
+        s.details.iter().any(|d| d.pattern == "The document has been altered since this signature was applied in ways it does not permit ({})."),
+        "{:?}",
+        s.details
+    );
+
+    // `adbe.pkcs7.detached` makes the attributes optional (RFC 5652), and older signers left them
+    // out. Over a PDF's signed bytes, which normally start with its `%PDF-` header and so can't be
+    // read as signed attributes, such a signature stays valid. Over signed bytes that start with a
+    // SET tag (0x31, the digit 1, as a body without a header may), the same value could be another
+    // signature's, made over attributes those bytes spell, so it is refused, genuine or not. (The
+    // `/SubFilter` and the first byte are rewritten, same length, before the value is made.)
+    let pkcs7_bare = |first: u8| {
+        let mut pdf = signed.clone();
+        let at = pdf.windows(20).position(|w| w == b"/ETSI.CAdES.detached").unwrap();
+        pdf[at..at + 20].copy_from_slice(b"/adbe.pkcs7.detached");
+        pdf[0] = first;
+        let signature = id.key.sign(DigestAlg::Sha256, &covered(&pdf)).unwrap();
+        with_cms(&pdf, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: None })
+    };
+    let s = check(&pkcs7_bare(b'%'));
+    assert_eq!((s.status, s.sub_filter.as_deref()), (Status::Valid, Some("adbe.pkcs7.detached")), "{:?}", s.details);
+    invalid_because(
+        &pkcs7_bare(0x31),
+        "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.",
+    );
+
+    // The transfer: an attribute-less signer that signs a document A the attacker chose has made
+    // its signature value over A's signed bytes. When those bytes are a DER SET of attributes with
+    // this document's digest, starting the file and holding the rest of A in an attribute value,
+    // the same value reads as a signature over this document's signed attributes. A needs no
+    // `%PDF-` header, `startxref` or `%%EOF`: readers open a bare body by its object headers, and
+    // take comments between a header's numbers for whitespace.
+    let message_digest = attribute(MESSAGE_DIGEST, &der::octets(&DigestAlg::Sha256.digest(&[&covered(&signed)])));
+    let headerless = &b"\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
+    let commented = &b"\n1 %a\n0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 %b\n0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"[..];
+    // `obj` straight after the generation number, as lenient readers take it, counts too, and so
+    // does a generation written as a repairing reader still takes it: signed, or with a point.
+    let glued = &b"\n1 0obj\n<< /Type /Catalog >>\nendobj\n"[..];
+    let signed_generation = &b"\n1 -0 obj\n<< /Type /Catalog >>\nendobj\n"[..];
+    let real_generation = &b"\n1 0.0 obj\n<< /Type /Catalog >>\nendobj\n"[..];
+    for rest_of_a in [&b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n"[..], headerless, commented, glued, signed_generation, real_generation] {
+        let a_signed_bytes =
+            der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(rest_of_a))]);
+        if rest_of_a == headerless || rest_of_a == commented {
+            // A is a document to PdfCraft's own reader, as it stands.
+            assert!(Document::open(Arc::new(a_signed_bytes.clone())).is_ok());
+        }
+        let signature = id.key.sign(DigestAlg::Sha256, &a_signed_bytes).unwrap();
+        let moved = with_cms(&signed, &id, Signer { attrs: Some(&a_signed_bytes), signature: &signature, encap_type: DATA, econtent: None });
+        invalid_because(
+            &moved,
+            "The signature's signed attributes hold the bytes of a PDF file, so its signature value may have been made for another document.",
+        );
+    }
+
+    // A private attribute whose text holds the word `obj` but no object header is no PDF body: no
+    // number before it, or one number without a generation. The signature stays valid. (Each
+    // `obj` ends at a delimiter: the next attribute's tag, 0x30, reads as a digit.)
+    for text in [&b"my obj/file"[..], b"1 obj/x", b"version 2 obj/x"] {
+        let private = der::set_of(&[&attribute(CONTENT_TYPE, &der::oid(DATA)), &message_digest, &attribute("1.2.3.4", &der::octets(text))]);
+        let signature = id.key.sign(DigestAlg::Sha256, &private).unwrap();
+        let s = check(&with_cms(&signed, &id, Signer { attrs: Some(&private), signature: &signature, encap_type: DATA, econtent: None }));
+        assert_eq!(s.status, Status::Valid, "{}: {:?}", String::from_utf8_lossy(text), s.details);
+    }
+
+    // adbe.pkcs7.sha1 without signed attributes: the signature covers the encapsulated SHA-1
+    // digest of the document, which is no PDF and no attribute set. (The `/SubFilter` is
+    // rewritten to the same length before the digest is taken.)
+    let mut sha1 = signed.clone();
+    let at = sha1.windows(20).position(|w| w == b"/ETSI.CAdES.detached").unwrap();
+    sha1[at..at + 20].copy_from_slice(b"/adbe.pkcs7.sha1    ");
+    let econtent = DigestAlg::Sha1.digest(&[&covered(&sha1)]);
+    let signature = id.key.sign(DigestAlg::Sha256, &econtent).unwrap();
+    let sha1 = with_cms(&sha1, &id, Signer { attrs: None, signature: &signature, encap_type: DATA, econtent: Some(&econtent) });
+    let s = check(&sha1);
+    assert_eq!((s.status, s.sub_filter.as_deref()), (Status::Valid, Some("adbe.pkcs7.sha1")), "{:?}", s.details);
 }
 
 /// `signed` with its `/SubFilter` written as `sub_filter` (or left out) and its signature made
@@ -3000,6 +3144,43 @@ fn validates_the_legacy_adbe_x509_rsa_sha1_format() {
     bad[i] = b'l';
     let s = signatures(&open(&bad), &bad, &trusted).into_iter().find(|s| s.signed).unwrap();
     assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+}
+
+/// #9110, Remove-SA through `adbe.x509.rsa_sha1`: its value is a bare PKCS #1 signature over the
+/// SHA-1 digest of the signed bytes, which is also what a CMS signature over signed attributes
+/// made with RSA and SHA-1 signs. So signed bytes that start as signed attributes do (a SET tag,
+/// 0x31) are refused here as on the CMS path; the fixture's own signed bytes, which start with
+/// `%PDF-`, are not.
+#[test]
+fn a_legacy_x509_signature_over_bytes_that_read_as_signed_attributes_is_refused() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trusted = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let pdf = data("x509-rsa-sha1.pdf");
+    let s = signatures(&open(&pdf), &pdf, &trusted).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Valid, "{:?}", s.details);
+    // The fixture with its first byte made 0x31 and signed again the same way, with the key of
+    // `rsa-aes.p12` (`openssl dgst -sha1 -sign`, tests/data/README.md), so the signature value
+    // is right for the bytes it covers.
+    const SIGNATURE: [&str; 4] = [
+        "3b351839eb498533fc67789c5125d8fc2eb108057503e70b27a3850facce4e03fa55ea5247b11ef210970871365d751ae631fa90ec1c01bfd0b14f5cd0061b67",
+        "0279840414c8b9cf6f41acad26d345348d36ac2b7b9b76b94a683d43c8f0ca4db288821ef725ffce2cb4cd1d06faa438924c83ae8021ed421011b1379eb03d26",
+        "184f7375236b7a9e696b356a4ddd0db399842622ec72b9ddf10f21b9521150e45e8f3516c036b8a616d3dd5be9518118f04c31fd65045c853356aa0768644405",
+        "090ecb0fe929ec51d9a4f4cfa7b1f54a40716d742a3a349c1343abb8e28e5f17e3967c564d5d5df069f4bb701fbd2074c9e34abb7c82e63a1c032300305db789",
+    ];
+    let mut set = pdf.clone();
+    set[0] = 0x31;
+    let (a, b) = contents_span(&set);
+    // A DER OCTET STRING of the 256-byte value, zero-filled to the placeholder's length.
+    let value = format!("04820100{}", SIGNATURE.concat());
+    assert!(value.len() <= b - a, "the signature fits the /Contents placeholder");
+    let hex: String = value.chars().chain(std::iter::repeat('0')).take(b - a).collect();
+    set[a..b].copy_from_slice(hex.as_bytes());
+    let s = signatures(&open(&set), &set, &trusted).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!((s.status, s.sub_filter.as_deref()), (Status::Invalid, Some("adbe.x509.rsa_sha1")), "{:?}", s.details);
+    let refusal = "The signature has no signed attributes, and the bytes it signs could be read as signed attributes, so its signature value may have been made for another document.";
+    assert!(s.details.iter().any(|d| d.message == refusal), "{:?}", s.details);
+    // Refused for that alone: the signature value itself verifies over the bytes it covers.
+    assert!(!s.details.iter().any(|d| d.message.contains("altered or corrupted")), "{:?}", s.details);
 }
 
 /// `fixture()` protected with an empty user password (opens without asking, like most
