@@ -510,6 +510,36 @@ fn a_script_focusing_a_field_wins_over_a_named_destination_being_looked_up() {
     run(&mut h, "this.gotoNamedDest('here'); this.getField('name').setFocus();");
     support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
     assert_eq!(h.state().views[0].current(), 0, "the focused field's page, not the named one");
+    // The field's page still on screen from the last frame doesn't count when the same run has
+    // already moved away from it.
+    support::wait_until(&mut h, "the field's page on screen", |app| app.views[0].page_screen_rect(0).is_some());
+    run(&mut h, "this.pageNum = 2; this.gotoNamedDest('here'); this.getField('name').setFocus();");
+    support::wait_until(&mut h, "the lookup to finish", |app| !app.named_destination_pending());
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 0, "the focused field's page, not the earlier move's or the named one");
+}
+
+/// `this.scroll` with a point too large for the view's numbers goes to the page's edge, as a
+/// merely large one does, instead of being ignored (#8697).
+#[test]
+fn a_script_scrolling_past_the_page_goes_to_its_edge() {
+    let _gpu = gpu();
+    let mut h = bookmark_harness_with(None, named_pages());
+    let id = h.state().active_ids().unwrap().1;
+    let run = |h: &mut Harness<'static, PdfCraftApp>, script: &str| {
+        let out = h.state_mut().session.run_javascript(id, script, None).unwrap();
+        let ctx = h.ctx.clone();
+        h.state_mut().handle_js(&ctx, id, pdfcraft_engine::js::JsOutput { requests: out.requests, ..Default::default() });
+        h.run_steps(3);
+    };
+    run(&mut h, "this.zoom = 400;");
+    let top = h.state().views[0].view.offset;
+    run(&mut h, "this.scroll(1e30, 0);");
+    let edge = h.state().views[0].view.offset;
+    assert_ne!(edge, top, "a large point moves the view to the page's bottom right");
+    run(&mut h, "this.pageNum = 1; this.pageNum = 0;");
+    run(&mut h, "this.scroll(1e100, 0);");
+    assert_eq!(h.state().views[0].view.offset, edge, "a point past f32 lands where the large one did");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

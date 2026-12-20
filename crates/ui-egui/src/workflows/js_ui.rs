@@ -197,7 +197,9 @@ impl PdfCraftApp {
                     if let Some(i) = view {
                         self.drop_pending_destination(id);
                         if let Some(doc) = self.session.get(id) {
-                            let (x, y) = (x as f32, y as f32);
+                            // A finite point too large for `f32` stays finite, so the page edge clamps it.
+                            let narrow = |v: f64| v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+                            let (x, y) = (narrow(x), narrow(y));
                             self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
                         }
                     }
@@ -287,7 +289,9 @@ impl PdfCraftApp {
         {
             let page = widget.page.unwrap_or(0);
             let focus = crate::forms_ui::open_focus(f, wi);
-            if self.views[i].page_screen_rect(page).is_none() {
+            // A move this run asked for shows another page on the next pass, whatever the last one drew.
+            let moving_away = self.views[i].view.go_to.is_some_and(|to| to.page() != page);
+            if moving_away || self.views[i].page_screen_rect(page).is_none() {
                 // Like the moves above, this wins over a named destination still being looked up.
                 self.drop_pending_destination(id);
                 self.views[i].go_to_page(page);
