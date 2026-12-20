@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use super::types::{Detail, Modification, Status, TrustStore};
-use super::validate::{SignatureValidation, ValueCheck, is_doc_timestamp, validate_doc_timestamp, validate_into};
+use super::validate::{SignatureValidation, ValidationCache, is_doc_timestamp, validate_doc_timestamp, validate_into};
 use super::{Arc, Dict, DigestAlg, Document, HashMap, HashSet, ObjRef, Object, SignatureInfo};
 
 /// Digests of signed byte ranges (and parsed signed revisions), kept across revalidations of
@@ -512,8 +512,8 @@ pub fn list_cached(doc: &Document, bytes: &[u8], trust: &TrustStore, cache: &Dig
     // Fields that name one signature value are each validated against their own history (signed
     // revision, field lookup, and locks), because validation depends on the field object. The
     // expensive per-value work (CMS parsing, signature verification, chain, DSS revocation, and
-    // base change classification) is reused within this listing once a field matches that value.
-    let mut value_cache: HashMap<(ObjRef, usize), ValueCheck> = HashMap::new();
+    // base change classification) and parsed revision field lists are reused within this listing.
+    let mut value_cache = ValidationCache::default();
     let (fields, whole) = walk_sig_fields(doc);
     for f in fields {
         if let Some(v_ref) = f.dict.get(b"V").and_then(Object::as_ref) {
