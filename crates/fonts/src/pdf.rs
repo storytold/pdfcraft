@@ -76,8 +76,9 @@ pub struct Metrics {
     /// [`indic_cluster`].
     /// Built on the first [`Metrics::encode`], so reading text pays nothing for it.
     cluster_reverse: Clusters,
-    /// Whether [`Metrics::encode`] may use the reph glyph; see [`Metrics::without_reph_glyph`].
-    reph_glyph: bool,
+    /// Words, as drawn, in which [`Metrics::encode`] must not use the reph glyph; see
+    /// [`Metrics::without_reph_glyph_in`].
+    no_reph_words: Vec<String>,
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
@@ -1114,7 +1115,7 @@ impl Metrics {
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
             cluster_reverse: Clusters::default(),
-            reph_glyph: true,
+            no_reph_words: Vec::new(),
             outlined_cids: Vec::new(),
             glyph_codes: None,
             glyphless: false,
@@ -1477,11 +1478,12 @@ impl Metrics {
         self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && self.has_glyph(code)
     }
 
-    /// Never draw RA + virama with the font's reph glyph: for text with a dead RA that is not a
-    /// reph (पुनर्, नर्). Drawn in visual order it looks like a reph after its syllable, and
-    /// [`Metrics::encode`] gets no other way to tell them apart (#2509).
-    pub fn without_reph_glyph(&mut self) {
-        self.reph_glyph = false;
+    /// Never draw RA + virama with the font's reph glyph in `words` (as drawn, between spaces):
+    /// words with a dead RA that is not a reph (पुनर्, नर्). Drawn in visual order it looks like a
+    /// reph after its syllable, and [`Metrics::encode`] gets no other way to tell them apart. Other
+    /// words keep the reph glyph (#2509).
+    pub fn without_reph_glyph_in(&mut self, words: Vec<String>) {
+        self.no_reph_words = words;
     }
 
     /// Glyphs a shaping producer drew for an Indic consonant cluster, by the text the ToUnicode
@@ -1545,12 +1547,23 @@ impl Metrics {
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
         let mut rest = text;
+        let mut word_reph: Option<bool> = None;
         while let Some(ch) = rest.chars().next() {
             // The font's own glyph for an Indic conjunct, half form or reph, as its producer drew
-            // it: one character per glyph would draw क्ष as क ् ष (#2509).
-            let fits = |cluster: &str| {
-                rest.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), self.visual_order && self.reph_glyph))
-            };
+            // it: one character per glyph would draw क्ष as क ् ष (#2509). The reph glyph only in
+            // visual order, and not in a word with a dead RA that is not a reph.
+            // Decided once per word, at its first character, where `rest` starts with the word.
+            if ch == ' ' {
+                word_reph = None;
+            }
+            let reph = self.visual_order
+                && (self.no_reph_words.is_empty()
+                    || ch == ' '
+                    || *word_reph.get_or_insert_with(|| {
+                        let word = rest.split(' ').next().unwrap_or_default();
+                        !self.no_reph_words.iter().any(|w| w == word)
+                    }));
+            let fits = |cluster: &str| rest.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), reph));
             let (code, len) = match self.clusters().iter().find(|(cluster, _)| fits(cluster)) {
                 Some((cluster, code)) => (*code, cluster.len()),
                 None => (*reverse.get(&ch)?, ch.len_utf8()),

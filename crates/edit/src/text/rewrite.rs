@@ -68,9 +68,7 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     let font = fonts_res.get(target.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
         let mut m = Metrics::from_dict(doc, &d);
         m.visual_order |= target.visual_order;
-        if crate::indic::has_dead_ra(&text) {
-            m.without_reph_glyph();
-        }
+        m.without_reph_glyph_in(crate::indic::dead_ra_words(&text));
         m
     });
     let visual_indic = font.as_ref().is_some_and(|m| m.visual_order) || target.visual_order;
@@ -1117,9 +1115,7 @@ fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLi
     let metrics = fonts_res.get(font_name.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned()).map(|d| {
         let mut m = Metrics::from_dict(doc, &d);
         m.visual_order |= first.visual_order;
-        if crate::indic::has_dead_ra(flat) {
-            m.without_reph_glyph();
-        }
+        m.without_reph_glyph_in(crate::indic::dead_ra_words(flat));
         m
     });
     let visual_indic = metrics.as_ref().is_some_and(|m| m.visual_order);

@@ -11880,6 +11880,13 @@ fn typed_dead_ra_in_a_visual_order_font_is_drawn_and_read_back_as_typed() {
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
     assert!(content.contains("(NRQ)"), "{content}");
     assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+    // A reph in another word of the same line keeps its glyph: र्क is drawn क र्.
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0930}\u{094D}\u{0915} \u{0928}\u{0930}\u{094D}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(FJ NRQ)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
 }
 
 /// Two forms each have an `/F1` with the same `/BaseFont` and a different font: one drawn in
