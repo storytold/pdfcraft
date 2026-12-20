@@ -138,6 +138,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RemoveMarks { .. }
         | Edit::RemoveBates
         | Edit::AddField { .. }
+        | Edit::AddAlignedField { .. }
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
@@ -1033,6 +1034,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::AddField { page, rect, kind, name } => {
             pdfcraft_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
+            invalidate_form_script_snapshot(cx);
+        }
+        Edit::AddAlignedField { page, rect, kind, name, quadding } => {
+            pdfcraft_forms::add_field_with_quadding(doc, *page, *rect, kind, name.as_deref(), Some(*quadding))?;
             invalidate_form_script_snapshot(cx);
         }
         Edit::SetFieldProps { name, props } => {

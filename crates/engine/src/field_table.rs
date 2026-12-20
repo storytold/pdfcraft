@@ -19,6 +19,11 @@ pub const COPY_LABEL: &str = "Copy field into grid";
 /// fields are `form`. Refused, with nothing added, when a cell would be too small on the page or
 /// its name can't be used.
 pub fn edit(table: &FieldTable, page: usize, info: &PageInfo, form: &[FormField]) -> Result<Edit, TableError> {
+    edit_with_quadding(table, page, info, form, None)
+}
+
+/// The same table edit, with an explicit initial alignment for its new text fields when given.
+pub fn edit_with_quadding(table: &FieldTable, page: usize, info: &PageInfo, form: &[FormField], quadding: Option<i64>) -> Result<Edit, TableError> {
     let cells = table.cells_for(form.iter().map(|f| f.name.as_str()))?;
     // A page turned a quarter runs down the screen along user space's x.
     let sideways = matches!(info.rotation, 90 | 270);
@@ -38,7 +43,7 @@ pub fn edit(table: &FieldTable, page: usize, info: &PageInfo, form: &[FormField]
         if across < MIN_FIELD_SIDE {
             return Err(TableError::ColumnTooNarrow);
         }
-        edits.push(Edit::AddField { page, rect, kind: NewField::Text { multiline: false }, name: Some(cell.name) });
+        edits.push(Edit::add_field(page, rect, NewField::Text { multiline: false }, Some(cell.name), quadding));
     }
     Ok(Edit::Batch { label: LABEL.to_owned(), edits })
 }

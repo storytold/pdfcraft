@@ -1994,6 +1994,7 @@ fn is_form_edit(edit: &Edit) -> bool {
         Edit::SetFieldValue { .. }
             | Edit::ResetForm { .. }
             | Edit::AddField { .. }
+            | Edit::AddAlignedField { .. }
             | Edit::DeleteField { .. }
             | Edit::DeleteWidget { .. }
             | Edit::DuplicateField { .. }
