@@ -7002,6 +7002,7 @@ version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
  "craft-image-codecs",
+ "craft-pages",
  "craft-xfa",
  "craft-xml",
  "pdfcraft-cos",

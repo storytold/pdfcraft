@@ -938,13 +938,26 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
     Occur { min, max, initial: max.map_or(initial, |m| initial.min(m)) }
 }
 
+/// A medium's explicit sides take priority. Zero is the specification's default for an
+/// unspecified side; the named stock supplies any missing dimensions (XFA 3.3 pp. 780–781).
+fn medium_dimensions(medium: Option<XmlNode>, warnings: &mut Vec<String>) -> (f64, f64) {
+    let short = medium.and_then(|m| attr_measure(m, "short")).filter(|v| *v != 0.0);
+    let long = medium.and_then(|m| attr_measure(m, "long")).filter(|v| *v != 0.0);
+    let name = medium.and_then(|m| m.attribute("stock")).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("letter");
+    let stock = craft_pages::PAPER_SIZES.iter().find(|p| p.name.eq_ignore_ascii_case(name));
+    if stock.is_none() && (short.is_none() || long.is_none()) && warnings.len() < 100 {
+        warnings.push("a page area's paper stock is not recognized; missing dimensions use Letter".into());
+    }
+    let (stock_short, stock_long) = stock.map_or((612.0, 792.0), |p| (p.width, p.height));
+    let short = short.unwrap_or(stock_short).clamp(1.0, 14_400.0);
+    let long = long.unwrap_or(stock_long).clamp(1.0, 14_400.0);
+    if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) }
+}
+
 fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
     let mut areas = Vec::new();
     for pa in children(n, "pageArea") {
-        let medium = child(pa, "medium");
-        let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
-        let long = medium.and_then(|m| attr_measure(m, "long")).unwrap_or(792.0).clamp(1.0, 14_400.0);
-        let (width, height) = if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) };
+        let (width, height) = medium_dimensions(child(pa, "medium"), warnings);
         let mut content: Vec<Rect> = children(pa, "contentArea")
             .map(|c| {
                 Rect::new(
