@@ -934,6 +934,9 @@ impl PreferencesDraft for Prefs<'_> {
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
         self.app.set_reading_colors(d.reading_colors);
+        if self.app.default_mode != d.default_mode {
+            self.app.read_mode_override = None;
+        }
         self.app.default_mode = d.default_mode;
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;

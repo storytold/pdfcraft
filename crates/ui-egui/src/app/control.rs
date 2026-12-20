@@ -144,6 +144,7 @@ impl PdfCraftApp {
             }
             ("default-mode", _) => {
                 self.default_mode = Mode::parse(value).ok_or("default-mode must be all, read, edit, convert or sign")?;
+                self.read_mode_override = None;
             }
             ("form-reminder", _) => {
                 self.show_form_field_reminder = match value {
