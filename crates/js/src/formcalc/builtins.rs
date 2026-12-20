@@ -359,6 +359,26 @@ impl Interp<'_> {
     }
 
     fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
+        // The conversion functions have a required input, with optional picture and locale
+        // arguments. Omission selects defaults; an explicitly supplied null stays null. Read
+        // each supported argument exactly once, in order, even if an earlier one was null.
+        let (required, maximum) = match lower {
+            "date" | "time" => (0, 0),
+            "isodate2num" | "isotime2num" => (1, 1),
+            "date2num" | "num2date" | "time2num" | "num2time" | "num2gmtime" => (1, 3),
+            "datefmt" | "localdatefmt" | "timefmt" | "localtimefmt" => (0, 2),
+            _ => return Ok(None),
+        };
+        let mut values = Vec::with_capacity(maximum);
+        for i in 0..args.len().min(maximum).max(required) {
+            values.push(self.arg(args, i)?);
+        }
+        // DateFmt's Returns rule refers only to mandatory arguments, of which it has none.
+        if lower != "datefmt" && values.iter().any(|v| self.is_null(v)) {
+            return Ok(Some(Val::Null));
+        }
+        let string = |i| values.get(i).map(|v| self.to_str(v));
+        let number = |i| values.get(i).map_or(0.0, |v| self.to_num(v));
         let value = match lower {
             "date" => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -383,16 +403,16 @@ impl Interp<'_> {
                 }
             }
             "date2num" | "isodate2num" => {
-                let s = self.arg_str(args, 0)?;
-                let pic = if lower == "isodate2num" || args.len() < 2 { "YYYY-MM-DD".to_string() } else { self.arg_str(args, 1)? };
+                let s = string(0).unwrap_or_default();
+                let pic = string(1).unwrap_or_else(|| "YYYY-MM-DD".into());
                 let parsed = parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"));
                 // IsoDate2Num also reads a year alone or a year and month (`1900`, `1900-01`).
                 let parsed = if lower == "isodate2num" { parsed.or_else(|| parse_iso_date(&s)) } else { parsed };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
-                let days = self.arg_num(args, 0)?;
-                let pic = if args.len() > 1 { self.arg_str(args, 1)? } else { "MMM D, YYYY".into() };
+                let days = number(0);
+                let pic = string(1).unwrap_or_else(|| "MMM D, YYYY".into());
                 if !days.is_finite() || days.abs() >= MAX_DAYS {
                     return Ok(Some(Val::Null));
                 }
@@ -400,7 +420,7 @@ impl Interp<'_> {
                 Val::Str(format_date(y, m, d, &pic))
             }
             "datefmt" | "localdatefmt" => {
-                let style = if args.is_empty() { 0.0 } else { self.arg_num(args, 0)? };
+                let style = number(0);
                 Val::Str(
                     match style as i32 {
                         1 => "M/D/YY",
@@ -414,7 +434,7 @@ impl Interp<'_> {
             }
             "timefmt" | "localtimefmt" => Val::Str("HH:MM:SS".into()),
             "num2time" | "num2gmtime" => {
-                let ms = self.arg_num(args, 0)?;
+                let ms = number(0);
                 if !ms.is_finite() || ms < 0.0 {
                     return Ok(Some(Val::Null));
                 }
@@ -422,7 +442,7 @@ impl Interp<'_> {
                 Val::Str(format!("{:02}:{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60, s % 60))
             }
             "time2num" | "isotime2num" => {
-                let s = self.arg_str(args, 0)?;
+                let s = string(0).unwrap_or_default();
                 // ISO 8601 allows a leading "T", a trailing "Z" and fractional seconds.
                 let t = s.trim();
                 let t = t.strip_prefix(['T', 't']).unwrap_or(t);
