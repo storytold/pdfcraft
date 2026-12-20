@@ -4,7 +4,7 @@ use super::document::{
 };
 use super::format::{printd, printf, printx, scand};
 use super::host::{arg, error, function, host, s, strings, text, text_line};
-use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
+use super::model::{CHECK_STYLES, DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
 use super::{
     Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
     Source, js_string,
@@ -546,6 +546,12 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .property(js_string!("u"), s("underline"), Attribute::all())
         .build();
     ctx.register_global_property(js_string!("border"), border, Attribute::CONFIGURABLE)?;
+    let mut style = ObjectInitializer::new(ctx);
+    for (key, value) in CHECK_STYLES {
+        style.property(JsString::from(key), s(value), Attribute::all());
+    }
+    let style = style.build();
+    ctx.register_global_property(js_string!("style"), style, Attribute::CONFIGURABLE)?;
     let global = ctx.global_object();
     global.define_property_or_throw(
         js_string!("zoom"),

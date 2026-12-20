@@ -14,10 +14,10 @@
 //! - Field objects: `name`, `type`, `doc`, `value`, `valueAsString`, `defaultValue`, `readonly`,
 //!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,
 //!   `isBoxChecked`, `checkThisBox`, `exportValues`, `charLimit`, `textColor`, `fillColor`,
-//!   `setFocus`, `rect`, appearance properties, and normal button caption/icon methods.
+//!   `setFocus`, `rect`, appearance properties (including check-box and radio `style`), and normal button caption/icon methods.
 //! - `app` (`alert`, `beep`, `response`, `launchURL`, `execMenuItem`, `viewerType`, `viewerVersion`,
 //!   `platform`, `setTimeOut`), `util` (`printf`, `printd`, `printx`, `scand`), `console` (`println`,
-//!   `show`, `clear`), `display` and `color`.
+//!   `show`, `clear`), `display`, `color` and `style`.
 //!
 //! The native engine uses [`session::ScriptSession`] to preserve document globals across events.
 //! Stateless runners remain available for callers that need isolation per invocation.

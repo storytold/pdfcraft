@@ -329,6 +329,11 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     };
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
+    if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
+        let style = pdfcraft_forms::check_style(doc, f);
+        s.check_style = Some(style.js_name());
+        s.check_style_mixed = pdfcraft_forms::check_style_is_mixed(doc, f, style);
+    }
     s.line_width = look.width;
     s.border_style = match look.style {
         pdfcraft_forms::BorderStyle::Solid => "solid",
@@ -421,6 +426,9 @@ fn changes(
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
+                check_style: (a.check_style != b.check_style || (a.check_style_written && b.check_style_mixed))
+                    .then(|| a.check_style.and_then(|name| pdfcraft_forms::CheckStyle::ALL.into_iter().find(|style| style.js_name() == name)))
+                    .flatten(),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
                 icon: (a.icon != b.icon || (a.icon_written && b.icon_mixed)).then_some(a.icon),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
@@ -441,6 +449,7 @@ fn changes(
                 || c.text_size.is_some()
                 || c.line_width.is_some()
                 || c.border_style.is_some()
+                || c.check_style.is_some()
                 || c.user_name.is_some()
                 || c.icon.is_some()
                 || c.options.is_some()
@@ -1265,6 +1274,7 @@ impl Session {
                 text_size,
                 line_width,
                 border_style,
+                check_style,
                 user_name,
                 icon,
                 text_color,
@@ -1281,6 +1291,7 @@ impl Session {
                 || text_size.is_some()
                 || line_width.is_some()
                 || border_style.is_some()
+                || check_style.is_some()
                 || user_name.is_some()
                 || icon.is_some()
                 || text_color.is_some()

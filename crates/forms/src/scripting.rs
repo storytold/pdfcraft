@@ -56,6 +56,7 @@ pub struct FieldChange {
     pub text_size: Option<f64>,
     pub line_width: Option<f64>,
     pub border_style: Option<String>,
+    pub check_style: Option<crate::CheckStyle>,
     pub user_name: Option<String>,
     pub icon: Option<Option<u64>>,
     /// A combo box's or list box's new items (export value, text), from `setItems`.
@@ -372,7 +373,7 @@ pub(crate) fn apply_changes(
                 .transpose()?,
             ..Default::default()
         };
-        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() || c.check_style.is_some() {
             crate::author::set_props_object(
                 doc,
                 &c.name,
@@ -381,6 +382,7 @@ pub(crate) fn apply_changes(
                     appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
                     font_size: c.text_size,
                     tooltip: c.user_name.clone(),
+                    check_style: c.check_style,
                     ..Default::default()
                 },
             )?;
