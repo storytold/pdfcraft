@@ -257,10 +257,22 @@ the first reason a group was left as it was) or the page is out of range.
 
 ### Superscript and subscript normalization
 
-`text_script` changes characters to their Unicode superscript or subscript forms; it does not
-change the font size or baseline. For characters that have such forms, uniformly plain text
-toggles to the requested script, and uniformly scripted text toggles back to plain text.
-Characters without a matching form stay unchanged and do not determine the selection's state.
+`text_script` takes `mode`: `rise` (the default) or `characters`.
+
+By default (`rise`) the text keeps its characters and font. Its runs are drawn smaller
+(`size_ratio`, default 0.6 of the size around them) on a raised or lowered baseline by text rise
+(`superscript_rise`, default 0.34 of that size, and `subscript_drop`, default 0.18), so Find, copy
+and extraction still read the plain characters. Text whose every run is already in that script goes
+back to the baseline at the size around it. A raise or drop under 0.01 is refused when it would
+raise text (clearing takes any value), and so is text too small to read as off the baseline. The
+paragraph is refused, and left unchanged, when any of its runs is hidden text (rendering mode 3,
+an OCR layer), in either mode: the rewrite would draw it over the scan.
+
+With `mode: "characters"` it instead changes characters to their Unicode superscript or subscript
+forms; it does not change the font size or baseline. For characters that have such forms,
+uniformly plain text toggles to the requested script, and uniformly scripted text toggles back to
+plain text. Characters without a matching form stay unchanged and do not determine the
+selection's state.
 
 A selection mixing plain and target-script characters normalizes to the requested script.
 For example, subscript changes `H₂2` to `H₂₂`, then to `H22` on the next call; superscript

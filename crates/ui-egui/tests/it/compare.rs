@@ -283,3 +283,87 @@ fn export_to_word_html_and_rtf() {
         }
     }
 }
+
+/// Two documents of two pages each: the first page is the same, the second differs.
+fn two_page_versions() -> (Vec<u8>, Vec<u8>) {
+    let lines = |last: &str| (1..=70).map(|n| format!("Clause {n} of the agreement stands.")).chain([last.to_owned()]).collect::<Vec<_>>().join("\n");
+    let s = Session::new();
+    let old = s.create_from_text("t", &lines("Final line: five days.")).unwrap().to_vec();
+    let new = s.create_from_text("t", &lines("Final line: three days and a penalty.")).unwrap().to_vec();
+    (old, new)
+}
+
+/// Opens the two documents, runs Compare and returns the harness with the panel showing.
+fn compared(v1: Vec<u8>, v2: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "v1.pdf", None, v1.clone()).unwrap();
+            app.open_bytes(&egui::Context::default(), "v2.pdf", None, v2.clone()).unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("doc.compare"));
+    h.run_steps(2);
+    h.get_by_label("Compare").click();
+    h.run_steps(3);
+    h
+}
+
+/// The Compare panel keeps each page's similarity in a collapsed "Page similarity" section: the
+/// same page reads 100%, the page that differs reads lower and never 100%.
+#[test]
+fn compare_panel_shows_each_pages_similarity() {
+    let (v1, v2) = two_page_versions();
+    let mut h = compared(v1, v2);
+    let sim = h.state().compare.as_ref().unwrap().similarity.clone();
+    assert_eq!(sim.len(), 2, "both pages scored: {sim:?}");
+    assert!(h.query_by_label_contains("New file, page 1:").is_none(), "the scores are hidden until the section opens");
+    h.get_all_by_label("Page similarity").last().unwrap().click();
+    h.run_steps(3);
+    h.get_by_label("New file, page 1: 100% alike");
+    assert!(h.query_by_label_contains("New file, page 2: ").is_some(), "the second page shows a score");
+    assert!(h.query_by_label("New file, page 2: 100% alike").is_none(), "a page that differs is not shown as 100%");
+    assert!(h.query_by_label_contains("not scored").is_none(), "every page was scored");
+}
+
+/// A page the other file lacks is reported as not scored rather than dropped silently.
+#[test]
+fn compare_panel_says_how_many_pages_were_not_scored() {
+    let (_, v2) = two_page_versions();
+    let s = Session::new();
+    let lines = (1..=200).map(|n| format!("Clause {n} of the agreement stands.")).collect::<Vec<_>>().join(
+        "
+",
+    );
+    let long = s.create_from_text("t", &lines).unwrap().to_vec();
+    let mut h = compared(long, v2);
+    let (s1, s2) = {
+        let c = h.state().compare.as_ref().unwrap();
+        (c.similarity.len(), c.unscored)
+    };
+    assert!(s2 >= 1, "the longer file has pages the shorter lacks ({s1} scored, {s2} not)");
+    h.get_all_by_label("Page similarity").last().unwrap().click();
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("were not scored").is_some() || h.query_by_label_contains("was not scored").is_some());
+}
+
+/// The older file need not be open in a tab: its extra pages still count as not scored.
+#[test]
+fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
+    let (_, v2) = two_page_versions();
+    let ctx = egui::Context::default();
+    let mut app = crate::control::new_app();
+    let lines = (1..=200).map(|n| format!("Clause {n} of the agreement stands.")).collect::<Vec<_>>().join("\n");
+    let long = app.session.create_from_text("t", &lines).unwrap();
+    let old = app.session.open("long.pdf", None, long, None).unwrap();
+    app.open_bytes(&ctx, "v2.pdf", None, v2).unwrap();
+    assert!(app.views.iter().all(|v| v.id != old), "the older file has no tab");
+    app.compare_old = Some(old);
+    app.run_compare(&ctx);
+    let c = app.compare.as_ref().unwrap();
+    assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
+}
