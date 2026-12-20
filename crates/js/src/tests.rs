@@ -1492,6 +1492,24 @@ mod formcalc {
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
     }
 
+    #[test]
+    fn formcalc_date_uses_the_current_local_calendar_day() {
+        // Read the local calendar day through the JavaScript host on either side of the
+        // FormCalc call, so the test is also valid when it happens to cross midnight.
+        let local = || {
+            let out = super::go(
+                r#"var d = new Date(); [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-')"#,
+                &crate::Event::doc("Console"),
+            );
+            assert_eq!(out.error, None);
+            out.result.unwrap()
+        };
+        let before = local();
+        let date = calc(r#"Num2Date(Date(), "YYYY-MM-DD")"#);
+        let after = local();
+        assert!(date == before || date == after, "local dates {before}, {after}, FormCalc gave {date}");
+    }
+
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
     #[test]
     fn the_sheet_is_the_page_on_screen() {
