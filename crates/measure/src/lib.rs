@@ -851,32 +851,95 @@ fn scale_on(doc: &Document, p: &pdfcraft_model::Page, at: Point, per_point: f64,
 }
 /// Add a named rectangular viewport. Existing viewports are preserved in drawing order.
 pub fn set_scale(doc: &mut Document, page_index: usize, bbox: [f64; 4], name: &str, scale: &Scale) -> Result<()> {
+    check_viewport(bbox, name)?;
+    let p = page(doc, page_index)?;
+    let mut list = viewport_entries(doc, &p)?;
+    list.push(new_viewport(bbox, name, scale)?);
+    // An indirect /VP array stays indirect (it may be shared); otherwise the page holds it.
+    match p.dict.get(b"VP").and_then(Object::as_ref) {
+        Some(r) => doc.set(r, Object::Array(list)),
+        None => store_viewports(doc, &p, list)?,
+    }
+    Ok(())
+}
+
+/// Set the same physical drawing ratio on the visible region of every page. The source scale's
+/// factors are in its page's user space, so convert them for each page's UserUnit. Existing
+/// measurements keep their own scale. Page viewport arrays become separate even when they
+/// were shared, since the new bounding box and factors may differ. All pages change together.
+pub fn set_document_scale(doc: &mut Document, source_page: usize, name: &str, scale: &Scale) -> Result<()> {
+    let pages = pdfcraft_model::pages(doc);
+    let source = pages.get(source_page).ok_or_else(|| invalid("no such page"))?;
+    let source_unit = source.user_unit(doc);
+    // Work on a snapshot: an unreadable viewport on a later page must not leave the earlier
+    // pages calibrated. Bound the total number of entries retained across copied viewport lists.
+    const MAX_DOCUMENT_VIEWPORT_ENTRIES: usize = 1_000_000;
+    let mut updated = doc.clone();
+    let mut entries = 0usize;
+    let mut shared_lists = std::collections::HashMap::<ObjRef, Vec<Object>>::new();
+    for p in &pages {
+        let bbox = p.crop(doc);
+        check_viewport(bbox, name)?;
+        let factor = p.user_unit(doc) / source_unit;
+        let mut per_page = scale.clone();
+        per_page.x *= factor;
+        per_page.y *= factor;
+        let mut list = if let Some(r) = p.dict.get(b"VP").and_then(Object::as_ref) {
+            // Make the old entries reusable as references so a shared array of large direct
+            // dictionaries is not deep-copied for each page. Keep the original array untouched.
+            let list = match shared_lists.entry(r) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let old = viewport_entries(doc, p)?;
+                    entry.insert(old.into_iter().map(|o| if o.as_ref().is_some() { o } else { Object::Ref(updated.add(o)) }).collect())
+                }
+            };
+            list.clone()
+        } else {
+            viewport_entries(doc, p)?
+        };
+        entries = entries.saturating_add(list.len() + 1);
+        if entries > MAX_DOCUMENT_VIEWPORT_ENTRIES {
+            return Err(invalid("document has too many measurement viewports to apply a scale to every page"));
+        }
+        list.push(new_viewport(bbox, name, &per_page)?);
+        store_viewports(&mut updated, p, list)?;
+    }
+    *doc = updated;
+    Ok(())
+}
+
+fn check_viewport(bbox: [f64; 4], name: &str) -> Result<()> {
     check_points(&[[bbox[0], bbox[1]], [bbox[2], bbox[3]]])?;
     if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] || name.len() > 256 {
         return Err(invalid("viewport needs a positive rectangle and a name of at most 256 bytes"));
     }
-    let p = page(doc, page_index)?;
-    let vp = p.dict.get(b"VP");
-    let mut list = match vp {
-        Some(o) => doc.resolve(o).as_array().cloned().ok_or_else(|| invalid("invalid page viewports"))?,
-        None => Vec::new(),
-    };
-    if list.len() >= MAX_VIEWPORTS {
+    Ok(())
+}
+
+fn viewport_entries(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<Object>> {
+    let Some(o) = p.dict.get(b"VP") else { return Ok(Vec::new()) };
+    let object = doc.resolve(o);
+    let arr = object.as_array().ok_or_else(|| invalid("invalid page viewports"))?;
+    if arr.len() >= MAX_VIEWPORTS {
         return Err(invalid("page has too many measurement viewports"));
     }
+    Ok(arr.clone())
+}
+
+fn new_viewport(bbox: [f64; 4], name: &str, scale: &Scale) -> Result<Object> {
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Viewport"));
     d.set(b"BBox".to_vec(), nums(bbox));
     d.set(b"Name".to_vec(), PdfString::text(name));
     d.set(b"Measure".to_vec(), Object::Dict(scale.dictionary()?));
-    list.push(Object::Dict(d));
-    // An indirect /VP array stays indirect (it may be shared); otherwise the page holds it.
-    match vp.and_then(Object::as_ref) {
-        Some(r) => doc.set(r, Object::Array(list)),
-        None => doc.update_dict(p.obj, |d| d.set(b"VP".to_vec(), Object::Array(list))).map_err(|e| invalid(&e.to_string()))?,
-    }
-    Ok(())
+    Ok(Object::Dict(d))
 }
+
+fn store_viewports(doc: &mut Document, p: &pdfcraft_model::Page, list: Vec<Object>) -> Result<()> {
+    doc.update_dict(p.obj, |d| d.set(b"VP".to_vec(), Object::Array(list))).map_err(|e| invalid(&e.to_string()))
+}
+
 pub fn csv(measurements: &[Measurement]) -> String {
     // Prefix spreadsheet formula triggers; quoting alone does not prevent evaluation.
     let field = |s: &str| {

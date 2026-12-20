@@ -39,6 +39,28 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn measurement_scale_applies_to_every_page_as_one_undoable_edit() {
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 3);
+    let read = |a: &mut Automation, page| json(a, "measure_scale", json!({"doc":doc.0,"page":page,"at":[20,20]}))["scale"].clone();
+    let before: Vec<_> = (1..=3).map(|p| read(&mut a, p)).collect();
+    let set = json(&mut a, "measure_scale", json!({"doc":doc.0,"page":1,"units_per_point":0.125,"unit":"m","all_pages":true}));
+    assert_eq!(set["scale"]["x"], 0.125);
+    assert_eq!(set["pages_scaled"], 3);
+    for page in 1..=3 {
+        let scale = read(&mut a, page);
+        assert_eq!(scale["x"], 0.125, "page {page}");
+        assert_eq!(scale["unit"], "m");
+    }
+    let applied = read(&mut a, 2);
+    assert!(a.call("measure_scale", &json!({"doc":doc.0,"page":1,"units_per_point":1,"all_pages":true,"rect":[0,0,50,50]})).is_err());
+    assert!(a.call("measure_scale", &json!({"doc":doc.0,"page":1,"all_pages":true})).is_err());
+    assert_eq!(read(&mut a, 2), applied);
+    json(&mut a, "edit_undo", json!({"doc":doc.0}));
+    assert_eq!((1..=3).map(|p| read(&mut a, p)).collect::<Vec<_>>(), before);
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);
