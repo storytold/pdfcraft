@@ -412,8 +412,9 @@ fn find_container<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a Fo
     n.children.iter().find_map(|c| find_container(c, som, depth + 1))
 }
 
-fn has_node(n: &FormNode, som: &str, depth: usize) -> bool {
-    depth <= 64 && (n.som == som || n.children.iter().any(|c| has_node(c, som, depth + 1)))
+/// Whether the node and every container above it are eligible for event processing.
+fn has_active_node(n: &FormNode, som: &str, depth: usize) -> bool {
+    depth <= 64 && n.presence != "inactive" && (n.som == som || n.children.iter().any(|c| has_active_node(c, som, depth + 1)))
 }
 
 fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
@@ -1147,17 +1148,16 @@ impl<'a, 'b> Runner<'a, 'b> {
         Ok(relayout)
     }
 
-    /// Run one event script against the form as it is now. `None`: it was skipped (the
-    /// event's budget is spent).
+    /// Run one event script against the form as it is now. `None`: it was skipped because
+    /// the event's budget is spent, or its target is absent or inactive.
     fn run(&mut self, ev: &ScriptEvent, new_text: &str) -> Result<Option<pdfcraft_js::xfa::XfaOutcome>, String> {
         if self.runs >= MAX_SCRIPTS_PER_EVENT || self.clock.spent() || self.run.ran_away {
             self.skipped += 1;
             return Ok(None);
         }
-        // An event listed before a script relaid the form out can name an object that is gone
-        // (a page the form no longer fills, a row removed): it isn't run, rather than run with
-        // `this` at some other object.
-        if !has_node(&self.live().root, &ev.som, 0) {
+        // A preceding script can remove the object or make it or an ancestor inactive.
+        // Check the current tree when firing each event, including queued calculations.
+        if !has_active_node(&self.live().root, &ev.som, 0) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1740,7 +1740,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    live.events.iter().any(|e| e.som == som && e.activity == activity)
+    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
 }
 
 /// The SOM path of a generated field whose template has a click script.
