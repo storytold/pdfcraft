@@ -278,6 +278,50 @@ fn util_printf_printd_and_printx() {
 }
 
 #[test]
+fn util_crack_url_exposes_components_without_opening_the_url() {
+    let cases = [
+        (
+            r#"var u = util.crackURL({cURL:'https://demo:sample@forms.invalid:9443/a%20b?x=1#part'}); [u.cScheme,u.cUser,u.cPassword,u.cHost,u.nPort,u.cPath,u.cQuery,u.cFragment].join('|')"#,
+            "https|demo|sample|forms.invalid|9443|/a%20b|x=1|part",
+        ),
+        (
+            r#"var u = util.crackURL('http://192.0.2.10/page'); [u.cHost,u.nPort,u.nURLType,typeof u.cUser,typeof u.cQuery].join('|')"#,
+            "192.0.2.10|80|0|undefined|undefined",
+        ),
+        (r#"var u = util.crackURL('https://[2001:db8::1]/a'); [u.cHost,u.nPort,u.nURLType].join('|')"#, "2001:db8::1|443|1"),
+        (r#"var u = util.crackURL('file:///tmp/sample.pdf'); [u.cScheme,u.cHost,u.nPort,u.cPath].join('|')"#, "file||0|/tmp/sample.pdf"),
+        (r#"var u = util.crackURL('file:/tmp/sample.pdf'); [u.cScheme,u.cHost,u.nPort,u.cPath].join('|')"#, "file||0|/tmp/sample.pdf"),
+    ];
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    for (script, expected) in cases {
+        let acro = go(script, &Event::doc("Console"));
+        assert_eq!(acro.error, None, "{script}: {acro:?}");
+        assert_eq!(acro.result.as_deref(), Some(expected));
+        assert!(acro.requests.is_empty());
+        let xfa = xfa::run_xfa(script, &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+        assert_eq!(xfa.error, None, "{script}: {xfa:?}");
+        assert_eq!(xfa.result.as_deref(), Some(expected));
+        assert!(xfa.effects.is_empty());
+    }
+    for script in [
+        "util.crackURL()",
+        "util.crackURL('https://')",
+        "util.crackURL('http:/forms.invalid/a')",
+        "util.crackURL('https://forms.invalid:abc')",
+        "util.crackURL('https://forms.invalid/%QZ')",
+        "util.crackURL('javascript:alert(1)')",
+        "util.crackURL('a/b')",
+        "util.crackURL('file:relative.txt')",
+        "util.crackURL('https://forms.invalid/' + 'aa'.repeat(524288))",
+    ] {
+        let acro = go(script, &Event::doc("Console"));
+        assert!(acro.error.as_deref().is_some_and(|e| e.contains("util.crackURL")), "{script}: {:?}", acro.error);
+        let xfa = xfa::run_xfa(script, &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+        assert!(xfa.error.as_deref().is_some_and(|e| e.contains("util.crackURL")), "XFA: {script}: {:?}", xfa.error);
+    }
+}
+
+#[test]
 fn printd_escapes_multibyte_chars() {
     let o = go(
         "event.value = [util.printd('yyyy \\\\é', new Date(2024, 0, 5)), util.printd('\\\\€ yyyy', new Date(2024, 0, 5)), \

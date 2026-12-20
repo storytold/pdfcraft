@@ -345,6 +345,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
         .function(NativeFunction::from_fn_ptr(printx), js_string!("printx"), 2)
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
+        .function(NativeFunction::from_fn_ptr(crate::globals::crack_url), js_string!("crackURL"), 1)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
     // Unqualified names: the current node's children, its siblings, then each ancestor's

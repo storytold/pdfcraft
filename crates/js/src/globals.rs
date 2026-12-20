@@ -3,7 +3,7 @@ use super::document::{
     submit_form, template_object,
 };
 use super::format::{printd, printf, printx, scand};
-use super::host::{arg, error, function, host, s, strings, text, text_line};
+use super::host::{arg, error, function, host, s, strings, text, text_line, text_with_budget};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
 use super::{
     Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
@@ -31,6 +31,64 @@ fn named_params(v: &JsValue, key: &str, ctx: &mut Context) -> JsResult<Option<Js
         Some(o) if !o.is_array() && !o.is_callable() && o.has_property(JsString::from(key), ctx)? => Ok(Some(o.clone())),
         _ => Ok(None),
     }
+}
+
+/// `util.crackURL(cURL)`: split an absolute HTTP, HTTPS or file URL into its components.
+/// See the [JavaScript API reference](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/jsapiref/JS_API_AcroJS.html#crackurl).
+/// This performs no I/O.
+pub(crate) fn crack_url(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    const MAX_URL_BYTES: usize = 1 << 20;
+    let first = arg(args, 0);
+    let value = match named_params(&first, "cURL", ctx)? {
+        Some(params) => params.get(js_string!("cURL"), ctx)?,
+        None => first,
+    };
+    let input = text_with_budget(&value, ctx, MAX_URL_BYTES, "util.crackURL input exceeds 1 MiB")?;
+    let invalid = || error("util.crackURL requires a well-formed file, http or https URL");
+    // The URL library can recover from invalid syntax. Accept credentials (the API returns
+    // them as components), and the valid one-slash absolute file URI form, but report other
+    // syntax violations instead of silently turning malformed input into another address.
+    let violation = std::cell::Cell::new(false);
+    let parsed = url::Url::options()
+        .syntax_violation_callback(Some(&|kind| {
+            if !matches!(kind, url::SyntaxViolation::EmbeddedCredentials | url::SyntaxViolation::ExpectedFileDoubleSlash) {
+                violation.set(true);
+            }
+        }))
+        .parse(&input)
+        .map_err(|_| invalid())?;
+    let absolute_file = input.split_once(':').is_some_and(|(_, rest)| rest.starts_with('/'));
+    if violation.get() || !matches!(parsed.scheme(), "http" | "https" | "file") || parsed.scheme() == "file" && !absolute_file {
+        return Err(invalid());
+    }
+    let (host, address_type) = match parsed.host() {
+        Some(url::Host::Domain(host)) => (host.to_owned(), None),
+        Some(url::Host::Ipv4(address)) => (address.to_string(), Some(0)),
+        Some(url::Host::Ipv6(address)) => (address.to_string(), Some(1)),
+        None => (String::new(), None),
+    };
+    let mut object = ObjectInitializer::new(ctx);
+    object.property(js_string!("cScheme"), s(parsed.scheme()), Attribute::all()).property(js_string!("cHost"), s(&host), Attribute::all()).property(
+        js_string!("nPort"),
+        u32::from(parsed.port_or_known_default().unwrap_or(0)),
+        Attribute::all(),
+    );
+    for (key, part) in [
+        ("cUser", Some(parsed.username()).filter(|name| !name.is_empty())),
+        ("cPassword", parsed.password()),
+        ("cPath", Some(parsed.path()).filter(|path| !path.is_empty())),
+        ("cQuery", parsed.query()),
+        ("cFragment", parsed.fragment()),
+    ] {
+        if let Some(part) = part {
+            object.property(JsString::from(key), s(part), Attribute::all());
+        }
+    }
+    // Only direct IP addresses have a known IP version; do not resolve a DNS name here.
+    if let Some(kind) = address_type {
+        object.property(js_string!("nURLType"), kind, Attribute::all());
+    }
+    Ok(object.build().into())
 }
 
 /// A message's title: `v` as text cut to a message's length, `None` when it is missing or empty.
@@ -608,6 +666,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
         .function(NativeFunction::from_fn_ptr(printx), js_string!("printx"), 2)
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
+        .function(NativeFunction::from_fn_ptr(crack_url), js_string!("crackURL"), 1)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
     let console = ObjectInitializer::new(ctx)
