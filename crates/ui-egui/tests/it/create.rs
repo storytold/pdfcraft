@@ -385,7 +385,7 @@ fn unmodified_imported_image_closes_without_save_prompt() {
     app.open_bytes(&ctx, "photo.png", None, png()).unwrap();
     assert_eq!(app.views.len(), 1);
     app.request_close_tab(&ctx, 0);
-    assert!(!app.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "no save confirmation prompt asked on close");
+    assert!(!app.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>(), "no save confirmation prompt asked on close");
     assert!(app.views.is_empty(), "tab closed cleanly");
 }
 
@@ -399,7 +399,7 @@ fn modified_imported_image_prompts_to_save_on_close() {
     assert_eq!(app.views.len(), 1);
     app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
     app.request_close_tab(&ctx, 0);
-    assert!(app.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>(), "save prompt is presented when closing edited image");
+    assert!(app.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>(), "save prompt is presented when closing edited image");
     assert_eq!(app.views.len(), 1, "tab stays open pending user decision");
 }
 
@@ -413,10 +413,10 @@ fn imported_image_close_prompt_follows_edit_undo_and_redo() {
     app.open_bytes(&ctx, "photo.png", None, png()).unwrap();
     let prompts_on_close = |app: &mut PdfCraftApp| {
         app.request_close_tab(&ctx, 0);
-        let asked = app.dialogs.is_open::<craft::ui::dialog::UnsavedChangesDialog>();
+        let asked = app.dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>();
         if asked {
-            app.dialogs.cancel::<craft::ui::dialog::UnsavedChangesDialog>(&ctx);
-            let _ = app.dialogs.take::<craft::ui::dialog::UnsavedChangesDialog>();
+            app.dialogs.cancel::<craft::ui::dialog::HostedUnsavedChangesDialog>(&ctx);
+            let _ = app.dialogs.take::<craft::ui::dialog::HostedUnsavedChangesDialog>();
         }
         assert_eq!(app.views.len(), if asked { 1 } else { 0 });
         asked
