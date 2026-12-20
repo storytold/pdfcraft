@@ -8605,12 +8605,13 @@ fn link_edit_keeps_a_links_own_zoom_outside_the_range_it_writes() {
 
 /// #7887, Windows: every copy of a whole document that a tool writes carries the zone the
 /// document's file had when it opened, as doc_save's copy does: what doc_reduce and doc_optimize
-/// write after the file was deleted, and a copy of a document that link_open opened.
+/// write after the file was deleted, a copy of a document that link_open opened, and a copy of the
+/// PDF a GoToE link opens out of the document.
 #[cfg(windows)]
 #[test]
 fn reduced_optimized_and_linked_copies_keep_the_documents_zone() {
     use pdfcraft_platform::zone::read_zone;
-    let (_base, root) = sandbox("zone-copies");
+    let (base, root) = sandbox("zone-copies");
     let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/minutes.pdf\r\n";
     let mark = |p: &Path| std::fs::write(format!("{}:Zone.Identifier", p.display()), zone).unwrap();
     // An uncompressed content stream long enough that the reduced copy is smaller (doc_reduce
@@ -8657,6 +8658,23 @@ fn reduced_optimized_and_linked_copies_keep_the_documents_zone() {
     std::fs::remove_file(root.join("target.pdf")).unwrap();
     let saved = ok(&mut a, "doc_save", json!({ "doc": target, "path": "target copy.pdf" }));
     assert_eq!(read_zone(&root.join("target copy.pdf")).as_deref(), Some(zone.as_bytes()), "a linked document's copy: {saved}");
+    // A PDF a GoToE link opens out of the document came with it, and carries its zone too.
+    std::fs::write(root.join("outer.pdf"), embedded_go_to_pdf()).unwrap();
+    mark(&root.join("outer.pdf"));
+    let outer = ok(&mut a, "doc_open", json!({ "path": "outer.pdf" }))["doc"].as_u64().unwrap();
+    let opened = ok(&mut a, "link_open", json!({ "doc": outer, "page": 1, "index": 1 }));
+    let inner = opened["document"]["doc"].as_u64().unwrap();
+    let saved = ok(&mut a, "doc_save", json!({ "doc": inner, "path": "embedded copy.pdf" }));
+    assert_eq!(read_zone(&root.join("embedded copy.pdf")).as_deref(), Some(zone.as_bytes()), "an embedded PDF's copy: {saved}");
+    // One out of a local document stays local.
+    std::fs::write(root.join("local outer.pdf"), embedded_go_to_pdf()).unwrap();
+    let outer = ok(&mut a, "doc_open", json!({ "path": "local outer.pdf" }))["doc"].as_u64().unwrap();
+    let opened = ok(&mut a, "link_open", json!({ "doc": outer, "page": 1, "index": 1 }));
+    let inner = opened["document"]["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_save", json!({ "doc": inner, "path": "local embedded copy.pdf" }));
+    assert_eq!(read_zone(&root.join("local embedded copy.pdf")), None, "a local document's embedded PDF stays local");
+    drop(a);
+    let _ = std::fs::remove_dir_all(base);
 }
 
 /// #4168: a Launch action whose file is a PDF (here with Windows `\` separators, relative to the
@@ -8686,14 +8704,9 @@ fn a_launch_link_to_a_pdf_opens_it_like_a_remote_link() {
     assert_eq!(a.session().docs().len(), before, "nothing was opened or launched");
 }
 
-/// An embedded Go-To link (ISO 32000-2 §12.6.4.4) opens the PDF attached to the document, from
-/// the document itself: no file of that name is read, inside the root or out of it. One to a
-/// file that isn't attached, or isn't a PDF, opens nothing.
-#[test]
-fn an_embedded_go_to_link_opens_the_attached_pdf() {
-    let (_base, root) = sandbox("gotoe");
-    // A file of the attachment's name next to the document, which must not be what opens.
-    std::fs::write(root.join("inner.pdf"), fixture(1)).unwrap();
+/// A one-page PDF whose page has GoToE links to `inner.pdf` (`fixture(3)`, attached), to a file
+/// that isn't attached, and to `notes.txt`, which is attached but isn't a PDF.
+fn embedded_go_to_pdf() -> Vec<u8> {
     let embedded = fixture(3);
     let stream = |dict: &str, data: &[u8]| {
         let mut s = format!("<< {dict} /Length {} >>\nstream\n", data.len()).into_bytes();
@@ -8727,6 +8740,18 @@ fn an_embedded_go_to_link_opens_the_attached_pdf() {
         pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
     }
     pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// An embedded Go-To link (ISO 32000-2 §12.6.4.4) opens the PDF attached to the document, from
+/// the document itself: no file of that name is read, inside the root or out of it. One to a
+/// file that isn't attached, or isn't a PDF, opens nothing.
+#[test]
+fn an_embedded_go_to_link_opens_the_attached_pdf() {
+    let (_base, root) = sandbox("gotoe");
+    // A file of the attachment's name next to the document, which must not be what opens.
+    std::fs::write(root.join("inner.pdf"), fixture(1)).unwrap();
+    let pdf = embedded_go_to_pdf();
     std::fs::write(root.join("outer.pdf"), pdf).unwrap();
     let mut a = auto(&root);
     let source = ok(&mut a, "doc_open", json!({ "path": "outer.pdf" }))["doc"].as_u64().unwrap();

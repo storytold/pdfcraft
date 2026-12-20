@@ -276,7 +276,7 @@ impl Automation {
         destination: RemoteDestination,
         new_window: Option<bool>,
     ) -> Result<Value> {
-        let (name, bytes) = {
+        let (parent, name, bytes) = {
             let doc = self.doc(a)?;
             let att = doc
                 .info
@@ -285,13 +285,19 @@ impl Automation {
                 .find(|x| x.source == *attached)
                 .ok_or_else(|| failed("the file this GoToE link names is not attached to the document"))?;
             let bytes = pdfcraft_render::attachment_data(&doc.bytes, doc.password.as_deref(), att).map_err(failed)?;
-            (att.name.clone(), bytes)
+            (doc.id, att.name.clone(), bytes)
         };
         // "Embedded go-to actions work only for files of Type PDF" (§12.6.4.4).
         if !pdfcraft_render::looks_like_pdf(&bytes) {
             return Err(failed(format!("{name} is not a PDF, so the GoToE link can't open it")));
         }
         let id = self.session.open(name.clone(), None, std::sync::Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
+        // It came in the document, so it has the document's Mark-of-the-Web (#7887): its copies
+        // carry the zone the document's file had, or read it again from that file. A document
+        // with none passes none on.
+        if let Some(zone) = self.opened_zones.get(&parent).cloned() {
+            self.opened_zones.insert(id, zone);
+        }
         let opened = self.session.get(id).ok_or_else(|| failed("the linked document vanished"))?;
         let (destination_applied, destination_value, warning) = destination_report(opened, destination);
         Ok(json!({

@@ -741,15 +741,15 @@ impl PdfCraftApp {
     }
 
     /// Open `bytes`, a PDF attachment of document `doc`, in a tab of its own named `name`: from
-    /// the Attachments panel, an attachment comment or a form, or as the document a portfolio
-    /// presents first. Returns the tab's document, or `None` when no tab was added at once (a
-    /// password is asked for first).
+    /// the Attachments panel, an attachment comment, a form or an embedded Go-To link, or as the
+    /// document a portfolio presents first. Returns the tab's document, or `None` when no tab was
+    /// added at once (a password is asked for first).
     ///
     /// Windows: the tab has no file to carry a Mark-of-the-Web, so it records the parent's
     /// (#7888): the zone of the parent's file ([`Self::attachment_file_zone`]), the one the parent
     /// recorded when it has no file (an attachment of an attachment), or else the Internet zone,
     /// as a saved attachment gets (#3990). What the tab writes then carries it.
-    fn open_attachment_tab(&mut self, ctx: &egui::Context, doc: DocId, name: &str, bytes: Vec<u8>) -> Result<Option<DocId>, String> {
+    pub(super) fn open_attachment_tab(&mut self, ctx: &egui::Context, doc: DocId, name: &str, bytes: Vec<u8>) -> Result<Option<DocId>, String> {
         #[cfg(not(target_arch = "wasm32"))]
         let zone = {
             let source = self.session.get(doc).and_then(|d| d.path.clone());

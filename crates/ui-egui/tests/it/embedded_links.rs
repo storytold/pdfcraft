@@ -79,11 +79,16 @@ fn fixture() -> Vec<u8> {
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+    harness_from(None)
+}
+
+/// [`harness`], the document opened as the file at `path` when given.
+fn harness_from(path: Option<String>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        app.open_bytes(&egui::Context::default(), "outer.pdf", None, fixture()).unwrap();
+        app.open_bytes(&egui::Context::default(), "outer.pdf", path, fixture()).unwrap();
         app.set_option(&egui::Context::default(), "left", "closed").unwrap();
         app.set_option(&egui::Context::default(), "panel", "none").unwrap();
         app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
@@ -150,4 +155,22 @@ fn embedded_go_to_links_that_cannot_be_followed_open_nothing() {
         assert_eq!(h.state().views.len(), 1, "nothing opened for the link at {y}");
         assert_eq!(toast(&h).as_deref(), Some(says));
     }
+}
+
+/// Windows: the attached PDF came with the document, so its tab carries the zone the document's
+/// file has, as the Attachments panel's Open gives it (#7887, #7888).
+#[cfg(windows)]
+#[test]
+fn an_embedded_go_to_links_pdf_carries_its_documents_zone() {
+    let file = std::env::temp_dir().join(format!("pdfcraft-gotoe-zone-{}.pdf", std::process::id()));
+    std::fs::write(&file, fixture()).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/outer.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", file.display()), zone).unwrap();
+    let mut h = harness_from(Some(file.to_string_lossy().into_owned()));
+    click(&mut h, TO_PAGE_3);
+    assert_eq!(h.state().views.len(), 2, "{:?}", toast(&h));
+    let inner = h.state().views[1].id;
+    assert_eq!(h.state().attachment_zone(inner), Some(zone.as_bytes()), "the embedded PDF's tab carries the document's zone");
+    drop(h);
+    let _ = std::fs::remove_file(file);
 }
