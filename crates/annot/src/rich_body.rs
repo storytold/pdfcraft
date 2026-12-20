@@ -17,6 +17,9 @@ pub const MAX_RUNS: usize = 2_000;
 pub const MAX_CHARS: usize = 100_000;
 /// `/RC` read past this many bytes is not read (it bounds the work of a hostile file).
 const MAX_RC_BYTES: usize = 1 << 20;
+/// An `/RC` of more bytes than this gives more than `MAX_RC_BYTES` of text (UTF-16 takes at most
+/// two bytes for each byte UTF-8 writes, plus its byte order mark), so it is refused unconverted.
+const MAX_RC_RAW_BYTES: usize = 2 * MAX_RC_BYTES + 2;
 /// The font size range a run may have, in points.
 pub const SIZE_RANGE: std::ops::RangeInclusive<f64> = 1.0..=400.0;
 
@@ -87,15 +90,27 @@ pub fn rich_contents(doc: &Document, page: usize, index: usize) -> Result<Option
     if d.name(b"Subtype") == Some(b"FreeText") {
         return Ok(None);
     }
-    Ok(runs_of(d))
+    Ok(runs_of(doc, d))
 }
 
-fn runs_of(d: &Dict) -> Option<Vec<Run>> {
-    let text_of = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
-    let rc = text_of(b"RC")?;
+/// The text of `/RC`, a text string or a text stream (ISO 32000-2 §12.7.4.3), or `None` when it is
+/// neither or too long to read.
+fn rc_text(doc: &Document, d: &Dict) -> Option<String> {
+    match &*doc.resolve(d.get(b"RC")?) {
+        Object::String(s) if s.bytes.len() <= MAX_RC_RAW_BYTES => Some(s.to_text()),
+        Object::Stream(s) => {
+            let bytes = s.decoded_within(MAX_RC_RAW_BYTES).ok().filter(|b| b.len() <= MAX_RC_RAW_BYTES)?;
+            Some(PdfString::literal(bytes).to_text())
+        }
+        _ => None,
+    }
+}
+
+fn runs_of(doc: &Document, d: &Dict) -> Option<Vec<Run>> {
+    let rc = rc_text(doc, d)?;
     let runs = parse_rich(&rc);
     let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
-    let contents = text_of(b"Contents").unwrap_or_default();
+    let contents = d.get(b"Contents").and_then(|o| doc.resolve(o).as_string().map(PdfString::to_text)).unwrap_or_default();
     let same = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").trim_end().to_string();
     (!runs.is_empty() && same(&plain) == same(&contents)).then_some(runs)
 }
@@ -209,14 +224,19 @@ impl Look {
                 "font-style" => self.italic = value == "italic" || value == "oblique",
                 "text-decoration" => self.underline = value.contains("underline"),
                 "vertical-align" => {
+                    // A signed offset in points raises or lowers the text as `super` and `sub` do.
                     self.script = match value.as_str() {
                         "super" => Script::Super,
                         "sub" => Script::Sub,
-                        _ => Script::Normal,
+                        other => match other.strip_suffix("pt").unwrap_or(other).trim().parse::<f64>() {
+                            Ok(offset) if offset > 0.0 => Script::Super,
+                            Ok(offset) if offset < 0.0 => Script::Sub,
+                            _ => Script::Normal,
+                        },
                     }
                 }
                 "color" => {
-                    if let Some(c) = css_hex(&value) {
+                    if let Some(c) = css_color(&value) {
                         self.color = Some(c);
                     }
                 }
@@ -228,6 +248,16 @@ impl Look {
                 _ => {}
             }
         }
+    }
+}
+
+/// A CSS colour as `#RRGGBB`, `#RGB` or `rgb(R,G,B)` with 0–255 components.
+fn css_color(value: &str) -> Option<Rgb> {
+    let Some(args) = value.strip_prefix("rgb(").and_then(|v| v.strip_suffix(')')) else { return css_hex(value) };
+    let parts: Vec<f64> = args.split(',').map(|p| p.trim().parse::<u8>().ok().map(|v| f64::from(v) / 255.0)).collect::<Option<_>>()?;
+    match parts[..] {
+        [r, g, b] => Some([r, g, b]),
+        _ => None,
     }
 }
 

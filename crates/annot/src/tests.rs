@@ -6469,3 +6469,39 @@ fn a_text_box_with_matching_rich_text_has_no_formatted_body() {
     assert!(list(&doc, 0)[boxed].get(b"RC").is_some(), "a text box writes its own rich text");
     assert_eq!(rich_contents(&doc, 0, boxed).unwrap(), None);
 }
+
+#[test]
+fn a_comment_body_reads_rgb_colours_and_baseline_offsets_in_points() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    for (style, expected) in [
+        ("color:rgb(255, 0, 0)", Run { color: Some([1.0, 0.0, 0.0]), ..Run::plain("x") }),
+        ("color:rgb(255,0)", Run::plain("x")),
+        ("vertical-align:+4pt", Run { script: Script::Super, ..Run::plain("x") }),
+        ("vertical-align:-3pt", Run { script: Script::Sub, ..Run::plain("x") }),
+        ("vertical-align:0pt", Run::plain("x")),
+    ] {
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text("x"));
+            d.set(b"RC".to_vec(), PdfString::text(&format!("<body><p><span style=\"{style}\">x</span></p></body>")));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![expected]), "{style}");
+    }
+}
+
+#[test]
+fn a_comment_body_reads_rich_text_kept_in_a_stream() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let rc = "<?xml version=\"1.0\"?><body><p><b>bold</b> plain</p></body>";
+    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), rc.as_bytes())));
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    doc.update_dict(r, |d| {
+        d.set(b"Contents".to_vec(), PdfString::text("bold plain"));
+        d.set(b"RC".to_vec(), Object::Ref(stream));
+    })
+    .unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain("bold") }, Run::plain(" plain")]));
+}
