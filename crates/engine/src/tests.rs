@@ -8088,6 +8088,92 @@ fn js_get_page_box_reads_effective_boxes_without_editing_the_document() {
 }
 
 #[test]
+fn doc_add_script_persists_replaces_and_undoes_document_helpers() {
+    let mut s = Session::new();
+    let id = s.open("script.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let before = s.get(id).unwrap().document_scripts();
+    let added = "function addedHelper() { return 7; }";
+    let out = s.run_javascript(id, &format!("this.addScript('added', 'function addedHelper() {{ return 1; }}'); this.addScript('second', 'var secondHelper=2;'); this.addScript('added', {added:?}); getField('price').value=4;"), None).unwrap();
+    assert_eq!(out.error, None);
+    assert!(s.get(id).unwrap().document_scripts().contains(&("added".into(), added.into())));
+    assert!(s.get(id).unwrap().document_scripts().contains(&("second".into(), "var secondHelper=2;".into())));
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Run JavaScript"));
+    let helper = |s: &mut Session, id| s.run_javascript(id, "addedHelper();", None).unwrap().result;
+    assert_eq!(helper(&mut s, id).as_deref(), Some("7"));
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().document_scripts(), before);
+    s.redo(id).unwrap();
+    assert_eq!(helper(&mut s, id).as_deref(), Some("7"));
+
+    let replacement = "function addedHelper() { return 9; }";
+    let out = s.run_javascript(id, &format!("this.addScript('added', {replacement:?});"), Some("go")).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(helper(&mut s, id).as_deref(), Some("9"));
+    let names = s.get(id).unwrap().document_scripts();
+    assert_eq!(names.iter().filter(|(name, _)| name == "added").count(), 1);
+    assert!(before.iter().all(|entry| names.contains(entry)), "other document scripts are retained");
+    let reopened = s.open("saved.pdf", None, s.save_bytes(id).unwrap(), None).unwrap();
+    assert_eq!(helper(&mut s, reopened).as_deref(), Some("9"));
+
+    let rejected = s
+        .run_javascript(
+            id,
+            "var caught=false; try { this.addScript('unsafe', '('.repeat(2000)+'1'+')'.repeat(2000)); } catch(e) { caught=true; } caught;",
+            None,
+        )
+        .unwrap();
+    assert_eq!(rejected.result.as_deref(), Some("true"));
+    let failed = s.run_javascript(id, "this.addScript('discard', 'var discarded=1'); throw new Error('stop');", None).unwrap();
+    assert!(failed.error.is_some());
+    assert_eq!(s.get(id).unwrap().document_scripts(), names, "refused or failed scripts write nothing");
+    let mut restricted = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
+    restricted
+        .set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: -1 ^ 0b1000,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+    let restricted = s.open("fill-only.pdf", None, Arc::new(pdfcraft_cos::write_full(&restricted, &Default::default()).unwrap()), None).unwrap();
+    assert!(s.get(restricted).unwrap().allows_form_filling() && !s.get(restricted).unwrap().allows_modification());
+    assert_eq!(
+        s.run_javascript(restricted, "this.addScript('forbidden', 'var x=1');", None).map(|_| ()),
+        Err(EditError::NotPermitted("changes to the document"))
+    );
+    assert_eq!(s.get(restricted).unwrap().document_scripts(), before);
+}
+
+#[test]
+fn doc_add_script_persists_only_from_supported_events_within_the_write_limit() {
+    use pdfcraft_forms::{FieldEvent, Scripts};
+    let bytes = Arc::new(scripted_form());
+    let cos = pdfcraft_cos::Document::open(Arc::clone(&bytes)).unwrap();
+    let fields = pdfcraft_forms::fields(&cos);
+    let target = fields.iter().find(|f| f.name == "qty").unwrap();
+    let mut runner = js::JsRunner::new(&cos, "order.pdf", false);
+    let result = runner.run(
+        FieldEvent::Validate,
+        "try { this.addScript('unasked', 'var unasked=1;'); event.rc=false; } catch(e) { event.rc=true; }",
+        target,
+        "2",
+        &fields,
+        &cos,
+    );
+    assert!(result.rc && runner.output.requests.is_empty());
+
+    let mut s = Session::new();
+    let id = s.open("script.pdf", None, bytes, None).unwrap();
+    let before = s.get(id).unwrap().document_scripts();
+    let script = format!("for(var i=0;i<{};i++) this.addScript('script'+i, 'var value=1;');", pdfcraft_js::MAX_DOCUMENT_SCRIPT_WRITES + 1);
+    let out = s.run_javascript(id, &script, None).unwrap();
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("write limit")), "{out:?}");
+    assert_eq!(s.get(id).unwrap().document_scripts(), before);
+}
+
+#[test]
 fn automatic_field_scripts_cannot_print() {
     use pdfcraft_forms::{FieldEvent, Scripts};
     let cos = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();

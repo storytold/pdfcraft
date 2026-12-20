@@ -6,7 +6,7 @@
 //! calculation order, Format when the appearance is drawn — and applies what the script asks
 //! for: the event's value, `rc`, and changes to other fields.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
@@ -707,6 +707,19 @@ fn javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::Decode
 
 /// Add (or replace) a document-level JavaScript named `name`.
 pub fn set_document_script(doc: &mut Document, name: &str, js: Option<&str>) -> Result<(), FormError> {
+    write_document_scripts(doc, BTreeMap::from([(name, js)]))
+}
+
+/// Add or replace several named document scripts in one pass over the name tree.
+pub fn set_document_scripts(doc: &mut Document, scripts: &[(String, String)]) -> Result<(), FormError> {
+    let updates = scripts.iter().map(|(name, script)| (name.as_str(), Some(script.as_str()))).collect();
+    write_document_scripts(doc, updates)
+}
+
+fn write_document_scripts(doc: &mut Document, updates: BTreeMap<&str, Option<&str>>) -> Result<(), FormError> {
+    if updates.is_empty() {
+        return Ok(());
+    }
     let root = doc.root().ok_or(FormError::NoForm)?;
     let cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = cat.get(b"Names").map(|n| doc.resolve(n)).and_then(|n| n.as_dict().cloned()).unwrap_or_default();
@@ -718,19 +731,21 @@ pub fn set_document_script(doc: &mut Document, name: &str, js: Option<&str>) -> 
     let mut kept = Vec::new();
     for pair in pairs.chunks(2) {
         if let [k, v] = pair
-            && !matches!(&*doc.resolve(k), Object::String(s) if s.to_text() == name)
+            && !matches!(&*doc.resolve(k), Object::String(s) if updates.contains_key(s.to_text().as_str()))
         {
             kept.push((k.clone(), v.clone()));
         }
     }
-    if let Some(js) = js {
-        let mut action = pdfcraft_cos::Dict::new();
-        action.set(b"S".to_vec(), Object::name("JavaScript"));
-        action.set(b"JS".to_vec(), PdfString::text(js));
-        let a = doc.add(Object::Dict(action));
-        kept.push((Object::String(PdfString::text(name)), Object::Ref(a)));
+    for (name, script) in updates {
+        if let Some(script) = script {
+            let mut action = pdfcraft_cos::Dict::new();
+            action.set(b"S".to_vec(), Object::name("JavaScript"));
+            action.set(b"JS".to_vec(), PdfString::text(script));
+            let a = doc.add(Object::Dict(action));
+            kept.push((Object::String(PdfString::text(name)), Object::Ref(a)));
+        }
     }
-    kept.sort_by_key(|(k, _)| match k {
+    kept.sort_by_cached_key(|(k, _)| match k {
         Object::String(s) => s.to_text(),
         _ => String::new(),
     });

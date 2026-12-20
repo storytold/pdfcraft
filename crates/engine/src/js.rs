@@ -186,6 +186,7 @@ impl JsOutput {
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => {
                     self.console.push("A field script asked to add or show a page from a template; only a button may change the pages".into())
                 }
+                Request::AddDocumentScript { .. } => notes.push("addScript requested by an automatic field script was ignored".into()),
                 Request::OpenDoc(path) => notes.push(format!(
                     "A field script asked to open the document {path}; only a button, a link or the console may open another document"
                 )),
@@ -1354,6 +1355,8 @@ impl Session {
         // names another field is refused that (CodeRabbit on #5332, [`may_change_pages`]).
         let button = may_change_pages;
         let mut pages = Vec::new();
+        let mut document_scripts = Vec::new();
+        let mut authoring_refused = false;
         let (mut over, mut overlaid, mut not_button) = (false, None, false);
         for r in std::mem::take(&mut o.requests) {
             match r {
@@ -1362,8 +1365,17 @@ impl Session {
                 Request::SpawnTemplate { overlay: true, name, .. } => overlaid = overlaid.or(Some(name)),
                 Request::SpawnTemplate { name, page, rename, overlay: false } => pages.push(Edit::SpawnTemplate { name, at: page, rename }),
                 Request::SetTemplateHidden { name, hidden } => pages.push(Edit::SetTemplateHidden { name, hidden }),
+                Request::AddDocumentScript { .. } if o.error.is_some() => {}
+                Request::AddDocumentScript { .. } if !button => authoring_refused = true,
+                Request::AddDocumentScript { name, script } => document_scripts.push((name, script)),
                 r => o.requests.push(r),
             }
+        }
+        if authoring_refused {
+            o.console.push("addScript is available from the JavaScript console or a button or link action".into());
+        }
+        if document_scripts.len() > pdfcraft_js::MAX_DOCUMENT_SCRIPT_WRITES {
+            return Err(EditError::Invalid("addScript: the document script write limit was reached".into()));
         }
         // Said once, however many overlays the script asked for.
         if let Some(name) = overlaid {
@@ -1408,6 +1420,9 @@ impl Session {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
         edits.extend(pages);
+        if !document_scripts.is_empty() {
+            edits.push(Edit::SetDocumentScripts { scripts: document_scripts });
+        }
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
         }
@@ -1804,11 +1819,11 @@ impl Session {
     /// the outcome says why, as an edit there would (#2081).
     fn keep_read_only_link_requests(&self, id: DocId, states: &[pdfcraft_js::FieldState], o: &mut Outcome) {
         let Some(doc) = self.get(id).filter(|d| d.editor.is_none()) else { return };
-        let resets = o.requests.iter().any(|r| matches!(r, Request::Reset(_)));
-        let edited = resets || !changes(states, &o.changed, &o.formatted).is_empty();
+        let editing_request = |r: &Request| matches!(r, Request::Reset(_) | Request::AddDocumentScript { .. });
+        let edited = o.requests.iter().any(editing_request) || !changes(states, &o.changed, &o.formatted).is_empty();
         o.changed.clear();
         o.formatted.clear();
-        o.requests.retain(|r| !matches!(r, Request::Reset(_)));
+        o.requests.retain(|r| !editing_request(r));
         if edited && o.error.is_none() {
             o.error = Some(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()).to_string());
         }

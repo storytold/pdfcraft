@@ -25,6 +25,7 @@ pub(crate) struct Host {
     pub(crate) current_event: JsValue,
     pub(crate) reset_calls: usize,
     pub(crate) reset_limit_exceeded: bool,
+    pub(crate) document_script_writes: usize,
     /// Bytes of text kept in alerts, console lines and requests, against [`xfa::MAX_PAYLOAD`].
     pub(crate) kept: usize,
     /// Bytes of text the script has added to the fields' values and colours, net of what it
@@ -93,6 +94,7 @@ impl Host {
             Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
             Request::SpawnTemplate { name, .. } | Request::SetTemplateHidden { name, .. } | Request::OpenAttachment { name, .. } => name.len(),
             Request::FocusField { name, .. } => name.len(),
+            Request::AddDocumentScript { name, script } => name.len().saturating_add(script.len()),
             _ => 0,
         };
         let kept = self.room(bytes);

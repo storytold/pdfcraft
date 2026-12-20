@@ -269,10 +269,10 @@ impl Session {
                 o.console.push(format!("A timer's alert: {}", a.text));
             }
             for r in std::mem::take(&mut o.requests) {
-                if !matches!(r, Request::Reset(_)) {
-                    o.console.push(format!("A timer asked for {r:?}; timers may only change fields"));
-                } else {
-                    o.requests.push(r);
+                match r {
+                    Request::Reset(_) => o.requests.push(r),
+                    Request::AddDocumentScript { .. } => o.console.push("A timer requested addScript; timers may only change fields".into()),
+                    _ => o.console.push(format!("A timer asked for {r:?}; timers may only change fields")),
                 }
             }
         }

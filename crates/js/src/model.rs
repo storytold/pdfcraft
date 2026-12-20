@@ -380,6 +380,11 @@ pub enum Request {
         name: String,
         hidden: bool,
     },
+    /// `Doc.addScript`: add or replace a named document-level script in the PDF.
+    AddDocumentScript {
+        name: String,
+        script: String,
+    },
 }
 
 /// A side panel a script can show or hide (`app.execMenuItem("ShowHideFileAttachment")`, …).

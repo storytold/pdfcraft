@@ -426,6 +426,35 @@ pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Contex
     Ok(name.map_or(JsValue::null(), |n| s(&n)))
 }
 
+/// Stage a document-level script for PDF writeback; the current realm is not re-entered.
+pub(crate) fn add_document_script(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let limit_error = || error("addScript: the document script write limit was reached");
+    {
+        let h = host(ctx)?.borrow();
+        if !matches!(h.event_name.as_str(), "Console" | "Exec" | "Mouse Up") {
+            return Err(error("addScript is available from the JavaScript console or a click action"));
+        }
+        if h.document_script_writes >= crate::MAX_DOCUMENT_SCRIPT_WRITES {
+            return Err(limit_error());
+        }
+    }
+    let [name, source, ..] = args else { return Err(error("addScript needs a name and a script")) };
+    let name = super::host::text_with_budget(name, ctx, 4096, "addScript: the script name is too long")?;
+    if name.trim().is_empty() {
+        return Err(error("addScript needs a non-empty script name"));
+    }
+    let script = super::host::text_with_budget(source, ctx, crate::MAX_SCRIPT_BYTES, "addScript: the script is too long")?;
+    if let Some(why) = crate::run::refuse(&script) {
+        return Err(error(format!("addScript: {why}")));
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    if h.document_script_writes >= crate::MAX_DOCUMENT_SCRIPT_WRITES || !h.request(Request::AddDocumentScript { name, script }) {
+        return Err(limit_error());
+    }
+    h.document_script_writes += 1;
+    Ok(JsValue::undefined())
+}
+
 pub(crate) fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     {
         let mut h = host(ctx)?.borrow_mut();

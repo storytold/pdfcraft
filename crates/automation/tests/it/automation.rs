@@ -10932,6 +10932,21 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     }
 }
 
+#[test]
+fn doc_add_script_through_tools_and_undo() {
+    let dir = workdir("js-add-script");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let source = "function addedHelper() { return 12; }";
+    let added = ok(&mut a, "js_run", json!({"doc":doc,"script":format!("this.addScript('added', {source:?});")}));
+    assert!(added["error"].is_null(), "{added}");
+    assert_eq!(added["requests"], json!([]), "the engine consumed the authoring request");
+    assert_eq!(ok(&mut a, "js_document_scripts", json!({"doc":doc}))["scripts"], json!([{"name":"added","script":source}]));
+    assert_eq!(ok(&mut a, "js_run", json!({"doc":doc,"script":"addedHelper();"}))["result"], "12");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(ok(&mut a, "js_document_scripts", json!({"doc":doc}))["scripts"], json!([]));
+}
+
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]

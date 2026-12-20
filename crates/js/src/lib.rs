@@ -9,7 +9,7 @@
 //! - the document (`this`, also the global object): `getField`, `numFields`,
 //!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
 //!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
-//!   `getTemplate`, `spawnPageFromTemplate`.
+//!   `getTemplate`, `spawnPageFromTemplate`, `addScript` (console and click actions).
 //! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
 //! - Field objects: `name`, `type`, `doc`, `value`, `valueAsString`, `defaultValue`, `readonly`,
 //!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,
@@ -88,3 +88,6 @@ pub mod session;
 
 /// Maximum reset calls admitted by one document invocation, before argument conversion or field scans.
 pub const MAX_RESET_CALLS: usize = 64;
+
+/// Maximum document script definitions one invocation may stage.
+pub const MAX_DOCUMENT_SCRIPT_WRITES: usize = 16;
