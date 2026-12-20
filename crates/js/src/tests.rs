@@ -278,6 +278,48 @@ fn util_printf_printd_and_printx() {
 }
 
 #[test]
+fn util_printd_accepts_xfa_pictures_in_both_script_hosts() {
+    let script = r#"
+var d = new Date(2024, 0, 5, 21, 7, 8, 345);
+d.getTimezoneOffset = function() { return -330; };
+[
+  util.printd("date(en_US){EEE, 'on' D MMMM YYYY}", d, true),
+  util.printd("date{YYYY-MM-DD} 'at' time{HH:MM:SS.FFF}", d, true),
+  util.printd("h:MM A", d, true),
+  util.printd("date{E e J JJJ WW w G}", d, true),
+  util.printd("date{YYYY-'W'WW-e}", new Date(2021, 0, 1), true),
+  util.printd("time{z zz Z}", d, true),
+  util.printd("time{kk KK A}", new Date(2024, 0, 5, 0, 0), true),
+  util.printd("date{'it''s é' YY '{' '}' 'M'}", d, true),
+  util.printd("yyyy-mm-dd HH:MM:ss", d, false),
+  util.printd("yyyy-mm-dd", d),
+  util.printd(1, d, true)
+].join('|');"#;
+    let expected = "Fri, on 5 January 2024|2024-01-05 at 21:07:08.345|9:07 PM|6 5 5 005 01 1 AD|2020-W53-5|+0530 +05:30 GMT+05:30|00 24 AM|it's é 24 { } M|2024-01-05 21:07:08|2024-01-05|2024.01.05 21:07:08";
+    // Both script hosts use the same util implementation.
+    let acro = script.replace("[\n  util.printd", "event.value = [\n  util.printd");
+    let o = go(&acro, &Event::field("Calculate", "total", ""));
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.value, expected);
+    let x = xfa::run_xfa(script, &xfa::XfaEvent::default(), &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(x.error, None, "{x:?}");
+    assert_eq!(x.result.as_deref(), Some(expected));
+
+    for (picture, message) in [("date{YYYY", "unclosed"), ("date(fr_FR){MMMM}", "locale"), ("date{YYY}", "symbol"), ("date{'unfinished}", "unclosed")]
+    {
+        let script = format!("util.printd({picture:?}, new Date(2024, 0, 5), true)");
+        let o = go(&script, &Event::doc("Open"));
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("util.printd") && e.contains(message)), "{picture}: {:?}", o.error);
+    }
+    let o = go(
+        "event.value = util.printd(\"'\" + new Array(20001).join('x') + \"'\", new Date(2024, 0, 5), true).length",
+        &Event::field("Calculate", "total", ""),
+    );
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(o.value, "20000");
+}
+
+#[test]
 fn printd_escapes_multibyte_chars() {
     let o = go(
         "event.value = [util.printd('yyyy \\\\é', new Date(2024, 0, 5)), util.printd('\\\\€ yyyy', new Date(2024, 0, 5)), \
