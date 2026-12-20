@@ -6697,6 +6697,7 @@ dependencies = [
  "boa_engine",
  "chrono",
  "getrandom 0.4.3",
+ "js-sys",
 ]
 
 [[package]]

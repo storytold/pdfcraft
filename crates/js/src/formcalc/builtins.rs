@@ -1,5 +1,5 @@
 use super::ast::Expr;
-use super::dates::{MAX_DAYS, civil_from_days, days_from_civil, format_date, parse_date, parse_iso_date};
+use super::dates::{MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_iso_date};
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
 use super::words::{WordStyle, decode_entities, word_num};
@@ -361,15 +361,7 @@ impl Interp<'_> {
     fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
         let value = match lower {
             "date" => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                    Val::Num((secs.div_euclid(86_400) + 25_568) as f64)
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    Val::Num(25_568.0)
-                }
+                current_local_day().map(|day| Val::Num(day as f64)).ok_or_else(|| "Date(): the current local day is unavailable".to_string())?
             }
             "time" => {
                 #[cfg(not(target_arch = "wasm32"))]
