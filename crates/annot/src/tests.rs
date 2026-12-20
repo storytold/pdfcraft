@@ -6513,7 +6513,8 @@ fn an_oversized_rich_text_is_refused_before_it_is_read() {
     let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
     // The body ends early; only an empty tag's padding, which adds no text, makes it oversized.
     let rc = |pad: usize| format!("<body><p><b>bold</b></p></body><br class=\"{}\"/>", "x".repeat(pad));
-    for (pad, readable) in [(16, true), (3 << 20, false)] {
+    // Past MAX_RC_BYTES but within what a stream may decode to: refused whole, not read in part.
+    for (pad, readable) in [(16, true), (3 << 19, false), (3 << 20, false)] {
         doc.update_dict(r, |d| {
             d.set(b"Contents".to_vec(), PdfString::text("bold"));
             d.set(b"RC".to_vec(), PdfString::text(&rc(pad)));
@@ -6581,6 +6582,64 @@ fn a_comment_body_matches_contents_whose_spaces_xfa_would_show_the_same() {
             d.set(b"RC".to_vec(), PdfString::text(rc));
         })
         .unwrap();
-        assert!(rich_contents(&doc, 0, note).unwrap().is_some_and(|runs| runs.iter().all(|run| run.bold)), "{rc}");
+        let runs = rich_contents(&doc, 0, note).unwrap();
+        assert!(runs.as_ref().is_some_and(|runs| runs.iter().all(|run| run.bold)), "{rc}");
+        // A space run's no-break space reads as the space it stands for.
+        let text: String = runs.into_iter().flatten().map(|run| run.text).collect();
+        assert!(!text.contains('\u{a0}'), "{text:?}");
     }
+}
+
+#[test]
+fn a_comment_body_whose_space_run_contents_no_longer_has_is_stale() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    set_rich_contents(&mut doc, 0, note, &[Run { bold: true, ..Run::plain("A  B") }], &meta("n")).unwrap();
+    assert!(rich_contents(&doc, 0, note).unwrap().is_some());
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    doc.update_dict(r, |d| d.set(b"Contents".to_vec(), PdfString::text("A B"))).unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None, "the space run shows two spaces, /Contents one");
+}
+
+#[test]
+fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_break() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    for (rc, contents) in
+        [("<body><p><span style=\"font-weight:bold\" title=\"a>b\">x</span></p></body>", "x"), ("<body><p><b>a<br></br>b</b></p></body>", "a\nb")]
+    {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(contents));
+            d.set(b"RC".to_vec(), PdfString::text(rc));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain(contents) }]), "{rc}");
+    }
+}
+
+#[test]
+fn comments_sharing_one_rich_text_stream_are_read_within_one_allowance() {
+    let mut doc = fixture();
+    let rc = format!("<body><p><b>{}</b></p></body>", "x".repeat(1000));
+    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), rc.as_bytes())));
+    let notes: Vec<usize> = (0..3)
+        .map(|i| {
+            let note =
+                add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0 - 30.0 * f64::from(i)], icon: NoteIcon::Comment }), &meta("n"))
+                    .unwrap();
+            let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+            doc.update_dict(r, |d| {
+                d.set(b"Contents".to_vec(), PdfString::text(&"x".repeat(1000)));
+                d.set(b"RC".to_vec(), Object::Ref(stream));
+            })
+            .unwrap();
+            note
+        })
+        .collect();
+    // Enough for two reads of the shared stream, not three: each comment's read is charged.
+    let mut reader = BodyReader::new(2 * rc.len() + rc.len() / 2);
+    let bodies: Vec<Body> = notes.iter().map(|&note| reader.read(&doc, 0, note).unwrap()).collect();
+    assert!(matches!(bodies[..], [Body::Formatted(_), Body::Formatted(_), Body::Unread]), "{bodies:?}");
+    assert!(notes.iter().all(|&note| rich_contents(&doc, 0, note).unwrap().is_some()), "one comment alone is always read");
 }

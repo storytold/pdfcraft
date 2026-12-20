@@ -6,10 +6,13 @@
 //!
 //! Text boxes (`/FreeText`) keep their own `/DS` and `/RC` ([`super::modify`]) and are refused.
 
+mod parse;
+
 use super::lookup::{annot_dict, annot_ref, annots, is_comment_dict, page_ref};
 use super::modify::touch;
 use super::types::{Meta, Rgb};
 use super::{AnnotError, Dict, Document, Object, PdfString};
+use parse::parse_rich;
 
 /// The most runs one body takes.
 pub const MAX_RUNS: usize = 2_000;
@@ -89,47 +92,158 @@ pub fn set_rich_contents(doc: &mut Document, page: usize, index: usize, runs: &[
 /// program changed one of them). A text box keeps its own `/RC`, which `set_rich_contents` refuses
 /// to write, so it has no body here either.
 pub fn rich_contents(doc: &Document, page: usize, index: usize) -> Result<Option<Vec<Run>>, AnnotError> {
-    let p = page_ref(doc, page)?;
-    let entry = annots(doc, p).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    let obj = doc.resolve(&entry);
-    let d = obj.as_dict().filter(|d| is_comment_dict(d)).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    if d.name(b"Subtype") == Some(b"FreeText") {
-        return Ok(None);
-    }
-    Ok(runs_of(doc, d))
+    // One body never reads past `MAX_RC_RAW_BYTES`, so this allowance never runs out.
+    Ok(match BodyReader::new(MAX_RC_RAW_BYTES).read(doc, page, index)? {
+        Body::Formatted(runs) => Some(runs),
+        Body::Plain | Body::Unread => None,
+    })
 }
 
-/// The text of `/RC`, a text string or a text stream (ISO 32000-2 §12.7.4.3), or `None` when it is
-/// neither or too long to read.
-fn rc_text(doc: &Document, d: &Dict) -> Option<String> {
-    match &*doc.resolve(d.get(b"RC")?) {
-        Object::String(s) if s.bytes.len() <= MAX_RC_RAW_BYTES => Some(s.to_text()),
-        Object::Stream(s) => {
-            let bytes = s.decoded_within(MAX_RC_RAW_BYTES).ok().filter(|b| b.len() <= MAX_RC_RAW_BYTES)?;
-            Some(PdfString::literal(bytes).to_text())
+/// What [`BodyReader::read`] found in a comment's body.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Body {
+    /// No formatting: no rich text, rich text that does not give `/Contents`, or a text box.
+    Plain,
+    Formatted(Vec<Run>),
+    /// Rich text left unread: reading it would pass the reader's allowance.
+    Unread,
+}
+
+/// Reads the formatted bodies of many comments within one allowance of rich-text bytes, so a file
+/// whose comments all point at one large `/RC` stream, or many large ones, cannot multiply the
+/// work of listing them.
+pub struct BodyReader {
+    left: usize,
+}
+
+impl BodyReader {
+    pub fn new(bytes: usize) -> BodyReader {
+        BodyReader { left: bytes }
+    }
+
+    /// The body of the comment at `(page, index)`, as [`rich_contents`] reads it.
+    pub fn read(&mut self, doc: &Document, page: usize, index: usize) -> Result<Body, AnnotError> {
+        let p = page_ref(doc, page)?;
+        let entry = annots(doc, p).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+        let obj = doc.resolve(&entry);
+        let d = obj.as_dict().filter(|d| is_comment_dict(d)).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+        if d.name(b"Subtype") == Some(b"FreeText") {
+            return Ok(Body::Plain);
         }
-        _ => None,
+        Ok(match self.rc_text(doc, d) {
+            Err(Unread) => Body::Unread,
+            Ok(rc) => rc.and_then(|rc| runs_of(doc, d, &rc)).map_or(Body::Plain, Body::Formatted),
+        })
     }
-}
 
-fn runs_of(doc: &Document, d: &Dict) -> Option<Vec<Run>> {
-    let rc = rc_text(doc, d)?;
-    let runs = parse_rich(&rc);
-    let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
-    let contents = d.get(b"Contents").and_then(|o| doc.resolve(o).as_string().map(PdfString::to_text)).unwrap_or_default();
-    // `/RC` cannot hold what XML cannot write, which `/Contents` keeps; and spaces compare as XFA
-    // rich text shows them: repeated ones as one, a tab or no-break space (a space run's) as a space.
-    let same = |s: &str| {
-        let mut out = String::with_capacity(s.len());
-        for c in s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !xml_unwritable(*c)) {
-            let c = if matches!(c, '\t' | '\u{a0}') { ' ' } else { c };
-            if !(c == ' ' && out.ends_with(' ')) {
-                out.push(c);
+    /// The text of `/RC`, a text string or a text stream (ISO 32000-2 §12.7.4.3), or `None` when it
+    /// is neither or too long to read. What is read is charged to the allowance.
+    fn rc_text(&mut self, doc: &Document, d: &Dict) -> Result<Option<String>, Unread> {
+        let Some(rc) = d.get(b"RC") else { return Ok(None) };
+        match &*doc.resolve(rc) {
+            Object::String(s) if s.bytes.len() > MAX_RC_RAW_BYTES => Ok(None),
+            Object::String(s) if s.bytes.len() > self.left => Err(Unread),
+            Object::String(s) => {
+                self.left -= s.bytes.len();
+                Ok(Some(s.to_text()))
             }
+            Object::Stream(s) => {
+                let limit = MAX_RC_RAW_BYTES.min(self.left);
+                match s.decoded_within(limit).ok().filter(|b| b.len() <= limit) {
+                    Some(bytes) => {
+                        self.left -= bytes.len();
+                        Ok(Some(PdfString::literal(bytes).to_text()))
+                    }
+                    // Decoding stopped at what is left: whether the whole would have been readable
+                    // is unknown, and nothing more is read.
+                    None if limit < MAX_RC_RAW_BYTES => {
+                        self.left = 0;
+                        Err(Unread)
+                    }
+                    None => {
+                        self.left -= limit;
+                        Ok(None)
+                    }
+                }
+            }
+            _ => Ok(None),
         }
-        out.trim_end().to_string()
-    };
-    (!runs.is_empty() && same(&plain) == same(&contents)).then_some(runs)
+    }
+}
+
+struct Unread;
+
+fn runs_of(doc: &Document, d: &Dict, rc: &str) -> Option<Vec<Run>> {
+    let parsed = parse_rich(rc);
+    if parsed.runs.is_empty() {
+        return None;
+    }
+    let plain: String = parsed.runs.iter().map(|run| run.text.as_str()).collect();
+    let contents = d.get(b"Contents").and_then(|o| doc.resolve(o).as_string().map(PdfString::to_text)).unwrap_or_default();
+    shows_the_same(&shown(&plain, &parsed.kept_spaces), &shown(&contents, &[])).then_some(parsed.runs)
+}
+
+/// `text` as XFA rich text shows it, each character with whether it is a space of a space run
+/// (`kept_spaces`, ascending character indices). `/RC` cannot hold what XML cannot write, which
+/// `/Contents` keeps; line breaks are LF; a tab or no-break space is a space; trailing white space
+/// is dropped.
+fn shown(text: &str, kept_spaces: &[usize]) -> Vec<(char, bool)> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut kept = kept_spaces.iter().copied().peekable();
+    let mut chars = text.chars().enumerate().peekable();
+    while let Some((i, c)) = chars.next() {
+        while kept.next_if(|&k| k < i).is_some() {}
+        let is_kept = kept.next_if_eq(&i).is_some();
+        let c = match c {
+            '\r' if chars.peek().is_some_and(|(_, next)| *next == '\n') => continue,
+            '\r' => '\n',
+            '\t' | '\u{a0}' => ' ',
+            c if xml_unwritable(c) => continue,
+            c => c,
+        };
+        out.push((c, is_kept));
+    }
+    while out.last().is_some_and(|(c, _)| c.is_whitespace()) {
+        out.pop();
+    }
+    out
+}
+
+/// Whether rich text shows as `contents` does. Spaces compare a stretch at a time: a stretch of
+/// space-run spaces shows each of them, so `contents` needs that many; a stretch with other spaces
+/// shows them as one, so `contents` may have any number (as other writers keep repeated spaces in
+/// `/Contents` without a space run), but no fewer than the space-run spaces among them.
+fn shows_the_same(rich: &[(char, bool)], contents: &[(char, bool)]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    loop {
+        match (rich.get(i), contents.get(j)) {
+            (None, None) => return true,
+            (Some((' ', _)), Some((' ', _))) => {
+                let (mut collapsible, mut kept) = (false, 0);
+                while let Some((' ', is_kept)) = rich.get(i) {
+                    if *is_kept {
+                        kept += 1;
+                    } else {
+                        collapsible = true;
+                    }
+                    i += 1;
+                }
+                let mut spaces = 0;
+                while let Some((' ', _)) = contents.get(j) {
+                    spaces += 1;
+                    j += 1;
+                }
+                if if collapsible { spaces < kept.max(1) } else { spaces != kept } {
+                    return false;
+                }
+            }
+            (Some((a, _)), Some((b, _))) if a == b && *a != ' ' => {
+                i += 1;
+                j += 1;
+            }
+            _ => return false,
+        }
+    }
 }
 
 /// XML 1.0 has no way to write the C0 controls other than tab, LF and CR, or U+FFFE and U+FFFF,
@@ -138,7 +252,9 @@ fn xml_unwritable(c: char) -> bool {
     matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
 }
 
-fn escape(s: &str) -> String {
+/// `s` as XML character data or an attribute value: markup characters as entities, and what XML
+/// cannot write left out.
+pub(crate) fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars().filter(|c| !xml_unwritable(*c)) {
         match c {
@@ -245,279 +361,4 @@ fn rich_string(runs: &[Run]) -> Result<String, AnnotError> {
         return Err(AnnotError::Invalid(format!("a comment's rich text takes at most {MAX_RC_BYTES} bytes; the formatted body needs {}", out.len())));
     }
     Ok(out)
-}
-
-// ── reading ─────────────────────────────────────────────────────────────────────────────────
-
-#[derive(Clone, Default)]
-struct Look {
-    bold: bool,
-    italic: bool,
-    underline: bool,
-    script: Script,
-    color: Option<Rgb>,
-    size: Option<f64>,
-}
-
-impl Look {
-    fn run(&self, text: String) -> Run {
-        Run { text, bold: self.bold, italic: self.italic, underline: self.underline, script: self.script, color: self.color, size: self.size }
-    }
-
-    fn apply_tag(&mut self, tag: &str, style: Option<&str>) {
-        match tag {
-            "b" | "strong" => self.bold = true,
-            "i" | "em" => self.italic = true,
-            "u" => self.underline = true,
-            "sup" => self.script = Script::Super,
-            "sub" => self.script = Script::Sub,
-            _ => {}
-        }
-        for decl in style.unwrap_or_default().split(';') {
-            let Some((prop, value)) = decl.split_once(':') else { continue };
-            let value = value.trim().to_ascii_lowercase();
-            match prop.trim().to_ascii_lowercase().as_str() {
-                "font-weight" => self.bold = value == "bold" || value.parse::<u32>().is_ok_and(|w| w >= 600),
-                "font-style" => self.italic = value == "italic" || value == "oblique",
-                "text-decoration" => self.underline = value.contains("underline"),
-                "vertical-align" => {
-                    // A signed offset in points raises or lowers the text as `super` and `sub` do.
-                    self.script = match value.as_str() {
-                        "super" => Script::Super,
-                        "sub" => Script::Sub,
-                        other => match other.strip_suffix("pt").unwrap_or(other).trim().parse::<f64>() {
-                            Ok(offset) if offset > 0.0 => Script::Super,
-                            Ok(offset) if offset < 0.0 => Script::Sub,
-                            _ => Script::Normal,
-                        },
-                    }
-                }
-                "color" => {
-                    if let Some(c) = css_color(&value) {
-                        self.color = Some(c);
-                    }
-                }
-                "font-size" => {
-                    if let Some(size) = value.strip_suffix("pt").and_then(|v| v.trim().parse::<f64>().ok()).filter(|s| SIZE_RANGE.contains(s)) {
-                        self.size = Some(size);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-/// A CSS colour as `#RRGGBB`, `#RGB` or `rgb(R,G,B)` with 0–255 components.
-fn css_color(value: &str) -> Option<Rgb> {
-    let Some(args) = value.strip_prefix("rgb(").and_then(|v| v.strip_suffix(')')) else { return css_hex(value) };
-    let parts: Vec<f64> = args.split(',').map(|p| p.trim().parse::<u8>().ok().map(|v| f64::from(v) / 255.0)).collect::<Option<_>>()?;
-    match parts[..] {
-        [r, g, b] => Some([r, g, b]),
-        _ => None,
-    }
-}
-
-fn css_hex(value: &str) -> Option<Rgb> {
-    let digits = value.strip_prefix('#')?;
-    let byte = |s: Option<&str>| s.and_then(|s| u8::from_str_radix(s, 16).ok()).map(|v| f64::from(v) / 255.0);
-    match digits.len() {
-        6 => Some([byte(digits.get(0..2))?, byte(digits.get(2..4))?, byte(digits.get(4..6))?]),
-        3 => {
-            let one = |at: usize| byte(digits.get(at..at + 1).map(|d| format!("{d}{d}")).as_deref());
-            Some([one(0)?, one(1)?, one(2)?])
-        }
-        _ => None,
-    }
-}
-
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut rest = s;
-    while let Some(at) = rest.find('&') {
-        out.push_str(rest.get(..at).unwrap_or_default());
-        let after = rest.get(at + 1..).unwrap_or_default();
-        // Only the supported entity length is searched, so a long run of bare `&` stays linear.
-        // Floor the window to a char boundary: byte 11 can sit inside a following non-ASCII
-        // character, and `str::get` would then return None and leave the entity literal.
-        let prefix = after.get(..after.floor_char_boundary(after.len().min(11))).unwrap_or_default();
-        let entity = prefix.find(';').filter(|&semi| semi <= 10).and_then(|semi| after.get(..semi).map(|name| (name, semi)));
-        let decoded = entity.and_then(|(name, _)| match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            _ => {
-                let number = name.strip_prefix('#')?;
-                let code = match number.strip_prefix(['x', 'X']) {
-                    Some(h) => u32::from_str_radix(h, 16).ok()?,
-                    None => number.parse().ok()?,
-                };
-                char::from_u32(code)
-            }
-        });
-        match (decoded, entity) {
-            (Some(c), Some((_, end))) => {
-                out.push(c);
-                rest = after.get(end + 1..).unwrap_or_default();
-            }
-            _ => {
-                out.push('&');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The attribute `name` of a tag's text (`span style="…"`), its value in double or single quotes
-/// and space allowed around `=`. Only a whole attribute name matches: `data-style` is not `style`.
-fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let mut rest = tag.get(tag.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(tag.len())..)?;
-    loop {
-        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
-        if rest.is_empty() {
-            return None;
-        }
-        let end = rest.find(|c: char| c.is_whitespace() || c == '=' || c == '/').unwrap_or(rest.len());
-        let key = rest.get(..end)?;
-        rest = rest.get(end..)?.trim_start();
-        let value = match rest.strip_prefix('=').map(str::trim_start) {
-            None => "",
-            Some(after) => match after.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let quoted = after.get(1..)?;
-                    let close = quoted.find(quote)?;
-                    rest = quoted.get(close + 1..)?;
-                    quoted.get(..close)?
-                }
-                _ => {
-                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
-                    rest = after.get(end..)?;
-                    after.get(..end)?
-                }
-            },
-        };
-        if key.eq_ignore_ascii_case(name) {
-            return Some(value);
-        }
-    }
-}
-
-struct ParseOut {
-    runs: Vec<Run>,
-    pending_breaks: usize,
-    chars: usize,
-    over: bool,
-}
-
-impl ParseOut {
-    fn take(&mut self, n: usize) -> bool {
-        if self.over || self.chars.saturating_add(n) > MAX_CHARS {
-            self.over = true;
-            false
-        } else {
-            self.chars += n;
-            true
-        }
-    }
-
-    fn newline(&mut self) {
-        if self.runs.is_empty() {
-            self.pending_breaks = self.pending_breaks.saturating_add(1);
-        } else if self.take(1)
-            && let Some(last) = self.runs.last_mut()
-        {
-            last.text.push('\n');
-        }
-    }
-
-    fn push(&mut self, look: &Look, text: String) {
-        if self.over || text.is_empty() {
-            return;
-        }
-        let lead = if self.runs.is_empty() { self.pending_breaks } else { 0 };
-        let add = text.chars().count();
-        if !self.take(lead.saturating_add(add)) {
-            return;
-        }
-        let text = if lead > 0 {
-            self.pending_breaks = 0;
-            format!("{}{text}", "\n".repeat(lead))
-        } else {
-            text
-        };
-        let run = look.run(text);
-        // Text that continues the last run's look adds no run, so it never counts against MAX_RUNS:
-        // a run split by a line break is written as two pieces of markup but read back as one.
-        let at_limit = self.runs.len() >= MAX_RUNS;
-        match self.runs.last_mut() {
-            Some(last) if last.same_look(&run) => last.text.push_str(&run.text),
-            _ if at_limit => self.over = true,
-            _ => self.runs.push(run),
-        }
-    }
-}
-
-/// The runs of an XHTML rich-text string. Unknown tags are skipped, their text kept.
-/// Over-budget input yields no runs, so a matching `/Contents` still refuses the body.
-fn parse_rich(rc: &str) -> Vec<Run> {
-    let end = rc.char_indices().map(|(i, _)| i).find(|i| *i >= MAX_RC_BYTES).unwrap_or(rc.len());
-    let mut rest = rc.get(..end).unwrap_or_default();
-    let mut stack = vec![Look::default()];
-    let mut out = ParseOut { runs: Vec::new(), pending_breaks: 0, chars: 0, over: false };
-    let mut break_before = false;
-    while !rest.is_empty() {
-        if out.over {
-            break;
-        }
-        let look = stack.last().cloned().unwrap_or_default();
-        let Some(open) = rest.find('<') else {
-            out.push(&look, unescape(rest));
-            break;
-        };
-        let text = unescape(rest.get(..open).unwrap_or_default());
-        // Indentation between tags is not text.
-        if !(text.trim().is_empty() && text.contains('\n')) {
-            out.push(&look, text);
-        }
-        let after = rest.get(open + 1..).unwrap_or_default();
-        let Some(close) = after.find('>') else { break };
-        let tag = after.get(..close).unwrap_or_default();
-        rest = after.get(close + 1..).unwrap_or_default();
-        if tag.starts_with('?') || tag.starts_with('!') {
-            continue;
-        }
-        let name = tag.trim_start_matches('/').split(|c: char| c.is_whitespace() || c == '/').next().unwrap_or_default().to_ascii_lowercase();
-        let name = name.rsplit(':').next().unwrap_or_default().to_string();
-        if tag.starts_with('/') {
-            if name == "p" {
-                break_before = true;
-            }
-            if stack.len() > 1 {
-                stack.pop();
-            }
-            continue;
-        }
-        if name == "br" {
-            out.newline();
-            continue;
-        }
-        if name == "p" && break_before {
-            break_before = false;
-            out.newline();
-        }
-        if tag.ends_with('/') {
-            continue;
-        }
-        let mut next = look;
-        next.apply_tag(&name, attribute(tag, "style"));
-        stack.push(next);
-    }
-    if out.over {
-        return Vec::new();
-    }
-    out.runs
 }

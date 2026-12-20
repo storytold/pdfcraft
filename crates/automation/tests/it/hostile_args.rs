@@ -77,6 +77,9 @@ fn zoo() -> Vec<Value> {
         json!(["", "../.."]),
         json!({}),
         json!({ "unexpected": 1 }),
+        // A list of objects with hostile members, as a list of runs or records would be.
+        json!([{ "text": "\0<&>".repeat(1000), "bold": "yes", "size": 1e308, "color": 7, "script": "up" }]),
+        json!([{ "text": "a".repeat(100_000), "size": 400 }, {}]),
         deep,
     ]
 }
@@ -258,6 +261,14 @@ fn fixture(a: &mut Automation, root: &Path, tool: &str) -> serde_json::Map<Strin
         // or paths, and that error would be counted as a confinement refusal.
         "action_run" => {
             let args = json!({ "steps": [{ "step": "set_title", "arg": "Confined" }] });
+            args.as_object().cloned().unwrap_or_default()
+        }
+        // A real comment, so `body` and the other edits reach their parsing instead of stopping at
+        // a document or comment that is not there.
+        "comment_edit" => {
+            let doc = blank_doc(a);
+            a.call("comment_add", &json!({ "doc": doc, "page": 1, "type": "note", "at": [20, 20], "contents": "Hostile" })).expect("add a comment");
+            let args = json!({ "doc": doc, "page": 1, "index": 1 });
             args.as_object().cloned().unwrap_or_default()
         }
         _ => serde_json::Map::new(),

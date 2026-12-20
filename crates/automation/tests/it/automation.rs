@@ -17418,9 +17418,13 @@ fn a_comment_body_takes_formatting_through_the_tools_and_keeps_it_when_saved() {
         json!([{ "text": "x", "size": 0 }]),
         json!("x"),
         json!([{ "bold": true }]),
+        json!(["x"]),
     ] {
         assert!(a.call("comment_edit", &json!({ "doc": reopened, "page": 1, "index": 1, "body": bad })).is_err());
     }
+    // A misspelt property fails loudly instead of dropping the formatting it meant.
+    let misspelt = err(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "body": [{ "text": "x", "italics": true }] }));
+    assert!(misspelt.to_string().contains("italics"), "{misspelt}");
     // `contents` and `body` both set the text, so one call takes only one of them.
     let both = err(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "contents": "other", "body": [{ "text": "x" }] }));
     assert!(both.to_string().contains("not both"), "{both}");

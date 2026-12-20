@@ -3,6 +3,7 @@
 //! Geometry follows the automation convention: points from the top-left of the displayed page,
 //! y down. It is converted to PDF user space (crop box, `/Rotate`) here.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use pdfcraft_engine::{
@@ -207,6 +208,8 @@ impl Automation {
                 members.entry((p.page, p.index)).or_default().push(m);
             }
         }
+        // Every body this call lists shares one allowance of rich text (`LIST_RICH_TEXT_BYTES`).
+        let bodies = RefCell::new((pdfcraft_annot::BodyReader::new(LIST_RICH_TEXT_BYTES), 0usize));
         let view = |c: &Annotation| -> Value {
             let group: Vec<Value> = members
                 .get(&(c.page, c.index))
@@ -236,8 +239,14 @@ impl Automation {
                 v["border_shape"] = json!(shape.name().to_ascii_lowercase());
             }
             // Formatting inside the body, as comment_edit's `body` takes it (including replies).
-            if let Some(runs) = doc.comment_rich_body(c.page, c.index) {
-                v["body"] = runs.iter().map(run_view).collect();
+            let mut bodies = bodies.borrow_mut();
+            match doc.comment_rich_body(&mut bodies.0, c.page, c.index) {
+                pdfcraft_annot::Body::Formatted(runs) => v["body"] = runs.iter().map(run_view).collect(),
+                pdfcraft_annot::Body::Unread => {
+                    v["body_skipped"] = json!(true);
+                    bodies.1 += 1;
+                }
+                pdfcraft_annot::Body::Plain => {}
             }
             // How opaque it is drawn: as a whole, or its fill and text each at their own.
             // Not for replies, which are drawn with the comment they answer.
@@ -311,7 +320,12 @@ impl Automation {
                 v
             })
             .collect();
-        Ok(json!({ "count": roots.len(), "comments": roots }))
+        let mut out = json!({ "count": roots.len(), "comments": roots });
+        let skipped = bodies.borrow().1;
+        if skipped > 0 {
+            out["bodies_skipped"] = json!(skipped);
+        }
+        Ok(out)
     }
 
     /// The text area `find` (the first hit on the page, every one with `all`) or `quads` (page
@@ -981,6 +995,14 @@ fn border_shape(a: &Args) -> Result<Option<BorderShape>> {
         .transpose()
 }
 
+/// The properties a run of `comment_edit`'s `body` takes.
+const RUN_KEYS: [&str; 7] = ["text", "bold", "italic", "underline", "script", "color", "size"];
+
+/// The most rich text one `comment_list` call reads across all its comments' bodies. Past it the
+/// rest are marked `body_skipped`, so a file of many large bodies, or of comments sharing one
+/// large `/RC` stream, cannot hold up the plain listing.
+const LIST_RICH_TEXT_BYTES: usize = 16 << 20;
+
 /// The formatted runs of `comment_edit`'s `body`: `[{text, bold?, italic?, underline?, script?, color?, size?}, …]`.
 fn body_runs(body: &Value) -> Result<Vec<pdfcraft_annot::Run>> {
     let wrong = |what: &str| {
@@ -992,6 +1014,10 @@ fn body_runs(body: &Value) -> Result<Vec<pdfcraft_annot::Run>> {
     items
         .iter()
         .map(|item| {
+            let keys = item.as_object().ok_or_else(|| wrong("every run is an object"))?.keys();
+            if let Some(key) = keys.into_iter().find(|k| !RUN_KEYS.contains(&k.as_str())) {
+                return Err(wrong(&format!("unknown run property {key:?}")));
+            }
             let flag = |key: &str| match item.get(key) {
                 None | Some(Value::Null) => Ok(false),
                 Some(v) => v.as_bool().ok_or_else(|| wrong(&format!("{key} is true or false"))),
