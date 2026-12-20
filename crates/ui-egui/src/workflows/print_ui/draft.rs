@@ -157,6 +157,9 @@ pub struct PrintDraft {
     pub paper_before_label: Option<usize>,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
+    /// The standard sheet the dialog starts on, until the printer names its own default or one is
+    /// picked: the system region's paper (#9029). An index into `PAPERS`.
+    pub first_paper: usize,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
     pub papers: Vec<(String, (f64, f64))>,
     /// The sheet shown in the preview (0-based).
@@ -235,6 +238,7 @@ impl Default for PrintDraft {
             custom_new: None,
             paper_before_label: None,
             paper_overridden: false,
+            first_paper: 0,
             papers: default_papers(),
             sheet: 0,
             current_page: 0,
@@ -261,6 +265,12 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// The draft an app starts with: on `paper`, the system region's.
+    pub fn starting_on(paper: crate::paper::Paper) -> Self {
+        let first_paper = print::matching_paper(paper.points()).unwrap_or(0);
+        PrintDraft { paper: first_paper, first_paper, ..PrintDraft::default() }
+    }
+
     /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
     pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
         let Some(printer) = self.printer.as_deref() else { return Ok(false) };
@@ -296,18 +306,18 @@ impl PrintDraft {
     /// Reset an automatically selected custom paper to a standard preset on printer change.
     ///
     /// If the currently selected paper does not match any standard preset and `paper_overridden` is false,
-    /// resets `paper` to 0 (the standard default preset) so printer A's custom paper does not
+    /// resets `paper` to `first_paper` (the region's sheet) so printer A's custom paper does not
     /// carry over when switching to printer B. Also resets `paper_before_label` if it refers to
     /// an unoverridden custom paper. Explicit user overrides (`paper_overridden == true`) are preserved.
     pub fn reset_unoverridden_custom_paper(&mut self) {
         if !self.paper_overridden {
             if print::matching_paper(self.paper_size()).is_none() {
-                self.paper = 0;
+                self.paper = self.first_paper;
             }
             if let Some(idx) = self.paper_before_label {
                 let is_custom = self.papers.get(idx).is_none_or(|(_, s)| print::matching_paper(*s).is_none());
                 if is_custom {
-                    self.paper_before_label = Some(0);
+                    self.paper_before_label = Some(self.first_paper);
                 }
             }
         }
@@ -353,7 +363,7 @@ impl PrintDraft {
             if c_idx < self.custom_papers.len() {
                 self.paper = self.papers.len() + c_idx;
             } else {
-                self.paper = 0;
+                self.paper = self.first_paper;
             }
         } else if let Some(pos) =
             self.papers.iter().position(|(n, s)| n == &current_name && (s.0 - current_size.0).abs() <= 0.5 && (s.1 - current_size.1).abs() <= 0.5)
