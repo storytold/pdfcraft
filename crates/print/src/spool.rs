@@ -353,8 +353,17 @@ pub(crate) fn by_deadline_among<T: Send + 'static>(
 ) -> std::io::Result<T> {
     use std::sync::atomic::Ordering;
     time_left(deadline)?;
-    if running.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| (n < most).then_some(n + 1)).is_err() {
-        return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "earlier connections to cupsd are still waiting"));
+    // A compare-exchange loop: `fetch_update` is deprecated on current stable Rust, and its
+    // successor is newer than the workspace's minimum version (icelyfire on #9374).
+    let mut now = running.load(Ordering::Acquire);
+    loop {
+        if now >= most {
+            return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "earlier connections to cupsd are still waiting"));
+        }
+        match running.compare_exchange_weak(now, now + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(seen) => now = seen,
+        }
     }
     /// Counts the thread out however it ends, a panic included.
     struct Finished(&'static std::sync::atomic::AtomicUsize);
@@ -413,7 +422,13 @@ fn ppd_over(stream: &mut impl HttpStream, host: &str, queue: &str, deadline: std
     let mut response = Vec::new();
     let mut buffer = [0u8; 64 << 10];
     loop {
-        stream.time_limit(time_left(deadline)?)?;
+        // macOS refuses to set a socket's timeout (EINVAL) once the peer has closed its end, as
+        // cupsd does after an HTTP/1.0 answer: nothing more is coming then, and the timeout set
+        // before still bounds the read that finds the end (icelyfire on #9374).
+        match stream.time_limit(time_left(deadline)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::InvalidInput => return Err(e),
+            _ => {}
+        }
         let read = match stream.read(&mut buffer) {
             Ok(read) => read,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -1150,5 +1165,50 @@ pub(crate) fn localize(options: &mut [PrinterOption], ppd: &[u8], lang: &str) {
                 *label = t.clone();
             }
         }
+    }
+}
+
+#[cfg(all(test, unix, not(target_arch = "wasm32")))]
+mod closed_peer_tests {
+    /// A connection whose peer answered and closed: from then on, setting its timeout fails the
+    /// way macOS fails it (EINVAL, `InvalidInput`).
+    struct Answered {
+        answer: Vec<u8>,
+        read: usize,
+    }
+
+    impl std::io::Read for Answered {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.answer.len() - self.read).min(7);
+            buf[..n].copy_from_slice(&self.answer[self.read..self.read + n]);
+            self.read += n;
+            Ok(n)
+        }
+    }
+
+    impl std::io::Write for Answered {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl super::HttpStream for Answered {
+        fn time_limit(&self, _left: std::time::Duration) -> std::io::Result<()> {
+            if self.read > 0 { Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)) } else { Ok(()) }
+        }
+    }
+
+    /// The PPD already read is kept when the closed connection's timeout can't be set again.
+    #[test]
+    fn a_ppd_read_before_the_peer_closed_is_kept() {
+        let ppd = "*PPD-Adobe: \"4.3\"\n*ModelName: \"X\"\n";
+        let answer = format!("HTTP/1.0 200 OK\r\nContent-Length: {}\r\n\r\n{ppd}", ppd.len()).into_bytes();
+        let mut stream = Answered { answer, read: 0 };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let got = super::ppd_over(&mut stream, "localhost", "Office", deadline);
+        assert!(matches!(got, Ok(Some(ref bytes)) if bytes == ppd.as_bytes()), "{got:?}");
     }
 }
