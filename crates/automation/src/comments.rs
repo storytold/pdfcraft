@@ -978,32 +978,6 @@ fn border_shape(a: &Args) -> Result<Option<BorderShape>> {
         .transpose()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colours_parse_by_hex_and_name() {
-        assert_eq!(parse_color("#FF0000").unwrap(), [1.0, 0.0, 0.0]);
-        assert_eq!(parse_color("black").unwrap(), [0.0, 0.0, 0.0]);
-        assert!(parse_color("#12").is_err() && parse_color("chartreuse").is_err());
-        assert_eq!(hex([1.0, 0.5, 0.0]), "#FF8000");
-    }
-
-    #[test]
-    fn a_rect_wholly_past_one_side_stays_on_that_side() {
-        let page = PageInfo { width: 612.0, height: 792.0, label: "1".into(), crop: [0.0, 0.0, 612.0, 792.0], rotation: 0 };
-        let beyond = rect_to_view(&page, [4e36, 0.0, 5e36, 10.0]);
-        assert_eq!([beyond[0], beyond[2]], [612.0, 612.0]);
-        assert!(beyond.iter().all(|v| v.is_finite()));
-        let before = rect_to_view(&page, [-5e36, 0.0, -4e36, 10.0]);
-        assert_eq!([before[0], before[2]], [0.0, 0.0]);
-        assert!(before.iter().all(|v| v.is_finite()));
-        let across = rect_to_view(&page, [-5e36, 0.0, 5e36, 10.0]);
-        assert_eq!([across[0], across[2]], [0.0, 612.0]);
-    }
-}
-
 /// The formatted runs of `comment_edit`'s `body`: `[{text, bold?, italic?, underline?, script?, color?, size?}, …]`.
 fn body_runs(body: &Value) -> Result<Vec<pdfcraft_annot::Run>> {
     let wrong = |what: &str| {
@@ -1074,4 +1048,30 @@ fn run_view(run: &pdfcraft_annot::Run) -> Value {
         v["size"] = json!(size);
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_parse_by_hex_and_name() {
+        assert_eq!(parse_color("#FF0000").unwrap(), [1.0, 0.0, 0.0]);
+        assert_eq!(parse_color("black").unwrap(), [0.0, 0.0, 0.0]);
+        assert!(parse_color("#12").is_err() && parse_color("chartreuse").is_err());
+        assert_eq!(hex([1.0, 0.5, 0.0]), "#FF8000");
+    }
+
+    #[test]
+    fn a_rect_wholly_past_one_side_stays_on_that_side() {
+        let page = PageInfo { width: 612.0, height: 792.0, label: "1".into(), crop: [0.0, 0.0, 612.0, 792.0], rotation: 0 };
+        let beyond = rect_to_view(&page, [4e36, 0.0, 5e36, 10.0]);
+        assert_eq!([beyond[0], beyond[2]], [612.0, 612.0]);
+        assert!(beyond.iter().all(|v| v.is_finite()));
+        let before = rect_to_view(&page, [-5e36, 0.0, -4e36, 10.0]);
+        assert_eq!([before[0], before[2]], [0.0, 0.0]);
+        assert!(before.iter().all(|v| v.is_finite()));
+        let across = rect_to_view(&page, [-5e36, 0.0, 5e36, 10.0]);
+        assert_eq!([across[0], across[2]], [0.0, 612.0]);
+    }
 }
