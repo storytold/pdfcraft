@@ -1127,7 +1127,8 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
     let redact = d.name(b"Subtype") == Some(b"Redact".as_slice());
     // A redaction mark with an area removes something when applied.
     let marks = redact && d.contains(b"QuadPoints");
-    let keep_appearance = !redact && super::appearance::has_appearance(doc, &d);
+    let count = pdfcraft_annot::count::symbol(doc, &d).is_some();
+    let keep_appearance = !redact && !count && super::appearance::has_appearance(doc, &d);
     let nm = d.get(b"NM").and_then(|n| n.as_string().map(|s| s.to_text()));
     let annots: Vec<Object> = doc
         .get(page_ref)
@@ -1176,7 +1177,7 @@ pub(crate) fn place(doc: &mut Document, page_ref: ObjRef, mut d: Dict) -> Result
     };
     // Otherwise our own appearance where we can draw one; others keep none (viewers draw a default).
     if !keep_appearance {
-        let drawn = pdfcraft_annot::set_appearance(doc, r);
+        let drawn = if count { pdfcraft_annot::draw_on_page(doc, r, page_ref) } else { pdfcraft_annot::set_appearance(doc, r) };
         // A redaction mark that removes something but shows nothing is refused: applying it
         // would remove content the reviewer never saw marked.
         if let Err(why) = drawn

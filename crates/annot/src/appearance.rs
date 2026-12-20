@@ -660,20 +660,28 @@ impl AppearanceDrawing {
 /// Text the standard fonts can't draw comes out as `?`: [`undrawable_text`] says which, and
 /// [`crate::set_appearance`] marks the annotation with it (`pdfcraft_fonts::UNDRAWN_MARK`).
 pub fn build(doc: &Document, d: &Dict) -> Option<Stream> {
-    build_on_page(doc, d, None)
+    build_on_page(doc, d, None, 0)
 }
 
 /// [`build`] for an annotation on a page whose visible region is `page` (`Page::crop` in
 /// pdfcraft-model): a text markup, line, polyline, polygon or ink annotation whose points reach
 /// past its `/Rect` is drawn through them as far as the page shows ([`point_reach`]), and its
 /// appearance's `/BBox` says how far ([`widened_rect`]). Without a page it is drawn within `/Rect`.
-pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>) -> Option<Stream> {
-    let context = appearance_context(doc, d, page)?;
+pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>, count_turn: i64) -> Option<Stream> {
+    let count = (d.name(b"Subtype") == Some(b"Stamp")).then(|| crate::CountSymbol::from_name(d.name(b"Name")?)).flatten();
+    let mut context = appearance_context(doc, d, page)?;
+    if count.is_some() {
+        let fill = context.opacity * 0.28;
+        context.parts = PartOpacity { line: context.opacity, fill, text: fill };
+    }
     let drawing = AppearanceDrawing::new(&context);
     match context.subtype {
         b"Text" => return draw_icon(&context, "Note", [1.0, 0.82, 0.0], drawing),
         b"FileAttachment" => return draw_icon(&context, "PushPin", [0.0, 0.47, 0.84], drawing),
-        b"Stamp" => return draw_stamp(&context, drawing),
+        b"Stamp" => {
+            let turn = if count.is_some() && crate::lookup::drawn_upright(doc, d) { 0 } else { count_turn };
+            return draw_stamp(&context, drawing, count, turn);
+        }
         // The face a text box's `/DA` font names in the form's `/DR`, when it names one.
         b"FreeText" => return draw_free_text(&context, drawing, crate::text_style::dr_face(doc, d)),
         _ => {}
@@ -1293,13 +1301,26 @@ fn draw_ink(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) ->
     Some(())
 }
 
-fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -> Option<Stream> {
+fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing, count: Option<crate::CountSymbol>, count_turn: i64) -> Option<Stream> {
     let d = context.dict;
     let rect = context.rect;
     let stroke = context.stroke;
     let opacity = context.opacity;
     let c = &mut drawing.content;
     let mut res = std::mem::take(&mut drawing.resources);
+    if let Some(symbol) = count {
+        let [x0, y0, x1, y1] = stamp_box(rect, count_turn);
+        let (w, h) = (x1 - x0, y1 - y0);
+        // The appearance maps to /Rect. Draw in larger local units so path rounding
+        // keeps its detail even when /UserUnit makes that rectangle tiny.
+        let scale = w.min(h) / 100.0;
+        let draw = [0.0, 0.0, w / scale, h / scale];
+        if scale <= 0.0 || !draw.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        count_path(c, symbol, draw, stroke.unwrap_or([0.0; 3]));
+        return Some(turn_stamp(form(draw, c.as_bytes(), res), count_turn, [0.0; 4]));
+    }
     // A typed signature: filled outlines normalised to the rectangle.
     if let Some(outline) = d.get(b"PCOutline").and_then(|o| o.as_array()) {
         let [x0, y0, x1, y1] = rect;
@@ -1397,23 +1418,11 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
     // mapped into `/Rect` the way the page maps display space into user space. Viewers
     // fit that box to `/Rect`; the page rotation then shows it the right way up.
     let turn = stamp_turn(d);
-    let draw = if turn == 0 {
-        rect
-    } else {
-        let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
-        let (dw, dh) = if matches!(turn, 90 | 270) { (rh, rw) } else { (rw, rh) };
-        if dw < 1.0 || dh < 1.0 {
-            return None;
-        }
-        [0.0, 0.0, dw, dh]
-    };
-    let turned = |mut stream: Stream| {
-        if turn != 0 {
-            let m = pdfcraft_model::view_matrix_for(turn, rect);
-            stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().copied().map(Object::Real).collect()));
-        }
-        stream
-    };
+    let draw = stamp_box(rect, turn);
+    if turn != 0 && (draw[2] < 1.0 || draw[3] < 1.0) {
+        return None;
+    }
+    let turned = |stream| turn_stamp(stream, turn, rect);
     let [x0, y0, x1, y1] = draw;
     let (w, h) = (x1 - x0, y1 - y0);
     let lw = w.min(h) * 0.12;
@@ -1451,6 +1460,71 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         return Some(turned(form(draw, c.as_bytes(), res)));
     }
     Some(form(rect, c.as_bytes(), res))
+}
+
+fn stamp_box(rect: [f64; 4], turn: i64) -> [f64; 4] {
+    let [x0, y0, x1, y1] = rect;
+    match turn {
+        0 => rect,
+        90 | 270 => [0.0, 0.0, y1 - y0, x1 - x0],
+        _ => [0.0, 0.0, x1 - x0, y1 - y0],
+    }
+}
+
+fn turn_stamp(mut stream: Stream, turn: i64, rect: [f64; 4]) -> Stream {
+    if turn != 0 {
+        let m = pdfcraft_model::view_matrix_for(turn, rect);
+        stream.dict.set(b"Matrix".to_vec(), Object::Array(m.into_iter().map(Object::Real).collect()));
+    }
+    stream
+}
+
+fn count_path(c: &mut String, symbol: crate::CountSymbol, [x0, y0, x1, y1]: [f64; 4], color: Rgb) {
+    use crate::CountSymbol::*;
+    let (x, y) = (x0.midpoint(x1), y0.midpoint(y1));
+    let side = (x1 - x0).min(y1 - y0);
+    let radius = side * 0.44;
+    c.push_str(&format!("{}{}{} w 1 j\n", rg(color), rg_stroke(color), n(side * 0.075)));
+    let cross = [
+        [-0.32, 1.0],
+        [0.32, 1.0],
+        [0.32, 0.32],
+        [1.0, 0.32],
+        [1.0, -0.32],
+        [0.32, -0.32],
+        [0.32, -1.0],
+        [-0.32, -1.0],
+        [-0.32, -0.32],
+        [-1.0, -0.32],
+        [-1.0, 0.32],
+        [-0.32, 0.32],
+    ];
+    let points: Vec<_> = match symbol {
+        Circle => {
+            c.push_str(&ellipse(x - radius, y - radius, x + radius, y + radius));
+            c.push_str("b\n");
+            return;
+        }
+        Square => vec![[-0.89, 0.89], [0.89, 0.89], [0.89, -0.89], [-0.89, -0.89]],
+        Triangle => vec![[0.0, 1.0], [-1.0, -0.8], [1.0, -0.8]],
+        Diamond => vec![[0.0, 1.0], [1.0, 0.0], [0.0, -1.0], [-1.0, 0.0]],
+        Hexagon | Star => {
+            let vertices = if symbol == Hexagon { 6 } else { 10 };
+            (0..vertices)
+                .map(|i| {
+                    let angle = std::f64::consts::TAU * f64::from(i) / f64::from(vertices);
+                    let r = if symbol == Star && i % 2 == 1 { 0.46 } else { 1.0 };
+                    [r * angle.sin(), r * angle.cos()]
+                })
+                .collect()
+        }
+        Plus => cross.to_vec(),
+        X => cross.into_iter().map(|[x, y]| [(x - y) / 1.32, (x + y) / 1.32]).collect(),
+    };
+    for (i, [dx, dy]) in points.into_iter().enumerate() {
+        c.push_str(&format!("{} {} {}\n", n(x + dx * radius), n(y + dy * radius), if i == 0 { "m" } else { "l" }));
+    }
+    c.push_str("b\n");
 }
 
 /// The oval or circle (`shape`) around a text box whose whole box is `full`: its background

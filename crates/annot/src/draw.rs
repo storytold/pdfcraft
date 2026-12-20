@@ -32,18 +32,31 @@ pub(crate) fn redraw_or_restore(doc: &mut Document, r: ObjRef, before: Dict) -> 
 /// can't show, and for display-only copies.
 pub(crate) fn draw_appearance(doc: &mut Document, r: ObjRef) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
-    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
-    let page = is_drawn_from_points(doc, &d).then(|| page_box_listing(doc, r)).flatten();
-    let direct = with_direct_values(doc, &d);
-    let Some(stream) = build_appearance(doc, &d, &direct, page) else { return Err(AnnotError::Unsupported(subtype)) };
-    let built = Built::new(stream, &direct);
-    apply_appearance(doc, r, &d, built)
+    let page = (is_drawn_from_points(doc, &d) || crate::count::symbol(doc, &d).is_some()).then(|| page_listing(doc, r)).flatten();
+    draw_with_page(doc, r, &d, page.as_ref())
+}
+
+/// Draw with the destination page already known during placement, before it lists the annotation.
+pub fn draw_on_page(doc: &mut Document, r: ObjRef, page: ObjRef) -> Result<(), AnnotError> {
+    let d = annot_dict(doc, r);
+    let page = page_with_inherited_boxes(doc, page);
+    draw_with_page(doc, r, &d, Some(&page))
+}
+
+fn draw_with_page(doc: &mut Document, r: ObjRef, d: &Dict, page: Option<&pdfcraft_model::Page>) -> Result<(), AnnotError> {
+    let crop = page.filter(|_| is_drawn_from_points(doc, d)).map(|p| p.crop(doc));
+    let turn = page.filter(|_| crate::count::symbol(doc, d).is_some()).map_or(0, |p| p.rotation(doc));
+    let direct = with_direct_values(doc, d);
+    let built = build_appearance(doc, d, &direct, crop, turn)
+        .map(|stream| Built::new(stream, &direct))
+        .ok_or_else(|| AnnotError::Unsupported(String::from_utf8_lossy(direct.name(b"Subtype").unwrap_or_default()).into_owned()))?;
+    apply_appearance(doc, r, d, built)
 }
 
 /// Whether [`set_appearance`] can draw the annotation `d`: read as the display reads it, with
 /// references followed and the same fallback. Edits check this before changing anything.
 pub(crate) fn can_draw(doc: &Document, d: &Dict) -> bool {
-    build_appearance(doc, d, &with_direct_values(doc, d), None).is_some()
+    build_appearance(doc, d, &with_direct_values(doc, d), None, 0).is_some()
 }
 
 /// The appearance for `d`, an annotation that page `page` lists, built but not stored: with
@@ -52,7 +65,8 @@ pub(crate) fn can_draw(doc: &Document, d: &Dict) -> bool {
 pub(crate) fn build_listed_by(doc: &Document, d: &Dict, page: ObjRef) -> Option<Built> {
     let crop = is_drawn_from_points(doc, d).then(|| page_with_inherited_boxes(doc, page).crop(doc));
     let direct = with_direct_values(doc, d);
-    let stream = build_appearance(doc, d, &direct, crop)?;
+    let turn = if crate::count::symbol(doc, d).is_some() { page_with_inherited_boxes(doc, page).rotation(doc) } else { 0 };
+    let stream = build_appearance(doc, d, &direct, crop, turn)?;
     Some(Built::new(stream, &direct))
 }
 
@@ -84,22 +98,18 @@ pub(crate) fn store_built(doc: &mut Document, r: ObjRef, d: &Dict, built: Built)
     apply_appearance(doc, r, d, built)
 }
 
-/// The visible region (`Page::crop`) of the page that lists `r` among its annotations: the page
-/// its `/P` names when that page lists it, read up its own `/Parent` chain, else the first page
-/// of the tree that lists it. An annotation is listed by one page only (ISO 32000-2 §12.5.2), so
-/// both find the same page, and the first reads one page instead of walking the whole tree for
-/// every comment redrawn.
-fn page_box_listing(doc: &Document, r: ObjRef) -> Option<[f64; 4]> {
-    let named = annot_dict(doc, r).reference(b"P").filter(|p| annots(doc, *p).iter().any(|a| a.as_ref() == Some(r)));
-    if let Some(page) = named {
-        return Some(page_with_inherited_boxes(doc, page).crop(doc));
-    }
-    pdfcraft_model::pages(doc).into_iter().find(|p| annots(doc, p.obj).iter().any(|a| a.as_ref() == Some(r))).map(|p| p.crop(doc))
+/// The page that lists `r` among its annotations: the page its `/P` names when that page lists
+/// it, read up its own `/Parent` chain, else the first page of the tree that lists it. An
+/// annotation is listed by one page only (ISO 32000-2 §12.5.2), so both find the same page, and
+/// the first reads one page instead of walking the whole tree for every comment redrawn.
+fn page_listing(doc: &Document, r: ObjRef) -> Option<pdfcraft_model::Page> {
+    let lists = |p| annots(doc, p).iter().any(|entry| entry.as_ref() == Some(r));
+    let named = annot_dict(doc, r).reference(b"P").filter(|p| lists(*p));
+    named.map(|page| page_with_inherited_boxes(doc, page)).or_else(|| pdfcraft_model::pages(doc).into_iter().find(|p| lists(p.obj)))
 }
 
-/// The page `page` with the `/MediaBox` and `/CropBox` it inherits from its ancestors filled in
-/// (ISO 32000-2 §7.7.3.4), enough for [`pdfcraft_model::Page::crop`]. Follows at most 64
-/// `/Parent` links and stops at a loop.
+/// The page with its inherited media box, crop box and rotation filled in (ISO 32000-2 §7.7.3.4).
+/// Follows at most 64 `/Parent` links and stops at a loop.
 fn page_with_inherited_boxes(doc: &Document, page: ObjRef) -> pdfcraft_model::Page {
     let mut dict = doc.get(page).as_dict().cloned().unwrap_or_default();
     let mut seen = std::collections::HashSet::from([page]);
@@ -110,7 +120,7 @@ fn page_with_inherited_boxes(doc: &Document, page: ObjRef) -> pdfcraft_model::Pa
         }
         let obj = doc.get(node);
         let Some(d) = obj.as_dict() else { break };
-        for key in [&b"MediaBox"[..], b"CropBox"] {
+        for key in [&b"MediaBox"[..], b"CropBox", b"Rotate"] {
             if !dict.contains(key)
                 && let Some(v) = d.get(key)
             {
@@ -127,12 +137,12 @@ fn page_with_inherited_boxes(doc: &Document, page: ObjRef) -> pdfcraft_model::Pa
 /// expensive half of [`set_appearance`]. `direct` is `d` with references followed
 /// ([`with_direct_values`]). Pure from the dictionary, the objects it points at and the page, so
 /// [`AppearanceCache`] can reuse it.
-fn build_appearance(doc: &Document, d: &Dict, direct: &Dict, page: Option<[f64; 4]>) -> Option<Stream> {
+fn build_appearance(doc: &Document, d: &Dict, direct: &Dict, page: Option<[f64; 4]>, count_turn: i64) -> Option<Stream> {
     // References followed first. Where that turns up something the builder doesn't draw (a
     // cloudy `/BE` on a square), the drawing made without them stays, rather than none.
-    let mut stream = match appearance::build_on_page(doc, direct, page) {
+    let mut stream = match appearance::build_on_page(doc, direct, page, count_turn) {
         Some(stream) => stream,
-        None if !std::ptr::eq(direct, d) => appearance::build_on_page(doc, d, page)?,
+        None if !std::ptr::eq(direct, d) => appearance::build_on_page(doc, d, page, count_turn)?,
         None => return None,
     };
     // Picture-stamp restyling must retain the placement's page-axis correction.
@@ -351,6 +361,8 @@ fn apply_appearance(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Re
     Ok(())
 }
 
+type PageGeometry = (Option<[f64; 4]>, i64);
+
 /// Display appearances built for annotations without any, reused while the annotation
 /// dictionaries they were drawn from are unchanged.
 ///
@@ -365,7 +377,7 @@ fn apply_appearance(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Re
 pub struct AppearanceCache {
     /// Each appearance with the page region it was drawn for (see [`appearance::build_on_page`]):
     /// a changed crop box draws it again.
-    entries: std::collections::HashMap<ObjRef, (Option<[f64; 4]>, Built)>,
+    entries: std::collections::HashMap<ObjRef, (PageGeometry, Built)>,
     bytes: usize,
     hits: u64,
     builds: u64,
@@ -380,13 +392,13 @@ impl AppearanceCache {
         *self = Self::default();
     }
 
-    fn get(&mut self, r: ObjRef, crop: Option<[f64; 4]>) -> Option<Built> {
-        let built = self.entries.get(&r).filter(|(drawn_for, _)| *drawn_for == crop)?.1.clone();
+    fn get(&mut self, r: ObjRef, geometry: PageGeometry) -> Option<Built> {
+        let built = self.entries.get(&r).filter(|(drawn_for, _)| *drawn_for == geometry)?.1.clone();
         self.hits += 1;
         Some(built)
     }
 
-    fn insert(&mut self, r: ObjRef, crop: Option<[f64; 4]>, built: &Built) {
+    fn insert(&mut self, r: ObjRef, geometry: PageGeometry, built: &Built) {
         let stream = &built.stream;
         self.builds += 1;
         if self.entries.len() >= 1_000_000 {
@@ -394,7 +406,7 @@ impl AppearanceCache {
         }
         if self.bytes.saturating_add(stream.raw.len()) <= Self::MAX_BYTES {
             self.bytes += stream.raw.len();
-            self.entries.insert(r, (crop, built.clone()));
+            self.entries.insert(r, (geometry, built.clone()));
         }
         // Else over budget: keep serving the entries already cached instead of growing.
     }
@@ -432,6 +444,7 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
     let mut crops: Option<std::collections::HashMap<ObjRef, [f64; 4]>> = None;
     let mut budget = PASS_BUDGET;
     for page in page_refs(doc).ok()? {
+        let mut turn = None;
         for r in annots(doc, page).iter().filter_map(Object::as_ref) {
             if !seen.insert(r) {
                 continue;
@@ -447,7 +460,12 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
             let crop = is_drawn_from_points(doc, &d)
                 .then(|| crops.get_or_insert_with(|| pdfcraft_model::pages(doc).iter().map(|p| (p.obj, p.crop(doc))).collect()).get(&page).copied())
                 .flatten();
-            if let Some(built) = cache.get(r, crop) {
+            let rotation = if crate::count::symbol(doc, &d).is_some() {
+                *turn.get_or_insert_with(|| page_with_inherited_boxes(doc, page).rotation(doc))
+            } else {
+                0
+            };
+            if let Some(built) = cache.get(r, (crop, rotation)) {
                 // Fails only when `r` isn't a dictionary, which the cached build ruled out.
                 apply_appearance(copy.get_or_insert_with(|| doc.clone()), r, &d, built).ok();
                 continue;
@@ -460,9 +478,9 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 appearance::display_stamp(&bare)
             };
             let direct = with_direct_values_within(doc, &d, &mut budget);
-            let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(other_stamp) else { continue };
+            let Some(stream) = build_appearance(doc, &d, &direct, crop, rotation).or_else(other_stamp) else { continue };
             let built = Built::new(stream, &direct);
-            cache.insert(r, crop, &built);
+            cache.insert(r, (crop, rotation), &built);
             // Fails only when `r` isn't a dictionary, which the build just ruled out.
             apply_appearance(copy.get_or_insert_with(|| doc.clone()), r, &d, built).ok();
         }

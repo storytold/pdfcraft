@@ -67,7 +67,7 @@ fn ending_pair(kind: &str, endings: Option<&[LineEnding]>) -> Result<[LineEnding
     }
 }
 
-fn hex(c: [f32; 3]) -> String {
+pub(crate) fn hex(c: [f32; 3]) -> String {
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     format!("#{:02X}{:02X}{:02X}", b(c[0]), b(c[1]), b(c[2]))
 }
@@ -199,6 +199,12 @@ impl Automation {
         let doc = self.doc(a)?;
         let only = a.opt_int("page")?.map(|p| (p.max(1) - 1) as usize);
         let all = self.comments(a)?;
+        let count_markers: std::collections::HashSet<_> = if all.iter().any(|c| c.subtype == "Stamp") {
+            doc.count_markers().unwrap_or_default().into_iter().map(|m| (m.page, m.index)).collect()
+        } else {
+            Default::default()
+        };
+        let kind = |c: &Annotation| if count_markers.contains(&(c.page, c.index)) { "Count marker".to_string() } else { c.subtype.clone() };
         // A group (`/RT /Group`, ISO 32000-2 §12.5.6.2) lists as its primary, with the primary's
         // attributes: the subordinates are neither comments nor replies, only its `group`.
         let mut members: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
@@ -212,13 +218,13 @@ impl Automation {
                 .get(&(c.page, c.index))
                 .into_iter()
                 .flatten()
-                .map(|m| json!({ "id": m.name, "page": m.page + 1, "index": m.index + 1, "type": m.subtype }))
+                .map(|m| json!({ "id": m.name, "page": m.page + 1, "index": m.index + 1, "type": kind(m) }))
                 .collect();
             let mut v = json!({
                 "id": c.name,
                 "page": c.page + 1,
                 "index": c.index + 1,
-                "type": c.subtype,
+                "type": kind(c),
                 "intent": c.intent,
                 "author": c.author,
                 "contents": c.contents,

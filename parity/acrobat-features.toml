@@ -4603,6 +4603,17 @@ evidence = ["crates/measure/src/groups_tests.rs::groups_and_membership_survive_a
 notes = "Named groups of measurements saved in the document (catalog /PieceInfo, private data), measurements moved between them, a default group for the rest. Each measurement keeps its own standard /Measure for other readers. Partial: a group has no scale of its own yet, so changing a group does not re-measure its members, and there is no panel; other applications drop the grouping (not the measurements) when they don't keep private data; a measurement written inside its page's annotation list, or whose shape can't be read, stays in the default group. Groups find measurements by their /IT, so one measure_list can't read is still listed in a group. One edit adds at most 2^20 coordinates of new shapes to the record: measurements not yet listed wait in the default group past that, and a move past it is refused. The record's /LastModified takes the edit's date, else the stored one, else the document's /ModDate or /CreationDate; with none the edit is refused."
 
 [[feature]]
+id = "comment.count-markers"
+title = "Count markers"
+area = "E"
+tier = "P2"
+milestone = "M12"
+status = "partial"
+tools = ["count_add", "count_list", "count_type_edit", "count_type_delete"]
+evidence = ["crates/automation/tests/it/count.rs::count_types_and_totals_survive_reopening", "crates/automation/tests/it/count.rs::count_markers_stay_live_when_saved_with_fill_sign_flattened", "crates/automation/tests/it/count.rs::count_looks_survive_xfdf_and_restylings_on_turned_pages_stay_upright", "crates/automation/tests/it/count.rs::count_individual_delete_uses_comment_indices_and_undo_restores_the_marker", "crates/automation/tests/it/count.rs::count_type_delete_follows_replies_across_shifting_indices_and_undoes_once", "crates/automation/tests/it/count.rs::count_type_edits_and_deletes_refuse_any_locked_marker_before_mutating", "crates/automation/tests/it/count.rs::count_merge_requires_consent_and_adopts_the_receiving_look", "crates/automation/tests/it/count.rs::count_duplicated_pages_keep_markers_and_restyle_repairs_mixed_types", "crates/automation/tests/it/count.rs::count_cropped_out_centres_are_reported_but_excluded_from_totals", "crates/automation/tests/it/count.rs::count_restyle_leaves_other_stamps_and_fill_sign_marks_alone", "crates/automation/tests/it/count.rs::count_eight_symbols_have_distinct_silhouettes_through_all_quarter_turns", "crates/automation/tests/it/count.rs::count_pasted_marker_is_upright_without_a_popup_on_a_differently_turned_page", "crates/automation/tests/it/count.rs::count_turned_and_cropped_coordinates_match_the_rendering", "crates/automation/tests/it/count.rs::count_subject_can_only_change_via_a_type_edit"]
+notes = "Headless count markers with eight symbols, totals by type and page, and undoable type changes and deletion. Hidden and NoView markers are reported separately from totals even when outside the page crop. Other markers centred outside the crop are also excluded from totals, and adding markers reports how many new ones are outside. Type edits and deletion include hidden and outside markers. Markers survive save, comment export and import, and flattening Fill & Sign. Importing a copy of a locked marker counts both copies. Flattening comments ends the count. The panel, page tool, table on the sheet and CSV are still to come."
+
+[[feature]]
 id = "comment.measure-snap"
 title = "Snap to paths, endpoints, midpoints and intersections"
 area = "E"

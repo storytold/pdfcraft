@@ -75,6 +75,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::BorderShapeAnnotation { .. }
         | Edit::SetAnnotationInfo { .. }
         | Edit::SetMeasurementScale { .. }
+        | Edit::EditCountType { .. }
+        | Edit::DeleteCountType { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
                 Ok(())
@@ -773,6 +775,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::MeasurementGroup(g) => {
             measure::groups::apply(doc, g, &cx.meta())?;
         }
+        Edit::EditCountType { name, change } => crate::count_markers::edit_type(doc, name, change, &cx.meta())?,
+        Edit::DeleteCountType { name } => crate::count_markers::delete_type(doc, name)?,
         Edit::AddAnnotation(a) => {
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
         }

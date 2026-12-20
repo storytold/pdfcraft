@@ -877,6 +877,10 @@ impl Automation {
             "measure_group_add" | "measure_group_rename" | "measure_group_delete" | "measure_group_assign" => {
                 self.measurement_group_edit(&a, name)?
             }
+            "count_add" => self.count_add(&a)?,
+            "count_list" => self.count_list(&a)?,
+            "count_type_edit" => self.count_type_edit(&a)?,
+            "count_type_delete" => self.count_type_delete(&a)?,
             "comment_list" => self.comment_list(&a)?,
             "comment_add" => self.comment_add(&a)?,
             "stamp_custom" => self.stamp_custom(&a)?,

@@ -59,6 +59,9 @@ pub const EDIT_LABELS: &[&str] = &[
     "Rename measurement group",
     "Delete measurement group",
     "Move to measurement group",
+    "Add count marker",
+    "Edit count type",
+    "Delete count type",
     "Add sticky note",
     "Add highlight",
     "Add underline",
@@ -182,6 +185,7 @@ pub const EDIT_LABELS: &[&str] = &[
 /// [`EDIT_LABELS`] and so translates the same way. A batch built in the interface itself arrives
 /// already worded in the interface's language.
 pub const BATCH_LABELS: &[&str] = &[
+    "Add count markers",
     "Set document title",
     "Mark differences",
     "Detect form fields",
@@ -253,6 +257,8 @@ impl Edit {
             Edit::AddCustomStamp { .. } => Label::of("Add stamp"),
             Edit::AddModel3d { .. } => Label::of("Add 3D model"),
             Edit::DeleteAnnotation { .. } => Label::of("Delete comment"),
+            Edit::EditCountType { .. } => Label::of("Edit count type"),
+            Edit::DeleteCountType { .. } => Label::of("Delete count type"),
             Edit::PasteComments { .. } => Label::of("Paste comments"),
             Edit::SetAnnotationContents { .. } => Label::of("Edit comment"),
             Edit::ReplyToAnnotation { .. } => Label::of("Reply"),
@@ -390,6 +396,7 @@ impl Edit {
 /// so a language can give the noun the article and the gender its own grammar asks for.
 fn add_annotation(s: &Shape) -> &'static str {
     match s {
+        Shape::CountMarker { .. } => "Add count marker",
         Shape::Note { .. } => "Add sticky note",
         Shape::TextMarkup { kind: Markup::Highlight, .. } => "Add highlight",
         Shape::TextMarkup { kind: Markup::Underline, .. } => "Add underline",

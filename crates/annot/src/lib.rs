@@ -33,7 +33,7 @@ pub use create::{
     CALLOUT_KNEE_LINE, CUSTOM_LINE_BAND, CUSTOM_LINE_TEXT, Side, add_annotation, callout_attach, callout_knee, callout_knee_on, callout_side,
     custom_stamp_size, orient_image_stamp,
 };
-pub use draw::{AppearanceCache, set_appearance, with_missing_appearances, with_missing_appearances_cached};
+pub use draw::{AppearanceCache, draw_on_page, set_appearance, with_missing_appearances, with_missing_appearances_cached};
 pub use info::{PopupInfo, Props, Summary, is_comment_subtype, is_group_subordinate, props, set_info, summaries};
 #[cfg(test)]
 use lookup::{ANNOTS_ENTRIES_COPIED, PageWalk, annot_dict, annot_ref};
@@ -55,6 +55,8 @@ pub use types::{
 };
 
 pub mod appearance;
+pub mod count;
+pub use count::CountSymbol;
 pub mod links;
 pub mod text_style;
 

@@ -169,6 +169,7 @@ fn plausible(def: &pdfcraft_automation::ToolDef) -> serde_json::Map<String, Valu
             Some("integer") => json!(1),
             Some("number") => json!(1.0),
             Some("boolean") => json!(false),
+            Some("array") if def.name == "count_add" && req == "points" => json!([[50, 50]]),
             Some("array") => json!([]),
             Some("object") => json!({}),
             _ => json!("in.pdf"),

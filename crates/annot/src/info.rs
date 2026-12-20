@@ -271,6 +271,9 @@ pub fn set_info(
 ) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
+    if subject.is_some() && crate::count::symbol(doc, &annot_dict(doc, r)).is_some() {
+        return Err(AnnotError::Invalid("a count marker's subject is its type. To change it, rename the type instead".into()));
+    }
     let is_note = annot_dict(doc, r).name(b"Subtype") == Some(b"Text");
     if icon.is_some() && !is_note {
         return Err(AnnotError::Invalid("only sticky notes have an icon".into()));
