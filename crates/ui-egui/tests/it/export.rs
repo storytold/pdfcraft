@@ -159,7 +159,7 @@ fn export_to_image_proposes_the_documents_folder_and_remembers_per_document_in_s
     let files = Arc::new(ScriptedFiles::answering([
         Picked::Paths(vec![picked_dir.clone()]),
         Picked::Paths(vec![picked_dir.clone()]),
-        Picked::Paths(vec![doc_a_moved_path.clone()]),
+        Picked::Saved { path: doc_a_moved_path.clone(), file_type: None },
         Picked::Paths(vec![picked_dir.clone()]),
         Picked::Paths(vec![doc_b_dir.clone()]),
     ]));
