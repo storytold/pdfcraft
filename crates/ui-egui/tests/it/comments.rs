@@ -6293,3 +6293,257 @@ fn a_dragged_comment_keeps_the_cursor_of_what_was_taken() {
         h.run_steps(2);
     }
 }
+
+/// The box around the red pixels of `img`: the red comment, wherever it is drawn.
+fn red_box(img: &image::RgbaImage) -> Option<egui::Rect> {
+    let mut found: Option<egui::Rect> = None;
+    for (x, y, p) in img.enumerate_pixels() {
+        if p[0] > 180 && p[1] < 90 && p[2] < 90 {
+            let at = egui::Rect::from_min_size(pos2(x as f32, y as f32), egui::vec2(1.0, 1.0));
+            found = Some(found.map_or(at, |r| r.union(at)));
+        }
+    }
+    found
+}
+
+/// Pixels of the selection frame's blue within 4 pixels of `at`: a handle drawn there.
+fn handle_at(img: &image::RgbaImage, at: Pos2) -> usize {
+    let r = egui::Rect::from_center_size(at, egui::vec2(9.0, 9.0));
+    (r.top().max(0.0) as u32..r.bottom() as u32)
+        .flat_map(|y| (r.left().max(0.0) as u32..r.right() as u32).map(move |x| (x, y)))
+        .filter(|(x, y)| *x < img.width() && *y < img.height())
+        .map(|(x, y)| img.get_pixel(x, y).0)
+        .filter(|p| p[2] > 150 && p[2] > p[0].saturating_add(60) && p[2] > p[1].saturating_add(20))
+        .count()
+}
+
+/// #9534: a comment and its frame follow the pointer exactly, in every frame of a drag, however
+/// many frames each pointer position lasts (a fast screen draws many): never a frame behind, never
+/// back where it was, never at two places. Driven as a hand drives it: a fast move, a slow crawl,
+/// small jiggles and a return to where it started; then a corner dragged; then after release.
+#[test]
+fn a_dragged_comment_and_its_frame_follow_the_pointer_in_every_frame() {
+    let _gpu = crate::gpu();
+    let (mut h, jobs) = held_render_harness();
+    add_red_comment(&mut h, &jobs, pdfcraft_engine::Shape::Rectangle { rect: [20.0, 100.0, 60.0, 140.0] });
+    let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    let press = at(&h, 40.0, 120.0);
+    h.hover_at(press);
+    // The page under the comment is rendered ahead of the press, while the pointer rests on it.
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let start = red_box(&h.render().unwrap()).expect("the rectangle is drawn");
+    let corners = |r: egui::Rect| [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    // Every frame: the red is exactly the rectangle moved (or sized) by the pointer, and the frame's
+    // corner handles are on it, not on the old corners.
+    let mut frames = 0;
+    let mut check = |h: &mut Harness<'static, PdfCraftApp>, want: egui::Rect, what: &str| {
+        let img = h.render().unwrap();
+        let got = red_box(&img);
+        let near = |a: egui::Rect, b: egui::Rect| (a.min - b.min).length() <= 1.5 && (a.max - b.max).length() <= 1.5;
+        assert!(got.is_some_and(|g| near(g, want)), "frame {frames} ({what}): the comment is drawn at {got:?}, the pointer puts it at {want:?}");
+        for c in corners(want) {
+            assert!(handle_at(&img, c) > 0, "frame {frames} ({what}): no handle at {c:?}");
+        }
+        // The frame's eight handles: its corners and the middles of its sides.
+        let handles = |r: egui::Rect| {
+            [r.left_top(), r.center_top(), r.right_top(), r.right_center(), r.right_bottom(), r.center_bottom(), r.left_bottom(), r.left_center()]
+        };
+        for c in corners(start).into_iter().filter(|c| handles(want).iter().all(|w| (*w - *c).length() > 12.0) && !want.expand(6.0).contains(*c)) {
+            assert_eq!(handle_at(&img, c), 0, "frame {frames} ({what}): a handle is left at the old corner {c:?}");
+        }
+        frames += 1;
+    };
+    h.drag_at(press);
+    h.step();
+    check(&mut h, start, "pressed");
+    let mut moves: Vec<egui::Vec2> = Vec::new();
+    // Fast, then a slow crawl, then jiggles, then back to the start exactly, then away again.
+    moves.extend((1..=3).map(|k| egui::vec2(40.0, 25.0) * k as f32));
+    moves.extend((1..=20).map(|k| egui::vec2(120.0 + 1.5 * k as f32, 75.0 + 0.5 * k as f32)));
+    moves.extend([2.0, -2.0, 3.0, -1.0, 1.0, -3.0].iter().map(|j| egui::vec2(150.0 + j, 85.0 - j)));
+    moves.extend([egui::vec2(40.0, 10.0), egui::Vec2::ZERO, egui::vec2(-1.0, 0.0), egui::vec2(90.0, 50.0)]);
+    for (n, d) in moves.iter().enumerate() {
+        h.hover_at(press + *d);
+        for k in 0..4 {
+            h.step();
+            check(&mut h, start.translate(*d), &format!("move {n} by {d:?}, frame {k} at it"));
+        }
+    }
+    let last = *moves.last().unwrap();
+    h.drop_at(press + last);
+    for k in 0..6 {
+        h.step();
+        check(&mut h, start.translate(last), &format!("released, frame {k}"));
+    }
+    support::settle_held(&mut h, &jobs);
+    let moved = start.translate(last);
+    check(&mut h, moved, "drawn again");
+    // A corner dragged out, slowly and in jiggles: the rectangle is that size in every frame.
+    let corner = moved.right_bottom() - egui::vec2(1.0, 1.0);
+    h.hover_at(corner);
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    h.drag_at(corner);
+    h.step();
+    for (n, d) in
+        [egui::vec2(30.0, 20.0), egui::vec2(31.0, 22.0), egui::vec2(29.0, 19.0), egui::vec2(60.0, 40.0), egui::vec2(61.5, 41.5)].iter().enumerate()
+    {
+        h.hover_at(corner + *d);
+        for k in 0..4 {
+            h.step();
+            check(&mut h, egui::Rect::from_min_max(moved.min, moved.max + *d), &format!("resize {n} by {d:?}, frame {k} at it"));
+        }
+    }
+}
+
+/// The box around the pixels of `img` that `is` takes: a comment of one colour, wherever drawn.
+fn colour_box(img: &image::RgbaImage, is: impl Fn([u8; 4]) -> bool) -> Option<egui::Rect> {
+    let mut found: Option<egui::Rect> = None;
+    for (x, y, p) in img.enumerate_pixels() {
+        if is(p.0) {
+            let at = egui::Rect::from_min_size(pos2(x as f32, y as f32), egui::vec2(1.0, 1.0));
+            found = Some(found.map_or(at, |r| r.union(at)));
+        }
+    }
+    found
+}
+
+/// #9534: one comment dragged and let go, then another dragged before the page is drawn with
+/// the first: each shows once, the first where it went and the second where the pointer is, in
+/// every frame.
+#[test]
+fn two_comments_dragged_one_after_the_other_each_show_once() {
+    let _gpu = crate::gpu();
+    let (mut h, jobs) = held_render_harness();
+    let ctx = h.ctx.clone();
+    for (rect, colour) in [([20.0, 100.0, 60.0, 140.0], [1.0, 0.0, 0.0]), ([200.0, 100.0, 240.0, 140.0], [0.0, 0.6, 0.0])] {
+        let style = pdfcraft_engine::Style {
+            color: colour,
+            opacity: 1.0,
+            width: 2.0,
+            fill: Some(colour),
+            fill_opacity: None,
+            text_opacity: None,
+            border_color: None,
+            border_shape: pdfcraft_engine::BorderShape::Rectangle,
+        };
+        let shape = pdfcraft_engine::Shape::Rectangle { rect };
+        let comment = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() };
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(comment)));
+    }
+    h.state_mut().views[0].session.comments.clear_selection();
+    support::settle_held(&mut h, &jobs);
+    let red = |p: [u8; 4]| p[0] > 180 && p[1] < 90 && p[2] < 90;
+    let green = |p: [u8; 4]| p[1] > 120 && p[0] < 60 && p[2] < 60;
+    let img = h.render().unwrap();
+    let (a0, b0) = (colour_box(&img, red).expect("the red one"), colour_box(&img, green).expect("the green one"));
+    let near = |a: Option<egui::Rect>, b: egui::Rect| a.is_some_and(|a| (a.min - b.min).length() <= 1.5 && (a.max - b.max).length() <= 1.5);
+    // Rested on before the press, as a hand does, so the page under each is ready.
+    let rest = |h: &mut Harness<'static, PdfCraftApp>, at: Pos2| {
+        h.hover_at(at);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let (pa, da) = (a0.center(), egui::vec2(0.0, 120.0));
+    rest(&mut h, pa);
+    h.drag_at(pa);
+    for k in 1..=4 {
+        h.hover_at(pa + da * (k as f32 / 4.0));
+        h.step();
+    }
+    h.drop_at(pa + da);
+    h.step();
+    // The page is held back: it still has both where they were.
+    let (pb, db) = (b0.center(), egui::vec2(-60.0, 140.0));
+    rest(&mut h, pb);
+    h.drag_at(pb);
+    for k in 1..=8 {
+        h.hover_at(pb + db * (k as f32 / 8.0));
+        for f in 0..3 {
+            h.step();
+            let img = h.render().unwrap();
+            let (a, b) = (colour_box(&img, red), colour_box(&img, green));
+            assert!(near(a, a0.translate(da)), "step {k}, frame {f}: the first is drawn at {a:?}, it went to {:?}", a0.translate(da));
+            assert!(
+                near(b, b0.translate(db * (k as f32 / 8.0))),
+                "step {k}, frame {f}: the second is drawn at {b:?}, the pointer puts it at {:?}",
+                b0.translate(db * (k as f32 / 8.0))
+            );
+        }
+    }
+    h.drop_at(pb + db);
+    for f in 0..4 {
+        h.step();
+        let img = h.render().unwrap();
+        assert!(
+            near(colour_box(&img, red), a0.translate(da)) && near(colour_box(&img, green), b0.translate(db)),
+            "frame {f} after the second release"
+        );
+    }
+    support::settle_held(&mut h, &jobs);
+    let img = h.render().unwrap();
+    assert!(near(colour_box(&img, red), a0.translate(da)) && near(colour_box(&img, green), b0.translate(db)), "the page drawn again");
+}
+
+/// #9534: Escape while a comment is held puts it back at once, with its frame, and applies
+/// nothing; Undo right after a drop, before the page is drawn again, shows it back where it was,
+/// once.
+#[test]
+fn escape_or_undo_during_a_drag_leaves_the_comment_once_where_it_was() {
+    use egui::{Event, Key, Modifiers};
+    let _gpu = crate::gpu();
+    let (mut h, jobs) = held_render_harness();
+    add_red_comment(&mut h, &jobs, pdfcraft_engine::Shape::Rectangle { rect: [20.0, 100.0, 60.0, 140.0] });
+    let id = h.state().views[0].id;
+    let start = red_box(&h.render().unwrap()).expect("the rectangle is drawn");
+    let near = |a: Option<egui::Rect>, b: egui::Rect| a.is_some_and(|a| (a.min - b.min).length() <= 1.5 && (a.max - b.max).length() <= 1.5);
+    let press = start.center();
+    let d = egui::vec2(150.0, 90.0);
+    let hold = |h: &mut Harness<'static, PdfCraftApp>| {
+        h.hover_at(press);
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.drag_at(press);
+        for k in 1..=4 {
+            h.hover_at(press + d * (k as f32 / 4.0));
+            h.step();
+        }
+        assert!(near(red_box(&h.render().unwrap()), start.translate(d)), "held where the pointer is");
+    };
+    let generation = h.state().session.get(id).unwrap().edit_generation();
+    hold(&mut h);
+    support::input::one_frame(
+        &mut h,
+        [Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }],
+    );
+    for f in 0..4 {
+        let img = h.render().unwrap();
+        assert!(near(red_box(&img), start), "frame {f} after Escape: back where it was, once");
+        assert_eq!(handle_at(&img, start.translate(d).right_bottom()), 0, "frame {f} after Escape: no frame where it was held");
+        h.step();
+    }
+    h.drop_at(press + d);
+    h.run_steps(2);
+    assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "Escape applies nothing");
+    assert!(near(red_box(&h.render().unwrap()), start), "released after Escape: where it was");
+    hold(&mut h);
+    h.drop_at(press + d);
+    h.step();
+    undo(&mut h);
+    for f in 0..4 {
+        h.step();
+        assert!(near(red_box(&h.render().unwrap()), start), "frame {f} after Undo, before the page is drawn again: where it was, once");
+    }
+    support::settle_held(&mut h, &jobs);
+    assert!(near(red_box(&h.render().unwrap()), start), "the page drawn again after Undo");
+}

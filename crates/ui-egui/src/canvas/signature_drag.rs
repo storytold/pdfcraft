@@ -54,9 +54,9 @@ pub(crate) struct SignatureDrag {
     no_layer: Option<(u64, usize, usize)>,
     /// Textures of layers that were dropped where no context was at hand, freed by the next call that has one.
     retired: Vec<DragKey>,
-    /// The comment (page, index) the comment cover draws while it is changed, as it is going to
-    /// look, over the page without it (#9534): no layer of its own here.
-    drawn_elsewhere: Option<(usize, usize)>,
+    /// The comments (page, index) the comment cover draws while they are changed, as they are
+    /// going to look, over the page without them (#9534): no layer of their own here.
+    drawn_elsewhere: Vec<(usize, usize)>,
 }
 
 struct Moving {
@@ -192,9 +192,9 @@ impl SignatureDrag {
         self.key.is_some_and(|(_, p, i)| (p, i) == (page, index)) && self.layers.is_some()
     }
 
-    /// The comment that `CommentCover` draws while it is changed (`CommentCover::drawing`).
-    pub fn drawn_elsewhere(&mut self, comment: Option<(usize, usize)>) {
-        self.drawn_elsewhere = comment;
+    /// The comments that `CommentCover` draws while they are changed (`CommentCover::drawing`).
+    pub fn drawn_elsewhere(&mut self, comments: Vec<(usize, usize)>) {
+        self.drawn_elsewhere = comments;
     }
 
     /// Use the embedded image's proportions, even after an edge handle stretched its rectangle: its
@@ -318,7 +318,7 @@ impl SignatureDrag {
             Some(AnnotationEdit::Move { ids, .. }) => ids
                 .first()
                 .map(|id| key_of(*id))
-                .filter(|(page, index)| !self.contains(*page, *index) && self.drawn_elsewhere != Some((*page, *index)))
+                .filter(|(page, index)| !self.contains(*page, *index) && !self.drawn_elsewhere.contains(&(*page, *index)))
                 .map(|(page, index)| (generation, page, index)),
             _ => None,
         };

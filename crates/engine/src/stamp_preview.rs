@@ -214,9 +214,11 @@ impl CommentShape {
         })?
     }
 
-    /// One worker for `bytes` from [`Self::with`], drawing the comment alone on a transparent page.
-    pub fn renderer(&self, bytes: Arc<Vec<u8>>) -> RenderPool {
-        RenderPool::new(bytes, 1, RenderConfig { transparent: true, ..self.config.clone() })
+    /// `bytes` from [`Self::with`] rendered now, on this thread: the comment alone on a
+    /// transparent page. A few hundred microseconds for a tile of one comment, so a drag can draw
+    /// the comment where the pointer is in the same frame.
+    pub fn render(&self, bytes: Arc<Vec<u8>>, request: RenderRequest) -> RenderedPage {
+        PageRenderer::new(bytes, RenderConfig { transparent: true, ..self.config.clone() }).render(request)
     }
 }
 
