@@ -163,6 +163,7 @@ impl crate::PdfCraftApp {
             "theme": format!("{:?}", self.root_env(ctx).resolved(ctx).mode),
             "theme_preference": format!("{:?}", self.theme_preference),
             "show_page_edge_shadows": self.show_page_edge_shadows,
+            "remove_copy_hyphenation": self.remove_copy_hyphenation,
             "rulers": self.show_rulers,
             "language": self.language,
             "notice": notice,

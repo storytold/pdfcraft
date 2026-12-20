@@ -508,10 +508,10 @@ impl PdfCraftApp {
                 _ => DocumentCopyJob::of(v, doc),
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
-            self.submit_text_copy(id, job);
+            self.submit_text_copy(id, job.with_hyphenation_removed(self.remove_copy_hyphenation));
             return true;
         }
-        let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };
+        let Some(text) = v.selected_copy_text(self.remove_copy_hyphenation).filter(|text| !text.is_empty()) else { return false };
         if !self.may_copy(id) {
             return false;
         }
@@ -521,6 +521,7 @@ impl PdfCraftApp {
         let html = self
             .views
             .get(i)
+            .filter(|_| !self.remove_copy_hyphenation)
             .and_then(DocView::selected_glyphs)
             .and_then(|(page, layer, glyphs)| self.session.get(id)?.rich_copy(page, &layer, &glyphs).ok())
             // A capped copy would paste less than the plain text holds; paste that instead.

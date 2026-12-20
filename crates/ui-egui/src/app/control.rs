@@ -465,6 +465,13 @@ impl PdfCraftApp {
                 };
                 self.sync_open_show_page_boxes();
             }
+            ("remove_copy_hyphenation", _) => {
+                self.remove_copy_hyphenation = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("remove_copy_hyphenation must be true or false".into()),
+                };
+            }
             ("selection_footer_percent", _) => {
                 let percent = value.parse::<u8>().ok().filter(|v| *v <= 100).ok_or("selection_footer_percent must be an integer from 0 to 100")?;
                 self.set_selection_footer_percent(percent);
