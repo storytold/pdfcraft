@@ -13,6 +13,9 @@ button, console, format, validate and calculate scripts then share that context.
 read the latest snapshot supplied by the engine, including objects retained by earlier scripts.
 Exposed Field objects are cached by PDF object identity; synthetic fields use name keys. Separate documents cannot share globals or
 icon objects. `eval` and dynamic Function construction remain disabled.
+The `global` object holds ordinary script properties within this context: later events can read,
+update and delete them. `global.setPersistent` and `global.subscribe` report that they are not
+supported. Values are scoped to the current document realm and are discarded when it resets.
 
 Changing the document-script sources recreates the context. Closing, reopening, reloading,
 Revert, disabling JavaScript, and saving a full rewrite release/reset the context. Incremental saves retain it. A rewrite can reuse PDF object numbers, so old Field and icon objects must not be carried across it. PDF Undo/Redo restores PDF state;
