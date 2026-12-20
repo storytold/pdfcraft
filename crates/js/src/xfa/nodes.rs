@@ -149,7 +149,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name, 0) } else { instances(h, c, name) };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -189,6 +189,28 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         }
     }
     cur
+}
+
+/// The sibling instances of the first matching live descendant, in document order.
+fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
+    if depth > MAX_DEPTH {
+        return Vec::new();
+    }
+    let Some(parent) = h.nodes.get(from) else { return Vec::new() };
+    for &child in parent.children.iter() {
+        if let Some(node) = h.nodes.get(child)
+            && !node.gone
+        {
+            if &*node.name == name {
+                return instances(h, from, name);
+            }
+            let found = descendant_instances(h, child, name, depth + 1);
+            if !found.is_empty() {
+                return found;
+            }
+        }
+    }
+    Vec::new()
 }
 
 /// The live descendants of node `from` named `name` (`from..name` in a SOM path), in document
