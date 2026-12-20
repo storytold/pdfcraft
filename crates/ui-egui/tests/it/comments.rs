@@ -6672,3 +6672,175 @@ fn a_corner_dragged_across_the_comment_never_shows_the_old_size() {
     h.step();
     support::settle_held(&mut h, &jobs);
 }
+
+/// #9534: one comment dragged ten times in a row, with short and long pauses between drags, while
+/// the page's renders land at every point of it: one per frame, every few frames, never, or all at
+/// a release. In every frame the comment shows once, where the pointer put it, with its frame and
+/// handles there and nowhere else: never its old picture, the page under an earlier place, or the
+/// frame of an earlier drag.
+#[test]
+fn a_comment_dragged_again_and_again_shows_once_wherever_the_page_renders_land() {
+    let _gpu = crate::gpu();
+    for (every, all_at_release) in [(1, false), (2, false), (3, false), (5, false), (7, false), (0, false), (0, true)] {
+        let (mut h, jobs) = held_render_harness();
+        add_red_comment(&mut h, &jobs, pdfcraft_engine::Shape::Rectangle { rect: [20.0, 100.0, 60.0, 140.0] });
+        let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+        h.state_mut().views[0].session.comments.select_only((0, index));
+        let mut want = red_box(&h.render().unwrap()).expect("the rectangle is drawn");
+        h.hover_at(want.center());
+        for _ in 0..40 {
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let corners = |r: egui::Rect| [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+        let handles = |r: egui::Rect| {
+            [r.left_top(), r.center_top(), r.right_top(), r.right_center(), r.right_bottom(), r.center_bottom(), r.left_bottom(), r.left_center()]
+        };
+        let mut frame = 0usize;
+        let mut earlier: Vec<egui::Rect> = Vec::new();
+        // One frame: maybe a page render lands, then the picture is checked.
+        let mut step = |h: &mut Harness<'static, PdfCraftApp>, want: egui::Rect, earlier: &[egui::Rect], what: &str| {
+            if every > 0 && frame.is_multiple_of(every) {
+                jobs.run_next();
+            }
+            frame += 1;
+            h.step();
+            let img = h.render().unwrap();
+            let got = red_box(&img);
+            let near = |a: egui::Rect, b: egui::Rect| (a.min - b.min).length() <= 1.5 && (a.max - b.max).length() <= 1.5;
+            let rhythm = if all_at_release { "all at release".to_owned() } else { format!("one render every {every} frames") };
+            assert!(got.is_some_and(|g| near(g, want)), "{rhythm}, frame {frame} ({what}): the comment is drawn at {got:?}, it is at {want:?}");
+            for c in corners(want) {
+                assert!(handle_at(&img, c) > 0, "{rhythm}, frame {frame} ({what}): no handle at {c:?}");
+            }
+            for old in earlier {
+                for c in
+                    corners(*old).into_iter().filter(|c| handles(want).iter().all(|w| (*w - *c).length() > 12.0) && !want.expand(6.0).contains(*c))
+                {
+                    assert_eq!(
+                        handle_at(&img, c),
+                        0,
+                        "{rhythm}, frame {frame} ({what}): a handle is left at {c:?}, a corner of the earlier place {old:?}"
+                    );
+                }
+            }
+        };
+        let trips = [egui::vec2(90.0, 30.0), egui::vec2(-40.0, 70.0), egui::vec2(60.0, -50.0), egui::vec2(-80.0, -20.0), egui::vec2(30.0, 60.0)];
+        let gaps = [0, 1, 3, 8, 0, 2, 0, 5, 1, 0];
+        // Every third drag takes the bottom-middle handle and makes the comment taller or shorter.
+        let resized = |r: egui::Rect, dy: f32| egui::Rect::from_min_max(r.min, r.max + egui::vec2(0.0, dy));
+        for (n, gap) in gaps.iter().enumerate() {
+            let resize = n % 3 == 2;
+            let d = if resize { egui::vec2(0.0, if want.height() > 120.0 { -40.0 } else { 40.0 }) } else { trips[n % trips.len()] };
+            let goes = |r: egui::Rect, t: f32| if resize { resized(r, d.y * t) } else { r.translate(d * t) };
+            let press = if resize { want.center_bottom() - egui::vec2(0.0, 1.0) } else { want.center() };
+            h.hover_at(press);
+            h.drag_at(press);
+            step(&mut h, want, &earlier, &format!("drag {n} pressed"));
+            for k in 1..=4 {
+                h.hover_at(press + d * (k as f32 / 4.0));
+                for f in 0..2 {
+                    step(&mut h, goes(want, k as f32 / 4.0), &earlier, &format!("drag {n} step {k} frame {f}"));
+                }
+            }
+            h.drop_at(press + d);
+            earlier.push(want);
+            want = goes(want, 1.0);
+            if all_at_release {
+                jobs.run_all();
+            }
+            step(&mut h, want, &earlier, &format!("drag {n} released"));
+            for g in 0..*gap {
+                step(&mut h, want, &earlier, &format!("drag {n}, {g} frames after release"));
+            }
+        }
+        support::settle_held(&mut h, &jobs);
+        step(&mut h, want, &earlier, "drawn again");
+    }
+}
+
+/// #9534: what the pointer shows over a selected rectangle is what a press there does: over the
+/// body the move cursor, and the drag moves it; over each of its eight handles the resize arrows of
+/// that edge or corner, and the drag resizes it by that edge or corner. Also right after the
+/// rectangle was moved, before its page is drawn again.
+#[test]
+fn a_handle_or_the_body_pressed_does_what_its_cursor_says() {
+    let (mut h, jobs) = held_render_harness();
+    let ctx = h.ctx.clone();
+    let style = pdfcraft_engine::Style {
+        color: [1.0, 0.0, 0.0],
+        opacity: 1.0,
+        width: 1.0,
+        fill: None,
+        fill_opacity: None,
+        text_opacity: None,
+        border_color: None,
+        border_shape: pdfcraft_engine::BorderShape::Rectangle,
+    };
+    let shape = pdfcraft_engine::Shape::Rectangle { rect: [100.0, 60.0, 180.0, 120.0] };
+    let comment = pdfcraft_engine::NewAnnotation { page: 0, shape, style, contents: String::new(), author: "Tester".into() };
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(comment)));
+    support::settle_held(&mut h, &jobs);
+    let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+    let rect = |h: &Harness<'static, PdfCraftApp>| comments(h).into_iter().find(|a| a.index == index).unwrap().rect;
+    let cursor = |h: &Harness<'static, PdfCraftApp>| h.output().platform_output.cursor_icon;
+    use egui::CursorIcon as C;
+    for after_a_move in [false, true] {
+        // Where on the box (its share across, its share up), the cursor that shows there, and which
+        // edges a drag from there moves: left, bottom, right, top.
+        for ((u, v), want, edges) in [
+            ((0.0, 1.0), C::ResizeNwSe, [true, false, false, true]),
+            ((0.5, 1.0), C::ResizeVertical, [false, false, false, true]),
+            ((1.0, 1.0), C::ResizeNeSw, [false, false, true, true]),
+            ((1.0, 0.5), C::ResizeHorizontal, [false, false, true, false]),
+            ((1.0, 0.0), C::ResizeNwSe, [false, true, true, false]),
+            ((0.5, 0.0), C::ResizeVertical, [false, true, false, false]),
+            ((0.0, 0.0), C::ResizeNeSw, [true, true, false, false]),
+            ((0.0, 0.5), C::ResizeHorizontal, [true, false, false, false]),
+            ((0.25, 0.0), C::Move, [true; 4]),
+            ((0.6, 0.4), C::Move, [true; 4]),
+        ] {
+            h.state_mut().views[0].session.comments.select_only((0, index));
+            h.run_steps(2);
+            let undos = if after_a_move {
+                let r = rect(&h);
+                let c = at(&h, r[0] * 0.3 + r[2] * 0.7, (r[1] + r[3]) / 2.0);
+                hold_and_move(&mut h, c, c + egui::vec2(30.0, 20.0));
+                h.drop_at(c + egui::vec2(30.0, 20.0));
+                h.run_steps(1);
+                1
+            } else {
+                0
+            };
+            let r0 = rect(&h);
+            let p = at(&h, r0[0] + (r0[2] - r0[0]) * u, r0[1] + (r0[3] - r0[1]) * v);
+            h.hover_at(p);
+            h.run_steps(2);
+            assert_eq!(cursor(&h), want, "over ({u}, {v}) of the box{}", if after_a_move { ", right after a move" } else { "" });
+            // A hand's press: the first move comes with the press.
+            let d = egui::vec2(-30.0, 26.0);
+            h.drag_at(p);
+            h.hover_at(p + d * 0.3);
+            h.run_steps(1);
+            for k in 1..=3 {
+                h.hover_at(p + d * (0.3 + 0.7 * k as f32 / 3.0));
+                h.run_steps(1);
+            }
+            h.drop_at(p + d);
+            h.run_steps(2);
+            support::settle_held(&mut h, &jobs);
+            let r = rect(&h);
+            let moved = r.iter().zip(r0).map(|(a, b)| (a - b).abs() > 0.5).collect::<Vec<_>>();
+            assert_eq!(
+                moved,
+                edges,
+                "a drag from ({u}, {v}) of the box, where the pointer showed {want:?}, moved the edges {moved:?}{}",
+                if after_a_move { ", right after a move" } else { "" }
+            );
+            for _ in 0..(undos + 1) {
+                undo(&mut h);
+                support::settle_held(&mut h, &jobs);
+            }
+        }
+    }
+}

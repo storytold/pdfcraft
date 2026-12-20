@@ -24,10 +24,12 @@ use crate::comments::{CommentView, PageMap, change_edit, key_of};
 /// A comment by the document's edit generation, its page and its index on that page.
 type CoverKey = (u64, usize, usize);
 
-/// A picture of the drag preview: the page under the comment's old box, or the comment as it goes.
+/// A picture of the drag preview: the page under the comment's old box, the page under a place it
+/// was moved to since (by its order), or the comment as it goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Picture {
     Under,
+    Later(usize),
     Comment,
 }
 
@@ -87,6 +89,31 @@ impl Rendered {
             _ => true,
         }
     }
+
+    /// Renders `tile` in this pass, with `inline` (a renderer that renders when asked), unless it is
+    /// in: for a picture the page can't be shown without any longer.
+    fn now(&mut self, ctx: &egui::Context, key: StoreKey, tile: Tile, inline: Option<RenderPool>) {
+        if self.pixels.is_some_and(|(_, had)| had == tile) {
+            return;
+        }
+        let Some(inline) = inline else { return };
+        inline.set_queue(vec![tile.request]);
+        match inline.try_recv().filter(|out| out.request == tile.request).and_then(whole) {
+            Some(image) => self.pixels = Some((cover_store(ctx).put(ctx, key, Revision::new(tile.request.tag), image), tile)),
+            None => self.failed = true,
+        }
+    }
+}
+
+/// A place the document has had the comment at since its preview began: where an applied change of
+/// it left it, which the page's raster shows once it is drawn with that change.
+struct Place {
+    /// Its box there (user space, as it is drawn).
+    rect: [f32; 4],
+    /// The page's revision that has it there.
+    revision: PageRevision,
+    /// The page without the comment, under that box.
+    under: Rendered,
 }
 
 /// A rendered tile as a texture image, when it is whole: one with content left out would show a
@@ -126,6 +153,13 @@ struct Preview {
     /// The page without the comment, rendered by tiles (no renderer when the comment can't be
     /// left out).
     under: Rendered,
+    /// Where the comment was moved to since, as its changes were applied while the page's raster
+    /// was still on its way: the raster that is drawn next may have it at any of them, so each has
+    /// the page under it to lay there.
+    later: Vec<Place>,
+    /// The revision of the page's raster when it was last seen drawn whole: a stand-in shown while
+    /// the next is on its way is that one.
+    seen: Option<PageRevision>,
     /// The comment as it is going to be, while it is changed and until its page is drawn again.
     going: Option<Going>,
     /// The comment couldn't be made alone: the page shows it as before.
@@ -294,14 +328,17 @@ impl Preview {
         let changing = live.or_else(|| cx.pending.and_then(change_of)).filter(|((page, index), _)| cx.shown && !drawn(*page, *index));
         if self.settling {
             // Until the page's raster has the change: another change of the same comment meanwhile
-            // goes on over the same pictures, since that raster still has the comment where it was.
+            // goes on over the same pictures, since that raster still has the comment where it was;
+            // and not while it is being changed again, also once the raster has caught up.
+            let again = changing.as_ref().is_some_and(|(at, _)| self.comment() == Some(*at));
             let settled = self.key.is_none_or(|(g, page, _)| {
                 g != generation
                     || !cx.shown
-                    || cx
-                        .pages
-                        .iter()
-                        .any(|p| p.page == page && matches!(p.picture, TextureState::Ready(_)) && p.picture_revision == Some((cx.revision)(page)))
+                    || !again
+                        && cx
+                            .pages
+                            .iter()
+                            .any(|p| p.page == page && matches!(p.picture, TextureState::Ready(_)) && p.picture_revision == Some((cx.revision)(page)))
             });
             if settled {
                 self.reset();
@@ -349,7 +386,7 @@ impl Preview {
                         (cx.doc.info.pages.get(page), cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)))
                 {
                     self.from = Some(a.shown_rect(p.rotation));
-                    self.under.renderer = cx.doc.page_without_comment(page, index);
+                    self.under.renderer = cx.doc.page_without_comment(page, index, false);
                 }
             }
             // Classified against this comment's box, now that `from` is its.
@@ -384,6 +421,30 @@ impl Preview {
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
+        if let Some(seen) = placed.picture_revision.filter(|_| matches!(placed.picture, TextureState::Ready(_))) {
+            self.seen = Some(seen);
+        }
+        // An applied change of it puts it at a new place in the next raster of the page: the page
+        // under that place is asked for at once, well ahead of that raster.
+        if self.settling
+            && self.key.is_some_and(|(g, ..)| g == generation)
+            && let Some(a) = cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index))
+        {
+            let rect = a.shown_rect(p.rotation);
+            let last = self.later.last().map_or(from, |l| l.rect);
+            if rect.iter().zip(last).any(|(a, b)| (a - b).abs() > 0.01) {
+                let under = Rendered { renderer: cx.doc.page_without_comment(page, index, false), ..Rendered::default() };
+                self.later.push(Place { rect, revision: (cx.revision)(page), under });
+            }
+        }
+        for (n, place) in self.later.iter_mut().enumerate() {
+            if let Some((tile, _)) = tile_for(ctx, p, place.rect, placed) {
+                place.under.ask(tile);
+                if place.under.receive(ctx, (serial, Picture::Later(n))) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                }
+            }
+        }
         // The comment as it goes, rendered in this pass for the change in hand: the frame the
         // comments overlay draws later in this pass is of the same change.
         if (self.changing || self.settling)
@@ -393,11 +454,39 @@ impl Preview {
             let annotation = cx.doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index));
             going.picture = render_going(ctx, going, serial, p, placed, annotation);
         }
+        // The place the page's raster has the comment at: where it was, or where a change the
+        // raster is drawn with left it. Once a change is applied the page under that place must
+        // be laid there, or the raster shows the comment there too: rendered now if not yet in.
+        let current_revision = (cx.revision)(page);
+        let at = self
+            .later
+            .iter()
+            .rposition(|l| Some(l.revision) == self.seen)
+            .or_else(|| (self.seen == Some(current_revision)).then(|| self.later.len().checked_sub(1)).flatten());
+        if self.settling {
+            let (rect, picture) = match at {
+                Some(n) => (self.later[n].rect, Picture::Later(n)),
+                None => (from, Picture::Under),
+            };
+            let needed = match at {
+                Some(n) => &mut self.later[n].under,
+                None => &mut self.under,
+            };
+            if needed.pixels.is_none()
+                && let Some((tile, _)) = tile_for(ctx, p, rect, placed)
+            {
+                needed.now(ctx, (serial, picture), tile, cx.doc.page_without_comment(page, index, true));
+            }
+        }
+        let covered = match at {
+            Some(n) => self.later[n].under.pixels.is_some(),
+            None => self.under.pixels.is_some(),
+        };
         // Both pictures, or neither: the comment shows once, where it goes or where it was.
         let Some(going) = &self.going else { return };
         let current = going.picture.as_ref().is_some_and(|(_, had)| *had == going.change);
         if (self.changing || self.settling)
-            && self.under.pixels.is_some()
+            && covered
             && current
             && let Some((_, laid)) = tile_for(ctx, p, from, placed)
         {
@@ -441,7 +530,7 @@ impl Preview {
     /// Lays the pictures over the page `placed`: the page under the old box, then the comment as
     /// it goes, both on the raster's pixel grid.
     fn paint(&self, draw: &Draw<'_>, xf: &PageXform, placed: &PlacedPage) {
-        let (Some((page, raster)), Some((under, under_tile)), Some(going)) = (self.shown, self.under.pixels.as_ref(), self.going.as_ref()) else {
+        let (Some((page, raster)), Some(going)) = (self.shown, self.going.as_ref()) else {
             return;
         };
         let Some((comment, _)) = going.picture.as_ref() else { return };
@@ -455,8 +544,12 @@ impl Preview {
             [(l, t), (r, t), (r, b), (l, b)].map(|(u, v)| on.norm_to_screen(u, v))
         };
         draw.clipped(xf.rect, |draw| {
+            // Every place the comment has been at that the page under it is in for: whichever the
+            // raster shows it at, it is covered; at the others the page is the same either way.
+            let unders = std::iter::once(&self.under).chain(self.later.iter().map(|l| &l.under));
+            let unders = unders.filter_map(|r| r.pixels.as_ref()).map(|(texture, tile)| (corners(tile.norm), texture));
             let comment = comment.as_ref().map(|(texture, tile)| (corners(tile.norm), texture));
-            for (corners, texture) in std::iter::once((corners(under_tile.norm), under)).chain(comment) {
+            for (corners, texture) in unders.chain(comment) {
                 if corners.iter().all(|c: &Pos2| c.is_finite()) {
                     draw.texture_quad(corners, texture.id, texture.uv());
                 }
@@ -467,6 +560,7 @@ impl Preview {
     fn reset(&mut self) {
         if self.key.is_some() {
             self.retired.extend([(self.serial, Picture::Under), (self.serial, Picture::Comment)]);
+            self.retired.extend((0..self.later.len()).map(|n| (self.serial, Picture::Later(n))));
         }
         *self = Self { retired: std::mem::take(&mut self.retired), ..Self::default() };
     }
