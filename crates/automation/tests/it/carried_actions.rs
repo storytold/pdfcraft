@@ -93,3 +93,39 @@ fn create_multiple_counts_the_actions_the_pages_brought() {
     assert_eq!(named, ["scripted"], "{created}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two files may share a name, so each file a combine lists says where it is in `paths`: its
+/// place, or for a file split around others, its first entry's (review of #10112).
+#[test]
+fn a_combines_files_are_told_apart_by_their_place_in_paths() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-carried-actions-index-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::create_dir_all(dir.join("b")).unwrap();
+    std::fs::write(dir.join("a/report.pdf"), page_pdf("", &[])).unwrap();
+    std::fs::write(dir.join("b/report.pdf"), scripted()).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let listed = |result: &Value| -> Vec<(String, u64)> {
+        let files = result["actions_carried"]["files"].as_array().unwrap_or_else(|| panic!("{result}"));
+        files.iter().map(|f| (f["name"].as_str().unwrap_or_default().to_string(), f["index"].as_u64().unwrap_or(0))).collect()
+    };
+    let combined = tool(&mut a, "doc_combine", json!({ "paths": ["a/report.pdf", "b/report.pdf"], "out": "out.pdf" }));
+    assert_eq!(listed(&combined), [("report".to_string(), 2)], "the second file, not the first of the name: {combined}");
+    // A file split around another is one source, named by its first entry.
+    let grouped = tool(
+        &mut a,
+        "doc_combine",
+        json!({ "paths": ["a/report.pdf", "b/report.pdf", "a/report.pdf"], "groups": [7, null, 7], "out": "grouped.pdf" }),
+    );
+    assert_eq!(listed(&grouped), [("report".to_string(), 2)], "{grouped}");
+    let grouped = tool(
+        &mut a,
+        "doc_combine",
+        json!({ "paths": ["a/report.pdf", "b/report.pdf", "a/report.pdf", "b/report.pdf"], "groups": [null, 3, null, 3], "out": "split.pdf" }),
+    );
+    assert_eq!(listed(&grouped), [("report".to_string(), 2)], "{grouped}");
+    let created = tool(&mut a, "doc_create_multiple", json!({ "paths": ["a/report.pdf", "b/report.pdf"], "out": "created.pdf" }));
+    assert_eq!(listed(&created), [("report".to_string(), 2)], "{created}");
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}

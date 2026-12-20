@@ -11,17 +11,20 @@ fn carried_json(carried: &pdfcraft_organize::CarriedActions) -> Value {
 }
 
 /// The `actions_carried` of a combine's result: [`carried_json`] for all sources together, with
-/// `files` listing each source that brought some (its name and counts), or `None` when none did.
-fn combined_carried_json(sources: &[(String, pdfcraft_organize::CarriedActions)]) -> Option<Value> {
+/// `files` listing each source that brought some (its name, its place in `paths` and its counts),
+/// or `None` when none did. `at` is each source's index in `paths` (a file split around others:
+/// its first entry's), as two files can share a name.
+fn combined_carried_json(sources: &[(String, pdfcraft_organize::CarriedActions)], at: &[usize]) -> Option<Value> {
     if sources.iter().all(|(_, carried)| carried.is_empty()) {
         return None;
     }
     let mut all = pdfcraft_organize::CarriedActions::default();
     let mut files = Vec::new();
-    for (name, carried) in sources.iter().filter(|(_, carried)| !carried.is_empty()) {
+    for (k, (name, carried)) in sources.iter().enumerate().filter(|(_, (_, carried))| !carried.is_empty()) {
         all.add(carried);
         let mut file = carried_json(carried);
         file["name"] = json!(name);
+        file["index"] = json!(at.get(k).copied().unwrap_or(k) + 1);
         files.push(file);
     }
     let mut carried = carried_json(&all);
@@ -272,8 +275,10 @@ impl Automation {
         let combined =
             self.session.combine_each_reporting(sources)?.ok_or_else(|| ToolError::InvalidArgs("paths must list at least one file".into()))?;
         let mut result = self.deliver(a, "Combined", combined.bytes)?;
-        // The scripts and launch actions the files' pages brought, as doc_combine says them (#9785).
-        if let Some(carried) = combined_carried_json(&combined.actions_carried) {
+        // The scripts and launch actions the files' pages brought, as doc_combine says them (#9785):
+        // one source per path.
+        let at: Vec<usize> = (0..combined.actions_carried.len()).collect();
+        if let Some(carried) = combined_carried_json(&combined.actions_carried, &at) {
             result["actions_carried"] = carried;
         }
         Ok(result)
@@ -437,6 +442,27 @@ impl Automation {
             sources.push((name, bytes, range));
         }
         let passwords: Vec<Option<&str>> = passwords.iter().map(Option::as_deref).collect();
+        // Where in `paths` each file the combine copies starts: one per path, or one per group, at
+        // its first entry, in the order the combine copies them.
+        let at: Vec<usize> = match &groups {
+            None => (0..sources.len()).collect(),
+            Some(groups) => {
+                let mut seen = Vec::new();
+                groups
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, g)| match g {
+                        Some(g) if seen.contains(g) => false,
+                        Some(g) => {
+                            seen.push(*g);
+                            true
+                        }
+                        None => true,
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            }
+        };
         let combined = match groups {
             None => self.session.combine_unlocked_reporting(&sources, &passwords, field_conflicts),
             Some(groups) => {
@@ -461,7 +487,7 @@ impl Automation {
         if !combined.renamed_fields.is_empty() {
             result["renamed_fields"] = json!(combined.renamed_fields.iter().map(|(old, new)| json!([old, new])).collect::<Vec<_>>());
         }
-        if let Some(carried) = combined_carried_json(&combined.actions_carried) {
+        if let Some(carried) = combined_carried_json(&combined.actions_carried, &at) {
             result["actions_carried"] = carried;
         }
         Ok(result)
