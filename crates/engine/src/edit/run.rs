@@ -681,21 +681,48 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
 /// back to their template defaults.
 fn reset_form(doc: &mut pdfcraft_cos::Document, names: Option<&[String]>, cx: &mut EditCtx) -> Result<(), EditError> {
     let xfa_laid_out = pdfcraft_xfa::existing_layout(doc).is_some();
-    let res = if let Some(js) = cx.js.as_mut() {
-        pdfcraft_forms::reset_with_formatting(doc, names, js, !cx.defer_reset_callbacks).map(|_| ())
+    let parsed_tpl;
+    let (widget_names, tpl) = if xfa_laid_out && let Some(requested) = names {
+        let fields = pdfcraft_forms::fields(doc);
+        let (widgets, other): (Vec<String>, Vec<String>) = requested.iter().cloned().partition(|n| fields.iter().any(|f| f.name == *n));
+        let tpl = if !other.is_empty() {
+            let tpl = match cx.xfa.as_deref() {
+                Some(t) => t,
+                None => {
+                    parsed_tpl = pdfcraft_xfa::template_of(doc).map_err(|e| EditError::Write(e.to_string()))?;
+                    &parsed_tpl
+                }
+            };
+            if let Some(missing) = xfa::missing_unshown_field(doc, tpl, &other) {
+                return Err(pdfcraft_forms::FormError::NoSuchField(missing).into());
+            }
+            Some(tpl)
+        } else {
+            cx.xfa.as_deref()
+        };
+        (Some(widgets), tpl)
     } else {
-        pdfcraft_forms::reset(doc, names).map(|_| ())
+        (None, cx.xfa.as_deref())
     };
-    match res {
-        Ok(()) => {}
-        // A laid-out XFA form whose fields are all drawn (no widgets) still clears its
-        // XFA data on a whole-form reset.
-        Err(pdfcraft_forms::FormError::NoForm) if names.is_none() && xfa_laid_out => {}
-        Err(e) => return Err(e.into()),
+    let skip_widgets = widget_names.as_ref().is_some_and(Vec::is_empty);
+    if !skip_widgets {
+        let target = widget_names.as_deref().or(names);
+        let res = if let Some(js) = cx.js.as_mut() {
+            pdfcraft_forms::reset_with_formatting(doc, target, js, !cx.defer_reset_callbacks).map(|_| ())
+        } else {
+            pdfcraft_forms::reset(doc, target).map(|_| ())
+        };
+        match res {
+            Ok(()) => {}
+            // A laid-out XFA form whose fields are all drawn (no widgets) still clears its
+            // XFA data on a whole-form reset.
+            Err(pdfcraft_forms::FormError::NoForm) if names.is_none() && xfa_laid_out => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     if xfa_laid_out {
         cx.xfa_needs_relayout |=
-            xfa::reset_unshown(doc, cx.xfa.as_deref(), names, &mut cx.xfa_datasets, &mut cx.xfa_out.console).map_err(EditError::Write)?;
+            xfa::reset_unshown(doc, tpl, names, &mut cx.xfa_datasets, &mut cx.xfa_out.console, &mut cx.xfa_out.errors).map_err(EditError::Write)?;
     }
     Ok(())
 }
@@ -998,6 +1025,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             // The next XFA run of a batch starts from the page count this one left.
             cx.pages = run.page_count;
             cx.xfa_relaid |= run.relaid;
+            if run.relaid {
+                cx.xfa_needs_relayout = false;
+            }
             // The next edit of a batch reads the highlight this one's scripts set.
             let on = run.highlight;
             cx.set_highlight(on);

@@ -1380,6 +1380,25 @@ fn unshown_fields(live: &LiveForm, by_som: &HashMap<String, String>, targets: Op
     out
 }
 
+/// Returns the first name in `names` that matches neither any unshown field or exclusion group
+/// in the live form nor any embedded field in `tpl`.
+pub(crate) fn missing_unshown_field(doc: &pdfcraft_cos::Document, tpl: &Template, names: &[String]) -> Option<String> {
+    let by_som = pdfcraft_xfa::fields_by_som(doc);
+    let data = pdfcraft_xfa::data_of(doc);
+    let ov = pdfcraft_xfa::overrides(doc);
+    let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
+    let live = pdfcraft_xfa::form_tree_paged(tpl, data.as_ref(), &ov, &uses);
+    let unshown = unshown_fields(&live, &by_som, None);
+    let embedded: Vec<String> = pdfcraft_xfa::embedded_fields(tpl).into_iter().map(|(som, _)| som).filter(|som| !by_som.contains_key(som)).collect();
+    names
+        .iter()
+        .find(|name| {
+            let target = ResetTargets::new(std::slice::from_ref(*name));
+            !unshown.iter().any(|som| target.matches(som)) && !embedded.iter().any(|som| target.matches(som))
+        })
+        .cloned()
+}
+
 /// Reset a laid-out XFA form's non-widget fields (drawn non-interactive fields, barcodes,
 /// hidden fields, exclusion groups and embedded floating fields) to their template defaults
 /// in the XFA datasets, matching `names` (`None`: the whole form; `Some(&[])`: none).
@@ -1390,6 +1409,7 @@ pub(crate) fn reset_unshown(
     names: Option<&[String]>,
     datasets: &mut Option<pdfcraft_cos::ObjRef>,
     warnings: &mut Vec<String>,
+    errors: &mut Vec<String>,
 ) -> Result<bool, String> {
     if pdfcraft_xfa::existing_layout(doc).is_none() || names.is_some_and(<[String]>::is_empty) {
         return Ok(false);
@@ -1437,8 +1457,11 @@ pub(crate) fn reset_unshown(
         let r = pdfcraft_xfa::write_data_ops(doc, &ops, *datasets).map_err(|e| e.to_string())?;
         if r.stream.is_some() {
             *datasets = r.stream;
+            warnings.extend(r.warnings);
+        } else {
+            errors.extend(r.warnings);
+            return Ok(false);
         }
-        warnings.extend(r.warnings);
     }
     Ok(needs_relayout)
 }

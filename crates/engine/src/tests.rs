@@ -14802,8 +14802,63 @@ fn reset_form_restores_xfa_drawn_and_floating_fields() {
     assert_eq!(field_val(&s, "E"), vec!["NEWE".to_string()]);
 }
 
+/// Targeted native `Edit::ResetForm` handles drawn-only, mixed widget+drawn, and unknown
+/// field names without mutating valid fields on error (#10452).
+#[test]
+fn reset_form_targets_drawn_mixed_and_unknown_xfa_fields() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFTXT</text></value></field>
+ <field name="E" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>DEFE</text></value></field>
+ <field name="set" w="2in" h="0.4in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">T.rawValue = "NEWTXT"; E.rawValue = "NEWE";</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><T>OLDTXT</T><E>OLDE</E></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("reset-targeted.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    let field_val = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).map(|f| f.value.clone()).unwrap_or_default();
+
+    // Targeted native ResetForm of drawn `T` alone resets `T` and leaves widget `E` alone.
+    let o = s.run_javascript(id, "", Some("set")).expect("set click");
+    assert_eq!(o.error, None, "{o:?}");
+    s.apply(id, Edit::ResetForm { names: Some(vec!["T".into()]) }).expect("targeted drawn reset");
+    let after_native_t = text(&s);
+    assert!(after_native_t.contains("DEFTXT") && !after_native_t.contains("NEWTXT"), "T reset: {after_native_t}");
+    assert_eq!(field_val(&s, "E"), vec!["NEWE".to_string()]);
+
+    // Targeted native ResetForm of both widget `E` and drawn `T` resets both.
+    let o = s.run_javascript(id, "", Some("set")).expect("set click");
+    assert_eq!(o.error, None, "{o:?}");
+    s.apply(id, Edit::ResetForm { names: Some(vec!["E".into(), "T".into()]) }).expect("mixed reset");
+    let after_mixed = text(&s);
+    assert!(after_mixed.contains("DEFTXT") && !after_mixed.contains("NEWTXT"), "T reset: {after_mixed}");
+    assert_eq!(field_val(&s, "E"), vec!["DEFE".to_string()]);
+
+    // Unknown field names (alone or mixed) fail with NoSuchField without mutating valid fields.
+    let o = s.run_javascript(id, "", Some("set")).expect("set click");
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!(
+        s.apply(id, Edit::ResetForm { names: Some(vec!["NO_SUCH".into()]) }),
+        Err(EditError::Form(pdfcraft_forms::FormError::NoSuchField("NO_SUCH".into())))
+    );
+    assert_eq!(
+        s.apply(id, Edit::ResetForm { names: Some(vec!["E".into(), "T".into(), "NO_SUCH".into()]) }),
+        Err(EditError::Form(pdfcraft_forms::FormError::NoSuchField("NO_SUCH".into())))
+    );
+    assert_eq!(field_val(&s, "E"), vec!["NEWE".to_string()]);
+    assert!(text(&s).contains("NEWTXT"), "failed reset leaves T unchanged: {}", text(&s));
+}
+
 /// An unscripted XFA form with only drawn non-widget fields (no widgets) still clears its
-/// drawn fields back to their template defaults on a whole-form `Edit::ResetForm` (#10452).
+/// drawn fields back to their template defaults on a whole-form or targeted `Edit::ResetForm`
+/// (#10452).
 #[test]
 fn reset_form_restores_drawn_field_without_scripts_or_widgets() {
     let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -14821,9 +14876,134 @@ fn reset_form_restores_drawn_field_without_scripts_or_widgets() {
     let id = s.open("unscripted-drawn.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
     let text = |s: &Session| page_texts(s, id).join("\n");
     assert!(text(&s).contains("OLDTXT"), "{}", text(&s));
-    s.apply(id, Edit::ResetForm { names: None }).expect("whole reset");
-    let after = text(&s);
+    s.apply(id, Edit::ResetForm { names: Some(vec!["T".into()]) }).expect("targeted drawn reset");
+    let after_t = text(&s);
+    assert!(after_t.contains("DEFTXT") && !after_t.contains("OLDTXT"), "drawn field reset: {after_t}");
+
+    // Re-open and test whole-form reset too.
+    let id2 = s.open("unscripted-drawn-2.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(id2, Edit::ResetForm { names: None }).expect("whole reset");
+    let after = page_texts(&s, id2).join("\n");
     assert!(after.contains("DEFTXT") && !after.contains("OLDTXT"), "drawn field reset: {after}");
+}
+
+/// A batch that imports new XFA data (triggering an earlier relayout) and then resets the form
+/// still lays out again after the reset so the template default is shown, not `NEW`.
+#[test]
+fn reset_form_after_import_data_in_batch_relays_out() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFAULT</text></value>
+  <event activity="initialize"><script contentType="application/x-javascript">var _ok = 1;</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><T>OLD</T></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let new_data = r#"<form><T>NEW</T></form>"#;
+    let mut s = Session::new();
+    let id = s.open("batch-reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(
+        id,
+        Edit::Batch {
+            label: "import and reset".into(),
+            edits: vec![Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(new_data.as_bytes().to_vec()) }, Edit::ResetForm { names: None }],
+        },
+    )
+    .expect("batch applies");
+    let after = page_texts(&s, id).join("\n");
+    assert!(after.contains("DEFAULT") && !after.contains("NEW"), "expected template default after batch reset: {after}");
+}
+
+/// On an encrypted all-drawn XFA form that allows only filling forms (no comment/modify
+/// permission), both standalone and batched `Edit::ResetForm` are refused with
+/// `EditError::NotPermitted` when resetting would drop a comment annotation, leaving it intact.
+#[test]
+fn reset_form_refuses_to_drop_protected_comments() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFAULT</text></value></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><T>OLD</T></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s0 = Session::new();
+    let id0 = s0.open("commented.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let shape = Shape::Note { at: [10.0, 10.0], icon: NoteIcon::Comment };
+    let style = Style::default_for(&shape);
+    s0.apply(id0, Edit::AddAnnotation(NewAnnotation { page: 0, style, shape, contents: "Keep me".into(), author: "Reviewer".into() }))
+        .expect("adds comment");
+    let commented_bytes = s0.save_bytes(id0).expect("saves");
+    let mut doc = pdfcraft_cos::Document::open(commented_bytes).expect("opens cos");
+    let protection = Protection { permissions_password: Some("boss".into()), changes: Changes::FillSign, ..Protection::default() };
+    doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "boss",
+        permissions: protection.permission_bits(),
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .expect("encrypts");
+    let protected_bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes"));
+
+    let mut s = Session::new();
+    let id = s.open("protected-drawn.pdf", None, protected_bytes, None).expect("opens protected");
+    let notes = |s: &Session| s.get(id).unwrap().info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Keep me")).count();
+    assert_eq!(notes(&s), 1, "comment annotation present");
+
+    assert!(matches!(s.apply(id, Edit::ResetForm { names: None }), Err(EditError::NotPermitted(_))));
+    assert_eq!(notes(&s), 1, "comment kept after standalone reset");
+
+    assert!(matches!(
+        s.apply(id, Edit::Batch { label: "batched reset".into(), edits: vec![Edit::ResetForm { names: None }] }),
+        Err(EditError::NotPermitted(_))
+    ));
+    assert_eq!(notes(&s), 1, "comment kept after batched reset");
+}
+
+/// When `reset_unshown` refuses to write datasets (e.g. a non-stream datasets entry), it logs
+/// the warnings to `errors` instead of `console` and returns `Ok(false)`.
+#[test]
+fn reset_unshown_reports_refused_datasets_write_as_error() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="T" w="2in" h="0.3in" access="nonInteractive"><ui><textEdit/></ui><value><text>DEFTXT</text></value></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><T>OLDTXT</T></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(xdp))).expect("opens");
+    let tpl = pdfcraft_xfa::template_of(&doc).expect("template");
+    let _ = pdfcraft_xfa::rerender(&mut doc, &tpl).expect("lays out");
+    // Replace `/AcroForm /XFA` with a non-stream `datasets` entry so `write_data_ops` refuses
+    // to write and returns `stream: None` with a warning.
+    let root_ref = doc.root().unwrap();
+    let mut acro_dict = doc.dict(&pdfcraft_cos::Object::Ref(root_ref)).unwrap().get(b"AcroForm").unwrap().as_dict().unwrap().clone();
+    acro_dict.set(
+        b"XFA".to_vec(),
+        pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::String(pdfcraft_cos::PdfString::text("datasets")), pdfcraft_cos::Object::Int(42)]),
+    );
+    doc.update_dict(root_ref, |d| d.set(b"AcroForm".to_vec(), pdfcraft_cos::Object::Dict(acro_dict))).unwrap();
+
+    let mut datasets = None;
+    let mut console = Vec::new();
+    let mut errors = Vec::new();
+    let relayout = crate::xfa::reset_unshown(&mut doc, Some(&tpl), None, &mut datasets, &mut console, &mut errors).expect("ok(false)");
+    assert!(!relayout, "refused write must not request relayout");
+    assert!(console.is_empty(), "console should be empty on refused write: {console:?}");
+    assert!(!errors.is_empty(), "errors should contain refusal warning");
 }
 
 /// An XFA button's click script may show the attachments panel; a text field's exit script
