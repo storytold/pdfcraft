@@ -4942,6 +4942,54 @@ fn document_scripts_read_each_name_tree_node_once() {
 }
 
 #[test]
+fn replacing_a_script_in_a_nested_name_tree_keeps_its_neighbours_and_chain() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+        "<< /Kids [4 0 R 5 0 R] >>".into(),
+        "<< /Kids [6 0 R] /Limits [(a) (a)] >>".into(),
+        "<< /Names [(b) 8 0 R] /Limits [(b) (b)] >>".into(),
+        "<< /Names 7 0 R /Limits [(a) (a)] >>".into(),
+        "[(a) 8 0 R]".into(),
+        "<< /S /JavaScript /JS (old) /Next 9 0 R >>".into(),
+        "<< /S /JavaScript /JS (next) >>".into(),
+    ]);
+    set_document_script(&mut doc, "a", Some("new")).unwrap();
+    assert_eq!(document_scripts_named(&doc), [("a".into(), "new".into()), ("b".into(), "old".into())]);
+    let leaf = doc.get(ObjRef::new(6, 0));
+    let leaf = leaf.as_dict().unwrap();
+    let limits = leaf.get(b"Limits").unwrap().as_array().unwrap();
+    assert_eq!(limits[0].as_string().unwrap().to_text(), "a");
+    assert_eq!(limits[1].as_string().unwrap().to_text(), "a");
+    let pairs = doc.resolve(leaf.get(b"Names").unwrap());
+    let action = doc.resolve(&pairs.as_array().unwrap()[1]);
+    assert_eq!(action.as_dict().unwrap().get(b"Next").and_then(Object::as_ref), Some(ObjRef::new(9, 0)));
+    assert!(doc.get(ObjRef::new(3, 0)).as_dict().unwrap().contains(b"Kids"));
+    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    assert!(set_document_script(&mut doc, "c", Some("new")).is_err());
+    assert!(set_document_script(&mut doc, "a", None).is_err());
+    assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), bytes);
+    let reopened = Document::open(Arc::new(bytes)).unwrap();
+    assert_eq!(document_scripts_named(&reopened), [("a".into(), "new".into()), ("b".into(), "old".into())]);
+}
+
+#[test]
+fn editing_an_ambiguous_or_cyclic_script_name_tree_is_refused() {
+    for kids in ["4 0 R 5 0 R", "4 0 R 3 0 R"] {
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+            format!("<< /Kids [{kids}] >>"),
+            "<< /Names [(a) << /S /JavaScript /JS (old) >>] /Limits [(a) (a)] >>".into(),
+            "<< /Names [(a) << /S /JavaScript /JS (other) >>] /Limits [(a) (a)] >>".into(),
+        ]);
+        let before = write_incremental(&doc, &SaveOptions::default()).unwrap();
+        assert!(set_document_script(&mut doc, "a", Some("new")).is_err());
+        assert_eq!(write_incremental(&doc, &SaveOptions::default()).unwrap(), before);
+    }
+}
+
+#[test]
 fn detection_names_check_boxes_from_the_nearer_neighbouring_label() {
     use crate::detect::*;
     let w = |t: &str, x0: f64, y0: f64, x1: f64| Word { text: t.into(), rect: [x0, y0, x1, y0 + 10.0] };
