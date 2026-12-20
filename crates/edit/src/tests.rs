@@ -11699,10 +11699,23 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
 /// conjunct glyphs each map to the text they stand for (#2509).
 ///
 /// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न,
-/// O त् (half form), P क्त (from a range).
+/// O त् (half form), P क्त (from a range), Q ् (virama), R र.
 /// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
 fn shaped_indic_page(base_font: &str, content: &str) -> Document {
-    let map: [(u8, &str); 25] = [
+    let [font, cmap] = shaped_indic_font(base_font, 6);
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        &stream("", content),
+        &font,
+        &cmap,
+    ])
+}
+
+/// The font of [`shaped_indic_page`], and its ToUnicode stream, which is object `to_unicode`.
+fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
+    let map: [(u8, &str); 27] = [
         (b' ', " "),
         (b'A', "\u{092C}"),
         (b'B', "\u{093F}"),
@@ -11719,6 +11732,8 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
         (b'M', "\u{0926}"),
         (b'N', "\u{0928}"),
         (b'O', "\u{0924}\u{094D}"),
+        (b'Q', "\u{094D}"),
+        (b'R', "\u{0930}"),
         (b'a', "\u{0A95}"),
         (b'b', "\u{0ABF}"),
         (b'c', "\u{0AA4}"),
@@ -11756,17 +11771,10 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
         })
         .collect();
     let font = format!(
-        "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /FirstChar 32 /LastChar 122 /Widths [{}] /ToUnicode 6 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /{base_font} /FirstChar 32 /LastChar 122 /Widths [{}] /ToUnicode {to_unicode} 0 R >>",
         widths.join(" ")
     );
-    build(&[
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
-        &stream("", content),
-        &font,
-        &stream("", &cmap),
-    ])
+    [font, stream("", &cmap)]
 }
 
 /// A Unicode font drawn in visual order (a pre-base vowel sign begins a word, which typing order
@@ -11861,14 +11869,51 @@ fn word_ending_in_a_dead_ra_does_not_flag_its_font() {
     assert!(lines.iter().all(|l| !l.visual_order));
 }
 
-/// A typed word ending in a dead RA, edited in a font drawn in visual order, reads back as typed:
-/// reading would otherwise move its RA before the syllable, as for a reph (#2509).
+/// A typed word ending in a dead RA, edited in a font drawn in visual order, is drawn with RA and
+/// virama, not the reph glyph, and reads back as typed: reading would otherwise move its RA
+/// before the syllable, as for a reph (#2509).
 #[test]
-fn typed_dead_ra_in_a_visual_order_font_reads_back_as_typed() {
+fn typed_dead_ra_in_a_visual_order_font_is_drawn_and_read_back_as_typed() {
     let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
     let typed = "\u{0928}\u{0930}\u{094D}";
     text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(NRQ)"), "{content}");
     assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+}
+
+/// Two forms each have an `/F1` with the same `/BaseFont` and a different font: one drawn in
+/// visual order (किताब drawn ि first), the other in typing order (दिन). Only the first is read in
+/// typing order, before and after a save (#2509).
+#[test]
+fn visual_order_stays_with_its_own_font_object() {
+    let [visual, visual_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 8);
+    let [typed, typed_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 10);
+    let form = |font: usize, text: &str| {
+        stream(
+            &format!("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 {font} 0 R >> >>"),
+            &format!("BT /F1 12 Tf 40 500 Td ({text}) Tj ET"),
+        )
+    };
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /X1 5 0 R /X2 6 0 R >> >> >>",
+        &stream("", "q /X1 Do Q q 1 0 0 1 0 -100 cm /X2 Do Q"),
+        &form(7, "BFGEA"),
+        &form(9, "MBN"),
+        &visual,
+        &visual_map,
+        &typed,
+        &typed_map,
+    ]);
+    let kitab = "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}";
+    let din = "\u{0926}\u{093F}\u{0928}";
+    for doc in [doc.clone(), reopen(&doc)] {
+        let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+        let reading = reading.join("\n");
+        assert!(reading.contains(kitab) && reading.contains(din), "{reading:?}");
+    }
 }
 
 /// The font's own glyphs for a reph and a half form are used only where they belong: the reph

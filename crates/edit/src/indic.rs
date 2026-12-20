@@ -159,6 +159,14 @@ pub fn shows_visual_order(text: &str) -> bool {
     })
 }
 
+/// Whether typed `text` has a dead RA that is not a reph: RA + virama that no consonant follows,
+/// as at the end of पुनर्. [`to_visual`] leaves it in place, where it looks like a reph drawn
+/// after its syllable, so the font's reph glyph must not draw it (#2509).
+pub fn has_dead_ra(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    (0..chars.len()).any(|i| reph_at(&chars, i) && !at(&chars, i + 2).is_some_and(is_indic_consonant))
+}
+
 /// Whether `c` is a dependent vowel sign, pre-base or not, of a script with a reph (Devanagari,
 /// Gujarati).
 fn is_indic_vowel_sign(c: char) -> bool {

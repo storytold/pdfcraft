@@ -571,6 +571,7 @@ fn text_lines_in(
                 ink: s.ink.clone(),
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
+                font_id: s.font_id.clone(),
                 size: s.size,
                 bold: s.bold,
                 italic: s.italic,
@@ -636,16 +637,19 @@ fn text_lines_in(
 /// already in typing order and shows nothing by itself; a line already known to be in visual
 /// order (a legacy font, or glyphs drawn as the visual order of their `/ActualText`) does.
 fn mark_visual_indic_fonts(lines: &mut [TextLine]) {
-    let visual: std::collections::HashSet<(String, String)> = lines
+    // The font object, not its resource name and `/BaseFont`: two scopes (a page and a form, two
+    // forms) can each have an `/F1` with the same `/BaseFont` and a different program.
+    let key = |l: &TextLine| (l.font_id.clone(), l.font.clone(), l.base_font.clone());
+    let visual: std::collections::HashSet<_> = lines
         .iter()
         .filter(|l| l.visual_order || (!l.actual_text && !l.logical_order && crate::indic::shows_visual_order(&l.text)))
-        .map(|l| (l.font.clone(), l.base_font.clone()))
+        .map(key)
         .collect();
     if visual.is_empty() {
         return;
     }
     for l in lines.iter_mut() {
-        if visual.contains(&(l.font.clone(), l.base_font.clone())) {
+        if visual.contains(&key(l)) {
             l.visual_order = true;
         }
     }
@@ -718,6 +722,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             ink: s.ink.clone(),
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
+            font_id: s.font_id.clone(),
             size: s.size,
             bold: s.bold,
             italic: s.italic,

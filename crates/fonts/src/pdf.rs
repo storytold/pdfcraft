@@ -74,7 +74,10 @@ pub struct Metrics {
     /// Glyphs a shaping producer drew for an Indic consonant cluster (a conjunct such as क्ष, a
     /// half form such as क्, a reph र्), by the text the ToUnicode gives them, longest first. See
     /// [`indic_cluster`].
-    cluster_reverse: Vec<(String, u32)>,
+    /// Built on the first [`Metrics::encode`], so reading text pays nothing for it.
+    cluster_reverse: Clusters,
+    /// Whether [`Metrics::encode`] may use the reph glyph; see [`Metrics::without_reph_glyph`].
+    reph_glyph: bool,
     /// Subset CIDFontType2 only: one bit per CID (below 65 536) whose glyph has an outline in the
     /// embedded program. See [`cids_with_outlines`].
     outlined_cids: Vec<u64>,
@@ -1110,7 +1113,8 @@ impl Metrics {
             visual_order: false,
             code_len: 1,
             explicit_reverse: (32..127u8).map(|c| (char::from(c), u32::from(c))).collect(),
-            cluster_reverse: Vec::new(),
+            cluster_reverse: Clusters::default(),
+            reph_glyph: true,
             outlined_cids: Vec::new(),
             glyph_codes: None,
             glyphless: false,
@@ -1174,26 +1178,6 @@ impl Metrics {
             }
         }
         m.explicit_reverse = reverse;
-        let mut clusters: HashMap<String, u32> = HashMap::new();
-        // Explicit entries, and sequential ranges whose text is more than one character and starts
-        // in an Indic block: the last character moves on within that block of 128, so no more
-        // codes than that are read from one range.
-        let range_codes = m
-            .unicode
-            .ranges
-            .iter()
-            .filter(|r| r.units.len() >= 2 && r.units.first().is_some_and(|&u| (0x0900..=0x0D7F).contains(&u)))
-            .flat_map(|r| (r.lo..=r.hi.min(r.lo.saturating_add(0x7F))).map(move |code| (code, r.text_at(code))));
-        let explicit_codes = m.unicode.explicit.iter().filter(|(_, (_, text))| indic_cluster(text)).map(|(&code, (_, text))| (code, text.clone()));
-        for (code, text) in explicit_codes.chain(range_codes) {
-            // The text the code reads as, which a later entry may have remapped, must be the cluster.
-            if indic_cluster(&text) && m.unicode.text(code).is_some_and(|t| t == text.as_str()) && m.has_glyph(code) && !m.text_is_guess(code) {
-                clusters.entry(text).and_modify(|c| *c = (*c).min(code)).or_insert(code);
-            }
-        }
-        let mut clusters: Vec<(String, u32)> = clusters.into_iter().collect();
-        clusters.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()).then_with(|| a.0.cmp(&b.0)));
-        m.cluster_reverse = clusters;
         // Only a font known to be laid out in visual order counts: a missing GSUB proves nothing
         // (bare CFF and subset fonts often drop it), and the font program is never decoded here.
         if legacy_indic_font(&m.base_font) {
@@ -1493,6 +1477,47 @@ impl Metrics {
         self.unicode.text(code).is_some_and(|t| t.chars().eq(std::iter::once(c))) && self.has_glyph(code)
     }
 
+    /// Never draw RA + virama with the font's reph glyph: for text with a dead RA that is not a
+    /// reph (पुनर्, नर्). Drawn in visual order it looks like a reph after its syllable, and
+    /// [`Metrics::encode`] gets no other way to tell them apart (#2509).
+    pub fn without_reph_glyph(&mut self) {
+        self.reph_glyph = false;
+    }
+
+    /// Glyphs a shaping producer drew for an Indic consonant cluster, by the text the ToUnicode
+    /// gives them, longest first: from explicit entries, and from sequential ranges whose text is
+    /// a consonant and a nukta or virama of one Indic block. Only the last character of a range's
+    /// text moves on, within that block of 128, so no more codes than that are read per range.
+    fn clusters(&self) -> &[(String, u32)] {
+        self.cluster_reverse.0.get_or_init(|| {
+            let mut clusters: HashMap<String, u32> = HashMap::new();
+            let range_codes = self
+                .unicode
+                .ranges
+                .iter()
+                .filter(|r| {
+                    r.units.first().is_some_and(|&u| (0x0900..=0x0D7F).contains(&u))
+                        && r.units.get(1).is_some_and(|&u| (0x0900..=0x0D7F).contains(&u) && matches!(u & 0x7F, 0x3C | 0x4D))
+                })
+                .flat_map(|r| (r.lo..=r.hi.min(r.lo.saturating_add(0x7F))).map(move |code| (code, r.text_at(code))));
+            let explicit_codes =
+                self.unicode.explicit.iter().filter(|(_, (_, text))| indic_cluster(text)).map(|(&code, (_, text))| (code, text.clone()));
+            for (code, text) in explicit_codes.chain(range_codes) {
+                // The text the code reads as, which a later entry may have remapped, must be the cluster.
+                if indic_cluster(&text)
+                    && self.unicode.text(code).is_some_and(|t| t == text.as_str())
+                    && self.has_glyph(code)
+                    && !self.text_is_guess(code)
+                {
+                    clusters.entry(text).and_modify(|c| *c = (*c).min(code)).or_insert(code);
+                }
+            }
+            let mut clusters: Vec<(String, u32)> = clusters.into_iter().collect();
+            clusters.sort_by(|a, b| b.0.chars().count().cmp(&a.0.chars().count()).then_with(|| a.0.cmp(&b.0)));
+            clusters
+        })
+    }
+
     /// The bytes that show `text` in this font, or `None` if some character has no code or
     /// no glyph in it, or the metrics were read past their allowance (the caller then substitutes
     /// another font). Empty text needs no verified glyph and always encodes.
@@ -1523,8 +1548,10 @@ impl Metrics {
         while let Some(ch) = rest.chars().next() {
             // The font's own glyph for an Indic conjunct, half form or reph, as its producer drew
             // it: one character per glyph would draw क्ष as क ् ष (#2509).
-            let fits = |cluster: &str| rest.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), self.visual_order));
-            let (code, len) = match self.cluster_reverse.iter().find(|(cluster, _)| fits(cluster)) {
+            let fits = |cluster: &str| {
+                rest.strip_prefix(cluster).is_some_and(|after| cluster_fits(cluster, after.chars().next(), self.visual_order && self.reph_glyph))
+            };
+            let (code, len) = match self.clusters().iter().find(|(cluster, _)| fits(cluster)) {
                 Some((cluster, code)) => (*code, cluster.len()),
                 None => (*reverse.get(&ch)?, ch.len_utf8()),
             };
@@ -1555,6 +1582,17 @@ fn only_char(s: &str) -> Option<char> {
     let mut chars = s.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(c)
+}
+
+/// The lazily built index of [`Metrics::clusters`]. It is derived from the font's other fields, so
+/// two metrics are equal whether or not either has built it yet.
+#[derive(Clone, Debug, Default)]
+struct Clusters(std::sync::OnceLock<Vec<(String, u32)>>);
+
+impl PartialEq for Clusters {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Whether `text` is an Indic consonant cluster one glyph can stand for: two or more characters

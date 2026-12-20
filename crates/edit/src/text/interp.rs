@@ -412,6 +412,8 @@ pub(super) struct Ts {
     /// The operators that set the current fill colour (`g`, `rg`, `k`, or `cs` + `sc`/`scn`).
     pub(super) fill: Vec<Op>,
     pub(super) font: Option<(Vec<u8>, Rc<Metrics>)>,
+    /// Which font object `font` is (see [`FontId`]).
+    pub(super) font_id: Option<FontId>,
     /// The Japanese or Hebrew fallback face the font subsets, when the font is one (see [`is_type3_fallback`]).
     pub(super) face: Option<String>,
     pub(super) size: f64,
@@ -531,6 +533,7 @@ pub(super) struct Shown {
     pub(super) bt: usize,
     pub(super) font: Vec<u8>,
     pub(super) base_font: String,
+    pub(super) font_id: Option<FontId>,
     pub(super) face: Option<String>,
     pub(super) size: f64,
     pub(super) bold: bool,
@@ -722,6 +725,7 @@ impl Carry {
             shape: Rc::default(),
             fill: Vec::new(),
             font: None,
+            font_id: None,
             face: None,
             size: 0.0,
             char_spacing: 0.0,
@@ -754,7 +758,24 @@ impl Carry {
 
 /// A font resource's metrics, fallback face and vertical advance (see [`Ts`]), read once per page.
 /// The advance is an error message when the font's writing mode can't be read.
-type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>);
+type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>, FontId);
+
+/// Which font a run is drawn in: its indirect object, or, for a font dictionary written inline, the
+/// fonts built for one resource scope, numbered as built. Two scopes can each have an `/F1` with
+/// the same `/BaseFont` and different programs, so the resource name and `/BaseFont` don't tell
+/// fonts apart (#2509).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FontId {
+    Object(pdfcraft_cos::ObjRef),
+    Inline(u64),
+}
+
+impl FontId {
+    fn inline() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        FontId::Inline(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -808,7 +829,9 @@ impl MarkedContent {
             // font is drawn in visual order, so an edit writes it that way again (#2509). Only a
             // span drawn in one font says which font that is.
             let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
-            let one_font = tail.windows(2).all(|pair| pair[0].font == pair[1].font && pair[0].base_font == pair[1].base_font);
+            let one_font = tail
+                .windows(2)
+                .all(|pair| pair[0].font_id == pair[1].font_id && pair[0].font == pair[1].font && pair[0].base_font == pair[1].base_font);
             let indic_visual = one_font && drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && {
                 let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
                 logical != drawn && crate::indic::to_visual(&logical) == drawn
@@ -818,7 +841,7 @@ impl MarkedContent {
                 if let Some(mut first) = items.next() {
                     for item in items {
                         // A nested span's visual order belongs to its own font only.
-                        if item.font == first.font && item.base_font == first.base_font {
+                        if item.font_id == first.font_id && item.font == first.font && item.base_font == first.base_font {
                             first.visual_order |= item.visual_order;
                         }
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);
@@ -1085,6 +1108,7 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
         bt,
         font: name,
         base_font: m.base_font.clone(),
+        font_id: ts.font_id.clone(),
         face: ts.face.clone(),
         size: if size_user > 0.0 { size_user } else { ts.size },
         bold: m.bold,
@@ -1278,7 +1302,7 @@ pub(super) fn interpret(
             b"Tf" => {
                 ts.size = op.num(1).unwrap_or(ts.size);
                 if let Some(name) = op.name(0) {
-                    let (m, face, vertical) = cache.entry(name.to_vec()).or_insert_with(|| {
+                    let (m, face, vertical, id) = cache.entry(name.to_vec()).or_insert_with(|| {
                         // Names that refer to one font object share what was built for it: a
                         // thousand aliases of one font are one set of metrics, not a thousand.
                         let font = fonts_res.get(name).and_then(Object::as_ref);
@@ -1291,13 +1315,15 @@ pub(super) fn interpret(
                         let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
                         let vertical = dict.as_ref().map_or(Ok(None), |d| vertical_advance(doc, d).map_err(|e| e.to_string()));
                         let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
-                        let built: CachedFont = (Rc::new(metrics), face, vertical);
+                        let id = font.map_or_else(FontId::inline, FontId::Object);
+                        let built: CachedFont = (Rc::new(metrics), face, vertical, id);
                         if let Some(r) = font {
                             by_font.insert(r, built.clone());
                         }
                         built
                     });
                     ts.font = Some((name.to_vec(), m.clone()));
+                    ts.font_id = Some(id.clone());
                     ts.face = face.clone();
                     // Which way the glyphs advance is unknown (§9.7.4.3): list the font's text as
                     // horizontal and record why, so editing its lines is refused (not the page).
