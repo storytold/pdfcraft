@@ -23,6 +23,10 @@ pub const MAX_WORD_CHARS: usize = 64;
 pub const MAX_SUGGESTIONS: usize = 5;
 /// Most characters of one text that are checked; the rest is left unchecked.
 pub const MAX_TEXT_CHARS: usize = 1_000_000;
+/// Most candidate spellings [`Dictionary::suggest`] tries for one word. Each letter of a large
+/// alphabet (a CJK word list) adds about two candidates per character of the word, so this caps
+/// the work one word can cost.
+pub const MAX_CANDIDATES_PER_WORD: usize = 200_000;
 
 /// A misspelled word and where it is, in characters (not bytes) from the start of the text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,7 +34,6 @@ pub struct Misspelling {
     pub word: String,
     pub start: usize,
     pub end: usize,
-    pub suggestions: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -134,7 +137,9 @@ impl Dictionary {
         false
     }
 
-    /// Every misspelled word in `text`, in order, with suggestions.
+    /// Every misspelled word in `text`, in order. Suggestions are not part of it: they cost far
+    /// more than the lookup, so a caller asks [`Dictionary::suggest_within`] only for the words it
+    /// reports.
     ///
     /// `complete` is false when characters past [`MAX_TEXT_CHARS`] were not examined.
     pub fn check(&self, text: &str) -> CheckResult {
@@ -144,8 +149,7 @@ impl Dictionary {
         if !self.is_empty() {
             for (start, end, word) in words {
                 if !self.knows(&word) {
-                    let suggestions = self.suggest(&word);
-                    misspellings.push(Misspelling { word, start, end, suggestions });
+                    misspellings.push(Misspelling { word, start, end });
                 }
             }
         }
@@ -153,58 +157,97 @@ impl Dictionary {
     }
 
     /// Words one edit away from `word` (a letter dropped, added, changed or two swapped), in the
-    /// case of `word`: alphabetical, as there is no frequency data to rank by.
+    /// case of `word`: alphabetical, as there is no frequency data to rank by. Empty when the word
+    /// needs more than [`MAX_CANDIDATES_PER_WORD`] tries.
     pub fn suggest(&self, word: &str) -> Vec<String> {
+        let mut budget = MAX_CANDIDATES_PER_WORD;
+        self.suggest_within(word, &mut budget).unwrap_or_default()
+    }
+
+    /// [`Dictionary::suggest`] drawing each candidate it tries from `budget`, so several words can
+    /// share one bound. `None` when the budget ran out before every candidate was tried: a partial
+    /// list would not be the first words alphabetically, so none is given.
+    pub fn suggest_within(&self, word: &str, budget: &mut usize) -> Option<Vec<String>> {
         let word = normalise(word);
         let chars: Vec<char> = lowercase(&word).chars().collect();
         if chars.is_empty() || chars.len() > MAX_WORD_CHARS {
-            return Vec::new();
+            return Some(Vec::new());
         }
-        let mut candidates: BTreeSet<String> = BTreeSet::new();
+        // Keyed by the lower-case candidate, so the order is alphabetical whatever case a
+        // suggestion comes out in.
+        let mut found = BTreeMap::new();
+        let mut candidate = String::new();
+        let mut consider = |parts: &[&[char]], found: &mut BTreeMap<String, String>| {
+            let Some(left) = budget.checked_sub(1) else { return false };
+            *budget = left;
+            candidate.clear();
+            candidate.extend(parts.iter().flat_map(|part| part.iter()));
+            if let Some(suggestion) = self.suggestion_for(&candidate, &word)
+                // The word itself is no suggestion, but another case of it is ("cAt" → "cat").
+                && suggestion != word
+            {
+                found.insert(candidate.clone(), suggestion);
+            }
+            true
+        };
         for i in 0..=chars.len() {
             let (head, tail) = chars.split_at(i);
             if let Some((_, rest)) = tail.split_first() {
-                candidates.insert(head.iter().chain(rest).collect());
+                if !consider(&[head, rest], &mut found) {
+                    return None;
+                }
                 if let [a, b, after @ ..] = tail
                     && a != b
+                    && !consider(&[head, &[*b, *a], after], &mut found)
                 {
-                    candidates.insert(head.iter().chain([b, a]).chain(after).collect());
+                    return None;
                 }
                 for letter in &self.alphabet {
-                    candidates.insert(head.iter().chain(std::iter::once(letter)).chain(rest).collect());
+                    if !consider(&[head, &[*letter], rest], &mut found) {
+                        return None;
+                    }
                 }
             }
             for letter in &self.alphabet {
-                candidates.insert(head.iter().chain(std::iter::once(letter)).chain(tail).collect());
+                if !consider(&[head, &[*letter], tail], &mut found) {
+                    return None;
+                }
             }
         }
-        let shape = |s: &str| {
-            if is_all_capitals(&word) {
-                s.to_uppercase()
-            } else if is_capitalised(&word) {
-                capitalise(s)
+        let mut suggestions: Vec<String> = Vec::new();
+        for suggestion in found.into_values() {
+            // Two entries can come out the same ("straße" and "strasse" both as "STRASSE").
+            if !suggestions.contains(&suggestion) {
+                suggestions.push(suggestion);
+            }
+            if suggestions.len() == MAX_SUGGESTIONS {
+                break;
+            }
+        }
+        Some(suggestions)
+    }
+
+    /// The dictionary word a lower-case `candidate` stands for, in the case `word` is typed in.
+    fn suggestion_for(&self, candidate: &str, word: &str) -> Option<String> {
+        let shape = || {
+            if is_all_capitals(word) {
+                candidate.to_uppercase()
+            } else if is_capitalised(word) {
+                capitalise(candidate)
             } else {
-                s.to_string()
+                candidate.to_string()
             }
         };
-        candidates
-            .iter()
-            .filter_map(|c| {
-                if self.lower.contains(c) {
-                    let shaped = shape(c);
-                    return self.knows(&shaped).then_some(shaped);
-                }
-                // Cased entries ("Paris", "iPhone"): shape like lower-case ones when that form is
-                // known (so "PARI" → "PARIS"), otherwise keep the stored spelling ("iPhone").
-                self.cased_by_lower.get(c).map(|stored| {
-                    let shaped = shape(c);
-                    if self.knows(&shaped) { shaped } else { stored.clone() }
-                })
-            })
-            // The word itself is no suggestion, but another case of it is ("cAt" → "cat").
-            .filter(|suggestion| *suggestion != word)
-            .take(MAX_SUGGESTIONS)
-            .collect()
+        if self.lower.contains(candidate) {
+            let shaped = shape();
+            return self.knows(&shaped).then_some(shaped);
+        }
+        // Cased entries ("Paris", "iPhone"): shape like lower-case ones when that form is known
+        // (so "PARI" → "PARIS"), otherwise keep the stored spelling ("iPhone").
+        self.cased_by_lower.get(candidate).map(|stored| {
+            let shaped = shape();
+            if self.knows(&shaped) { shaped } else { stored.clone() }
+        })
     }
 }
 

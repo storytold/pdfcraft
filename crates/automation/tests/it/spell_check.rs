@@ -115,3 +115,37 @@ fn grouped_subordinates_are_not_checked_as_their_own_comments() {
     assert_eq!(r["misspellings"][0]["id"], "sq-primary");
     assert!(r["misspellings"].as_array().unwrap().iter().all(|m| m["word"] != "Subordnate" && m["word"] != "typo"), "{r}");
 }
+
+#[test]
+fn only_returned_words_draw_on_the_suggestion_budget() {
+    // A word list with a 20000-letter alphabet makes each two-letter word cost about 100000
+    // candidate spellings; thirty of them overrun the call's budget, five do not.
+    let letters: Vec<char> = (0..20_000).filter_map(|k| char::from_u32(0x4e00 + k)).collect();
+    let list: String = letters.chunks(2).map(|pair| format!("{}\n", pair.iter().collect::<String>())).collect();
+    let typos: Vec<String> = letters.chunks(2).take(30).map(|pair| format!("{0}{0}", pair[0])).collect();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("words.txt"), list).unwrap();
+    let (mut a, doc) = open_with_comments(dir);
+    call(&mut a, "comment_add", json!({"doc": doc, "page": 1, "type": "note", "at": [60, 60], "contents": typos.join(" "), "author": "Ada"}))
+        .unwrap();
+
+    // The page's other comment is Latin text, which this word list can suggest nothing for.
+    let typo_suggestions = |r: &Value| -> Vec<usize> {
+        let found = r["misspellings"].as_array().unwrap();
+        let typo = |m: &&Value| m["word"].as_str().is_some_and(|w| typos.iter().any(|t| t == w));
+        found.iter().filter(typo).map(|m| m["suggestions"].as_array().map_or(0, Vec::len)).collect()
+    };
+    let all = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "words.txt", "page": 1})).unwrap();
+    assert_eq!(all["suggestions_complete"], false);
+    let all_typos = typo_suggestions(&all);
+    assert_eq!(all_typos.len(), typos.len());
+    assert!(all_typos.contains(&0));
+
+    let few = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "words.txt", "page": 1, "limit": 5})).unwrap();
+    assert_eq!(few["suggestions_complete"], true);
+    assert_eq!(few["count"], all["count"]);
+    let few_typos = typo_suggestions(&few);
+    assert!(!few_typos.is_empty() && few_typos.len() < typos.len());
+    assert!(!few_typos.contains(&0));
+}

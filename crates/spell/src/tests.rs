@@ -8,7 +8,30 @@ fn english() -> Dictionary {
 fn a_misspelled_word_is_found_with_its_character_range_and_a_suggestion() {
     let found = english().check("The cat sta on the mat");
     assert!(found.complete);
-    assert_eq!(found.misspellings, vec![Misspelling { word: "sta".into(), start: 8, end: 11, suggestions: vec!["sat".into()] }]);
+    assert_eq!(found.misspellings, vec![Misspelling { word: "sta".into(), start: 8, end: 11 }]);
+    assert_eq!(english().suggest("sta"), vec!["sat".to_string()]);
+}
+
+#[test]
+fn suggestions_draw_on_a_shared_budget() {
+    let d = english();
+    let mut budget = 10;
+    assert_eq!(d.suggest_within("caat", &mut budget), None);
+    assert_eq!(budget, 0);
+    let mut budget = MAX_CANDIDATES_PER_WORD;
+    assert_eq!(d.suggest_within("caat", &mut budget), Some(vec!["cat".to_string()]));
+    assert!(budget > 0 && budget < MAX_CANDIDATES_PER_WORD);
+}
+
+#[test]
+fn a_large_alphabet_bounds_the_suggestions_for_a_long_word() {
+    let letters: Vec<char> = (0..20_000).filter_map(|k| char::from_u32(0x4e00 + k)).collect();
+    let list: String = letters.chunks(2).map(|pair| format!("{}\n", pair.iter().collect::<String>())).collect();
+    let d = Dictionary::from_word_list(&list);
+    let short: String = [letters[0], letters[0]].iter().collect();
+    assert!(!d.suggest(&short).is_empty());
+    let long: String = std::iter::repeat_n(letters[0], MAX_WORD_CHARS).collect();
+    assert!(d.suggest(&long).is_empty());
 }
 
 #[test]
@@ -207,4 +230,12 @@ fn digits_of_any_script_mark_text_that_is_not_prose() {
     let d = english();
     assert!(d.check("item\u{0662} item7").misspellings.is_empty());
     assert_eq!(d.check("item").misspellings.len(), 1);
+}
+
+#[test]
+fn suggestions_are_alphabetical_across_cases_and_not_repeated() {
+    let d = Dictionary::from_word_list("bat\nCat\n");
+    assert_eq!(d.suggest("aat"), vec!["bat".to_string(), "Cat".to_string()]);
+    let d = Dictionary::from_word_list("straße\nstrasse\n");
+    assert_eq!(d.suggest("STRASE"), vec!["STRASSE".to_string()]);
 }
