@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use super::fallback::{adopt_source_font, continues_font, same_paint};
-use super::interp::{Carry, Clip, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union};
+use super::interp::{
+    Carry, Clip, LineFont, Origin, Pen, Shown, TextState, Ts, clip_shows, clip_within, direction, interpret, region, to_frame, union,
+};
 use super::{DecodeBudget, Dict, Document, EditError, HashMap, Matrix, Object, Op, Pieces, Stream, TextLine, parse, serialize_ops};
 
 impl TextLine {
@@ -571,7 +573,7 @@ fn text_lines_in(
                 ink: s.ink.clone(),
                 font: String::from_utf8_lossy(&s.font).into_owned(),
                 base_font: s.base_font.clone(),
-                font_id: s.font_id.clone(),
+                font_id: LineFont(s.font_id.clone()),
                 size: s.size,
                 bold: s.bold,
                 italic: s.italic,
@@ -639,7 +641,11 @@ fn text_lines_in(
 fn mark_visual_indic_fonts(lines: &mut [TextLine]) {
     // The font object, not its resource name and `/BaseFont`: two scopes (a page and a form, two
     // forms) can each have an `/F1` with the same `/BaseFont` and a different program.
-    let key = |l: &TextLine| (l.font_id.clone(), l.font.clone(), l.base_font.clone());
+    // Without an object (a font that never resolved), the resource name and `/BaseFont` stand in.
+    let key = |l: &TextLine| match &l.font_id.0 {
+        Some(id) => (Some(id.clone()), None),
+        None => (None, Some((l.font.clone(), l.base_font.clone()))),
+    };
     let visual: std::collections::HashSet<_> = lines
         .iter()
         .filter(|l| l.visual_order || (!l.actual_text && !l.logical_order && crate::indic::shows_visual_order(&l.text)))
@@ -722,7 +728,7 @@ fn add_shown(lines: &mut Vec<TextLine>, last: &mut Option<Pen>, s: Shown, stream
             ink: s.ink.clone(),
             font: String::from_utf8_lossy(&s.font).into_owned(),
             base_font: s.base_font.clone(),
-            font_id: s.font_id.clone(),
+            font_id: LineFont(s.font_id.clone()),
             size: s.size,
             bold: s.bold,
             italic: s.italic,

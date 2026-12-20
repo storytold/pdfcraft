@@ -11699,7 +11699,7 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
 /// conjunct glyphs each map to the text they stand for (#2509).
 ///
 /// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न,
-/// O त् (half form), P क्त (from a range), Q ् (virama), R र.
+/// O त् (half form), P क्त, Q ् (virama), R र; from a range, S क ऻ and T क़.
 /// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
 fn shaped_indic_page(base_font: &str, content: &str) -> Document {
     let [font, cmap] = shaped_indic_font(base_font, 6);
@@ -11715,7 +11715,7 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
 
 /// The font of [`shaped_indic_page`], and its ToUnicode stream, which is object `to_unicode`.
 fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
-    let map: [(u8, &str); 27] = [
+    let map: [(u8, &str); 28] = [
         (b' ', " "),
         (b'A', "\u{092C}"),
         (b'B', "\u{093F}"),
@@ -11732,6 +11732,7 @@ fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
         (b'M', "\u{0926}"),
         (b'N', "\u{0928}"),
         (b'O', "\u{0924}\u{094D}"),
+        (b'P', "\u{0915}\u{094D}\u{0924}"),
         (b'Q', "\u{094D}"),
         (b'R', "\u{0930}"),
         (b'a', "\u{0A95}"),
@@ -11754,7 +11755,7 @@ fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
     let cmap = format!(
         "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def \
          1 begincodespacerange <00> <FF> endcodespacerange {} beginbfchar {} endbfchar \
-         1 beginbfrange <50> <50> <0915094D0924> endbfrange endcmap \
+         1 beginbfrange <53> <54> <0915093B> endbfrange endcmap \
          CMapName currentdict /CMap defineresource pop end end",
         entries.len(),
         entries.join(" ")
@@ -11763,7 +11764,7 @@ fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
         .map(|c| {
             if c == b' ' {
                 "250"
-            } else if c == b'P' || map.iter().any(|(m, _)| *m == c) {
+            } else if matches!(c, b'S' | b'T') || map.iter().any(|(m, _)| *m == c) {
                 "500"
             } else {
                 "0"
@@ -11940,12 +11941,42 @@ fn reph_and_half_form_glyphs_only_where_they_belong() {
     let _ = text::replace_line(&mut doc, 0, 0, "\u{092E}\u{0924}\u{094D}");
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
     assert!(!content.contains("(IO)"), "{content}");
-    // क्त from a bfrange.
+    // क़ from the second code of a bfrange whose first code (क ऻ) is no cluster.
     let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (MBN) Tj ET");
-    let typed = "\u{0915}\u{094D}\u{0924}";
+    let typed = "\u{0915}\u{093C}";
     assert_eq!(text::replace_line(&mut doc, 0, 0, typed).unwrap().substituted, None);
     let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
-    assert!(content.contains("(P)"), "{content}");
+    assert!(content.contains("(T)"), "{content}");
+}
+
+/// An edit on a page whose font is drawn in typing order, while a form on the same page draws a
+/// different `/F1` of the same `/BaseFont` in visual order: the edit is written in typing order,
+/// and after a save the form's text still reads as before (#2509).
+#[test]
+fn edit_beside_a_form_in_a_visual_order_font_of_the_same_name_keeps_typing_order() {
+    let [page_font, page_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 7);
+    let [form_font, form_map] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 9);
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /X1 5 0 R >> >> >>",
+        &stream("", "BT /F1 12 Tf 40 600 Td (MBN) Tj ET q 1 0 0 1 0 -100 cm /X1 Do Q"),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800] /Resources << /Font << /F1 8 0 R >> >>", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET"),
+        &page_font,
+        &page_map,
+        &form_font,
+        &form_map,
+    ]);
+    // बढ़िया typed: in typing order ब ढ़ ि य ा; in visual order it would be ब ि ढ़ य ा.
+    let badhiya = "\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}";
+    text::replace_line(&mut doc, 0, 0, badhiya).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(ACBDE)") && !content.contains("(ABCDE)"), "{content}");
+    let doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, badhiya);
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(reading.contains(badhiya) && reading.contains("\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}"), "{reading:?}");
 }
 
 /// Formatting part of a paragraph in a font drawn in visual order is refused, not dropped (#2509).
