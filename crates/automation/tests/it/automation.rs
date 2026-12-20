@@ -17816,9 +17816,12 @@ fn sign_list_says_what_unknown_covers() {
     let d = &def.description;
     assert!(!d.contains("unknown = intact"), "{d}");
     assert!(d.contains("can't check part of the signature yet") && d.contains("before the signed bytes are compared"), "{d}");
-    // An unsupported signer key leaves the signature value unchecked, and with it the bytes when no
-    // signed attributes carry their digest.
-    assert!(d.contains("the signature value is unchecked") && d.contains("only when the signature's signed attributes carry their digest"), "{d}");
+    // An unsupported signer key leaves the signature value unchecked, and with it the bytes unless a
+    // digest of them was compared first: the signed attributes' one, or adbe.pkcs7.sha1's encapsulated one.
+    assert!(
+        d.contains("the bytes are known to match only when a digest of them was compared first (the signed attributes' message digest, or the digest an adbe.pkcs7.sha1 signature encapsulates)"),
+        "{d}"
+    );
     assert!(d.contains("isn't trusted") && d.contains("isn't issued for signing or timestamping") && d.contains("critical extension"), "{d}");
     assert!(d.contains("/DSS"), "{d}");
 }
