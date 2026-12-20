@@ -6922,6 +6922,9 @@ dependencies = [
 [[package]]
 name = "pdfcraft-spell"
 version = "0.23.1"
+dependencies = [
+ "unicode-normalization",
+]
 
 [[package]]
 name = "pdfcraft-testkit"

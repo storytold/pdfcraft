@@ -13,6 +13,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::char::is_combining_mark;
 
 /// Most words a dictionary holds; further words are refused and [`Dictionary::truncated`] says so.
 pub const MAX_WORDS: usize = 2_000_000;
@@ -41,6 +42,9 @@ pub struct Dictionary {
     /// Each cased word's lower-case form, to the first such word in sort order: lets a suggestion
     /// find a cased entry without scanning them all.
     cased_by_lower: BTreeMap<String, String>,
+    /// Capitals of lower-case and capitalised words that lowercasing does not turn back into the
+    /// word ("STRASSE" for "straße"), so they are still right in capitals.
+    irregular_capitals: BTreeSet<String>,
     /// Every letter the words use, lower-cased: what suggestions insert and substitute.
     alphabet: BTreeSet<char>,
     truncated: bool,
@@ -78,6 +82,10 @@ impl Dictionary {
         }
         self.alphabet.extend(word.chars().flat_map(char::to_lowercase));
         let lower = lowercase(&word);
+        let capitals = word.to_uppercase();
+        if (word == lower || is_capitalised(&word)) && lowercase(&capitals) != lower {
+            self.irregular_capitals.insert(capitals);
+        }
         if word == lower {
             self.lower.insert(word);
         } else {
@@ -121,7 +129,7 @@ impl Dictionary {
             return self.lower.contains(&lower);
         }
         if is_all_capitals(&word) {
-            return self.lower.contains(&lower) || self.cased.contains(&capitalise(&lower));
+            return self.lower.contains(&lower) || self.cased.contains(&capitalise(&lower)) || self.irregular_capitals.contains(&word);
         }
         false
     }
@@ -179,10 +187,8 @@ impl Dictionary {
                 s.to_string()
             }
         };
-        let lower_word = lowercase(&word);
         candidates
             .iter()
-            .filter(|c| **c != lower_word)
             .filter_map(|c| {
                 if self.lower.contains(c) {
                     let shaped = shape(c);
@@ -195,6 +201,8 @@ impl Dictionary {
                     if self.knows(&shaped) { shaped } else { stored.clone() }
                 })
             })
+            // The word itself is no suggestion, but another case of it is ("cAt" → "cat").
+            .filter(|suggestion| *suggestion != word)
             .take(MAX_SUGGESTIONS)
             .collect()
     }
@@ -209,7 +217,16 @@ pub struct CheckResult {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_alphabetic() || c == '\''
+    c.is_alphabetic() || c == '\'' || is_combining_mark(c)
+}
+
+fn is_apostrophe(c: char) -> bool {
+    matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{02bc}')
+}
+
+/// A letter that is not an apostrophe: U+02BC is alphabetic, yet joins letters only between them.
+fn is_letter(c: char) -> bool {
+    c.is_alphabetic() && !is_apostrophe(c)
 }
 
 /// Typographic apostrophes are the plain one.
@@ -252,24 +269,30 @@ fn words_of(text: &str) -> (Vec<(usize, usize, String)>, bool) {
     let mut out = Vec::new();
     let mut offset = 0usize;
     let mut complete = true;
-    for piece in text.split_inclusive(char::is_whitespace) {
+    let mut rest = text;
+    while !rest.is_empty() {
         if offset >= MAX_TEXT_CHARS {
             complete = false;
             break;
         }
         let remaining = MAX_TEXT_CHARS - offset;
         let scan_limit = remaining.saturating_add(MAX_WORD_CHARS);
-        // Only the budgeted prefix plus look-ahead are kept; one further character detects that a
-        // space-free piece continues, without allocating the rest of the run.
-        let mut piece_chars = Vec::with_capacity(scan_limit.min(piece.len()));
-        let mut chars = piece.chars();
-        for _ in 0..scan_limit {
-            match chars.next() {
-                Some(c) => piece_chars.push(c),
-                None => break,
+        // A piece runs up to and including its whitespace. It is read here, not by splitting, so
+        // only the budgeted prefix plus look-ahead is ever scanned: one further character detects
+        // that a space-free piece continues, without reading the rest of the run.
+        let mut piece_chars = Vec::new();
+        let mut piece_bytes = 0usize;
+        let mut ended = false;
+        for c in rest.chars().take(scan_limit) {
+            piece_chars.push(c);
+            piece_bytes += c.len_utf8();
+            if c.is_whitespace() {
+                ended = true;
+                break;
             }
         }
-        let piece_continues = chars.next().is_some();
+        rest = rest.get(piece_bytes..).unwrap_or_default();
+        let piece_continues = !ended && !rest.is_empty();
         if piece_continues || piece_chars.len() > remaining {
             complete = false;
         }
@@ -278,7 +301,7 @@ fn words_of(text: &str) -> (Vec<(usize, usize, String)>, bool) {
         let budgeted: String = piece_chars[..budget_end].iter().collect();
         let trimmed = budgeted.trim_end();
         let lower = lowercase(trimmed);
-        let prose = !trimmed.chars().any(|c| c.is_ascii_digit() || c == '@') && !lower.contains("://") && !starts_like_a_web_address(&lower);
+        let prose = !trimmed.chars().any(|c| c.is_numeric() || c == '@') && !lower.contains("://") && !starts_like_a_web_address(&lower);
         if prose {
             collect_words(&scan, offset, MAX_TEXT_CHARS, &mut out);
         }
@@ -304,15 +327,16 @@ fn collect_words(piece: &str, base: usize, limit: usize, out: &mut Vec<(usize, u
         if abs >= limit {
             break;
         }
-        if !chars.get(i).is_some_and(|c| c.is_alphabetic()) {
+        if !chars.get(i).is_some_and(|&c| is_letter(c)) {
             i += 1;
             continue;
         }
         let start = i;
         let mut end = i;
         while let Some(&c) = chars.get(end) {
-            let inner_apostrophe = matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '\u{02bc}') && chars.get(end + 1).is_some_and(|n| n.is_alphabetic());
-            if c.is_alphabetic() || inner_apostrophe {
+            let inner_apostrophe = is_apostrophe(c) && chars.get(end + 1).is_some_and(|&n| is_letter(n));
+            // Marks belong to the letter before them (Devanagari's virama is not alphabetic).
+            if is_letter(c) || is_combining_mark(c) || inner_apostrophe {
                 end += 1;
             } else {
                 break;

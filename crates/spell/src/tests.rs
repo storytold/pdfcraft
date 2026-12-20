@@ -167,3 +167,44 @@ fn text_past_the_character_budget_is_left_unchecked() {
     assert!(found.misspellings.is_empty(), "{:?}", found.misspellings);
     assert!(!found.complete);
 }
+
+#[test]
+fn another_case_of_the_word_is_suggested() {
+    let d = english();
+    assert!(d.suggest("cAt").contains(&"cat".to_string()));
+    assert!(d.suggest("paris").contains(&"Paris".to_string()));
+    assert!(!d.suggest("Cat").contains(&"Cat".to_string()));
+}
+
+#[test]
+fn combining_marks_stay_inside_words() {
+    // "नमस्ते": the virama (U+094D) is a combining mark, not a letter.
+    let word = "\u{928}\u{92e}\u{938}\u{94d}\u{924}\u{947}";
+    let mut d = Dictionary::new();
+    assert!(d.add_word(word));
+    assert!(d.add_word("the"));
+    let found = d.check(&format!("the {word} xx{word}"));
+    assert_eq!(found.misspellings.iter().map(|m| (m.word.as_str(), m.start, m.end)).collect::<Vec<_>>(), vec![(&*format!("xx{word}"), 11, 19)]);
+}
+
+#[test]
+fn capitals_that_lowercase_to_another_spelling_are_known() {
+    let mut d = Dictionary::new();
+    assert!(d.add_word("straße") && d.add_word("Weiß") && d.add_word("iPhone"));
+    assert!(d.knows("STRASSE") && d.knows("Straße") && d.knows("WEISS"));
+    assert!(!d.knows("IPHONE") && !d.knows("strasse"));
+    assert_eq!(d.suggest("STRASE"), vec!["STRASSE".to_string()]);
+}
+
+#[test]
+fn a_modifier_apostrophe_joins_letters_only_between_them() {
+    let d = english();
+    assert!(d.check("\u{02bc}cat\u{02bc} don\u{02bc}t").misspellings.is_empty());
+}
+
+#[test]
+fn digits_of_any_script_mark_text_that_is_not_prose() {
+    let d = english();
+    assert!(d.check("item\u{0662} item7").misspellings.is_empty());
+    assert_eq!(d.check("item").misspellings.len(), 1);
+}

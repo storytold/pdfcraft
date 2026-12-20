@@ -33,7 +33,9 @@ impl Automation {
         let mut checked = 0usize;
         let mut total = 0usize;
         let mut complete = true;
-        for comment in self.comments(a)?.iter().filter(|c| !c.is_group_member() && only.is_none_or(|p| c.page == p)) {
+        // Comments and replies as comment_list threads them: review states and group members are
+        // neither, so their text is not checked.
+        for comment in self.comments(a)?.iter().filter(|c| c.state.is_none() && !c.is_group_member() && only.is_none_or(|p| c.page == p)) {
             let Some(text) = comment.contents.as_deref().filter(|t| !t.trim().is_empty()) else { continue };
             checked += 1;
             let outcome = dictionary.check(text);

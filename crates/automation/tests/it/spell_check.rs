@@ -25,10 +25,10 @@ fn open_with_comments(dir: &std::path::Path) -> (Automation, u64) {
 
 #[test]
 fn comments_are_checked_against_a_word_list_and_the_users_words() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-spell-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("words.txt"), "# list\nplease\ncheck\nthis\nthe\ncat\nsat\n").unwrap();
-    let (mut a, doc) = open_with_comments(&dir);
+    let (mut a, doc) = open_with_comments(dir);
     let undo_before = call(&mut a, "doc_info", json!({"doc": doc})).unwrap()["undo"].clone();
 
     let r = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "words.txt"})).unwrap();
@@ -49,12 +49,25 @@ fn comments_are_checked_against_a_word_list_and_the_users_words() {
 }
 
 #[test]
+fn review_states_are_not_checked_as_comments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("words.txt"), "please\ncheck\nthis\nthe\ncat\nsat\n").unwrap();
+    let (mut a, doc) = open_with_comments(dir);
+    call(&mut a, "comment_reply", json!({"doc": doc, "page": 1, "index": 1, "text": "Zorblax", "author": "Ada"})).unwrap();
+    call(&mut a, "comment_set_status", json!({"doc": doc, "page": 1, "index": 1, "status": "accepted", "author": "Ada"})).unwrap();
+    let r = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "words.txt", "page": 1})).unwrap();
+    let words: Vec<&str> = r["misspellings"].as_array().unwrap().iter().filter_map(|m| m["word"].as_str()).collect();
+    assert_eq!(words, ["chek", "Zorblax"], "the comment and its reply, not the status reply: {r}");
+}
+
+#[test]
 fn a_missing_empty_or_binary_dictionary_is_refused_in_words() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-spell-bad-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("empty.txt"), "# nothing\n").unwrap();
     std::fs::write(dir.join("binary.bin"), [0xff, 0xfe, 0x00]).unwrap();
-    let (mut a, doc) = open_with_comments(&dir);
+    let (mut a, doc) = open_with_comments(dir);
     for file in ["nope.txt", "empty.txt", "binary.bin"] {
         let e = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": file})).unwrap_err();
         assert!(matches!(e, ToolError::Failed(_)), "{file}: {e}");
@@ -63,10 +76,10 @@ fn a_missing_empty_or_binary_dictionary_is_refused_in_words() {
 
 #[test]
 fn an_out_of_range_page_is_refused() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-spell-page-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("words.txt"), "please\ncheck\nthis\n").unwrap();
-    let (mut a, doc) = open_with_comments(&dir);
+    let (mut a, doc) = open_with_comments(dir);
     for page in [0, 3, -1] {
         let e = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "words.txt", "page": page})).unwrap_err();
         assert!(matches!(e, ToolError::InvalidArgs(_)), "page {page}: {e}");
@@ -86,11 +99,11 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn grouped_subordinates_are_not_checked_as_their_own_comments() {
-    let dir = std::env::temp_dir().join(format!("pdfcraft-spell-group-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     std::fs::write(dir.join("group.pdf"), GROUP_FIXTURE).unwrap();
     std::fs::write(dir.join("words.txt"), "please\ncheck\nthis\n").unwrap();
-    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let mut a = Automation::new().with_root(dir).unwrap().with_clock(|| 1_700_000_000);
     let doc = call(&mut a, "doc_open", json!({"path": "group.pdf"})).unwrap()["doc"].as_u64().unwrap();
     let list = call(&mut a, "comment_list", json!({"doc": doc})).unwrap();
     assert_eq!(list["count"], 1, "one listed comment, the primary: {list}");
