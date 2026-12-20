@@ -835,9 +835,14 @@ impl PdfCraftApp {
     /// Document `id` was reloaded from its file, the version `stamp` names: record the zone the new
     /// version has, as opening it would (#7887). A version with no zone leaves the zone recorded
     /// before: a rewrite that drops the mark (a save in place, until storytold/craft-libs#4854; a
-    /// tool's output) doesn't make a document from the internet local. The zone is read after the
-    /// bytes, so a later version may be there by then: its zone isn't this version's, and the
-    /// record stays as it was until that version's own reload reads it.
+    /// tool's output) doesn't make a document from the internet local.
+    ///
+    /// The zone is read after the bytes, so a later version may be there by then (or the version
+    /// can't be told, with no `stamp`): what is read isn't this version's zone. A zone recorded
+    /// before stays, as for a version with none; a document that had none takes its zone as
+    /// unknown, so its copies get the zone the file has when they are made, or the Internet zone
+    /// and a notice, rather than pass for local files. The later version's own reload records its
+    /// zone by the same rules.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reload_zone(&mut self, id: DocId, stamp: Option<craft::platform::watch::FileStamp>) {
         if self.attachment_zones.contains_key(&id) {
@@ -846,10 +851,16 @@ impl PdfCraftApp {
         let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) else { return };
         let path = std::path::Path::new(&path);
         let zone = read_zone_at(path);
-        if matches!(zone, Ok(None)) || stamp.is_none() || craft::platform::watch::FileStamp::at(path) != stamp {
+        if stamp.is_none() || craft::platform::watch::FileStamp::at(path) != stamp {
+            let file = path.to_path_buf();
+            self.opened_zones
+                .entry(id)
+                .or_insert_with(|| Err(UnreadZone { why: tl!("the file changed again while it was reloaded").to_string(), file }));
             return;
         }
-        self.record_zone(id, path, zone);
+        if !matches!(zone, Ok(None)) {
+            self.record_zone(id, path, zone);
+        }
     }
 
     /// The Mark-of-the-Web the files document `id` writes carry ([`CopyMark`]): an attachment

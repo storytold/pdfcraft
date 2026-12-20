@@ -502,3 +502,36 @@ fn a_reload_records_the_new_versions_zone() {
     assert_eq!(pages(&h), 3, "the next version shows");
     assert_eq!(h.state().opened_zone(id), Some(Ok(zone.as_bytes())), "a version without a zone keeps the one recorded");
 }
+
+/// Windows: a version whose zone can't be read because the file changed again first takes its
+/// zone as unknown, not as none, so a copy of it isn't taken for a local file (CodeRabbit on
+/// #8050). Here a marked version is held under a dialog while a build starts writing an unmarked
+/// one; the held version is shown when the dialog closes, over a file that is no longer it.
+#[cfg(windows)]
+#[test]
+fn a_version_replaced_before_its_zone_is_read_has_an_unknown_zone() {
+    let file = TempPdf::new("zone-replaced", &fixture(2));
+    let mut h = harness(&file.path);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().opened_zone(id), None, "a local file has no zone");
+    h.set_option("dialog", "page.rotate_dialog").unwrap();
+    h.run_steps(2);
+    let stream = format!("{}:Zone.Identifier", file.path);
+    std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+    file.rebuild(&fixture(4));
+    h.run_steps(4);
+    assert_eq!(pages(&h), 2, "held under the dialog");
+    // The next build, unmarked, is part-way through when the dialog closes.
+    std::fs::remove_file(&stream).unwrap();
+    let whole = fixture(5);
+    let cut = whole.windows(9).position(|w| w == b"\n10 0 obj").unwrap();
+    file.rebuild(&whole[..cut]);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(pages(&h), 4, "the held version is shown");
+    assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "its zone is unknown, not none: {:?}", h.state().opened_zone(id));
+    file.rebuild(&whole);
+    h.run_steps(4);
+    assert_eq!(pages(&h), 5, "then the finished build");
+    assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "a version without a zone keeps the unknown one: {:?}", h.state().opened_zone(id));
+}
