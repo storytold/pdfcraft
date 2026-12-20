@@ -111,8 +111,25 @@ pub(crate) fn page_reads(doc: &Document, page: &Dict, shared: &mut Shared) -> us
     walk_page(doc, page, shared).visits
 }
 
+/// How many resource entries the search of `page` took out of their dictionaries.
+#[cfg(test)]
+pub(crate) fn page_pulls(doc: &Document, page: &Dict, shared: &mut Shared) -> usize {
+    walk_page(doc, page, shared).pulled
+}
+
 fn walk_page<'a>(doc: &'a Document, page: &Dict, shared: &'a mut Shared) -> Walk<'a> {
-    let mut walk = Walk { doc, shared, seen: HashMap::new(), visits: 0, cuts: 0, found: Painting::default(), inherits: false, drawn: None };
+    let mut walk = Walk {
+        doc,
+        shared,
+        seen: HashMap::new(),
+        visits: 0,
+        #[cfg(test)]
+        pulled: 0,
+        cuts: 0,
+        found: Painting::default(),
+        inherits: false,
+        drawn: None,
+    };
     if let Some(r) = page.get(b"Resources") {
         walk.visit(r, 0, Walk::resources);
     }
@@ -134,8 +151,18 @@ pub(crate) fn page_draws_transparently(doc: &Document, page: &Dict) -> bool {
     let Some(named) = names_drawn(doc, page.get(b"Resources"), page.get(b"Contents"), &mut budget) else {
         return page_painting(doc, page, &mut Shared::default()).paints_transparently;
     };
-    let mut walk =
-        Walk { doc, shared: &mut shared, seen: HashMap::new(), visits: 0, cuts: 0, found: Painting::default(), inherits: false, drawn: Some(budget) };
+    let mut walk = Walk {
+        doc,
+        shared: &mut shared,
+        seen: HashMap::new(),
+        visits: 0,
+        #[cfg(test)]
+        pulled: 0,
+        cuts: 0,
+        found: Painting::default(),
+        inherits: false,
+        drawn: Some(budget),
+    };
     if let Some(r) = page.get(b"Resources") {
         walk.resources_named(r, 0, &named);
     }
@@ -271,6 +298,9 @@ struct Walk<'a> {
     /// visit doesn't hide what a shallower one would read.
     seen: HashMap<ObjRef, usize>,
     visits: usize,
+    /// Resource entries taken from their dictionaries, for the tests of the budget.
+    #[cfg(test)]
+    pulled: usize,
     /// How many times reading stopped short (the budget, the depth limit, an object already read
     /// on this page). An object with a stop below it doesn't go in [`Shared`]: what was found
     /// under it may be incomplete.
@@ -368,24 +398,39 @@ impl Walk<'_> {
             let entries = res.get(category).map(|d| held(doc, d));
             let Some(entries) = entries.as_deref().and_then(Object::as_dict) else { continue };
             // With `only`, look its names up, so the cost follows the content, not the dictionary.
-            let picked: Vec<&Object> = match only {
-                Some(only) => only.iter().filter_map(|k| entries.get(k.as_slice())).collect(),
-                None => entries.iter().map(|(_, v)| v).collect(),
+            // Lazy: entries are taken one at a time, so none is read once the budget is spent.
+            let picked: Box<dyn Iterator<Item = &Object> + '_> = match only {
+                Some(only) => Box::new(only.iter().filter_map(|k| entries.get(k.as_slice()))),
+                None => Box::new(entries.iter().map(|(_, v)| v)),
             };
-            for v in picked {
-                // Once the budget is spent nothing more is read, so nothing more is gathered either.
-                if self.visits >= MAX_VISITS {
-                    self.cuts = self.cuts.saturating_add(1);
-                    return;
-                }
-                match category {
-                    b"ExtGState" => self.visit(v, depth, Self::ext_gstate),
-                    b"XObject" => self.visit(v, depth, Self::xobject),
-                    b"Pattern" => self.visit(v, depth, Self::pattern),
-                    _ => self.visit(v, depth, Self::type3),
-                }
+            let pulled = std::cell::Cell::new(0usize);
+            let within_budget = self.read_entries(category, depth, picked.inspect(|_| pulled.set(pulled.get() + 1)));
+            #[cfg(test)]
+            {
+                self.pulled += pulled.get();
+            }
+            if !within_budget {
+                return;
             }
         }
+    }
+
+    /// Read `entries` of a resource `category`; true while within the budget, false once it is spent with nothing more
+    /// taken from `entries`.
+    fn read_entries<'o>(&mut self, category: &[u8], depth: usize, entries: impl Iterator<Item = &'o Object>) -> bool {
+        for v in entries {
+            if self.visits >= MAX_VISITS {
+                self.cuts = self.cuts.saturating_add(1);
+                return false;
+            }
+            match category {
+                b"ExtGState" => self.visit(v, depth, Self::ext_gstate),
+                b"XObject" => self.visit(v, depth, Self::xobject),
+                b"Pattern" => self.visit(v, depth, Self::pattern),
+                _ => self.visit(v, depth, Self::type3),
+            }
+        }
+        true
     }
 
     /// A graphics state (ISO 32000-1 Table 58): whether it paints transparently, and the blend
@@ -547,7 +592,7 @@ mod tests {
 
     use pdfcraft_cos::Document;
 
-    use super::{Shared, page_draws_transparently, page_names_blending_space, page_painting};
+    use super::{MAX_VISITS, Shared, page_draws_transparently, page_names_blending_space, page_painting, page_pulls};
     use crate::{Level, verify};
 
     fn build(objs: &[&str]) -> Document {
@@ -565,6 +610,17 @@ mod tests {
         let id = "/ID [<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]";
         out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R {id} >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
         Document::open(Arc::new(out)).unwrap()
+    }
+
+    #[test]
+    fn resource_walk_stops_taking_entries_at_the_visit_budget() {
+        let n = MAX_VISITS + 2000;
+        let gs: String = (0..n).map(|i| format!("/G{i} << /ca 0.5 >> ")).collect();
+        let page = format!("<< /Type /Page /Parent 2 0 R /Resources << /ExtGState << {gs} >> >> >>");
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>", &page]);
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let pulls = page_pulls(&doc, &page.dict, &mut Shared::default());
+        assert!(pulls <= MAX_VISITS + 1, "took {pulls} entries for a budget of {MAX_VISITS}");
     }
 
     #[test]
