@@ -222,6 +222,7 @@ pub enum HAlign {
     Center,
     Right,
     Justify,
+    Radix,
 }
 
 impl HAlign {
@@ -231,7 +232,31 @@ impl HAlign {
             Some("center") => Some(HAlign::Center),
             Some("right") => Some(HAlign::Right),
             Some("justify" | "justifyAll") => Some(HAlign::Justify),
+            Some("radix") => Some(HAlign::Radix),
             _ => None,
+        }
+    }
+}
+
+/// Decimal symbol for radix alignment, resolved from the form's locale definitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RadixSymbol {
+    Known(char),
+    /// The named locale has no decimal symbol available; use the default and warn.
+    Unavailable,
+}
+
+impl Default for RadixSymbol {
+    fn default() -> Self {
+        Self::Known('.')
+    }
+}
+
+impl RadixSymbol {
+    pub fn character(self) -> char {
+        match self {
+            Self::Known(c) => c,
+            Self::Unavailable => '.',
         }
     }
 }
@@ -296,6 +321,8 @@ pub struct ParaSpec {
     pub space_above: Option<f64>,
     pub space_below: Option<f64>,
     pub text_indent: Option<f64>,
+    pub radix_offset: Option<f64>,
+    pub radix_symbol: Option<RadixSymbol>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -309,6 +336,8 @@ pub struct Para {
     pub space_above: f64,
     pub space_below: f64,
     pub text_indent: f64,
+    pub radix_offset: f64,
+    pub radix_symbol: RadixSymbol,
 }
 
 impl Para {
@@ -322,6 +351,8 @@ impl Para {
             space_above: spec.space_above.unwrap_or(self.space_above),
             space_below: spec.space_below.unwrap_or(self.space_below),
             text_indent: spec.text_indent.unwrap_or(self.text_indent),
+            radix_offset: spec.radix_offset.unwrap_or(self.radix_offset),
+            radix_symbol: spec.radix_symbol.unwrap_or(self.radix_symbol),
         }
     }
 }
