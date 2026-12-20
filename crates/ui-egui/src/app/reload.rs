@@ -97,7 +97,7 @@ impl PdfCraftApp {
             return;
         }
         match change.bytes {
-            Some(bytes) => self.reload_view(ctx, i, bytes),
+            Some(bytes) => self.reload_view(ctx, i, bytes, Some(change.stamp)),
             // The watch reads every change whole (`document_watch`); one reported by its stamp
             // alone is read here.
             None => self.reload_from_disk(ctx, change.key),
@@ -115,7 +115,7 @@ impl PdfCraftApp {
         match std::fs::read(path) {
             Ok(bytes) => {
                 self.watch.known_as(doc, path, stamp);
-                self.reload_view(ctx, i, Arc::new(bytes));
+                self.reload_view(ctx, i, Arc::new(bytes), stamp);
             }
             Err(e) => {
                 let name = self.session.get(doc).map(|d| d.name.clone()).unwrap_or_default();
@@ -124,10 +124,10 @@ impl PdfCraftApp {
         }
     }
 
-    /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
-    /// version that can't be opened leaves the document as it was, and says so. The one place a
-    /// reload resets what the view holds about the old version.
-    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
+    /// Open `bytes`, the version of the file `stamp` names, in place of tab `i`'s document, keeping
+    /// the tab and the reader's place. A version that can't be opened leaves the document as it
+    /// was, and says so. The one place a reload resets what the view holds about the old version.
+    fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>, stamp: Option<FileStamp>) {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return };
         match self.session.reload(id, bytes) {
             Ok(()) => {
@@ -135,7 +135,7 @@ impl PdfCraftApp {
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
-                self.reload_zone(id);
+                self.reload_zone(id, stamp);
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
@@ -281,7 +281,7 @@ mod tests {
         app.views.push(twin);
         app.views[0].redactions_applied = 1;
         app.views[1].redactions_applied = 1;
-        app.reload_view(&ctx, 0, Arc::new(fixture(2)));
+        app.reload_view(&ctx, 0, Arc::new(fixture(2)), FileStamp::at(&path));
         assert_eq!(app.views[1].redactions_applied, 0);
     }
 
