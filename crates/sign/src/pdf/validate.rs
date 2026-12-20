@@ -147,8 +147,9 @@ fn dict_contents(doc: &Document, d: &Dict) -> Option<Vec<u8>> {
     if s.hex { Some(s.bytes.clone()) } else { unhex(&s.bytes) }
 }
 
-/// Locate the signature or standalone timestamp dictionary in an earlier revision `rev`.
-fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option<ObjRef>) -> Option<Dict> {
+/// Locate the signature or standalone timestamp dictionary in an earlier revision `rev`, along
+/// with its indirect `/V` reference when it has one.
+fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option<ObjRef>) -> Option<(Option<ObjRef>, Dict)> {
     if let Some(f) = field {
         // A later field that reuses the name is a different field. Match the object when we
         // have one, and the name only when neither side has an object. Two candidates is not
@@ -161,9 +162,10 @@ fn find_sig_in_revision(rev: &Document, field: Option<&Field>, stamp_ref: Option
         if matched.next().is_some() {
             return None;
         }
-        found.signature(rev)
+        let v_ref = found.dict.get(b"V").and_then(Object::as_ref);
+        Some((v_ref, found.signature(rev)?))
     } else if let Some(r) = stamp_ref {
-        rev.try_get(r.num).ok().and_then(|o| o.as_dict().cloned()).filter(is_doc_timestamp)
+        Some((Some(r), rev.try_get(r.num).ok().and_then(|o| o.as_dict().cloned()).filter(is_doc_timestamp)?))
     } else {
         None
     }
@@ -178,7 +180,7 @@ fn earliest_signed_dict(context: &SignatureValidation<'_>, v: &Dict) -> (Documen
             if end < context.bytes.len()
                 && !whole_file(context.bytes, end)
                 && let Some(old) = context.cache.revision(context.doc, context.bytes, end)
-                && let Some(old_v) = find_sig_in_revision(&old, context.field, context.stamp_ref)
+                && let Some((_, old_v)) = find_sig_in_revision(&old, context.field, context.stamp_ref)
             {
                 return (old, old_v);
             }
@@ -229,11 +231,12 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     }
     let Some(contents) = unhex(&gap[1..gap.len() - 1]) else { return invalid(info, Detail::plain("The signature contents are not hexadecimal.")) };
     let covered = o1 + l1;
+    let mut matched_v_ref = value_ref;
     if !whole_file(bytes, covered) {
         let Some(old) = cache.revision(doc, bytes, covered) else {
             return invalid(info, Detail::plain("The signature's byte range does not match the file."));
         };
-        let Some(old_v) = find_sig_in_revision(&old, field, stamp_ref) else {
+        let Some((old_v_ref, old_v)) = find_sig_in_revision(&old, field, stamp_ref) else {
             return invalid(info, Detail::plain("The signature's byte range does not match the file."));
         };
         if nums(&old, &old_v, b"ByteRange") != Some(br) {
@@ -241,6 +244,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         fill_metadata(&old, &old_v, info);
         (sig_doc, sig_v) = (old, old_v);
+        matched_v_ref = old_v_ref;
     }
     let expected_contents =
         sig_doc.bytes().get(l0..o1).filter(|g| g.first() == Some(&b'<') && g.last() == Some(&b'>')).and_then(|g| unhex(&g[1..g.len() - 1]));
@@ -250,7 +254,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     info.signed_len = covered;
     // The signed revision's number: its cross-reference sections (1 for a reconstructed file).
     info.revision = cache.revision(doc, bytes, covered).map_or(1, |d| d.revisions().len().max(1));
-    let cache_key = value_ref.map(|r| (r, covered));
+    // Key by the matched signature dictionary's indirect ref in the signed revision, not only the
+    // current `/V`: two fields repointed to the same `/V` later can still match different dicts.
+    let cache_key = matched_v_ref.map(|r| (r, covered));
     if let (Some(key), Some(vc)) = (cache_key, value_cache.as_deref())
         && let Some(cached) = vc.get(&key)
     {
@@ -891,7 +897,7 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         let Some(old) = cache.revision(doc, bytes, covered) else {
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
         };
-        let Some(old_v) = find_sig_in_revision(&old, field, stamp_ref) else {
+        let Some((_, old_v)) = find_sig_in_revision(&old, field, stamp_ref) else {
             return invalid(info, Detail::plain("The timestamp's byte range does not match the file."));
         };
         if nums(&old, &old_v, b"ByteRange") != Some(br) {
