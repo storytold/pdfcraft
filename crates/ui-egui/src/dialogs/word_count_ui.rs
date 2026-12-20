@@ -10,10 +10,10 @@ use craft::host::Wake;
 use craft::host::queue::{Cancel, JobQueue, Priority, QueueOptions};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Spinner, Text};
-use craft::ui::form::Field;
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
@@ -117,7 +117,8 @@ impl StackDialog for WordCountDialog {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let WordCountDialog { options, shown, done, key, .. } = self;
         let close = FooterButton::new(tl!("Close").to_string(), DialogRole::Cancel);
-        let out = FormDialog::new(tl!("Word count").to_string(), Bind::bound(options)).shaped(|d| d.buttons([close])).show(ui, |ui, _, o| {
+        let form = FormDialog::new(tl!("Word count").to_string(), Bind::bound(options)).shaped(|d| d.roomy(true).buttons([close]));
+        let out = form.show(ui, |ui, _, o| {
             if key.is_none()
                 && let Some(Err(error)) = shown
             {
@@ -136,17 +137,19 @@ impl StackDialog for WordCountDialog {
             .show(ui);
             match shown {
                 Some(Ok(report)) => {
-                    for (label, value) in [
-                        (tl!("Words"), report.total.words),
-                        (tl!("Characters"), report.total.characters),
-                        (tl!("Characters without spaces"), report.total.characters_without_spaces),
-                        (tl!("Pages counted"), report.pages.len()),
-                    ] {
-                        let value = value.to_string();
-                        Field::new(label.to_string()).value(value.clone()).show(ui, |ui, _| {
-                            Text::new(value.clone()).show(ui);
-                        });
-                    }
+                    FieldGroup::new(tl!("Word count")).gap(Gap::Stack).show(ui, |ui, _| {
+                        for (label, value) in [
+                            (tl!("Words"), report.total.words),
+                            (tl!("Characters"), report.total.characters),
+                            (tl!("Characters without spaces"), report.total.characters_without_spaces),
+                            (tl!("Pages counted"), report.pages.len()),
+                        ] {
+                            let value = value.to_string();
+                            Field::new(label.to_string()).value(value.clone()).show(ui, |ui, _| {
+                                Text::new(value.clone()).role(TypeRole::BodyStrong).show(ui);
+                            });
+                        }
+                    });
                     if report.pages_without_text > 0 {
                         Text::new(tl!("Some pages contain no countable text. Scanned images need OCR first.").to_string()).show(ui);
                     }
@@ -251,6 +254,14 @@ mod tests {
         };
         settle(&mut h);
         assert_eq!(words_shown(&h), "5");
+        let value_x = |name: &str| {
+            let row = h.get_by_role_and_label(egui::accesskit::Role::Group, name);
+            row.get_by_role_and_label(egui::accesskit::Role::Label, &row.value().expect("count")).rect().left()
+        };
+        let x = value_x("Words");
+        for name in ["Characters", "Characters without spaces", "Pages counted"] {
+            assert!((value_x(name) - x).abs() <= 1.0, "the totals share a value column");
+        }
         h.get_by_label("Current page only").click();
         settle(&mut h);
         assert_eq!(words_shown(&h), "2");
