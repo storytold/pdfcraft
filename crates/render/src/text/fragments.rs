@@ -210,7 +210,8 @@ fn aligned_rows(segs: &[Seg], rows: &[Vec<usize>], start: usize) -> (usize, Opti
 
 /// Glyph intervals in row order, including cells drawn together in a single run.
 pub(super) struct Grid {
-    pub columns: usize,
+    /// Horizontal ink envelope of each column, over the aligned rows.
+    pub lanes: Vec<[f32; 2]>,
     pub cells: Vec<std::ops::Range<usize>>,
 }
 
@@ -222,24 +223,31 @@ pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops
     for line in lines {
         let g = &text.glyphs[line.start];
         let mut row = Vec::new();
-        if g.direction[0] > 0. && g.direction[1].abs() <= WORD_GAP {
-            let mut start = line.start;
-            let mut bounds = g.rect;
-            for i in line.start + 1..line.end {
+        let mut ink = line.filter(|&i| !text.glyphs[i].text.trim().is_empty());
+        if g.direction[0] > 0.
+            && g.direction[1].abs() <= WORD_GAP
+            && let Some(mut start) = ink.next()
+        {
+            let mut end = start + 1;
+            let mut bounds = text.glyphs[start].rect;
+            for i in ink {
                 let next = text.glyphs[i].rect;
                 let h = bounds[3] - bounds[1];
-                if text.space_before.get(i) == Some(&true) && next[0] - bounds[2] >= FRAGMENT_GAP * h {
+                // A gutter can be inferred or filled with drawn spaces. Measure it
+                // between ink edges; ordinary spaces inside a cell stay in its run.
+                if (i != end || text.space_before.get(i) == Some(&true)) && next[0] - bounds[2] >= FRAGMENT_GAP * h {
                     row.push(cells.len());
-                    cells.push(Seg::new(Run { start, end: i }, bounds, h, bounds[2]));
+                    cells.push(Seg::new(Run { start, end }, bounds, h, bounds[2]));
                     start = i;
                     bounds = next;
                 } else {
                     union(&mut bounds, &next);
                 }
+                end = i + 1;
             }
             if row.len() + 1 >= GRID_COLUMNS {
                 row.push(cells.len());
-                cells.push(Seg::new(Run { start, end: line.end }, bounds, bounds[3] - bounds[1], bounds[2]));
+                cells.push(Seg::new(Run { start, end }, bounds, bounds[3] - bounds[1], bounds[2]));
             } else {
                 cells.truncate(cells.len() - row.len());
                 row.clear();
@@ -259,8 +267,17 @@ pub(super) fn joined_grids(text: &PageText, lines: impl Iterator<Item = std::ops
     while k < rows.len() {
         let (end, _) = aligned_rows(&cells, &rows, k);
         if end - k >= GRID_ROWS && !running_text(&glyphs, &cells, &rows, k..end) {
-            let runs = rows[k..end].iter().flatten().map(|&i| cells[i].first);
-            grids.push(Grid { columns: rows[k].len(), cells: runs.map(|r| r.start..r.end).collect() });
+            let mut lanes = vec![[f32::INFINITY, f32::NEG_INFINITY]; rows[k].len()];
+            let mut ranges = Vec::new();
+            for row in &rows[k..end] {
+                for (lane, &i) in lanes.iter_mut().zip(row) {
+                    let cell = &cells[i];
+                    lane[0] = lane[0].min(cell.bbox[0]);
+                    lane[1] = lane[1].max(cell.bbox[2]);
+                    ranges.push(cell.first.start..cell.first.end);
+                }
+            }
+            grids.push(Grid { lanes, cells: ranges });
             k = end;
         } else {
             k = (k + 1).max(end - 1);
