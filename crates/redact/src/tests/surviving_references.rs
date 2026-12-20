@@ -2192,6 +2192,34 @@ fn a_reset_action_left_with_only_entries_naming_no_field_goes() {
     assert!(!full_save_holds(&doc, b"NULLSECRETV"), "the reset action kept the redacted field");
 }
 
+/// A reset action lists the redacted field and an object that is only a reference to another
+/// such object, which refers to a field the mark misses (#7885). The form reads that entry as the
+/// field it leads to, so the action still resets that field: it stays, naming it, and only the
+/// redacted field leaves its list.
+#[test]
+fn a_reset_action_naming_a_kept_field_through_a_chain_of_references_stays() {
+    let mut doc = page_with(
+        b"",
+        "/AcroForm << /Fields [7 0 R 8 0 R 9 0 R] >>",
+        "",
+        "/Annots [7 0 R 8 0 R 9 0 R]",
+        vec![
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (ALIASSECRETV) /Rect [10 50 100 70] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Alice) /DV () /Rect [200 100 280 120] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (only) /Rect [200 240 250 260] /P 3 0 R /A << /S /ResetForm /Fields [7 0 R 10 0 R] >> >>"
+                .to_vec(),
+            b"11 0 R".to_vec(),
+            b"8 0 R".to_vec(),
+        ],
+    );
+    mark(&mut doc, 0, &[[0.0, 40.0, 120.0, 80.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    let button = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "only").map(|f| f.button);
+    let reset = pdfcraft_forms::af::ButtonAction::Reset { fields: vec!["name".into()], exclude: false };
+    assert_eq!(button, Some(Some(reset)), "the reset action lost the field it still names through the references");
+    assert!(!full_save_holds(&doc, b"ALIASSECRETV"), "the reset action kept the redacted field");
+}
+
 /// Two buttons the mark misses run one chain of reset actions that reset only the redacted field,
 /// deeper than the cleanup follows: one from its start, the other from partway along, the part it
 /// runs shallow enough to follow (#7885). Whichever button is read first, the whole chain is too

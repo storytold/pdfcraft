@@ -485,7 +485,9 @@ impl<'a> Cleaner<'a> {
 
     /// Whether `e`, an entry of a `/Fields` list, names a field as the form reads it: a field name,
     /// or a reference to one, or to a field or widget with a partial name (`/T`) of its own or above
-    /// it through `/Parent`.
+    /// it through `/Parent`. Each step is resolved as the reader resolves it, an object that is only
+    /// a reference to another followed to that one, and a `/Parent` that isn't a dictionary ends the
+    /// chain, as an absent one does.
     fn names_a_field(&self, e: &Object) -> bool {
         let text = |o: &Object| matches!(o, Object::String(_) | Object::Name(_));
         let Some(mut at) = e.as_ref() else { return text(e) };
@@ -494,12 +496,12 @@ impl<'a> Cleaner<'a> {
         }
         let mut seen = HashSet::new();
         while seen.len() <= MAX_DEPTH && seen.insert(at) {
-            let object = self.doc.get(at);
+            let object = self.doc.resolve(&Object::Ref(at));
             let Some(d) = object.as_dict() else { return false };
             if d.get(b"T").is_some_and(|t| text(&self.doc.resolve(t))) {
                 return true;
             }
-            match d.reference(b"Parent") {
+            match d.reference(b"Parent").filter(|p| self.doc.get(*p).as_dict().is_some()) {
                 Some(p) => at = p,
                 None => return false,
             }
