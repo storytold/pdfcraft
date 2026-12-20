@@ -25,6 +25,16 @@ fn encode_markup(s: &str) -> R<String> {
     Ok(out)
 }
 
+/// A fresh version-4 UUID, in the compact or hyphenated FormCalc representation.
+fn random_uuid(dashed: bool) -> R<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("Uuid: randomness unavailable: {e}"))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+    bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 9562 variant
+    let digits = format!("{:032x}", u128::from_be_bytes(bytes));
+    if dashed { Ok(format!("{}-{}-{}-{}-{}", &digits[..8], &digits[8..12], &digits[12..16], &digits[16..20], &digits[20..])) } else { Ok(digits) }
+}
+
 impl Interp<'_> {
     /// A built-in function: its result is never a string past [`MAX_STRING`], and work on
     /// long strings is charged to the step budget.
@@ -235,7 +245,10 @@ impl Interp<'_> {
                 };
                 Val::Str(word_num(v, style))
             }
-            "uuid" => Val::Str(format!("{:032x}", (self.steps as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835))),
+            "uuid" => {
+                let dashed = self.arg_num(args, 0)? == 1.0;
+                Val::Str(random_uuid(dashed)?)
+            }
             "encode" | "decode" => {
                 let s = self.arg_str(args, 0)?;
                 let kind = if args.len() > 1 { self.arg_str(args, 1)?.to_ascii_lowercase() } else { "url".into() };
