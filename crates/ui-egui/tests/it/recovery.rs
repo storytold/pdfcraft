@@ -168,7 +168,10 @@ fn a_recovered_document_keeps_its_originals_zone() {
     settle(&mut h, &rig, "recovered document", |app| app.views.len() == 1);
     let id = h.state().views[0].id;
     assert_eq!(h.state().opened_zone(id), Some(Ok(zone.as_bytes())), "the recovered document has its original's zone");
+    // The app closes its recovery files before they are removed.
+    drop((h, rig));
     let _ = std::fs::remove_file(original);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Windows: a recovered document whose original is gone may have lost a zone with it, which the
@@ -187,6 +190,8 @@ fn a_recovered_document_whose_original_is_gone_is_not_taken_for_local() {
     settle(&mut h, &rig, "recovered document", |app| app.views.len() == 1);
     let id = h.state().views[0].id;
     assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "the zone is unknown, not none: {:?}", h.state().opened_zone(id));
+    drop((h, rig));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
