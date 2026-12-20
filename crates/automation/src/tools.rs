@@ -1625,6 +1625,15 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
+        t("doc_compare_overlay", "Overlay two revisions", "Draw page other_page of the older document (other) over page page of the newer (doc) as a PNG: the old in old_colour (default red), the new in new_colour (default cyan), so what both draw is black and what changed keeps a colour. For drawings, whose text order says little. Pages line up by their top-left corners. A JSON part gives the pages drawn and any warnings.")
+            .ro()
+            .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." },
+                "page": { "type": "integer", "minimum": 1, "description": "Page of the newer document (default 1)." },
+                "other_page": { "type": "integer", "minimum": 1, "description": "Page of the older document (default: page)." },
+                "dpi": { "type": "number", "minimum": 18, "maximum": 300, "description": "Default 96. A page of more than about 33 million pixels at this dpi is refused (an A0 sheet above about 145 dpi)." },
+                "old_colour": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                "new_colour": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                "solid_lines": { "type": "boolean", "description": "Count any visible line as full ink, so a detail drawn grey in one revision and black in the other shows black (default true); false compares shades." } }), &["doc", "other"])),
         t("doc_compare", "Compare files", "Compare the text of two open documents: other is the older version, doc the newer. Returns counts and each change (replaced, inserted, deleted) with the old and new text, pages (1-based) and rectangles (points, origin bottom-left).")
             .ro()
             .cmd("doc.compare")

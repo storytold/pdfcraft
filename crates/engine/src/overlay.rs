@@ -1,0 +1,597 @@
+//! Compare ▸ Overlay: two revisions of a page drawn as one, each in a colour of its own (the old
+//! red, the new cyan by default). Each page's ink (how dark it is, whatever its colour) tints
+//! white towards its revision's colour, and the two tints multiply, so ink both revisions share
+//! comes out near-black and only what changed keeps a colour. This reads drawings, whose text is
+//! stored in no useful order, where comparing text cannot.
+//!
+//! Points here are display points: a page as it shows, after `/Rotate` and `/UserUnit`, from its
+//! top-left corner, y down (the text layer's view space). The old page is placed on the new one
+//! by [`Placement`]: corner on corner unless a placement moves or scales it.
+
+use std::sync::Arc;
+
+use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind, Tile};
+
+use crate::{DocId, EditError, Session};
+
+/// Most pixels one overlay render holds (each of its two page renders holds as many).
+const MAX_PIXELS: u64 = 32 << 20;
+/// Longest side of an overlay render, in pixels.
+const MAX_SIDE: u32 = 16_384;
+/// Pixels a display point at least, at which lines are told apart from fills when lines count
+/// as solid: drawn smaller, a faint line covers part of a pixel and falls under the faintest a
+/// line can be, while a darker one doesn't, so a zoomed-out view would colour lines a closer one
+/// shows black.
+const LINE_SCALE: f32 = 2.0;
+/// Most times finer than the view the ink is drawn for that.
+const MAX_SUPERSAMPLE: u32 = 8;
+/// Most pixels the finer ink of one revision holds.
+const MAX_SUPERSAMPLE_PIXELS: u64 = 24 << 20;
+
+/// The revisions' colours and how strongly each shows (0 hides it, 1 is full strength).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayStyle {
+    pub old: [u8; 3],
+    pub new: [u8; 3],
+    pub old_opacity: f32,
+    pub new_opacity: f32,
+    /// Count any visible line as full ink, however faint ([`solidify`]): a detail drawn pale grey
+    /// in one revision and black in the other is the same detail, and shows black. Filled areas
+    /// keep their own shade, so a light fill doesn't become a block. Off, ink is as dark as it is
+    /// drawn, so a change of shade shows in a revision's colour.
+    pub solid_lines: bool,
+}
+
+impl Default for OverlayStyle {
+    /// Red and cyan: complementary, so ink in both multiplies to black.
+    fn default() -> Self {
+        Self { old: [255, 0, 0], new: [0, 255, 255], old_opacity: 1.0, new_opacity: 1.0, solid_lines: true }
+    }
+}
+
+/// Where the old page lies on the new one: a point `p` of the old page (display points) lands on
+/// `scale × p + offset` of the new. Sheets are aligned by moving and scaling, never turned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub scale: f64,
+    pub offset: [f64; 2],
+}
+
+impl Default for Placement {
+    /// Corner on corner, at the same size.
+    fn default() -> Self {
+        Self { scale: 1.0, offset: [0.0, 0.0] }
+    }
+}
+
+/// What an overlay render shows: page `old_page` of the old document placed on page `new_page`
+/// of the new by `placement`, drawn in `style`: the `size` pixels from device pixel `origin` of
+/// the new page at `scale` pixels a display point. The origin may lie left of or above the page,
+/// where an old sheet placed further out still shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayRequest {
+    pub old_page: usize,
+    pub new_page: usize,
+    pub scale: f32,
+    pub origin: [f64; 2],
+    pub size: [u32; 2],
+    pub placement: Placement,
+    pub style: OverlayStyle,
+}
+
+/// An overlay render: straight (not premultiplied) RGBA, opaque, row-major.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayImage {
+    pub request: OverlayRequest,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Why a page, or the whole render, couldn't be drawn; what could be is still drawn.
+    pub errors: Vec<String>,
+}
+
+/// A whole-page overlay: page `old_page` of the old document on page `new_page` of the new, at
+/// `dpi` (18 to 600).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageOverlay {
+    pub old_page: usize,
+    pub new_page: usize,
+    pub dpi: f32,
+    pub placement: Placement,
+    pub style: OverlayStyle,
+}
+
+/// Renders overlays of two documents: each parsed once, for as many renders as the view asks.
+/// Not tied to the session, so it can work on another thread.
+pub struct OverlayRenderer {
+    old: PageRenderer,
+    new: PageRenderer,
+    /// Each document's pages' display sizes, in points.
+    old_sizes: Vec<[f32; 2]>,
+    new_sizes: Vec<[f32; 2]>,
+}
+
+impl Session {
+    /// An overlay renderer for `old` against `new`, each drawn as Save would write it (edits
+    /// included; appearances drawn only for display are not).
+    pub fn overlay_renderer(&self, old: DocId, new: DocId) -> Result<OverlayRenderer, EditError> {
+        let renderer = |id: DocId| {
+            let d = self.get(id).ok_or(EditError::NoDocument)?;
+            let config = RenderConfig { password: d.password.as_deref().map(Arc::from), ..Default::default() };
+            let sizes = d.info.pages.iter().map(|p| [p.width, p.height]).collect();
+            Ok::<_, EditError>((PageRenderer::new(d.bytes.clone(), config), sizes))
+        };
+        let ((old, old_sizes), (new, new_sizes)) = (renderer(old)?, renderer(new)?);
+        Ok(OverlayRenderer { old, new, old_sizes, new_sizes })
+    }
+
+    /// The whole of page `page.new_page` of `new` with page `page.old_page` of `old` overlaid.
+    pub fn overlay_page(&self, old: DocId, new: DocId, page: PageOverlay) -> Result<OverlayImage, EditError> {
+        let PageOverlay { old_page, new_page, dpi, placement, style } = page;
+        let mut r = self.overlay_renderer(old, new)?;
+        let size = r.new_size(new_page).ok_or_else(|| EditError::Invalid(format!("the new file has no page {}", new_page + 1)))?;
+        if r.old_size(old_page).is_none() {
+            return Err(EditError::Invalid(format!("the old file has no page {}", old_page + 1)));
+        }
+        let scale = dpi.clamp(18.0, 600.0) / 72.0;
+        let size = [device(size[0], scale), device(size[1], scale)];
+        let image = r.render(OverlayRequest { old_page, new_page, scale, origin: [0.0, 0.0], size, placement, style });
+        if let Some(e) = image.errors.first().filter(|_| image.rgba.is_empty()) {
+            return Err(EditError::Invalid(e.clone()));
+        }
+        Ok(image)
+    }
+}
+
+/// A side of `points` at `scale`, in whole device pixels.
+fn device(points: f32, scale: f32) -> u32 {
+    let v = (points * scale).floor();
+    if v.is_finite() && v > 0.0 { (v as u32).min(MAX_SIDE) } else { 0 }
+}
+
+impl OverlayRenderer {
+    /// Page `page` of the new document's display size, in points.
+    pub fn new_size(&self, page: usize) -> Option<[f32; 2]> {
+        self.new_sizes.get(page).copied()
+    }
+
+    /// Page `page` of the old document's display size, in points.
+    pub fn old_size(&self, page: usize) -> Option<[f32; 2]> {
+        self.old_sizes.get(page).copied()
+    }
+
+    /// Draw `req`. Never panics: what can't be drawn is white, and said in `errors`.
+    pub fn render(&mut self, req: OverlayRequest) -> OverlayImage {
+        let mut errors = Vec::new();
+        let (w, h) = (req.size[0].min(MAX_SIDE), req.size[1].min(MAX_SIDE));
+        let [x, y] = req.origin;
+        let empty = |errors: Vec<String>| OverlayImage { request: req, width: 0, height: 0, rgba: Vec::new(), errors };
+        if w == 0
+            || h == 0
+            || u64::from(w) * u64::from(h) > MAX_PIXELS
+            || !(req.scale.is_finite() && req.scale > 0.0)
+            || !(x.is_finite() && y.is_finite())
+        {
+            return empty(vec!["the overlay is empty or too large to draw".into()]);
+        }
+        // Lines counting as solid are found in ink drawn at LINE_SCALE at least, then shrunk.
+        let k = if req.style.solid_lines { supersample(req.scale, w, h) } else { 1 };
+        let (sw, sh, scale) = (w * k, h * k, req.scale * k as f32);
+        let (x, y) = (x * f64::from(k), y * f64::from(k));
+        let new_ink = match self.new_size(req.new_page) {
+            Some(size) => ink_of(&mut self.new, req.new_page, size, scale, Region { x, y, w: sw, h: sh }, &mut errors),
+            None => {
+                errors.push(format!("the new file has no page {}", req.new_page + 1));
+                None
+            }
+        };
+        // The old page at the scale that puts its points where the placement says: device pixel
+        // (x, y) of the new page is old display point ((x / scale) - offset) / placement scale.
+        let old_scale = scale as f64 * req.placement.scale;
+        let old_ink = match self.old_size(req.old_page) {
+            Some(size) if old_scale.is_finite() && old_scale > 0.0 => {
+                let ox = x - req.placement.offset[0] * scale as f64;
+                let oy = y - req.placement.offset[1] * scale as f64;
+                if ox.is_finite() && oy.is_finite() {
+                    ink_of(&mut self.old, req.old_page, size, old_scale as f32, Region { x: ox, y: oy, w: sw, h: sh }, &mut errors)
+                } else {
+                    None
+                }
+            }
+            Some(_) => None,
+            None => {
+                errors.push(format!("the old file has no page {}", req.old_page + 1));
+                None
+            }
+        };
+        let (mut old_ink, mut new_ink) = (old_ink, new_ink);
+        if req.style.solid_lines {
+            // Lines are what is narrower than a point and a half on the page.
+            let reach = ((1.5 * scale).ceil() as usize).clamp(1, MAX_LINE_REACH);
+            for ink in [old_ink.as_mut(), new_ink.as_mut()].into_iter().flatten() {
+                solidify(ink, sw as usize, sh as usize, reach);
+                if k > 1 {
+                    *ink = shrink(ink, w as usize, h as usize, k as usize);
+                }
+            }
+        }
+        let rgba = blend(old_ink.as_deref(), new_ink.as_deref(), w as usize * h as usize, &req.style);
+        OverlayImage { request: req, width: w, height: h, rgba, errors }
+    }
+}
+
+/// `w` × `h` device pixels from device pixel (`x`, `y`) of a page drawn at some scale.
+#[derive(Clone, Copy)]
+struct Region {
+    x: f64,
+    y: f64,
+    w: u32,
+    h: u32,
+}
+
+/// The ink (0 white … 255 black) of `region` of `page` drawn at `scale`; where the region runs
+/// past the page, no ink. `None` when nothing of the page is in it or it couldn't be drawn (said
+/// in `errors`).
+fn ink_of(r: &mut PageRenderer, page: usize, size: [f32; 2], scale: f32, region: Region, errors: &mut Vec<String>) -> Option<Vec<u8>> {
+    let Region { x, y, w, h } = region;
+    let (pw, ph) = (device(size[0], scale), device(size[1], scale));
+    // The part of the region on the page, in page pixels.
+    let (x0, y0) = (x.floor().max(0.0), y.floor().max(0.0));
+    let (x1, y1) = ((x + w as f64).min(pw as f64), (y + h as f64).min(ph as f64));
+    if !(x0 < x1 && y0 < y1) {
+        return None;
+    }
+    let tile = Tile { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 };
+    let drawn = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
+    if let Some(e) = drawn.error {
+        errors.push(format!("page {}: {e}", page + 1));
+        return None;
+    }
+    let mut ink = vec![0u8; w as usize * h as usize];
+    // Where the drawn part starts in the region.
+    let (dx, dy) = ((x0 - x.floor()) as usize, (y0 - y.floor()) as usize);
+    let (tw, th) = (drawn.width as usize, drawn.height as usize);
+    for row in 0..th.min(h as usize - dy.min(h as usize)) {
+        let src = drawn.rgba.get(row * tw * 4..(row + 1) * tw * 4)?;
+        let start = (row + dy) * w as usize + dx;
+        let Some(dst) = ink.get_mut(start..start + tw.min(w as usize - dx.min(w as usize))) else { break };
+        for (d, px) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+            *d = ink_of_pixel(*px);
+        }
+    }
+    Some(ink)
+}
+
+/// How dark a premultiplied pixel is over white: 0 for white or nothing, 255 for black.
+fn ink_of_pixel([r, g, b, a]: [u8; 4]) -> u8 {
+    // Over white: what isn't covered shows the paper.
+    let paper = 255 - u32::from(a);
+    let [r, g, b] = [r, g, b].map(|c| (u32::from(c) + paper).min(255));
+    // Rec. 709 luma, in 1/1024ths.
+    let luma = (218 * r + 732 * g + 74 * b) >> 10;
+    255 - luma.min(255) as u8
+}
+
+/// How many times finer than `scale` to draw a `w` × `h` region's ink, so lines are found at
+/// [`LINE_SCALE`] at least, within [`MAX_SUPERSAMPLE`] and [`MAX_SUPERSAMPLE_PIXELS`].
+fn supersample(scale: f32, w: u32, h: u32) -> u32 {
+    let wanted = (LINE_SCALE / scale).ceil();
+    let mut k = if wanted.is_finite() && wanted > 1.0 { (wanted as u32).min(MAX_SUPERSAMPLE) } else { 1 };
+    while k > 1 && u64::from(w * k) * u64::from(h * k) > MAX_SUPERSAMPLE_PIXELS {
+        k -= 1;
+    }
+    k
+}
+
+/// `ink` of `w × k` by `h × k` pixels shrunk to `w` × `h`, each pixel the mean of its `k` × `k`.
+fn shrink(ink: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
+    let sw = w * k;
+    let mut out = vec![0u8; w * h];
+    for (y, row) in out.chunks_mut(w.max(1)).enumerate() {
+        for (x, v) in row.iter_mut().enumerate() {
+            let mut sum = 0u32;
+            for dy in 0..k {
+                let start = (y * k + dy) * sw + x * k;
+                sum += ink.get(start..start + k).map_or(0, |s| s.iter().map(|&p| u32::from(p)).sum());
+            }
+            *v = (sum / (k * k) as u32) as u8;
+        }
+    }
+    out
+}
+
+/// A line's ink above what is around it, from which it starts to count as solid (about 1% of
+/// black: below it is noise in scans and pictures).
+const LINE_FAINT: f32 = 3.0;
+/// A line's ink above what is around it from which it counts as full (4% of black: the palest
+/// linework drawings use, light grey on white, spread over two pixels by anti-aliasing).
+const LINE_SOLID: f32 = 10.0;
+/// Widest reach, in pixels, of what counts as a line.
+const MAX_LINE_REACH: usize = 12;
+
+/// Make the lines of `ink` (`w` × `h`) full ink, however faint, and leave filled areas as they
+/// are. A line is ink in a mark narrower than `2 × reach + 1` pixels: the morphological opening
+/// (the smallest ink over each square of that size, then the largest over it again) keeps the
+/// filled areas and drops the lines, so what the opening drops is the lines' own ink above
+/// their background. That ink counts as solid from [`LINE_FAINT`] to [`LINE_SOLID`], in
+/// proportion between, so anti-aliased edges stay smooth.
+fn solidify(ink: &mut [u8], w: usize, h: usize, reach: usize) {
+    if w == 0 || h == 0 || ink.len() != w * h {
+        return;
+    }
+    let mut opened = ink.to_vec();
+    let mut scratch = vec![0u8; w * h];
+    // Erode (the smallest), then dilate (the largest), each across rows and then down columns.
+    for erode in [true, false] {
+        sweep(&opened, &mut scratch, w, h, reach, erode, true);
+        sweep(&scratch, &mut opened, w, h, reach, erode, false);
+    }
+    for (k, &o) in ink.iter_mut().zip(&opened) {
+        let line = f32::from(k.saturating_sub(o));
+        let solid = ((line - LINE_FAINT) / (LINE_SOLID - LINE_FAINT)).clamp(0.0, 1.0) * 255.0;
+        *k = (solid as u8).max(o);
+    }
+}
+
+/// The smallest (`erode`) or largest value of `src` within `reach` of each pixel, along rows
+/// (`rows`) or columns, into `dst`. Past the edges counts as no ink for the largest and as full
+/// ink for the smallest, so marks at an edge keep their shape.
+fn sweep(src: &[u8], dst: &mut [u8], w: usize, h: usize, reach: usize, erode: bool, rows: bool) {
+    let (lines, len, step) = if rows { (h, w, 1) } else { (w, h, w) };
+    let pick = |a: u8, b: u8| if erode { a.min(b) } else { a.max(b) };
+    let pad = if erode { 255 } else { 0 };
+    let k = 2 * reach + 1;
+    // Van Herk / Gil–Werman: a running extreme from each block's start and from its end, so each
+    // window takes two lookups whatever its size.
+    let mut fwd = vec![pad; len + 2 * reach];
+    let mut bwd = vec![pad; len + 2 * reach];
+    let mut padded = vec![pad; len + 2 * reach];
+    for line in 0..lines {
+        let start = if rows { line * w } else { line };
+        for (i, v) in padded.iter_mut().skip(reach).take(len).enumerate() {
+            *v = src.get(start + i * step).copied().unwrap_or(pad);
+        }
+        let n = padded.len();
+        for i in 0..n {
+            fwd[i] = if i % k == 0 { padded[i] } else { pick(fwd[i - 1], padded[i]) };
+        }
+        for i in (0..n).rev() {
+            bwd[i] = if i == n - 1 || (i + 1) % k == 0 { padded[i] } else { pick(bwd[i + 1], padded[i]) };
+        }
+        for i in 0..len {
+            // The window [i, i + 2 reach] of the padded line is centred on pixel i.
+            let v = pick(bwd[i], fwd[(i + 2 * reach).min(n - 1)]);
+            if let Some(d) = dst.get_mut(start + i * step) {
+                *d = v;
+            }
+        }
+    }
+}
+
+/// The overlay of two inks (`None`: no ink) of `pixels` pixels, as straight opaque RGBA: white
+/// tinted towards each revision's colour by its ink, the two tints multiplied.
+fn blend(old: Option<&[u8]>, new: Option<&[u8]>, pixels: usize, style: &OverlayStyle) -> Vec<u8> {
+    // A tint per ink level and channel: 255 - ink × opacity × (255 - colour) / 255, in 0..255.
+    let table = |colour: [u8; 3], opacity: f32| {
+        let o = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 0.0 };
+        let mut t = [[255u8; 3]; 256];
+        for (ink, row) in t.iter_mut().enumerate() {
+            let ink = ink as f32;
+            for (c, v) in row.iter_mut().enumerate() {
+                let fade = ink / 255.0 * o * (255.0 - f32::from(colour[c]));
+                *v = (255.0 - fade).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+        t
+    };
+    let (to, tn) = (table(style.old, style.old_opacity), table(style.new, style.new_opacity));
+    let mut out = vec![255u8; pixels * 4];
+    for (i, px) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let a = old.and_then(|o| o.get(i)).map_or([255; 3], |&k| to[usize::from(k)]);
+        let b = new.and_then(|n| n.get(i)).map_or([255; 3], |&k| tn[usize::from(k)]);
+        for c in 0..3 {
+            px[c] = ((u16::from(a[c]) * u16::from(b[c]) + 127) / 255) as u8;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn px(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    }
+
+    #[test]
+    fn shared_ink_is_black_and_each_revisions_own_keeps_its_colour() {
+        let style = OverlayStyle::default();
+        // White, old only, new only, both.
+        let old = [0, 255, 0, 255];
+        let new = [0, 0, 255, 255];
+        let out = blend(Some(&old), Some(&new), 4, &style);
+        assert_eq!(px(&out, 4, 0, 0), [255, 255, 255], "paper stays white");
+        assert_eq!(px(&out, 4, 1, 0), [255, 0, 0], "the old revision's own ink is red");
+        assert_eq!(px(&out, 4, 2, 0), [0, 255, 255], "the new revision's own ink is cyan");
+        assert_eq!(px(&out, 4, 3, 0), [0, 0, 0], "ink both share is black");
+        assert!(out.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "opaque");
+    }
+
+    #[test]
+    fn a_hidden_revision_leaves_no_trace_and_a_faded_one_is_lighter() {
+        let hidden = OverlayStyle { old_opacity: 0.0, ..Default::default() };
+        let out = blend(Some(&[255]), None, 1, &hidden);
+        assert_eq!(px(&out, 1, 0, 0), [255, 255, 255]);
+        let faded = OverlayStyle { new_opacity: 0.5, solid_lines: false, ..Default::default() };
+        let out = blend(None, Some(&[255]), 1, &faded);
+        assert_eq!(px(&out, 1, 0, 0), [128, 255, 255], "half-strength cyan");
+    }
+
+    /// A 40 × 40 sheet: a one-pixel line of `line` ink down column 5, and a 20 × 20 fill of
+    /// `fill` ink from (15, 10).
+    fn sheet(line: u8, fill: u8) -> Vec<u8> {
+        let mut ink = vec![0u8; 40 * 40];
+        for y in 0..40 {
+            ink[y * 40 + 5] = line;
+        }
+        for y in 10..30 {
+            for x in 15..35 {
+                ink[y * 40 + x] = fill;
+            }
+        }
+        ink
+    }
+
+    #[test]
+    fn zoomed_out_a_faint_line_and_a_dark_one_still_match() {
+        // Two revisions of a sheet: a bay line two points from a light grey bay fill, pale in the
+        // old and black in the new. Zoomed out, line and fill share pixels.
+        let bay = |grey: f32| format!("0.85 g 52 10 48 80 re f {grey} G 1 w 49 10 m 49 90 l S\n");
+        let mut s = Session::new();
+        let old = s.open("old.pdf", None, Arc::new(pdf(200, 100, &bay(0.85))), None).unwrap();
+        let new = s.open("new.pdf", None, Arc::new(pdf(200, 100, &bay(0.0))), None).unwrap();
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let shown = |r: &mut OverlayRenderer, scale: f32| {
+            let size = [(200.0 * scale) as u32, (100.0 * scale) as u32];
+            let req = OverlayRequest {
+                old_page: 0,
+                new_page: 0,
+                scale,
+                origin: [0.0, 0.0],
+                size,
+                placement: Placement::default(),
+                style: OverlayStyle::default(),
+            };
+            let image = r.render(req);
+            px(&image.rgba, size[0], (49.0 * scale) as u32, (50.0 * scale) as u32)
+        };
+        let grey = |[r0, g0, b0]: [u8; 3]| r0.abs_diff(g0) < 24 && g0.abs_diff(b0) < 24;
+        let close = shown(&mut r, 4.0);
+        assert!(grey(close), "close up, the line is the same in both: {close:?}");
+        let far = shown(&mut r, 0.25);
+        assert!(grey(far), "zoomed out it still is, not the new revision's colour: {far:?}");
+    }
+
+    #[test]
+    fn faint_lines_become_solid_and_fills_keep_their_shade() {
+        let mut ink = sheet(20, 40);
+        solidify(&mut ink, 40, 40, 2);
+        assert_eq!(ink[20 * 40 + 5], 255, "a pale line counts as full ink");
+        assert_eq!(ink[20 * 40 + 25], 40, "a fill keeps its shade");
+        assert_eq!(ink[20 * 40 + 15], 40, "and its edge");
+        assert_eq!(ink[2 * 40 + 25], 0, "paper stays paper");
+        let mut ink = sheet(2, 0);
+        solidify(&mut ink, 40, 40, 2);
+        assert_eq!(ink[20 * 40 + 5], 0, "below the faintest line, noise stays out");
+    }
+
+    #[test]
+    fn a_detail_drawn_pale_in_one_revision_and_black_in_the_other_is_the_same_detail() {
+        let (mut old, mut new) = (sheet(20, 40), sheet(255, 40));
+        solidify(&mut old, 40, 40, 2);
+        solidify(&mut new, 40, 40, 2);
+        let out = blend(Some(&old), Some(&new), 40 * 40, &OverlayStyle::default());
+        assert_eq!(px(&out, 40, 5, 20), [0, 0, 0], "the same line, whatever its shade");
+        let fill = px(&out, 40, 25, 20);
+        assert!(fill.iter().all(|&c| c > 180) && fill[0] == fill[1] && fill[1] == fill[2], "the shared fill stays a light grey: {fill:?}");
+        // Comparing shades, the black side shows in its colour.
+        let (old, new) = (sheet(20, 40), sheet(255, 40));
+        let exact = OverlayStyle { solid_lines: false, ..Default::default() };
+        let out = blend(Some(&old), Some(&new), 40 * 40, &exact);
+        assert_eq!(px(&out, 40, 5, 20), [0, 235, 235], "nearly cyan: only the new line is dark");
+    }
+
+    #[test]
+    fn ink_reads_darkness_over_white_whatever_the_colour() {
+        assert_eq!(ink_of_pixel([255, 255, 255, 255]), 0);
+        assert_eq!(ink_of_pixel([0, 0, 0, 255]), 255);
+        assert_eq!(ink_of_pixel([0, 0, 0, 0]), 0, "nothing drawn is paper");
+        let blue = ink_of_pixel([0, 0, 255, 255]);
+        let yellow = ink_of_pixel([255, 255, 0, 255]);
+        assert!(blue > 200 && yellow < 30, "dark blue reads dark, yellow light: {blue} {yellow}");
+    }
+
+    /// A one-page PDF of `w` × `h` points drawing `content`.
+    fn pdf(w: u32, h: u32, content: &str) -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R >>"),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut at = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            at.push(out.len());
+            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
+        }
+        let xref = out.len();
+        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).bytes());
+        for a in at {
+            out.extend(format!("{a:010} 00000 n \n").bytes());
+        }
+        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).bytes());
+        out
+    }
+
+    /// Two revisions of a 200 × 100 sheet: a wall at x = 50 in both, and one at x = 150 only in
+    /// the new. At 1 pixel a point the shared wall is black, the new one cyan.
+    fn revisions() -> (Session, DocId, DocId) {
+        let wall = |x: u32| format!("0 0 0 RG 4 w {x} 10 m {x} 90 l S\n");
+        let mut s = Session::new();
+        let old = s.open("old.pdf", None, Arc::new(pdf(200, 100, &wall(50))), None).unwrap();
+        let new = s.open("new.pdf", None, Arc::new(pdf(200, 100, &(wall(50) + &wall(150)))), None).unwrap();
+        (s, old, new)
+    }
+
+    #[test]
+    fn an_overlay_shows_what_both_revisions_draw_in_black_and_what_is_new_in_cyan() {
+        let (s, old, new) = revisions();
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let req = OverlayRequest {
+            old_page: 0,
+            new_page: 0,
+            scale: 1.0,
+            origin: [0.0, 0.0],
+            size: [200, 100],
+            placement: Placement::default(),
+            style: OverlayStyle::default(),
+        };
+        let image = r.render(req);
+        assert!(image.errors.is_empty(), "{:?}", image.errors);
+        assert_eq!((image.width, image.height), (200, 100));
+        assert_eq!(px(&image.rgba, 200, 50, 50), [0, 0, 0], "the wall in both");
+        assert_eq!(px(&image.rgba, 200, 150, 50), [0, 255, 255], "the new wall");
+        assert_eq!(px(&image.rgba, 200, 100, 50), [255, 255, 255], "paper");
+
+        // The old sheet moved 20 points right on the new: its wall now stands alone, in red.
+        let moved = OverlayRequest { placement: Placement { scale: 1.0, offset: [20.0, 0.0] }, ..req };
+        let image = r.render(moved);
+        assert_eq!(px(&image.rgba, 200, 70, 50), [255, 0, 0], "the old wall, moved");
+        assert_eq!(px(&image.rgba, 200, 50, 50), [0, 255, 255], "the new wall where the old one was");
+
+        // A tile of the right half at twice the size.
+        let half = OverlayRequest { scale: 2.0, origin: [200.0, 0.0], size: [200, 200], ..req };
+        let image = r.render(half);
+        assert_eq!(px(&image.rgba, 200, 100, 100), [0, 255, 255], "the new wall at x = 150 points, 300 pixels");
+        assert_eq!(px(&image.rgba, 200, 10, 100), [255, 255, 255]);
+
+        // Left of the new page: the old sheet placed 30 points further left still shows there.
+        let left = OverlayRequest { origin: [-40.0, 0.0], size: [60, 100], placement: Placement { scale: 1.0, offset: [-80.0, 0.0] }, ..req };
+        let image = r.render(left);
+        assert_eq!(px(&image.rgba, 60, 10, 50), [255, 0, 0], "the old wall at x = -30, pixel 10 of a region from -40");
+        assert_eq!(px(&image.rgba, 60, 50, 50), [255, 255, 255], "nothing at x = 10");
+    }
+
+    #[test]
+    fn a_whole_page_overlay_covers_the_page_and_a_missing_page_is_an_error() {
+        let (s, old, new) = revisions();
+        let page = PageOverlay { old_page: 0, new_page: 0, dpi: 144.0, placement: Placement::default(), style: OverlayStyle::default() };
+        let image = s.overlay_page(old, new, page).unwrap();
+        assert!(image.width > 200 && image.height > 100, "finer than a pixel a point: {}x{}", image.width, image.height);
+        assert!(s.overlay_page(old, new, PageOverlay { old_page: 3, ..page }).is_err());
+        assert!(s.overlay_page(old, new, PageOverlay { new_page: 3, ..page }).is_err());
+    }
+}
