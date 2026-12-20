@@ -21,7 +21,8 @@ impl PdfCraftApp {
 
     /// The app's one Escape arm, run once after the tool host has taken Escape: it ends Select All
     /// of the document, or else closes Find, or else leaves full screen, or else leaves the tool in
-    /// use for the Select tool (as V does). Esc closes one thing at a time (#5302): the camera, a field, a
+    /// use for the Select tool (as V does). Select and Hand are the tools one rests on, so Escape
+    /// keeps them. Esc closes one thing at a time (#5302): the camera, a field, a
     /// selection, a drawing in progress and an open menu took theirs before this arm, so full screen
     /// and the tool stay while any of them is open; a second Escape then leaves the tool. With
     /// Preferences ▸ Esc leaves full screen off, only ⌘L / Ctrl+L leaves it. A Combine file shown
@@ -38,7 +39,7 @@ impl PdfCraftApp {
             view.find = None;
         } else if self.full_screen() && self.full_screen_escape_exits && self.combine_tab.preview.is_none() {
             self.set_full_screen(false);
-        } else if self.quick_tool != QuickTool::Select && self.combine_tab.preview.is_none() {
+        } else if !matches!(self.quick_tool, QuickTool::Select | QuickTool::Hand) && self.combine_tab.preview.is_none() {
             self.quick_tool = QuickTool::Select;
         }
     }

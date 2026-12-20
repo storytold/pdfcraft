@@ -1,5 +1,6 @@
 //! Escape leaves the tool in use for the Select tool (as V does), one thing at a time: what the
-//! tool has in progress first, the tool with the next press.
+//! tool has in progress first, the tool with the next press. Select and Hand, the tools one rests
+//! on, stay.
 
 use egui::Key;
 use egui_kittest::Harness;
@@ -47,7 +48,6 @@ fn click_page(h: &mut Harness<'static, PdfCraftApp>, fx: f32, fy: f32) {
 #[test]
 fn escape_with_nothing_in_progress_leaves_every_tool_for_select() {
     for name in [
-        "hand",
         "crop",
         "redact",
         "add-text",
@@ -94,15 +94,18 @@ fn escape_drops_a_measurement_in_progress_then_leaves_the_tool() {
     assert_eq!(h.state().quick_tool, QuickTool::Select, "the second Escape leaves it");
 }
 
+/// Select and Hand are the tools one rests on: Escape keeps both.
 #[test]
-fn escape_leaves_the_hand_tool_and_select_stays() {
+fn escape_keeps_the_hand_and_select_tools() {
     let mut h = harness();
     h.set_option("quick", "hand").unwrap();
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Hand);
     escape(&mut h);
-    assert_eq!(h.state().quick_tool, QuickTool::Select);
-    // The Select tool stays on Escape.
     escape(&mut h);
-    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    assert_eq!(h.state().quick_tool, QuickTool::Hand, "Hand stays");
+    h.set_option("quick", "select").unwrap();
+    h.run_steps(2);
+    escape(&mut h);
+    assert_eq!(h.state().quick_tool, QuickTool::Select, "Select stays");
 }
