@@ -282,6 +282,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
             settings: None,
+            watermark_preset_sections: Default::default(),
             dialogs: craft::ui::dialog::DialogHost::new(),
             prompts: Default::default(),
             preferences: None,

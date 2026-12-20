@@ -32,6 +32,9 @@ use pdfcraft_engine::{Backdrop, Background, DocId, Edit, FontFamily, HeaderFoote
 use super::marks_picture::{FileKey, Glass, Layer, PICTURE_SIDE, Picture, PictureMark, Rendered};
 use crate::PdfCraftApp;
 
+mod presets;
+use presets::WatermarkPresets;
+
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
 
@@ -999,6 +1002,7 @@ type Removed = (&'static str, Option<usize>);
 /// cancels its jobs.
 pub struct MarksPreview {
     kind: MarkKind,
+    presets: Option<WatermarkPresets>,
     backdrops: JobQueue<BackdropKey, Result<Vec<Option<Backdrop>>, String>>,
     renders: JobQueue<RenderKey, Result<egui::ColorImage, String>>,
     /// The document without what Update replaces, and what it keeps over the draft.
@@ -1025,6 +1029,7 @@ impl MarksPreview {
     fn new(kind: MarkKind, jobs: Arc<dyn craft::host::Jobs>, wake: craft::host::Wake) -> Self {
         Self {
             kind,
+            presets: None,
             backdrops: queue(jobs.clone(), wake.clone(), "marks-backdrops"),
             renders: queue(jobs.clone(), wake.clone(), "marks-preview"),
             unmarked: None,
@@ -1346,6 +1351,11 @@ impl PdfCraftApp {
         let base = self.marks_draft.clone();
         let which = which_choices(&base);
         let heading = title(kind, replace);
+        let mut preview = MarksPreview::new(kind, self.host.jobs_shared().clone(), self.wake.clone());
+        if kind == MarkKind::Watermark {
+            preview.presets = Some(WatermarkPresets::open(self, &units));
+        }
+        let preset_names = preview.presets.as_ref().map(|presets| presets.names.clone());
         // Passed inline: a closure made apart from the call gets one lifetime for its argument and result.
         // PLAN: assumed `self.dialogs: DialogHost`, `self.host`/`self.wake` (pdf-hub-w1 note 11)
         let mut dialog = HostedParamDialog::new(ctx, dialog_key(kind), fields, move |fields: &mut DialogFields| {
@@ -1356,18 +1366,23 @@ impl PdfCraftApp {
             let applies = notes.applies;
             let refusal = notes.reason.clone();
             let alone = draft.removed_alone(kind).is_some();
-            let mut dialog = ParamDialog::new(dialog_key(kind), heading.clone(), rows(kind, &geometry, which.as_deref()))
+            let mut params = rows(kind, &geometry, which.as_deref());
+            if let Some(names) = &preset_names {
+                params.insert(0, presets::row(names));
+            }
+            let extra_buttons = match kind {
+                MarkKind::HeaderFooter => vec![
+                    ("insert.page".to_string(), FooterButton::new(tl!("Insert Page Number"), DialogRole::Other)),
+                    ("insert.date".to_string(), FooterButton::new(tl!("Insert Date"), DialogRole::Other)),
+                ],
+                MarkKind::Watermark => presets::buttons(fields),
+                _ => Vec::new(),
+            };
+            let mut dialog = ParamDialog::new(dialog_key(kind), heading.clone(), params)
                 .values(craft::ui::contract::Bind::bound(fields))
                 .previews(true)
                 .ok_enabled(notes.ready)
-                .extra_buttons(if kind == MarkKind::HeaderFooter {
-                    vec![
-                        ("insert.page".to_string(), FooterButton::new(tl!("Insert Page Number"), DialogRole::Other)),
-                        ("insert.date".to_string(), FooterButton::new(tl!("Insert Date"), DialogRole::Other)),
-                    ]
-                } else {
-                    Vec::new()
-                })
+                .extra_buttons(extra_buttons)
                 .below(move |ui, _| {
                     let applies = if applies == 1 {
                         tl!("Applies to 1 page").to_string()
@@ -1404,7 +1419,7 @@ impl PdfCraftApp {
             keys: None,
         }));
         self.dialogs.open(dialog);
-        self.marks_preview = Some(MarksPreview::new(kind, self.host.jobs_shared().clone(), self.wake.clone()));
+        self.marks_preview = Some(preview);
     }
 
     /// The pages (0-based) selected in view `index`.
@@ -1419,7 +1434,11 @@ impl PdfCraftApp {
         let kind = preview.kind;
         let id = dialog_id(dialog_key(kind));
         if let Some(result) = self.dialogs.take_by_id::<HostedParamDialog>(id) {
-            if let DialogResult::Ok(answer) = result {
+            if let DialogResult::Ok(mut answer) = result {
+                if let Some(presets) = &mut preview.presets {
+                    presets.apply_choice(&mut answer.fields);
+                    presets.sync_source(&mut self.marks_draft, &answer.fields);
+                }
                 self.finish_marks(ctx, kind, &answer);
             }
             return;
@@ -1433,12 +1452,26 @@ impl PdfCraftApp {
             return;
         };
 
-        let (fields, colour, path, action, step) = {
+        let (mut fields, colour, path, action, step) = {
             let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) else {
                 return;
             };
             (dialog.fields().clone(), dialog.take_color_request(), dialog.pick_path(), dialog.take_action(), dialog.take_preview_step())
         };
+        if let Some(presets) = &mut preview.presets {
+            let previous = fields.clone();
+            let units = MarginUnits::of(self.units);
+            presets.apply_choice(&mut fields);
+            presets.sync_source(&mut self.marks_draft, &fields);
+            read_fields(&mut self.marks_draft, &fields, kind, &units);
+            presets.pass(self, ctx, id, action.as_deref(), &mut fields, &units);
+            presets.sync_source(&mut self.marks_draft, &fields);
+            if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
+                for (key, value) in fields.iter().filter(|(key, value)| previous.get(key) != Some(*value)) {
+                    dialog.set_field(key, value.clone());
+                }
+            }
+        }
         if let Some(request) = colour {
             let key = request.key.clone();
             self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _: &egui::Context, colour| {
@@ -1470,7 +1503,7 @@ impl PdfCraftApp {
                 }
             });
         }
-        if let Some(action) = action {
+        if let Some(action) = action.filter(|_| kind == MarkKind::HeaderFooter) {
             let (formats, key): (&[&str], _) = if action == "insert.page" { (&PAGE_FORMATS, "page_format") } else { (&DATE_FORMATS, "date_format") };
             let format = fields.text(key).and_then(|k| k.parse::<usize>().ok()).and_then(|k| formats.get(k));
             let focused = fields.int("hf.focused").map_or(0, |k| k.clamp(0, 5));
@@ -1587,6 +1620,9 @@ impl PdfCraftApp {
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(id) {
             dialog.set_field("file.path", FieldValue::Text(name));
             dialog.set_field("file.is_pdf", FieldValue::Bool(is_pdf));
+            if let Some(presets) = self.marks_preview.as_mut().and_then(|preview| preview.presets.as_mut()) {
+                presets.picked(dialog, self.marks_draft.file.clone());
+            }
         }
     }
 }
