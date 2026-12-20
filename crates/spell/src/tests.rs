@@ -41,6 +41,30 @@ fn text_that_is_not_prose_is_left_alone() {
 }
 
 #[test]
+fn a_web_address_in_brackets_or_quotes_is_left_alone() {
+    let d = english();
+    for text in ["(www.zzz.org)", "\"www.zzz.org\"", "\u{201c}www.zzz.org\u{201d}", "[WWW.ZZZ.ORG]"] {
+        assert!(d.check(text).misspellings.is_empty(), "{text}");
+    }
+    // Prose that merely contains "www." later in a piece is still checked.
+    assert_eq!(d.check("zzwww.").misspellings.len(), 1);
+}
+
+#[test]
+fn cased_entries_sharing_a_lower_case_form_suggest_the_same_word_in_any_order() {
+    let mut forward = Dictionary::new();
+    let mut backward = Dictionary::new();
+    for word in ["iPhone", "IPhone"] {
+        assert!(forward.add_word(word));
+    }
+    for word in ["IPhone", "iPhone"] {
+        assert!(backward.add_word(word));
+    }
+    assert_eq!(forward.suggest("iphon"), backward.suggest("iphon"));
+    assert_eq!(forward.suggest("iphon").len(), 1);
+}
+
+#[test]
 fn a_user_word_makes_a_word_right() {
     let mut d = english();
     assert_eq!(d.check("check Zorblax").misspellings.len(), 1);

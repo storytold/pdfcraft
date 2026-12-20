@@ -12,7 +12,7 @@
 //! and single letters.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most words a dictionary holds; further words are refused and [`Dictionary::truncated`] says so.
 pub const MAX_WORDS: usize = 2_000_000;
@@ -38,6 +38,9 @@ pub struct Dictionary {
     lower: BTreeSet<String>,
     /// Words listed with a capital, as written.
     cased: BTreeSet<String>,
+    /// Each cased word's lower-case form, to the first such word in sort order: lets a suggestion
+    /// find a cased entry without scanning them all.
+    cased_by_lower: BTreeMap<String, String>,
     /// Every letter the words use, lower-cased: what suggestions insert and substitute.
     alphabet: BTreeSet<char>,
     truncated: bool,
@@ -74,9 +77,18 @@ impl Dictionary {
             return false;
         }
         self.alphabet.extend(word.chars().flat_map(char::to_lowercase));
-        if word == lowercase(&word) {
+        let lower = lowercase(&word);
+        if word == lower {
             self.lower.insert(word);
         } else {
+            self.cased_by_lower
+                .entry(lower)
+                .and_modify(|first| {
+                    if word < *first {
+                        first.clone_from(&word);
+                    }
+                })
+                .or_insert_with(|| word.clone());
             self.cased.insert(word);
         }
         true
@@ -178,7 +190,7 @@ impl Dictionary {
                 }
                 // Cased entries ("Paris", "iPhone"): shape like lower-case ones when that form is
                 // known (so "PARI" → "PARIS"), otherwise keep the stored spelling ("iPhone").
-                self.cased.iter().find(|w| lowercase(w) == *c).map(|stored| {
+                self.cased_by_lower.get(c).map(|stored| {
                     let shaped = shape(c);
                     if self.knows(&shaped) { shaped } else { stored.clone() }
                 })
@@ -266,7 +278,7 @@ fn words_of(text: &str) -> (Vec<(usize, usize, String)>, bool) {
         let budgeted: String = piece_chars[..budget_end].iter().collect();
         let trimmed = budgeted.trim_end();
         let lower = lowercase(trimmed);
-        let prose = !trimmed.chars().any(|c| c.is_ascii_digit() || c == '@') && !lower.contains("://") && !lower.starts_with("www.");
+        let prose = !trimmed.chars().any(|c| c.is_ascii_digit() || c == '@') && !lower.contains("://") && !starts_like_a_web_address(&lower);
         if prose {
             collect_words(&scan, offset, MAX_TEXT_CHARS, &mut out);
         }
@@ -277,6 +289,11 @@ fn words_of(text: &str) -> (Vec<(usize, usize, String)>, bool) {
         offset = offset.saturating_add(piece_chars.len());
     }
     (out, complete)
+}
+
+/// `www.` at the start of a piece, also after opening punctuation: `(www.example.org)`, `"www.…"`.
+fn starts_like_a_web_address(lower: &str) -> bool {
+    lower.trim_start_matches(|c: char| !c.is_alphanumeric()).starts_with("www.")
 }
 
 fn collect_words(piece: &str, base: usize, limit: usize, out: &mut Vec<(usize, usize, String)>) {
@@ -304,8 +321,12 @@ fn collect_words(piece: &str, base: usize, limit: usize, out: &mut Vec<(usize, u
         let length = end - start;
         let abs_start = base + start;
         let abs_end = base + end;
-        if length > 1 && length <= MAX_WORD_CHARS && abs_end <= limit {
-            out.push((abs_start, abs_end, chars.iter().skip(start).take(length).collect()));
+        if length > 1
+            && length <= MAX_WORD_CHARS
+            && abs_end <= limit
+            && let Some(word) = chars.get(start..end)
+        {
+            out.push((abs_start, abs_end, word.iter().collect()));
         }
         i = end.max(i + 1);
     }
