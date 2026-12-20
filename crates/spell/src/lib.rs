@@ -86,7 +86,7 @@ impl Dictionary {
         }
         self.alphabet.extend(word.chars().flat_map(char::to_lowercase));
         let lower = lowercase(&word);
-        let capitals = word.to_uppercase();
+        let capitals = normalise(&word.to_uppercase());
         if (word == lower || is_capitalised(&word)) && lowercase(&capitals) != lower {
             self.irregular_capitals.insert(capitals);
         }
@@ -133,7 +133,7 @@ impl Dictionary {
             return self.lower.contains(&lower);
         }
         if is_all_capitals(&word) {
-            return self.lower.contains(&lower) || self.cased.contains(&capitalise(&lower)) || self.irregular_capitals.contains(&word);
+            return self.lower.contains(&lower) || self.cased.contains(&normalise(&capitalise(&lower))) || self.irregular_capitals.contains(&word);
         }
         false
     }
@@ -231,13 +231,13 @@ impl Dictionary {
     /// The dictionary word a lower-case `candidate` stands for, in the case `word` is typed in.
     fn suggestion_for(&self, candidate: &str, word: &str) -> Option<String> {
         let shape = || {
-            if is_all_capitals(word) {
+            normalise(&if is_all_capitals(word) {
                 candidate.to_uppercase()
             } else if is_capitalised(word) {
                 capitalise(candidate)
             } else {
                 candidate.to_string()
-            }
+            })
         };
         if self.lower.contains(candidate) {
             let shaped = shape();
@@ -245,10 +245,17 @@ impl Dictionary {
         }
         // Cased entries ("Paris", "iPhone"): shape like lower-case ones when that form is known
         // (so "PARI" → "PARIS"), otherwise keep the stored spelling ("iPhone").
-        self.cased_by_lower.get(candidate).map(|stored| {
+        if let Some(stored) = self.cased_by_lower.get(candidate) {
             let shaped = shape();
-            if self.knows(&shaped) { shaped } else { stored.clone() }
-        })
+            return Some(if self.knows(&shaped) { shaped } else { stored.clone() });
+        }
+        // Capitals that spell a word differently ("STRASSE" for "straße") are right only in
+        // capitals, so only a word typed in capitals can be one of them.
+        if !self.irregular_capitals.is_empty() && is_all_capitals(word) {
+            let capitals = normalise(&candidate.to_uppercase());
+            return self.irregular_capitals.contains(&capitals).then_some(capitals);
+        }
+        None
     }
 }
 

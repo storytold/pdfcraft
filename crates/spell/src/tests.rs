@@ -256,3 +256,18 @@ fn a_single_letter_with_a_mark_is_left_alone() {
     assert!(d.check("x\u{301} the").misspellings.is_empty());
     assert_eq!(d.check("x\u{301}y").misspellings.len(), 1);
 }
+
+#[test]
+fn a_capital_that_lowercases_to_a_mark_is_right_in_capitals() {
+    let d = Dictionary::from_word_list("\u{130}stanbul\n");
+    assert!(d.knows("\u{130}STANBUL"));
+    assert!(d.knows("\u{130}stanbul"));
+    assert!(!d.knows("istanbul"));
+}
+
+#[test]
+fn capitals_that_spell_a_word_differently_are_suggested() {
+    let d = Dictionary::from_word_list("stra\u{df}e\n");
+    assert_eq!(d.suggest("STRASSX"), vec!["STRASSE".to_string()]);
+    assert!(!d.suggest("strassx").contains(&"strasse".to_string()));
+}
