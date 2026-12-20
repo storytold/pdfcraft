@@ -1831,6 +1831,27 @@ mod formcalc {
         assert_eq!(calc(r#"UnitValue("6", "pt")"#), "432");
     }
 
+    #[test]
+    fn uuid_has_fresh_values_and_supports_both_formats() {
+        let mut seen = std::collections::BTreeSet::new();
+        for script in ["Uuid()", "Uuid(0)", "Uuid(1)"] {
+            for _ in 0..4 {
+                let id = calc(script);
+                if script == "Uuid(1)" {
+                    assert_eq!(id.split('-').map(str::len).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
+                } else {
+                    assert_eq!(id.len(), 32);
+                }
+                let compact = id.replace('-', "");
+                assert_eq!(compact.len(), 32);
+                assert!(compact.bytes().all(|b| b.is_ascii_hexdigit()));
+                assert_eq!(&compact[12..13], "4");
+                assert!(matches!(compact.as_bytes()[16], b'8' | b'9' | b'a' | b'b'));
+                assert!(seen.insert(compact), "Uuid repeated across separate scripts");
+            }
+        }
+    }
+
     fn assert_builtin_errors() {
         assert!(go(r#"Get("http://example.com")"#, "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("network"));
         assert!(go("Nope(1)", "form1[0].page1[0].total[0]", "calculate").error.unwrap().contains("unknown function"));
