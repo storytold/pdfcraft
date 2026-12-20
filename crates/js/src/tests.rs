@@ -2785,6 +2785,27 @@ mod data_objects {
             assert_eq!(o.result.as_deref(), Some(format!("{named}|3|3|{activity}").as_str()), "{activity}");
         }
     }
+
+    #[test]
+    fn both_ready_events_expose_the_same_script_visible_name() {
+        let doc = XfaDoc { page_count: 3, ..Default::default() };
+        let root = super::xfa_model::form();
+        for (activity, name) in [("ready", "ready"), ("layoutReady", "ready"), ("docReady", "docReady")] {
+            let event = XfaEvent { activity: activity.into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+            let js = run_xfa(
+                "xfa.event.name + '|' + event.name + '|' + xfa.event.target.name + '|' + event.target.numPages",
+                &event,
+                &doc,
+                &root,
+                Limits::default(),
+            );
+            assert_eq!(js.error, None, "{activity}: {js:?}");
+            assert_eq!(js.result.as_deref(), Some(format!("{name}|{name}|go|3").as_str()));
+            let formcalc = crate::formcalc::run_formcalc(r#"Concat($event.name, "|", xfa.event.name)"#, &event, &doc, &root, Limits::default());
+            assert_eq!(formcalc.error, None, "{activity}: {formcalc:?}");
+            assert_eq!(formcalc.result.as_deref(), Some(format!("{name}|{name}").as_str()));
+        }
+    }
 }
 
 mod runtime_highlight {
