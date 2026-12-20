@@ -172,6 +172,8 @@ struct Preview {
     shown: Option<(usize, Rect)>,
     /// Pictures dropped where no context was at hand, freed by the next pass.
     retired: Vec<StoreKey>,
+    /// Pictures kept from before it settled, stored under an earlier serial number: freed with it.
+    kept: Vec<StoreKey>,
 }
 
 /// The previews of the comments being changed, or changed and not yet drawn by their page.
@@ -341,7 +343,7 @@ impl Preview {
                             .any(|p| p.page == page && matches!(p.picture, TextureState::Ready(_)) && p.picture_revision == Some((cx.revision)(page)))
             });
             if settled {
-                self.reset();
+                self.settled(generation);
             } else if let Some(((page, index), change)) = changing.clone().filter(|(at, _)| self.key.is_some_and(|(_, p, i)| (p, i) == *at)) {
                 // Changed again after its change was applied: the change in flight is made from
                 // where the document has it now, so the comment alone is taken from there again.
@@ -562,7 +564,31 @@ impl Preview {
             self.retired.extend([(self.serial, Picture::Under), (self.serial, Picture::Comment)]);
             self.retired.extend((0..self.later.len()).map(|n| (self.serial, Picture::Later(n))));
         }
+        let kept = std::mem::take(&mut self.kept);
+        self.retired.extend(kept);
         *self = Self { retired: std::mem::take(&mut self.retired), ..Self::default() };
+    }
+
+    /// The page is drawn with the change. The pictures go, except the page under where the
+    /// change left the comment, rendered while the page caught up: the comment's next change is
+    /// covered from its first frame with it, rather than waiting for it to be rendered again.
+    fn settled(&mut self, generation: u64) {
+        let last = self.later.len().checked_sub(1).filter(|n| self.later[*n].under.pixels.is_some());
+        let (Some(n), Some((_, page, index))) = (last, self.key) else {
+            self.reset();
+            return;
+        };
+        let place = self.later.remove(n);
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.push((self.serial, Picture::Later(n)));
+        // `later` now ends before it: the others are dropped, it isn't.
+        self.reset();
+        // Its own serial number: the pictures just dropped are freed under the old one.
+        self.serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.key = Some((generation, page, index));
+        self.from = Some(place.rect);
+        self.under = place.under;
+        self.kept = kept;
     }
 
     fn forget_retired(&mut self, ctx: &egui::Context) {

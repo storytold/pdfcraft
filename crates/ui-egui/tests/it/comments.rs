@@ -6844,3 +6844,59 @@ fn a_handle_or_the_body_pressed_does_what_its_cursor_says() {
         }
     }
 }
+
+/// #9534: a comment moved, its page drawn again, and taken again at once: from the first frame of
+/// the new drag it is where the pointer puts it, not left behind with only its frame moving while
+/// the page under it is rendered again (that page was rendered for where the move left it).
+#[test]
+fn a_comment_taken_again_right_after_its_page_is_drawn_follows_from_the_first_frame() {
+    let _gpu = crate::gpu();
+    // A page whose tiles take many frames to render.
+    let (app, jobs) = crate::control::app_with_manual_jobs();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app;
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "heavy.pdf", None, heavy_page(12_000)).expect("opens");
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+        app
+    });
+    h.set_render_cursor(false);
+    h.run_steps(4);
+    support::settle_held(&mut h, &jobs);
+    add_red_comment(&mut h, &jobs, pdfcraft_engine::Shape::Rectangle { rect: [20.0, 100.0, 60.0, 140.0] });
+    let index = comments(&h).into_iter().max_by_key(|a| a.index).unwrap().index;
+    h.state_mut().views[0].session.comments.select_only((0, index));
+    let start = red_box(&h.render().unwrap()).expect("the rectangle is drawn");
+    let near = |a: Option<egui::Rect>, b: egui::Rect| a.is_some_and(|a| (a.min - b.min).length() <= 1.5 && (a.max - b.max).length() <= 1.5);
+    let press = start.center();
+    h.hover_at(press);
+    for _ in 0..300 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let d = egui::vec2(120.0, 40.0);
+    h.drag_at(press);
+    for k in 1..=4 {
+        h.hover_at(press + d * (k as f32 / 4.0));
+        h.step();
+    }
+    h.drop_at(press + d);
+    // The page under where it went is rendered while the page is on its way, then the page is drawn.
+    for _ in 0..300 {
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    support::settle_held(&mut h, &jobs);
+    let moved = start.translate(d);
+    assert!(near(red_box(&h.render().unwrap()), moved), "the page drawn again has it where it went");
+    let e = egui::vec2(-60.0, 70.0);
+    h.drag_at(press + d);
+    for k in 1..=4 {
+        h.hover_at(press + d + e * (k as f32 / 4.0));
+        h.step();
+        let got = red_box(&h.render().unwrap());
+        let want = moved.translate(e * (k as f32 / 4.0));
+        assert!(near(got, want), "step {k} of the second drag: the comment is drawn at {got:?}, the pointer puts it at {want:?}");
+    }
+}
