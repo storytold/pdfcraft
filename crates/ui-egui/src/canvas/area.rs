@@ -297,6 +297,7 @@ mod tests {
                 selection: Default::default(),
                 list_open: false,
                 calendar_open: false,
+                calendar_generation: None,
             });
             crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
             assert!(app.views[0].session.forms.scroll_commit.is_some());
@@ -328,6 +329,7 @@ mod tests {
                 selection: Default::default(),
                 list_open: false,
                 calendar_open: false,
+                calendar_generation: None,
             });
             app.views[other].session.forms.refused_off_screen = Some(("name".into(), None, 0, "Typed".into()));
             run_button(&mut app, &ctx, button, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });

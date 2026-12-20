@@ -2214,6 +2214,7 @@ mod revert_draft_tests {
             selection: Default::default(),
             list_open: false,
             calendar_open: false,
+            calendar_generation: None,
         }
     }
 

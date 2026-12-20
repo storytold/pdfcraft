@@ -156,6 +156,8 @@ pub struct Widget {
     /// Date and time fields: the Acrobat pattern of the display picture (`<format><picture>`), how
     /// the value shows when it isn't being typed in. `None`: as the edit pattern writes it.
     pub display_date: Option<String>,
+    /// Date field whose template suppresses the host calendar.
+    pub no_date_picker: bool,
     /// Where the field is shown: on screen, in print, or both (its annotation flags).
     pub views: Views,
     /// The field must be filled in (`Required`); a radio button, when its group must be.

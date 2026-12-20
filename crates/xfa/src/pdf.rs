@@ -39,6 +39,9 @@ pub const CLICK_KEY: &[u8] = b"PCXfaClick";
 /// Private key on generated date fields: text the date pattern doesn't read is kept, and shown,
 /// as typed, as an XFA form keeps it (the forms layer reads this key).
 pub const DATE_KEY: &[u8] = b"PCXfaDate";
+/// Private key on generated date fields: whether the viewer should offer the calendar.
+/// Absence in an older layout means the template must be consulted.
+pub const DATE_PICKER_KEY: &[u8] = b"PCXfaDatePicker";
 /// Private key on the fields generated to name a signature field by its SOM path, one for each
 /// step of the path above it (`form1[0]`, then `page1[0]`): a new layout replaces them with the
 /// fields they hold.
@@ -335,6 +338,7 @@ impl Emitter<'_> {
                 }
                 if let WidgetKind::Date(pattern) = &w.kind {
                     d.set(DATE_KEY.to_vec(), Object::Bool(true));
+                    d.set(DATE_PICKER_KEY.to_vec(), Object::Bool(!w.no_date_picker));
                     let mut aa = Dict::new();
                     // Shown through the display picture, typed in the edit picture's pattern.
                     let shown = js_string(w.display_date.as_deref().unwrap_or(pattern));

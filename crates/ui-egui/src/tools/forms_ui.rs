@@ -60,6 +60,8 @@ pub struct Focus {
     pub list_open: bool,
     /// Date fields: whether the calendar is open.
     pub calendar_open: bool,
+    /// The document generation for which the calendar option was checked.
+    pub calendar_generation: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -327,6 +329,7 @@ pub(crate) fn open_focus(f: &FormField, widget: usize) -> Focus {
         selection: TextSelection::caret_at(0),
         list_open: f.kind == FormFieldKind::Combo,
         calendar_open: matches!(f.actions.format, pdfcraft_engine::form_scripts::Format::Date(_)),
+        calendar_generation: None,
     }
 }
 
@@ -1087,6 +1090,7 @@ mod tests {
             selection: TextSelection::caret_at(0),
             list_open: false,
             calendar_open: false,
+            calendar_generation: None,
         }
     }
 
