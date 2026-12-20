@@ -17,7 +17,9 @@ use craft::behavior::{Axis, DockSide, IconId};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, SizeLimits};
-use craft::ui::docking::{DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, PanelKey, PanelSpec, PanelSpecs};
+use craft::ui::docking::{
+    DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, IconicSizes, PanelKey, PanelSpec, PanelSpecs,
+};
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::primitives::IconSpec;
@@ -625,6 +627,7 @@ fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui) {
 
 /// The dock's panels over the app in one pass.
 struct Panels<'a> {
+    rail_height: f32,
     app: &'a mut PdfCraftApp,
 }
 
@@ -636,7 +639,7 @@ impl DockPanels<PanelId> for Panels<'_> {
     }
 
     fn rail_footer(&mut self, _: &PanelId, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        crate::chrome::view_rail::show(self.app, ui);
+        crate::chrome::view_rail::show(self.app, ui, self.rail_height);
     }
 
     fn body(&mut self, panel: &PanelId, ui: &mut Ui, cx: &mut BodyCx<'_>) {
@@ -825,7 +828,11 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     }
     let shown = std::mem::take(&mut app.dock_shown);
     let specs = std::mem::take(&mut app.dock_specs);
-    let mut panels = Panels { app: &mut *app };
+    // The dock measures its footer before laying out the scrollable icons above it.
+    // Leave room for the column bar and at least one complete panel button (#9685).
+    let icons = IconicSizes::of(ui.ctx());
+    let rail_height = (ui.available_height() - icons.column.bar - icons.grip - icons.cell).max(0.0);
+    let mut panels = Panels { app: &mut *app, rail_height };
     // The side panels' icons are production's rail: they stay beside the expanded column, a click on one opens its
     // panel docked, and a click on the open panel's icon closes it.
     let config = DockConfig::default()
