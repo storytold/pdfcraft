@@ -955,7 +955,6 @@ impl Automation {
     }
 }
 
-/// `border_shape`: `rectangle`, `oval` or `circle`.
 /// The comments comment_list lists, optionally only those on one 0-based page, each followed
 /// by its replies ([`comment_threads`]) wherever those are stored.
 pub(crate) fn listed_comments(all: &[Annotation], only: Option<usize>) -> Vec<&Annotation> {
@@ -982,6 +981,7 @@ fn comment_threads(all: &[Annotation]) -> HashMap<(usize, usize), Vec<&Annotatio
     threads
 }
 
+/// `border_shape`: `rectangle`, `oval` or `circle`.
 fn border_shape(a: &Args) -> Result<Option<BorderShape>> {
     a.opt_str("border_shape")?
         .map(|s| BorderShape::parse(s).ok_or_else(|| ToolError::InvalidArgs(format!("unknown border_shape {s:?}: rectangle, oval or circle"))))
