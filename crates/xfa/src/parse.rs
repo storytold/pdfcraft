@@ -6,9 +6,9 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, ButtonHighlight, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec,
+    HAlign, Layout, Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run,
+    Script, Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -867,6 +867,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
+        button_highlight: ui_el.filter(|e| e.tag_name().name() == "button").and_then(|e| e.attribute("highlight")).and_then(ButtonHighlight::parse),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
         caption: parse_caption(child(n, "caption"), warnings),

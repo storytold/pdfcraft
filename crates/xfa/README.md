@@ -67,8 +67,8 @@ that warning and keeps the existing layout and accepted widget values.
   friends → Helvetica, Courier New → Courier, serif faces → Times; nothing is embedded), JPEG
   XObjects, and widgets: text (multi-line, max length, alignment), date (Acrobat's `AFDate`
   format action from the display picture, keystroke action from the edit picture), check boxes and radio groups (from
-  `exclGroup`), push buttons with Reset / Print / Save As / URI actions recognised from their
-  scripts, and signature fields, each named by its SOM path (`form1[0].page1[0].sign[0]`, as
+  `exclGroup`), push buttons with their explicit highlight mode and Reset / Print / Save As / URI
+  actions recognised from their scripts, and signature fields, each named by its SOM path (`form1[0].page1[0].sign[0]`, as
   fields under one for each step above it) because other viewers lay a dynamic form out again
   and find a signature by that name. A box whose path, or a part of it, the file already gives
   another field keeps its own name, and a new layout keeps a signature a generated box holds. A field or exclusion group that must be filled in gets the `Required` flag (a radio

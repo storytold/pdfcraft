@@ -600,6 +600,27 @@ pub enum Ui {
     Unknown,
 }
 
+/// A push button's visual feedback while the pointer holds it down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonHighlight {
+    None,
+    Inverted,
+    Outline,
+    Push,
+}
+
+impl ButtonHighlight {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "none" => Some(Self::None),
+            "inverted" => Some(Self::Inverted),
+            "outline" => Some(Self::Outline),
+            "push" => Some(Self::Push),
+            _ => None,
+        }
+    }
+}
+
 /// How a `<choiceList>` presents its items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChoiceList {
@@ -638,6 +659,8 @@ pub struct Field {
     /// Check buttons: the side of the square (default 10 pt) and whether it is round.
     pub check_size: Option<f64>,
     pub check_round: bool,
+    /// The push button's explicit highlight mode; absent uses the PDF default (inverted).
+    pub button_highlight: Option<ButtonHighlight>,
     pub multiline: bool,
     /// The field doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for one
     /// line, `vScrollPolicy="off"` for several): it takes no more text than it shows.
