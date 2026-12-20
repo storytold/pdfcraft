@@ -307,7 +307,7 @@ impl PageReports {
 
     /// This render asked for the overprint preview: `off` is the warning that it was not drawn,
     /// or `None` when it was. Notes are per picture (page and region): a drawn render takes away the
-    /// older notes of its own region only, and a fallback from a render older than the newest one that
+    /// older notes of its own picture kind (whole page or tile) at its own region or another zoom, never the other kind's, and a fallback from a render older than the newest one that
     /// drew its region is stale. A Busy fallback is asked for again, at once when another tile of the
     /// page drew the preview, else after [`RETRY_AFTER`] (see [`RenderReports::retry_due`]). A report from a job
     /// of a zoom the view has since left (a newer job of the same kind began at another zoom) is ignored.
@@ -824,7 +824,9 @@ mod tests {
         assert_eq!(pages.revision(&0usize, &request), look, "a fallback alone changes nothing");
         tile.preview(None);
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "the whole page's fallback is kept");
-        assert_ne!(pages.revision(&0usize, &request), look, "and the whole page is drawn again");
+        let asked = pages.revision(&0usize, &request);
+        assert_ne!(asked, look, "and the whole page is drawn again");
+        assert_eq!(pages.revision(&0usize, &request), asked, "once");
     }
 
     /// Renders 1, 2, 3 of one tile: 3 reports Busy, then 1 reports Busy, then 2 draws. The older
