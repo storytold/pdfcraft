@@ -10,6 +10,8 @@ pub(super) enum Expr {
     Ident(String),
     /// `base.name`
     Member(Box<Expr>, String),
+    /// `base.#name`, an explicit property lookup.
+    Property(Box<Expr>, String),
     /// `base[n]`, `base[*]`, `base[-n]`
     Index(Box<Expr>, Idx),
     /// `base..name`

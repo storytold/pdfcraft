@@ -33,9 +33,9 @@ impl Interp<'_> {
                 self.charge(self.cost(&v))?;
                 v
             }
-            Expr::Member(base, name) => {
+            Expr::Member(base, name) | Expr::Property(base, name) => {
                 let b = self.eval(base)?;
-                self.member(b, name)?
+                self.member(b, name, matches!(e, Expr::Property(..)))?
             }
             Expr::Index(base, idx) => self.index(base, idx)?,
             Expr::Descend(base, name) => {
@@ -401,21 +401,24 @@ impl Interp<'_> {
                     return Ok(());
                 }
                 let t = self.ident(name)?;
-                self.assign_to(t, "rawValue", v)
+                self.assign_to(t, "rawValue", v, false)
             }
-            Expr::Member(base, prop) => {
+            Expr::Member(base, prop) | Expr::Property(base, prop) => {
                 let b = self.eval(base)?;
-                self.assign_to(b, prop, v)
+                self.assign_to(b, prop, v, matches!(target, Expr::Property(..)))
             }
             Expr::Index(..) | Expr::Descend(..) => {
                 let t = self.eval(target)?;
-                self.assign_to(t, "rawValue", v)
+                self.assign_to(t, "rawValue", v, false)
             }
             _ => Err("cannot assign to that".into()),
         }
     }
 
-    fn assign_to(&mut self, target: Val, prop: &str, v: Val) -> R<()> {
+    fn assign_to(&mut self, target: Val, prop: &str, v: Val, explicit: bool) -> R<()> {
+        if explicit && !matches!(prop, "rawValue" | "value" | "formattedValue" | "presence" | "access") {
+            return Err(format!("explicit property #{prop} is not writable"));
+        }
         match target {
             Val::Node(i) => {
                 let Some(n) = self.node(i) else { return Ok(()) };
@@ -443,7 +446,7 @@ impl Interp<'_> {
                         // `page1.qty = 7`: the child object named by the last step takes the value.
                         if let Some(child) = other.strip_prefix('_') {
                             if child_named(self.h, i, child).is_some() {
-                                return self.assign_to(Val::Im(i, child.to_string()), "count", v);
+                                return self.assign_to(Val::Im(i, child.to_string()), "count", v, false);
                             }
                             return Ok(());
                         }
@@ -454,7 +457,7 @@ impl Interp<'_> {
                         for k in kids {
                             // Every destination copies the value: charge each copy.
                             self.charge(self.cost(&v))?;
-                            self.assign_to(Val::Node(k), "rawValue", v.clone())?;
+                            self.assign_to(Val::Node(k), "rawValue", v.clone(), false)?;
                         }
                     }
                 }
@@ -463,7 +466,7 @@ impl Interp<'_> {
             Val::List(items) => {
                 for it in items {
                     self.charge(self.cost(&v))?;
-                    self.assign_to(it, prop, v.clone())?;
+                    self.assign_to(it, prop, v.clone(), explicit)?;
                 }
                 Ok(())
             }
@@ -474,6 +477,7 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
+            _ if explicit => Err(format!("no form object to assign explicit property #{prop} to")),
             _ => Ok(()),
         }
     }

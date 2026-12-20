@@ -3,8 +3,8 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, parse_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
-    resolve_som,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, MAX_STRING, R, RAN_TOO_LONG, STRING_TOO_LONG, child_named,
+    descendants_named, instances, resolve_som,
 };
 
 impl Interp<'_> {
@@ -228,14 +228,14 @@ impl Interp<'_> {
         }
     }
 
-    pub(super) fn member(&mut self, base: Val, name: &str) -> R<Val> {
+    pub(super) fn member(&mut self, base: Val, name: &str, explicit: bool) -> R<Val> {
         match base {
-            Val::Node(i) => self.node_member(i, name),
+            Val::Node(i) => self.node_member(i, name, explicit),
             Val::List(items) => {
                 let mut out = Vec::new();
                 let mut seen = HashSet::new();
                 for it in items {
-                    match self.member(it, name)? {
+                    match self.member(it, name, explicit)? {
                         Val::List(more) => {
                             for m in more {
                                 self.list_push(&mut out, &mut seen, m)?;
@@ -251,6 +251,7 @@ impl Interp<'_> {
                     _ => Val::List(out),
                 })
             }
+            _ if explicit => Err(format!("no form object to take explicit property #{name} from")),
             Val::Host => Ok(match name.to_ascii_lowercase().as_str() {
                 "numpages" => Val::Num(self.h.doc.page_count as f64),
                 "currentpage" => Val::Num(self.h.doc.page as f64),
@@ -315,7 +316,7 @@ impl Interp<'_> {
 
     /// Property `name` of form object `i` as FormCalc reads it: its value, attributes,
     /// relatives and children by name.
-    fn node_member(&mut self, i: usize, name: &str) -> R<Val> {
+    fn node_member(&mut self, i: usize, name: &str, explicit: bool) -> R<Val> {
         let Some(n) = self.node(i) else { return Ok(Val::Null) };
         Ok(match name {
             "formattedValue" => match &n.formatted {
@@ -330,7 +331,7 @@ impl Interp<'_> {
             "presence" => Val::Str(n.presence.to_string()),
             "access" => Val::Str(n.access.to_string()),
             "isNull" => Val::Num(if n.value.is_empty() { 1.0 } else { 0.0 }),
-            "mandatory" => Val::Str("disabled".into()),
+            "mandatory" if !explicit => Val::Str("disabled".into()),
             "parent" => n.parent.map_or(Val::Null, Val::Node),
             "nodes" => Val::List(n.children.iter().copied().filter(|c| self.node(*c).is_some()).map(Val::Node).collect()),
             "all" => match n.parent {
@@ -341,6 +342,19 @@ impl Interp<'_> {
                 Some(p) => Val::Im(p, n.name.to_string()),
                 None => Val::Null,
             },
+            // Explicit property selectors may reach a specified template attribute even
+            // when a child has its name. Do not treat unknown properties as child selectors.
+            other if explicit => {
+                let props = n.props.clone();
+                let Some((_, value)) = props.attrs.iter().find(|(key, _)| key == other) else {
+                    return Err(format!("{} has no supported explicit property #{other}", n.som));
+                };
+                if value.len() > MAX_STRING {
+                    return Err(STRING_TOO_LONG.into());
+                }
+                self.charge((value.len() / 256) as u64)?;
+                Val::Str(value.clone())
+            }
             "border" | "ui" | "font" | "caption" | "fillColor" | "borderColor" | "fontColor" | "margin" | "para" | "assist" | "validate"
             | "format" | "items" | "bind" | "keep" | "h" | "w" | "x" | "y" | "minH" | "maxH" | "minW" | "maxW" | "layout" | "model"
             | "oneOfChild" | "locale" | "relevant" | "colSpan" | "dataNode" | "defaultValue" | "editValue" | "selectedIndex" | "event"
@@ -422,7 +436,7 @@ impl Interp<'_> {
                     self.gather(&mut out, &mut seen, instances(self.h, i, name))?;
                 }
                 if out.is_empty() {
-                    let v = self.member(b, name)?;
+                    let v = self.member(b, name, false)?;
                     out = self.nodes_list(&v);
                 }
             }

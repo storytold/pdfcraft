@@ -1492,6 +1492,43 @@ mod formcalc {
         run_formcalc(script, &ev, &doc, &form(), Limits::default())
     }
 
+    #[test]
+    fn explicit_formcalc_properties_do_not_fall_back_to_named_children() {
+        let mut root = form();
+        let page = &mut root.children[0];
+        page.props = std::sync::Arc::new(XfaProps { attrs: vec![("x".into(), "12pt".into())], ..Default::default() });
+        for name in ["name", "x", "presence"] {
+            page.children.push(super::xfa_model::field(name, &format!("form1[0].page1[0].{name}[0]"), "child", false));
+        }
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let run = |s: &str| run_formcalc(s, &event, &XfaDoc::default(), &root, Limits::default());
+        let out = run(r#"Concat(page1.#name, "|", page1.#x, "|", qty.#value, "|", Sum(table.row[*].amount.#rawValue))"#);
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("page1|12pt|4|15"));
+
+        let out = run("page1.#presence = \"invisible\"\nqty.#rawValue = 9\nConcat(page1.#presence, qty.#rawValue)");
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("invisible9"));
+        assert_eq!(
+            out.effects,
+            vec![
+                XfaEffect::SetPresence { som: "form1[0].page1[0]".into(), presence: "invisible".into() },
+                XfaEffect::SetValue { som: "form1[0].page1[0].qty[0]".into(), value: "9".into() },
+            ]
+        );
+        for script in ["page1.#name = \"oops\"", "page1.#qty = 99", "page1.#qty", "page1.#field"] {
+            let out = run(script);
+            assert!(out.error.is_some(), "{script}: {out:?}");
+            assert!(out.effects.is_empty(), "{script}: {out:?}");
+        }
+        let ordinary = run("page1.qty = 6\npage1.qty");
+        assert_eq!(ordinary.result.as_deref(), Some("6"));
+
+        root.children[0].props = std::sync::Arc::new(XfaProps { attrs: vec![("x".into(), "a".repeat((1 << 20) + 1))], ..Default::default() });
+        let oversized = run_formcalc("page1.#x", &event, &XfaDoc::default(), &root, Limits::default());
+        assert!(oversized.error.as_deref().is_some_and(|e| e.contains("string is too long")), "{oversized:?}");
+    }
+
     /// `xfa.layout.sheet` and `sheetCount` give what the JavaScript ones give.
     #[test]
     fn the_sheet_is_the_page_on_screen() {

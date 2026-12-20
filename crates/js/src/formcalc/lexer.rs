@@ -18,7 +18,7 @@ pub(super) struct Token {
     pub(super) line: usize,
 }
 
-const OPS: [&str; 20] = ["<=", ">=", "==", "<>", "..", "(", ")", "[", "]", ".", ",", "=", "<", ">", "+", "-", "*", "/", "&", "|"];
+const OPS: [&str; 21] = ["<=", ">=", "==", "<>", "..", ".#", "(", ")", "[", "]", ".", ",", "=", "<", ">", "+", "-", "*", "/", "&", "|"];
 
 pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = src.chars().collect();
