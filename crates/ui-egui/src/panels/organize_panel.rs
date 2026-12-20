@@ -108,13 +108,13 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let can_delete = editable && targets.len() < n;
     Row::new().show(ui, |ui, _| {
         let buttons = [
-            ("rotate-ccw", "Rotate counterclockwise", editable),
-            ("rotate-cw", "Rotate clockwise", editable),
-            ("trash-2", "Delete pages (Delete)", can_delete),
-            ("file-output", "Extract pages to a new document", editable),
+            (IconId::new("rotate_ccw"), "Rotate counterclockwise", editable),
+            (IconId::new("rotate_cw"), "Rotate clockwise", editable),
+            (IconId::new("trash-2"), "Delete pages (Delete)", can_delete),
+            (IconId::new("file-output"), "Extract pages to a new document", editable),
         ];
         for (at, (icon, label, enabled)) in buttons.into_iter().enumerate() {
-            if !IconButton::new(IconId::new(icon)).label(tl!(label).to_owned()).enabled(enabled).show(ui).clicked() {
+            if !IconButton::new(icon).label(tl!(label).to_owned()).enabled(enabled).show(ui).clicked() {
                 continue;
             }
             act = Some(match at {
@@ -138,6 +138,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         row("hash", "Bates numbering", Some(Act::Command("edit.bates")), true, false, false),
         row("square-dashed-mouse-pointer", "Set page boxes", Some(Act::Command("page.boxes")), true, false, true),
         row("crop", "Crop pages", Some(Act::Command("page.crop")), true, false, false),
+        row("maximize", "Scale pages", Some(Act::Command("page.scale")), true, false, false),
         row("presentation", "Page transitions", Some(Act::Command("page.transitions")), true, true, false),
         row("file-text", "Page templates", None, true, true, false),
         row("printer", "Print pages", Some(Act::Command("print.dialog")), true, false, false),

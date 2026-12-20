@@ -168,6 +168,8 @@ struct ScanTabState {
     pick: Option<PickId>,
     /// One key: a newer request replaces a waiting one.
     queue: JobQueue<u8, ScanDone>,
+    /// The queue has no lanes (the web): the tab runs the waiting scan itself, one per pass.
+    run_inline: bool,
     request: u64,
     view: CanvasView,
     /// Why the last photo was not used.
@@ -188,6 +190,10 @@ fn unfitted() -> CanvasView {
 }
 
 impl ScanTabState {
+    fn new(host: Arc<Host>, queue: JobQueue<u8, ScanDone>, run_inline: bool) -> Self {
+        Self { host, scan: None, preview: None, shown: None, pick: None, queue, run_inline, request: 0, view: unfitted(), error: None }
+    }
+
     /// Load a photo from `bytes`, keeping the previous photo and draft when they are no photo.
     fn load(&mut self, draft: &mut SignatureDraft, bytes: Result<Vec<u8>, String>) {
         let photo = bytes.and_then(|bytes| {
@@ -237,8 +243,8 @@ impl ScanTabState {
                     self.load(draft, Ok(bytes));
                 }
             }
-            // Save answers (a failed write, a download) never come to an open pick.
-            Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => {}
+            // Save answers (a saved file, a failed write, a download) never come to an open pick.
+            Picked::Cancelled | Picked::Unavailable(_) | Picked::Saved { .. } | Picked::Failed(_) | Picked::Downloaded(_) => {}
         }
     }
 
@@ -274,6 +280,19 @@ impl ScanTabState {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, draft: &mut SignatureDraft, dropped: Option<OsFile>) {
+        self.show_tab(ui, draft, dropped);
+        self.finish_pass();
+    }
+
+    /// The end of a pass, after its drawing asked for any scans. Without lanes (the web) the tab runs the waiting scan
+    /// itself (one key, so at most one waits); its wake asks for the next pass, whose `collect` takes the answer.
+    fn finish_pass(&self) {
+        if self.run_inline {
+            self.queue.run_inline(1);
+        }
+    }
+
+    fn show_tab(&mut self, ui: &mut egui::Ui, draft: &mut SignatureDraft, dropped: Option<OsFile>) {
         self.take_pick(draft);
         if let Some(file) = dropped {
             let bytes = self.file_bytes(file);
@@ -290,10 +309,10 @@ impl ScanTabState {
         Row::new().show(ui, |ui, _| {
             choose = clicked(&Button::new(tl!("Choose photo…")).icon(craft::behavior::IconId::new("camera")).show(ui));
             if self.scan.is_some() {
-                if clicked(&IconButton::new(craft::behavior::IconId::new("rotate-ccw")).label(tl!("Rotate counterclockwise")).show(ui)) {
+                if clicked(&IconButton::new(craft::behavior::IconId::new("rotate_ccw")).label(tl!("Rotate counterclockwise")).show(ui)) {
                     turn = Some(Turn::CounterClockwise);
                 }
-                if clicked(&IconButton::new(craft::behavior::IconId::new("rotate-cw")).label(tl!("Rotate clockwise")).show(ui)) {
+                if clicked(&IconButton::new(craft::behavior::IconId::new("rotate_cw")).label(tl!("Rotate clockwise")).show(ui)) {
                     turn = Some(Turn::Clockwise);
                 }
             }
@@ -392,7 +411,8 @@ impl ScanTabState {
 /// and sensitivity, and cleared on any change, so the pad's Apply waits for the result.
 pub(crate) fn tab(host: Arc<Host>, wake: Wake) -> impl FnMut(&mut egui::Ui, &mut SignatureDraft, craft::review::ui::ScanEvent) + Send + 'static {
     let queue = JobQueue::new(host.jobs_shared().clone(), wake, QueueOptions::default());
-    let mut state = ScanTabState { host, scan: None, preview: None, shown: None, pick: None, queue, request: 0, view: unfitted(), error: None };
+    // The web has no worker threads: its queue has no lanes, and the tab runs each scan itself.
+    let mut state = ScanTabState::new(host, queue, cfg!(target_arch = "wasm32"));
     move |ui, draft, event| match event {
         craft::review::ui::ScanEvent::Show(dropped) => state.show(ui, draft, dropped),
         craft::review::ui::ScanEvent::Clear => {
@@ -407,5 +427,65 @@ pub(crate) fn tab(host: Arc<Host>, wake: Wake) -> impl FnMut(&mut egui::Ui, &mut
             state.view = unfitted();
             state.error = None;
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use craft::host::{AppInfo, ManualJobs};
+
+    use super::*;
+
+    /// A photo of a signature: two dark strokes on light paper, as a PNG file.
+    fn signature_photo() -> image::ImageResult<Vec<u8>> {
+        let paper = image::RgbImage::from_fn(400, 200, |x, y| {
+            let ink = ((40..130).contains(&x) && (95..100).contains(&y)) || ((230..260).contains(&x) && (92..97).contains(&y));
+            image::Rgb(if ink { [30, 30, 30] } else { [225, 225, 225] })
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        paper.write_to(&mut out, image::ImageFormat::Png)?;
+        Ok(out.into_inner())
+    }
+
+    /// The Scan tab over a queue of `lanes` lanes on `jobs`, which run only when the test says, and whose wakes `wakes`
+    /// counts; the tab runs the waiting scan itself or not.
+    fn scan_tab(jobs: Arc<ManualJobs>, lanes: usize, run_inline: bool, wakes: Arc<AtomicUsize>) -> ScanTabState {
+        let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build());
+        let wake = Wake::new(move || {
+            wakes.fetch_add(1, Ordering::Relaxed);
+        });
+        let queue = JobQueue::new(jobs, wake, QueueOptions { lanes, name: "signature-scan", ..QueueOptions::default() });
+        ScanTabState::new(host, queue, run_inline)
+    }
+
+    /// On the web the queue has no lanes and nothing else runs its jobs: the pass that takes a photo runs its scan, the
+    /// scan asks for the next pass, and that pass gives the pad the cleaned signature.
+    #[test]
+    fn a_scan_with_no_lanes_is_run_by_the_tab() {
+        let (jobs, wakes) = (Arc::new(ManualJobs::new()), Arc::new(AtomicUsize::new(0)));
+        let mut state = scan_tab(jobs, 0, true, wakes.clone());
+        let mut draft = SignatureDraft::default();
+        state.load(&mut draft, Ok(signature_photo().unwrap()));
+        state.finish_pass();
+        assert!(wakes.load(Ordering::Relaxed) > 0, "the scan asks for the pass that shows it");
+        state.collect(&mut draft);
+        assert!(draft.image.is_some(), "the pad gets the cleaned signature");
+    }
+
+    /// On the desktop the tab runs no scan itself: a lane does, and its answer reaches the pad.
+    #[test]
+    fn a_scan_with_lanes_runs_on_a_lane() {
+        let (jobs, wakes) = (Arc::new(ManualJobs::new()), Arc::new(AtomicUsize::new(0)));
+        let mut state = scan_tab(jobs.clone(), 1, false, wakes);
+        let mut draft = SignatureDraft::default();
+        state.load(&mut draft, Ok(signature_photo().unwrap()));
+        state.finish_pass();
+        state.collect(&mut draft);
+        assert!(draft.image.is_none(), "the pass ran no scan while the lane waits");
+        jobs.run_all();
+        state.collect(&mut draft);
+        assert!(draft.image.is_some(), "the lane's scan reaches the pad");
     }
 }
