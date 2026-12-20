@@ -398,7 +398,7 @@ impl Walk<'_> {
             let entries = res.get(category).map(|d| held(doc, d));
             let Some(entries) = entries.as_deref().and_then(Object::as_dict) else { continue };
             // With `only`, look its names up, so the cost follows the content, not the dictionary.
-            // Lazy: entries are taken one at a time, so none is read once the budget is spent.
+            // Lazy: entries are taken one at a time, so at most one entry past the budget is read.
             let picked: Box<dyn Iterator<Item = &Object> + '_> = match only {
                 Some(only) => Box::new(only.iter().filter_map(|k| entries.get(k.as_slice()))),
                 None => Box::new(entries.iter().map(|(_, v)| v)),
@@ -415,8 +415,8 @@ impl Walk<'_> {
         }
     }
 
-    /// Read `entries` of a resource `category`; true while within the budget, false once it is spent with nothing more
-    /// taken from `entries`.
+    /// Read `entries` of a resource `category`; true while within the budget, false once it is spent. At most one
+    /// entry is taken from `entries` after the budget runs out.
     fn read_entries<'o>(&mut self, category: &[u8], depth: usize, entries: impl Iterator<Item = &'o Object>) -> bool {
         for v in entries {
             if self.visits >= MAX_VISITS {
