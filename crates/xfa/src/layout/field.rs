@@ -55,9 +55,20 @@ impl Layouter<'_> {
         if let (Some(cr), Some(cap)) = (cap_rect, &f.caption)
             && cap.presence == Presence::Visible
         {
-            let font = fctx.font.apply(&cap.font);
-            let para = ctx.para.apply(&cap.para);
-            self.draw_value_text(&cap.value, cr, &font, &para, &ctx.som)?;
+            match &cap.value {
+                Value::Image { content_type, data, .. } => {
+                    if crate::image::size(data).is_none() {
+                        self.warn_once("an image caption has no readable picture; it is left out");
+                    } else if cr.w > 0.0 && cr.h > 0.0 {
+                        self.draw_image(data, content_type, cr)?;
+                    }
+                }
+                value => {
+                    let font = fctx.font.apply(&cap.font);
+                    let para = ctx.para.apply(&cap.para);
+                    self.draw_value_text(value, cr, &font, &para, &ctx.som)?;
+                }
+            }
         }
         let som_path = || {
             if fctx.som.is_empty() {
