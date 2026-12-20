@@ -264,7 +264,7 @@ pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     if MASKS.iter().any(|k| s.dict.contains(k)) && data_elsewhere(doc, s) {
         return Err(());
     }
-    let Some(image) = decode_and_clear(doc, s, ctm, rects, budget).ok_or(())? else { return Ok(None) };
+    let Some(image) = decode_and_clear(doc, s, ctm, rects, budget, false).ok_or(())? else { return Ok(None) };
     let mut masks = Vec::new();
     for key in MASKS {
         let Some(entry) = s.dict.get(key) else { continue };
@@ -277,7 +277,7 @@ pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
                 if !data_elsewhere(doc, m)
                     && !MASKS.iter().any(|k| m.dict.get(k).is_some_and(|e| !matches!(&*crate::globals::followed(doc, e), Object::Null))) =>
             {
-                if let Some(copy) = decode_and_clear(doc, m, ctm, rects, budget).ok_or(())? {
+                if let Some(copy) = decode_and_clear(doc, m, ctm, rects, budget, key == b"SMask").ok_or(())? {
                     masks.push((key, copy));
                 }
             }
@@ -335,7 +335,14 @@ fn int_entry(doc: &Document, dict: &Dict, key: &[u8]) -> Option<i64> {
     crate::globals::followed(doc, dict.get(key)?).as_int()
 }
 
-fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
+fn decode_and_clear(
+    doc: &Document,
+    s: &Stream,
+    ctm: &Matrix,
+    rects: &[[f64; 4]],
+    budget: &mut ImageBudget,
+    soft_mask: bool,
+) -> Option<Option<Stream>> {
     let (is_fax, is_jbig2, is_dct) = filters(s)?;
     // Group 3 on bytes is removed whole for now. The decoder reads it by its end-of-line codes
     // when the data starts with one, but PdfCraft's renderer draws such rows (the fill ending
@@ -391,12 +398,13 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     }
     data.truncate(bytes);
     // Image masks: a sample of 0 paints unless /Decode is [1 0]; cleared samples must not paint.
-    let clear_bit = if mask {
+    // A soft mask is the other way round: a sample of 0 is transparent unless /Decode is [1 0].
+    let clear_bit = if mask || soft_mask {
         // The array, and its first number, given by reference too, through any references.
         let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
         let first = decode.as_deref().and_then(Object::as_array).and_then(|d| d.first()).map(|v| crate::globals::followed(doc, v));
         let inverted = first.as_deref().and_then(Object::as_f64) == Some(1.0);
-        !inverted
+        inverted != mask
     } else {
         false
     };

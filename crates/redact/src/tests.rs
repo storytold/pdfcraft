@@ -6995,8 +6995,11 @@ fn cleared_mask(doc: &Document, key: &[u8]) -> Option<Vec<u8>> {
 /// the mark, at their own resolutions, instead of the whole picture being removed.
 #[test]
 fn a_partly_covered_image_with_a_soft_mask_keeps_its_uncovered_part() {
-    // A mask of the image's resolution, and one of twice it.
-    for (mask, cleared) in [("/Width 2 /Height 1", vec![0, 201]), ("/Width 4 /Height 1", vec![0, 202, 203, 204])] {
+    // A mask of the image's resolution, one of twice it, and one whose samples are read the other
+    // way round (`/Decode [1 0]`), where the transparent value is the highest.
+    for (mask, cleared) in
+        [("/Width 2 /Height 1", vec![0, 201]), ("/Width 4 /Height 1", vec![0, 202, 203, 204]), ("/Width 2 /Height 1 /Decode [1 0]", vec![255, 201])]
+    {
         let data = if mask.contains("/Width 2") { vec![200, 201] } else { vec![200, 202, 203, 204] };
         let mut doc = one_page(
             b"q 200 0 0 100 0 0 cm /Im Do Q",
