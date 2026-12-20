@@ -130,6 +130,8 @@ pub struct FieldProps {
     /// turns the annotation relative to the page, and its `/Rect` stays in default user space), so
     /// a tall field turned 90 degrees holds text running up its long side.
     pub rotation: Option<(usize, i64)>,
+    /// Apply a quadrant rotation to every widget of the field.
+    pub rotation_all: Option<i64>,
 }
 
 /// A [`FormError::Invalid`] with message `m`.

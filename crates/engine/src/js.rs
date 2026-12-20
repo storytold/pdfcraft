@@ -327,6 +327,8 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         FieldKind::CheckBox | FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on_state.clone()).map(|o| (o.clone(), o)).collect(),
         _ => f.options.clone(),
     };
+    s.widget_rotation = f.widgets.first().map(|w| w.rotation);
+    s.rotation_mixed = f.widgets.iter().any(|w| Some(w.rotation) != s.widget_rotation);
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
@@ -416,6 +418,7 @@ fn changes(
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
                 display: (a.display != b.display).then_some(a.display),
+                rotation: (a.widget_rotation != b.widget_rotation || (a.rotation_written && b.rotation_mixed)).then_some(a.widget_rotation).flatten(),
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
@@ -437,6 +440,7 @@ fn changes(
                 || c.text_color.is_some()
                 || c.fill_color.is_some()
                 || c.rect.is_some()
+                || c.rotation.is_some()
                 || c.stroke_color.is_some()
                 || c.text_size.is_some()
                 || c.line_width.is_some()
@@ -1261,6 +1265,7 @@ impl Session {
                 required,
                 display,
                 rect,
+                rotation,
                 stroke_color,
                 text_size,
                 line_width,
@@ -1277,6 +1282,7 @@ impl Session {
                 || required.is_some()
                 || display.is_some()
                 || rect.is_some()
+                || rotation.is_some()
                 || stroke_color.is_some()
                 || text_size.is_some()
                 || line_width.is_some()

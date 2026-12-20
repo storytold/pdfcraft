@@ -186,6 +186,27 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let rotation_get = getter!(ctx, n, |f, _c| f.widget_rotation.map_or_else(JsValue::undefined, |degrees| JsValue::from(degrees as f64)));
+    let rotation_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            let degrees = arg(args, 0).to_number(c)?;
+            if !matches!(degrees, 0.0 | 90.0 | 180.0 | 270.0) {
+                return Err(error("rotation must be 0, 90, 180 or 270 degrees"));
+            }
+            if read(c, name)?.widget_rotation.is_none() {
+                return Err(error("rotation requires a field with a widget"));
+            }
+            if host(c)?.borrow().event_name == "Format" {
+                return Err(error("rotation is not available in a Format event"));
+            }
+            write(c, name, |f| {
+                f.widget_rotation = Some(degrees as i64);
+                f.rotation_written = true;
+            })?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let rect_get = getter!(ctx, n, |f, c| f.rect.map_or_else(JsValue::undefined, |r| JsArray::from_iter(r.map(JsValue::from), c).into()));
     let rect_set = {
         /// Validate finite ordered rectangle coordinates while permitting zero-sized script overlays.
@@ -384,6 +405,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
+        .accessor(js_string!("rotation"), Some(rotation_get), Some(rotation_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
         .function(get_item_at, js_string!("getItemAt"), 2)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)

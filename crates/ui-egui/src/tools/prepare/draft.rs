@@ -298,6 +298,7 @@ impl FieldDraft {
                 (self.widget, [x, y, x + w.max(4.0), y + h.max(4.0)])
             }),
             rotation: (self.rotation != o.rotation).then_some((self.widget, self.rotation)),
+            rotation_all: None,
             look: (self.look != o.look).then_some(self.look).flatten(),
             appearance: None,
             check_style: (self.check_style != o.check_style).then_some(self.check_style).flatten(),
