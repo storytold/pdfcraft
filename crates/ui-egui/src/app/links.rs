@@ -44,6 +44,7 @@ impl PdfCraftApp {
             stamp,
             input: open_worker::Input::RemotePath(std::path::PathBuf::from(path)),
             zone: None,
+            attachment_zone: None,
             password: None,
             activate: true,
             after_open: Some(destination),

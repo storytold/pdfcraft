@@ -216,6 +216,8 @@ struct PendingOpen {
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
     target_group: Option<last_session::OpenGroup>,
+    /// The zone the tab records when the bytes are an attachment's (#7888).
+    attachment_zone: Option<Vec<u8>>,
 }
 
 /// A named destination being looked up in a document.

@@ -51,6 +51,11 @@ const BY_ANNOTATION: f32 = 175.0;
 /// One page with `inner.pdf` and `notes.txt` in the EmbeddedFiles name tree, a file attachment
 /// annotation (index 0, `/NM (att-1)`) holding `inner.pdf` too, and a GoToE link per case.
 fn fixture() -> Vec<u8> {
+    fixture_embedding(&inner())
+}
+
+/// [`fixture`] with `inner` as `inner.pdf`.
+fn fixture_embedding(inner: &[u8]) -> Vec<u8> {
     let links = [
         (TO_PAGE_3, "<< /S /GoToE /T << /R /C /N (inner.pdf) >> /D [2 /Fit] /NewWindow true >>"),
         (PARENT, "<< /S /GoToE /T << /R /P >> /D [0 /Fit] >>"),
@@ -64,7 +69,7 @@ fn fixture() -> Vec<u8> {
         b"<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(inner.pdf) 6 0 R (notes.txt) 7 0 R] >> >> >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".to_vec(),
         format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", annots.join(" ")).into_bytes(),
-        stream("/Type /EmbeddedFile /Subtype /application#2Fpdf", &inner()),
+        stream("/Type /EmbeddedFile /Subtype /application#2Fpdf", inner),
         stream("/Type /EmbeddedFile /Subtype /text#2Fplain", b"just some notes"),
         b"<< /Type /Filespec /F (inner.pdf) /UF (inner.pdf) /EF << /F 4 0 R >> >>".to_vec(),
         b"<< /Type /Filespec /F (notes.txt) /UF (notes.txt) /EF << /F 5 0 R >> >>".to_vec(),
@@ -79,16 +84,16 @@ fn fixture() -> Vec<u8> {
 }
 
 fn harness() -> Harness<'static, PdfCraftApp> {
-    harness_from(None)
+    harness_from(None, fixture())
 }
 
-/// [`harness`], the document opened as the file at `path` when given.
-fn harness_from(path: Option<String>) -> Harness<'static, PdfCraftApp> {
+/// [`harness`] over `bytes`, opened as the file at `path` when given.
+fn harness_from(path: Option<String>, bytes: Vec<u8>) -> Harness<'static, PdfCraftApp> {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
-        app.open_bytes(&egui::Context::default(), "outer.pdf", path, fixture()).unwrap();
+        app.open_bytes(&egui::Context::default(), "outer.pdf", path, bytes).unwrap();
         app.set_option(&egui::Context::default(), "left", "closed").unwrap();
         app.set_option(&egui::Context::default(), "panel", "none").unwrap();
         app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
@@ -166,11 +171,35 @@ fn an_embedded_go_to_links_pdf_carries_its_documents_zone() {
     std::fs::write(&file, fixture()).unwrap();
     let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/outer.pdf\r\n";
     std::fs::write(format!("{}:Zone.Identifier", file.display()), zone).unwrap();
-    let mut h = harness_from(Some(file.to_string_lossy().into_owned()));
+    let mut h = harness_from(Some(file.to_string_lossy().into_owned()), fixture());
     click(&mut h, TO_PAGE_3);
     assert_eq!(h.state().views.len(), 2, "{:?}", toast(&h));
     let inner = h.state().views[1].id;
     assert_eq!(h.state().attachment_zone(inner), Some(zone.as_bytes()), "the embedded PDF's tab carries the document's zone");
+    drop(h);
+    let _ = std::fs::remove_file(file);
+}
+
+/// Windows: an embedded PDF that needs a password records the document's zone once it is
+/// unlocked, as one that needs none does at once, so what it writes then is marked too (#7888).
+#[cfg(windows)]
+#[test]
+fn an_embedded_pdf_unlocked_with_its_password_carries_its_documents_zone() {
+    let outer = fixture_embedding(&crate::editing::encrypted(inner(), pdfcraft_cos::Algorithm::Aes256, "inner-pw", "inner-owner", -1));
+    let file = std::env::temp_dir().join(format!("pdfcraft-gotoe-zone-locked-{}.pdf", std::process::id()));
+    std::fs::write(&file, &outer).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/outer.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", file.display()), zone).unwrap();
+    let mut h = harness_from(Some(file.to_string_lossy().into_owned()), outer);
+    click(&mut h, TO_PAGE_3);
+    crate::support::wait_until(&mut h, "the embedded PDF's password prompt", |app| {
+        app.password_prompt.as_ref().is_some_and(|p| p.name == "inner.pdf")
+    });
+    let ctx = h.ctx.clone();
+    h.state_mut().submit_password(&ctx, Some("inner-pw".into()));
+    crate::support::wait_until(&mut h, "the unlocked embedded PDF", |app| app.views.len() == 2 && app.password_prompt.is_none());
+    let inner = h.state().views[1].id;
+    assert_eq!(h.state().attachment_zone(inner), Some(zone.as_bytes()), "the unlocked tab carries the document's zone");
     drop(h);
     let _ = std::fs::remove_file(file);
 }

@@ -285,6 +285,7 @@ impl PdfCraftApp {
             ready: None,
             reopen: false,
             target_group: request.target_group,
+            attachment_zone: request.attachment_zone,
         });
         self.refresh_opening_notice();
         token
@@ -411,6 +412,9 @@ impl PdfCraftApp {
                     pending.activate,
                 ) {
                     Ok(id) => {
+                        if let Some(zone) = pending.attachment_zone {
+                            self.attachment_zones.insert(id, zone);
+                        }
                         if let Some(idx) = self.views.iter().position(|v| v.id == id) {
                             self.attach_tab_to_target_group(idx, pending.target_group);
                         }
@@ -453,6 +457,7 @@ impl PdfCraftApp {
                         bytes,
                         stamp: pending.stamp,
                         zone,
+                        attachment_zone: pending.attachment_zone,
                         error: password_error,
                         activate: pending.activate,
                         recovered: pending.recovered,
@@ -498,6 +503,8 @@ impl PdfCraftApp {
                     stamp,
                     #[cfg(not(target_arch = "wasm32"))]
                     zone,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    attachment_zone: None,
                     error,
                     activate,
                     recovered: None,
@@ -759,8 +766,13 @@ impl PdfCraftApp {
         let _ = doc;
         let before = self.views.len();
         self.open_bytes(ctx, name, None, bytes)?;
-        // Opening bytes adds their tab at once (unless a password is asked for first).
+        // Opening bytes adds their tab at once, unless a password is asked for first: then the
+        // prompt holds the zone, and the tab records it once unlocked.
         if self.views.len() <= before {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.is_none() && p.name == name) {
+                prompt.attachment_zone = zone;
+            }
             return Ok(None);
         }
         let Some(id) = self.views.last().map(|v| v.id) else { return Ok(None) };
@@ -1034,6 +1046,7 @@ impl PdfCraftApp {
                 stamp: p.stamp,
                 input: open_worker::Input::Bytes(p.bytes.clone()),
                 zone: p.zone.clone(),
+                attachment_zone: p.attachment_zone.clone(),
                 password: Some(pw),
                 activate: p.activate,
                 after_open: p.after_open.clone(),
@@ -1268,6 +1281,7 @@ impl PdfCraftApp {
             stamp,
             input: open_worker::Input::Path(std::path::PathBuf::from(path)),
             zone: None,
+            attachment_zone: None,
             password: None,
             activate: true,
             after_open,

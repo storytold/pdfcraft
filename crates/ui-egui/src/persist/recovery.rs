@@ -235,6 +235,7 @@ impl PdfCraftApp {
                 stamp: None,
                 input: crate::open_worker::Input::Recovery(entry.path.clone()),
                 zone: None,
+                attachment_zone: None,
                 password: None,
                 activate: true,
                 after_open: None,

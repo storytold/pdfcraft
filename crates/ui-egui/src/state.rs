@@ -305,6 +305,10 @@ pub struct PasswordPrompt {
     /// whatever happened to the file meanwhile. `None` when not read then.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) zone: Option<crate::app::ReadZone>,
+    /// The bytes are a PDF attachment's (#7888): the zone its tab records once unlocked, as an
+    /// attachment that needs no password records it at once.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) attachment_zone: Option<Vec<u8>>,
     pub error: Option<String>,
     /// A late startup file must stay in the background even after it is unlocked.
     pub(crate) activate: bool,
@@ -330,6 +334,8 @@ pub(crate) struct OpenRequest {
     pub(crate) input: open_worker::Input,
     /// The file's Mark-of-the-Web when it was read with bytes the request holds (`Input::Bytes`).
     pub(crate) zone: Option<crate::app::ReadZone>,
+    /// The zone the document's tab records when the bytes are an attachment's (#7888).
+    pub(crate) attachment_zone: Option<Vec<u8>>,
     pub(crate) password: Option<zeroize::Zeroizing<String>>,
     pub(crate) activate: bool,
     pub(crate) after_open: Option<pdfcraft_render::RemoteDestination>,
