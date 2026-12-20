@@ -1933,6 +1933,38 @@ mod formcalc {
         assert_eq!(calc(r#"UnitValue("1in", "points")"#), "72");
     }
 
+    #[test]
+    fn financial_builtins_preserve_null_inputs_and_cash_flow_positions() {
+        // Every financial function has mandatory numeric arguments.
+        for (name, args) in [
+            ("FV", &["100", "0.01", "12"][..]),
+            ("PV", &["100", "0.01", "12"][..]),
+            ("Pmt", &["10000", "0.01", "12"][..]),
+            ("Rate", &["200", "100", "12"][..]),
+            ("Term", &["100", "0.01", "2000"][..]),
+            ("CTerm", &["0.01", "200", "100"][..]),
+            ("Apr", &["10000", "900", "12"][..]),
+            ("IPmt", &["10000", "0.12", "900", "1", "2"][..]),
+            ("PPmt", &["10000", "0.12", "900", "1", "2"][..]),
+            ("NPV", &["0.1", "100", "50"][..]),
+        ] {
+            for index in 0..args.len() {
+                let mut missing = args.to_vec();
+                missing[index] = if index % 2 == 0 { "null" } else { "total" };
+                let script = format!("{name}({}) == null", missing.join(", "));
+                assert_eq!(calc(&script), "1", "{script}");
+            }
+        }
+        assert_eq!(calc("NPV(0.1, table.row[0].amount, null, table.row[1].amount) == null"), "1");
+        assert_eq!(calc("table.row[1].amount = null\nNPV(0.1, table.row[*].amount) == null"), "1");
+        assert_eq!(calc(r#"NPV(0.1, xfa.resolveNodes("$form..missing[*]")) == null"#), "1");
+        // Zero is a real cash flow and takes up its own period.
+        assert_eq!(calc("Round(NPV(0.1, 100, 0, 100), 2)"), "166.04");
+        assert_eq!(calc("FV(100, 0, 12)"), "1200");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 1 endfunc Pmt(null, Inc(), Inc()) n"), "2");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 1 endfunc NPV(null, Inc(), Inc()) n"), "2");
+    }
+
     /// `Encode` for html and xml escapes the markup characters and writes every character past
     /// ASCII as a numeric character reference (XFA 3.3 p. 1124).
     #[test]
