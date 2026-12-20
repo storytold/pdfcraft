@@ -1883,6 +1883,45 @@ mod formcalc {
         assert_eq!(calc(r#"Num2Time(3661000)"#), "01:01:01");
     }
 
+    #[test]
+    fn date_and_time_builtins_keep_null_distinct_from_omitted_arguments() {
+        for script in [
+            "Date2Num(total)",
+            "IsoDate2Num(null)",
+            "Num2Date(total)",
+            "Time2Num(null)",
+            "IsoTime2Num(total)",
+            "Num2Time(null)",
+            "Num2GMTime(total)",
+            "Date2Num(\"2024-02-29\", null)",
+            "Date2Num(\"2024-02-29\", \"YYYY-MM-DD\", total)",
+            "Num2Date(1, null)",
+            "Num2Date(1, \"YYYY-MM-DD\", null)",
+            "Time2Num(\"01:00:00\", null)",
+            "Time2Num(\"01:00:00\", \"HH:MM:SS\", total)",
+            "Num2Time(1000, null)",
+            "Num2Time(1000, \"HH:MM:SS\", null)",
+            "Num2GMTime(1000, null)",
+            "Num2GMTime(1000, \"HH:MM:SS\", total)",
+            "LocalDateFmt(null)",
+            "LocalDateFmt(1, total)",
+            "TimeFmt(total)",
+            "TimeFmt(1, null)",
+            "LocalTimeFmt(null)",
+            "LocalTimeFmt(1, total)",
+        ] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"Date2Num("") == null"#), "0");
+        assert_eq!(calc(r#"IsoDate2Num("bad date")"#), "0");
+        assert_eq!(calc("DateFmt(null) == DateFmt()"), "1");
+        assert_eq!(calc("LocalDateFmt() == null"), "0");
+        assert_eq!(calc("TimeFmt() == null"), "0");
+        assert_eq!(calc("LocalTimeFmt() == null"), "0");
+        assert_eq!(calc("Num2Time(0)"), "00:00:00");
+        assert_eq!(calc("var n = 0 func Inc() do n = n + 1 \"YYYY-MM-DD\" endfunc Date2Num(null, Inc(), Inc()) n"), "2");
+    }
+
     fn assert_financial_and_unit_builtins() {
         assert_eq!(calc("Round(Pmt(10000, 0.01, 12), 2)"), "888.49");
         assert_eq!(calc("Round(FV(100, 0.01, 12), 2)"), "1268.25");
