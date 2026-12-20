@@ -67,6 +67,7 @@ fn copy_value_fields(dst: &mut SignatureInfo, src: &SignatureInfo) {
 /// Cryptographically verified signature material before chain, trust, and change checks.
 struct VerifiedSignature<'a> {
     covered: usize,
+    signed_v: &'a Dict,
     certificate: Certificate,
     embedded: &'a [Certificate],
     cms_time: Option<Time>,
@@ -199,7 +200,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         validate_doc_timestamp(context, v);
         return;
     }
-    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, value_ref, value_cache } = context;
+    let SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, value_ref, mut value_cache } = context;
     let fill_metadata = |d_doc: &Document, d_v: &Dict, info: &mut SignatureInfo| {
         info.date = text(d_doc, d_v, b"M");
         info.reason = text(d_doc, d_v, b"Reason");
@@ -282,21 +283,22 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         return;
     }
+    let cache_early = |vc: &mut Option<&mut HashMap<(ObjRef, usize), ValueCheck>>, info: &SignatureInfo| {
+        if let (Some(key), Some(vc)) = (cache_key, vc.as_deref_mut()) {
+            vc.insert(key, ValueCheck::Early(Box::new(info.clone())));
+        }
+    };
     let sd = match SignedData::parse(&contents) {
         Ok(sd) => sd,
         Err(SignError::Unsupported(e)) => {
             unsupported(info, &e);
-            if let (Some(key), Some(vc)) = (cache_key, value_cache) {
-                vc.insert(key, ValueCheck::Early(Box::new(info.clone())));
-            }
+            cache_early(&mut value_cache, info);
             return;
         }
         // What the reader made of it goes in as it stands: it is a developer's detail, not a sentence.
         Err(e) => {
             invalid(info, Detail::of("The signature could not be read ({}).", Fill::Reason(e.to_string())));
-            if let (Some(key), Some(vc)) = (cache_key, value_cache) {
-                vc.insert(key, ValueCheck::Early(Box::new(info.clone())));
-            }
+            cache_early(&mut value_cache, info);
             return;
         }
     };
@@ -362,7 +364,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         // adbe.pkcs7.sha1: the document's SHA-1 digest is the signed content.
         Some(c) => {
             if *c != cache.digest(DigestAlg::Sha1, bytes, l0, o1, covered) {
-                return invalid(info, Detail::plain("The document has been altered or corrupted since the signature was applied."));
+                invalid(info, Detail::plain("The document has been altered or corrupted since the signature was applied."));
+                cache_early(&mut value_cache, info);
+                return;
             }
             s.digest.digest(&[c])
         }
@@ -375,20 +379,21 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         match s.content_type.as_deref() {
             Some(crate::cms::DATA) => {}
             Some(_) => {
-                return invalid(
+                invalid(
                     info,
                     Detail::plain("The signature's signed attributes name a content type other than data, so it is not a signature of the document."),
                 );
+                cache_early(&mut value_cache, info);
+                return;
             }
             None => {
                 info.details.push(Detail::plain("The signature's signed attributes have no content type, which CMS requires; it was read anyway."))
             }
         }
         if s.message_digest.is_none() {
-            return invalid(
-                info,
-                Detail::plain("The signature's signed attributes have no message digest, so the signature does not cover the document."),
-            );
+            invalid(info, Detail::plain("The signature's signed attributes have no message digest, so the signature does not cover the document."));
+            cache_early(&mut value_cache, info);
+            return;
         }
     }
     // A PDF signature signs data: the document, or (adbe.pkcs7.sha1) its digest. A content-type
@@ -396,15 +401,21 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     // `eContentType`; without that attribute, `eContentType` is the only place that says so.
     if sd.econtent_type != crate::cms::DATA {
         let why = SignError::Malformed("CMS: the encapsulated content is not data".into());
-        return invalid(info, Detail::of("The signature could not be read ({}).", Fill::Reason(why.to_string())));
+        invalid(info, Detail::of("The signature could not be read ({}).", Fill::Reason(why.to_string())));
+        cache_early(&mut value_cache, info);
+        return;
     }
     if let Some(md) = &s.message_digest
         && *md != content_digest
     {
-        return invalid(info, Detail::plain("The document has been altered or corrupted since the signature was applied."));
+        invalid(info, Detail::plain("The document has been altered or corrupted since the signature was applied."));
+        cache_early(&mut value_cache, info);
+        return;
     }
     let Some(cert) = sd.signer_certificate().cloned() else {
-        return invalid(info, Detail::plain("The signer's certificate is not in the signature."));
+        invalid(info, Detail::plain("The signer's certificate is not in the signature."));
+        cache_early(&mut value_cache, info);
+        return;
     };
     let signed_with = s.scheme_digest.unwrap_or(s.digest);
     info.algorithm = Some(match sd.content {
@@ -431,7 +442,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
         }
         Ok(false) => {
             info.certificate = Some(cert);
-            return invalid(info, Detail::plain("The signature value does not match the signer's certificate: the signature is corrupt."));
+            invalid(info, Detail::plain("The signature value does not match the signer's certificate: the signature is corrupt."));
+            cache_early(&mut value_cache, info);
+            return;
         }
         Err(SignError::Unsupported(e)) => {
             info.certificate = Some(cert);
@@ -439,16 +452,27 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
             if refused {
                 info.status = Status::Invalid;
             }
+            cache_early(&mut value_cache, info);
             return;
         }
         Err(e) => {
             info.certificate = Some(cert);
-            return invalid(info, Detail::of("The signature could not be checked ({}).", Fill::Reason(e.to_string())));
+            invalid(info, Detail::of("The signature could not be checked ({}).", Fill::Reason(e.to_string())));
+            cache_early(&mut value_cache, info);
+            return;
         }
     }
     let recorded = finish_validation(
         SignatureValidation { doc, bytes, trust, field, stamp_ref, info: &mut *info, cache, value_ref, value_cache: None },
-        VerifiedSignature { covered, certificate: cert, embedded: &sd.certificates, cms_time: s.signing_time, unverified_time, refused },
+        VerifiedSignature {
+            covered,
+            signed_v: &sig_v,
+            certificate: cert,
+            embedded: &sd.certificates,
+            cms_time: s.signing_time,
+            unverified_time,
+            refused,
+        },
     );
     if let (Some(key), Some(vc)) = (cache_key, value_cache) {
         vc.insert(key, recorded);
@@ -459,7 +483,7 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
 /// against the certificate's validity, and what later revisions changed.
 fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) -> ValueCheck {
     let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
-    let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time, refused: sig_refused } = verified;
+    let VerifiedSignature { covered, signed_v, certificate: cert, embedded, cms_time, unverified_time, refused: sig_refused } = verified;
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
@@ -484,19 +508,19 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         Modification::None
     } else {
         // The permissions are the signed revision's: a later one can rewrite `/P` (#1788) or the
-        // catalog's `/Perms`. This signature is the one whose byte range ends that revision. A
-        // revision that holds no such signature does not say which permissions apply, so what
-        // came after it is judged as when the revision cannot be read: not permitted.
+        // catalog's `/Perms`. A revision that holds no signature ending at `covered` does not say
+        // which permissions apply, so what came after it is judged as when the revision cannot be
+        // read: not permitted. When it does, certification comes from this signature's own
+        // matched dictionary `signed_v`, never from another field that happens to end there.
         let old = cache.revision(doc, bytes, covered);
-        let ending_v = old.as_ref().and_then(|old| {
-            sig_fields(old).into_iter().find_map(|f| {
-                let v = f.signature(old)?;
-                nums(old, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64).then_some(v)
-            })
+        let has_ending = old.as_ref().is_some_and(|old| {
+            sig_fields(old)
+                .into_iter()
+                .any(|f| f.signature(old).is_some_and(|v| nums(old, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64)))
         });
-        match (old, ending_v) {
-            (Some(old), Some(v)) => {
-                set_certification(&old, &v, info);
+        match old {
+            Some(old) if has_ending => {
+                set_certification(&old, signed_v, info);
                 classify_changes(doc, Some(old), info.certify)
             }
             _ => classify_changes(doc, None, info.certify),
@@ -1051,6 +1075,6 @@ fn validate_x509_rsa_sha1(
     info.details.extend(DigestAlg::Sha1.weakness().map(Detail::plain));
     finish_validation(
         SignatureValidation { doc, bytes, trust, field, stamp_ref, info, cache, value_ref, value_cache: None },
-        VerifiedSignature { covered, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None, refused: false },
+        VerifiedSignature { covered, signed_v: v, certificate: cert, embedded: &certs, cms_time: None, unverified_time: None, refused: false },
     )
 }

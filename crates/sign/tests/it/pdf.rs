@@ -4153,6 +4153,37 @@ fn shared_signature_value_is_judged_per_field_regardless_of_fields_order() {
     }
 }
 
+/// An earlier signature field in the signed revision whose non-certifying `/V` has a `/ByteRange`
+/// ending at the same byte offset must not clear a genuine P=1 certification signature's `certify`.
+#[test]
+fn earlier_decoy_ending_at_same_length_does_not_clear_certification() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let base_with_decoy = |end_len: usize| {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R 7 0 R] >>".to_vec(),
+            format!("<< /Type /Sig /ByteRange [0 0 0 {end_len:010}] >>").into_bytes(),
+            b"<< /Fields [7 0 R 6 0 R] /SigFlags 3 >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /Rect [150 20 280 70] /P 3 0 R /F 4 >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Decoy) /V 4 0 R /Rect [10 20 120 70] /P 3 0 R /F 4 >>".to_vec(),
+        ];
+        let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+        write_pdf(&refs)
+    };
+    let probe = pdfcraft_sign::sign(&open(&base_with_decoy(0)), &id, &SignOptions { certify: Some(1), ..opts() }).unwrap();
+    let certified = pdfcraft_sign::sign(&open(&base_with_decoy(probe.len())), &id, &SignOptions { certify: Some(1), ..opts() }).unwrap();
+    assert_eq!(certified.len(), probe.len());
+    let edited = edit_after(&certified, |doc| {
+        let root = doc.root().unwrap();
+        doc.update_dict(root, |c| c.set(b"Dummy".to_vec(), Object::Int(1))).unwrap();
+    });
+    let sig = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
+    assert_eq!(sig.certify, Some(1), "{:?}", sig.details);
+    assert_eq!(sig.status, Status::Invalid, "{:?}", sig.details);
+}
+
 #[test]
 fn the_catalogs_perms_do_not_change_under_no_changes() {
     // /Perms names the certification signature (DocMDP). Under P=1 nothing may change, so a later
