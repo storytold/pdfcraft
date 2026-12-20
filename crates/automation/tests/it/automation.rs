@@ -17421,6 +17421,10 @@ fn a_comment_body_takes_formatting_through_the_tools_and_keeps_it_when_saved() {
     ] {
         assert!(a.call("comment_edit", &json!({ "doc": reopened, "page": 1, "index": 1, "body": bad })).is_err());
     }
+    // `contents` and `body` both set the text, so one call takes only one of them.
+    let both = err(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "contents": "other", "body": [{ "text": "x" }] }));
+    assert!(both.to_string().contains("not both"), "{both}");
+    assert_eq!(ok(&mut a, "comment_list", json!({"doc": reopened}))["comments"][0]["contents"], "Bold and slanted2");
     // Missing or null script/color keep the defaults; only a wrong type is refused.
     ok(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "body": [{ "text": "plain", "script": null, "color": null }] }));
     assert_eq!(ok(&mut a, "comment_list", json!({"doc": reopened}))["comments"][0]["contents"], "plain");
@@ -17447,7 +17451,8 @@ fn a_text_box_lists_no_comment_body_and_keeps_its_contents_and_text_box_properti
     assert!(listed.get("body").is_none(), "{listed}");
     assert_eq!(listed["contents"], "Hello");
     assert_eq!(listed["border_shape"], "oval");
-    assert!(a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": 1, "body": [{ "text": "x" }] })).is_err());
+    let refused = err(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": 1, "body": [{ "text": "x" }] }));
+    assert!(refused.to_string().contains("text box"), "{refused}");
 }
 
 /// Encrypted with revision 4, whose crypt filter names AESV3 with a 16-byte key: it opens, but a

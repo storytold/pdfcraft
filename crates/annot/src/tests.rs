@@ -6505,3 +6505,50 @@ fn a_comment_body_reads_rich_text_kept_in_a_stream() {
     .unwrap();
     assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain("bold") }, Run::plain(" plain")]));
 }
+
+#[test]
+fn an_oversized_rich_text_is_refused_before_it_is_read() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    // The body ends early; only an empty tag's padding, which adds no text, makes it oversized.
+    let rc = |pad: usize| format!("<body><p><b>bold</b></p></body><br class=\"{}\"/>", "x".repeat(pad));
+    for (pad, readable) in [(16, true), (3 << 20, false)] {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text("bold"));
+            d.set(b"RC".to_vec(), PdfString::text(&rc(pad)));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap().is_some(), readable, "string padded by {pad}");
+        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), rc(pad).as_bytes())));
+        doc.update_dict(r, |d| d.set(b"RC".to_vec(), Object::Ref(stream))).unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap().is_some(), readable, "stream padded by {pad}");
+    }
+}
+
+#[test]
+fn a_comment_body_leaves_out_of_its_rich_text_what_xml_cannot_hold_and_still_reads_back() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let runs = [Run { bold: true, ..Run::plain("a\u{1}b\u{ffff}") }, Run::plain("\u{b}c")];
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let d = crate::lookup::annot_dict(&doc, r);
+    let rc = d.get(b"RC").and_then(Object::as_string).unwrap().to_text();
+    assert!(!rc.contains(['\u{1}', '\u{b}', '\u{ffff}']), "{rc:?}");
+    assert!(d.get(b"Contents").and_then(Object::as_string).unwrap().to_text().contains('\u{1}'));
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain("ab") }, Run::plain("c")]));
+}
+
+#[test]
+fn a_comment_body_without_text_clears_the_comment_like_empty_contents() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    set_rich_contents(&mut doc, 0, note, &[Run { bold: true, ..Run::plain("b") }], &meta("n")).unwrap();
+    for body in [&[][..], &[Run { bold: true, ..Run::plain("") }][..]] {
+        set_rich_contents(&mut doc, 0, note, body, &meta("n")).unwrap();
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        let d = crate::lookup::annot_dict(&doc, r);
+        assert!(d.get(b"Contents").is_none() && d.get(b"RC").is_none(), "{body:?}");
+    }
+}

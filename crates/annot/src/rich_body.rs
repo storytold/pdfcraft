@@ -61,8 +61,9 @@ impl Run {
 }
 
 /// Give a comment the formatted body `runs`: `/Contents` becomes their text, `/RC` their look.
-/// Refused for a text box, and for a body that is too long or has a size outside `SIZE_RANGE`
-/// (the comment is left as it is).
+/// A body without text clears the comment's text, as `set_contents` with "" does. Refused for a
+/// text box, and for a body that is too long or has a size outside `SIZE_RANGE` (the comment is
+/// left as it is).
 pub fn set_rich_contents(doc: &mut Document, page: usize, index: usize, runs: &[Run], meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     if annot_dict(doc, r).name(b"Subtype") == Some(b"FreeText") {
@@ -71,8 +72,13 @@ pub fn set_rich_contents(doc: &mut Document, page: usize, index: usize, runs: &[
     let rc = rich_string(runs)?;
     let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
     doc.update_dict(r, |d| {
-        d.set(b"Contents".to_vec(), PdfString::text(&plain));
-        d.set(b"RC".to_vec(), PdfString::text(&rc));
+        if plain.is_empty() {
+            d.remove(b"Contents");
+            d.remove(b"RC");
+        } else {
+            d.set(b"Contents".to_vec(), PdfString::text(&plain));
+            d.set(b"RC".to_vec(), PdfString::text(&rc));
+        }
         touch(d, meta);
     })?;
     Ok(())
@@ -111,12 +117,30 @@ fn runs_of(doc: &Document, d: &Dict) -> Option<Vec<Run>> {
     let runs = parse_rich(&rc);
     let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
     let contents = d.get(b"Contents").and_then(|o| doc.resolve(o).as_string().map(PdfString::to_text)).unwrap_or_default();
-    let same = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").trim_end().to_string();
+    // `/RC` cannot hold what XML cannot write, which `/Contents` keeps.
+    let same =
+        |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !xml_unwritable(*c)).collect::<String>().trim_end().to_string();
     (!runs.is_empty() && same(&plain) == same(&contents)).then_some(runs)
 }
 
+/// XML 1.0 has no way to write the C0 controls other than tab, LF and CR, or U+FFFE and U+FFFF,
+/// not even as character references (`Char`, §2.2), so `/RC` leaves them out.
+fn xml_unwritable(c: char) -> bool {
+    matches!(c, '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}')
+}
+
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars().filter(|c| !xml_unwritable(*c)) {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 fn hex(c: Rgb) -> String {

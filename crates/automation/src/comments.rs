@@ -794,6 +794,9 @@ impl Automation {
             edits.push(Edit::SetAnnotationContents { page, index, text: text.to_string() });
         }
         if let Some(body) = a.get("body") {
+            if !edits.is_empty() {
+                return Err(ToolError::InvalidArgs("pass contents or body, not both: body sets the text as well as its formatting".into()));
+            }
             edits.push(Edit::SetAnnotationRichContents { page, index, runs: body_runs(body)? });
         }
         let (color, opacity, width) = (a.color("color")?, a.opt_num("opacity")?, a.opt_num("width")?);
