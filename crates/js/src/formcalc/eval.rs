@@ -248,6 +248,7 @@ impl Interp<'_> {
     /// Call `method` on `base` (`$host`, a form object, an instance manager…) with `args`.
     fn method(&mut self, base: Val, method: &str, args: &[Expr]) -> R<Val> {
         let m = method.to_ascii_lowercase();
+        let unsupported = || Err(format!("FormCalc method {method} is not supported"));
         match base {
             Val::Host => match m.as_str() {
                 "messagebox" => {
@@ -305,7 +306,7 @@ impl Interp<'_> {
                     self.h.push(XfaEffect::SetFocus(target));
                     Ok(Val::Null)
                 }
-                _ => Ok(Val::Null),
+                _ => unsupported(),
             },
             Val::Layout => {
                 // No layout method reads its arguments, but each is evaluated once, for what it
@@ -321,7 +322,7 @@ impl Interp<'_> {
                         self.h.push(XfaEffect::Relayout);
                         Ok(Val::Null)
                     }
-                    _ => Ok(Val::Num(0.0)),
+                    _ => unsupported(),
                 }
             }
             Val::Xfa => match m.as_str() {
@@ -338,7 +339,7 @@ impl Interp<'_> {
                     self.h.push(XfaEffect::Relayout);
                     Ok(Val::Null)
                 }
-                _ => Ok(Val::Null),
+                _ => unsupported(),
             },
             Val::Node(i) => match m.as_str() {
                 "resolvenode" | "resolvenodes" => {
@@ -354,7 +355,7 @@ impl Interp<'_> {
                     self.h.push(XfaEffect::Relayout);
                     Ok(Val::Null)
                 }
-                _ => Ok(Val::Null),
+                _ => unsupported(),
             },
             Val::Im(parent, name) => match m.as_str() {
                 "addinstance" | "insertinstance" => Ok(self.h.add_instance(parent, &name).map_or(Val::Null, Val::Node)),
@@ -372,9 +373,9 @@ impl Interp<'_> {
                     }
                     Ok(Val::Null)
                 }
-                _ => Ok(Val::Null),
+                _ => unsupported(),
             },
-            Val::Event | Val::Sink | Val::List(_) => Ok(Val::Null),
+            Val::Event | Val::Sink | Val::List(_) => unsupported(),
             Val::Null => Err(format!("no object to call {method} on")),
             Val::Num(_) | Val::Str(_) => Err(format!("{} has no method {method}", self.to_str(&base))),
         }
