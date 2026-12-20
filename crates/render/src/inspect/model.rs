@@ -248,8 +248,8 @@ pub struct View3d {
 pub enum Projection3d {
     /// Field of view in degrees (`/FOV`), across the annotation's `scaled` dimension (`/PS`).
     Perspective { fov: f64, scaled: Dimension3d },
-    /// Orthographic: `scale` (`/OS`) is points per world unit across the annotation's `scaled`
-    /// dimension (`/OB`), relative to that dimension's length.
+    /// Orthographic: `1 / scale` (`/OS`) world units span the annotation's `scaled` dimension
+    /// (`/OB`), whatever its length in points.
     ///
     /// Not spec behaviour: ISO 32000-2 Table 316 defaults `/OB` to `/Absolute` (the scale in
     /// default user space units, whatever the annotation's size), which is not supported yet.

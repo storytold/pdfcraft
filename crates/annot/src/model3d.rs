@@ -47,7 +47,8 @@ pub fn shown_model_3d_positions(doc: &Document) -> Result<Vec<Shown3d>, AnnotErr
     let mut listed = std::collections::HashSet::new();
     let mut out = Vec::new();
     for (page, page_ref) in page_refs(doc)?.into_iter().enumerate() {
-        let shared = doc.get(page_ref).as_dict().and_then(|d| d.reference(b"Annots"));
+        // By the object its chain of references ends at, as the inspector tells arrays apart.
+        let shared = doc.get(page_ref).as_dict().and_then(|d| d.get(b"Annots").and_then(|a| resolved_ref(doc, a)));
         if shared.is_some_and(|r| !arrays.insert(r)) {
             continue;
         }

@@ -392,6 +392,14 @@ fn a_far_centre_of_orbit_does_not_clip_a_model_near_the_eye() {
 }
 
 #[test]
+fn a_saved_scale_so_small_the_view_overflows_is_refused() {
+    // 1 / 1e-310 is past f64's range, so no height can be drawn.
+    let lens = ViewLens::Orthographic { scale: 1e-310, side: ViewSide::Width };
+    let err = Camera::from_view(LOOK_DOWN, 10.0, lens, [1.0, 1.0], [0.0; 3]).unwrap_err();
+    assert!(err.to_string().contains("scale"), "{err}");
+}
+
+#[test]
 fn unusable_saved_views_are_refused() {
     let lens = ViewLens::Perspective { fov: 30.0, side: ViewSide::Min };
     assert!(Camera::from_view([0.0; 12], 1.0, lens, [1.0, 1.0], [0.0; 3]).is_err());

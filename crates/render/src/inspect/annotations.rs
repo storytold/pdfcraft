@@ -161,12 +161,33 @@ impl<'a> Inspector<'a> {
         }
     }
 
+    /// An annotation's `/Type`, when present, is `/Annot` (ISO 32000-2 §12.5.2, Table 166): a font
+    /// or other dictionary a page lists among its annotations isn't one, and neither is one whose
+    /// `/Type` isn't a name at all. A null or dangling `/Type` counts as absent (§7.3.9: a null
+    /// value is the same as leaving the entry out).
+    fn not_an_annotation(&self, d: &'a Dictionary) -> bool {
+        d.get(b"Type")
+            .map(|t| self.resolve(t))
+            .is_ok_and(|t| !matches!(t, Object::Null | Object::Reference(_)) && t.as_name().ok() != Some(b"Annot".as_slice()))
+    }
+
+    /// The 3D annotation at `/Annots` position `index` on `page`, read as those listed in
+    /// `DocInfo::annots_3d` are, whether or not that list shows it. `None` when the entry isn't a
+    /// 3D annotation by the list's `/Type` and `/Subtype` rules.
+    pub(super) fn annot_3d_at(&self, page: usize, index: usize) -> Option<Annot3d> {
+        let d = self.dict(self.annotations_on(page)?.get(index)?)?;
+        if self.not_an_annotation(d) || self.name(d, b"Subtype").as_deref() != Some("3D") {
+            return None;
+        }
+        Some(self.model_3d(page, index, d))
+    }
+
     /// The format of a 3D annotation's model: its `/3DD` stream's `/Subtype`, following one 3D
     /// reference dictionary (`/Type /3DRef`, a stream another annotation shares; §13.6.3) to the
     /// stream its `/3D` names, as `pdfcraft_annot::model_3d` does. Only a dictionary is a
     /// reference, and only a stream is a model, so both read the same stream or none.
     fn model_3d(&self, page: usize, index: usize, annot: &Dictionary) -> Annot3d {
-        let rect = rect4(self.resolve(annot.get(b"Rect").unwrap_or(&Object::Null)));
+        let rect = self.rect4(annot.get(b"Rect").unwrap_or(&Object::Null));
         let target = annot.get(b"3DD").ok().map(|o| self.resolve(o)).and_then(|o| match o {
             Object::Dictionary(d) if self.name(d, b"Type").as_deref() == Some("3DRef") => d.get(b"3D").ok().map(|t| self.resolve(t)),
             o => Some(o),
@@ -347,14 +368,7 @@ impl<'a> Inspector<'a> {
         let mut scripts = LinkScripts::default();
         for (page, index, a) in entries {
             let Some(d) = self.dict(a) else { continue };
-            // An annotation's `/Type`, when present, is `/Annot` (ISO 32000-2 §12.5.2, Table 166):
-            // a font or other dictionary a page lists among its annotations isn't one, and neither is
-            // one whose `/Type` isn't a name at all. A null or dangling `/Type` counts as absent
-            // (§7.3.9: a null value is the same as leaving the entry out).
-            if let Ok(t) = d.get(b"Type").map(|t| self.resolve(t))
-                && !matches!(t, Object::Null | Object::Reference(_))
-                && t.as_name().ok() != Some(b"Annot".as_slice())
-            {
+            if self.not_an_annotation(d) {
                 continue;
             }
             let Some(subtype) = self.name(d, b"Subtype") else { continue };
@@ -393,7 +407,7 @@ impl<'a> Inspector<'a> {
                 comments_full = true;
                 continue;
             }
-            let rect = rect4(self.resolve(d.get(b"Rect").unwrap_or(&Object::Null)));
+            let rect = self.rect4(d.get(b"Rect").unwrap_or(&Object::Null));
             let c = match d.get(b"C").map(|o| self.resolve(o)) {
                 Ok(Object::Array(c)) => Some(c),
                 _ => None,
@@ -545,7 +559,7 @@ impl<'a> Inspector<'a> {
         unfit_quads: &mut HashSet<ObjectId>,
         scripts: &mut LinkScripts,
     ) -> Option<Link> {
-        let rect = rect4(self.resolve(d.get(b"Rect").ok()?));
+        let rect = self.rect4(d.get(b"Rect").ok()?);
         let action = d.get(b"A").ok().and_then(|a| self.dict(a));
         let target = if let Ok(dest) = d.get(b"Dest") {
             let (page, view) = self.dest(dest, 0)?;
@@ -806,6 +820,18 @@ impl<'a> Inspector<'a> {
         }
         self.annotation_name_budget.set(budget);
         Some(names)
+    }
+
+    /// A rectangle (`/Rect`, §7.9.5), normalized so `[0] <= [2]` and `[1] <= [3]`; the array and
+    /// each of its numbers may be indirect. Anything else, or a value that isn't a number, is 0.
+    fn rect4(&self, o: &'a Object) -> [f32; 4] {
+        match self.resolve(o) {
+            Object::Array(a) if a.len() == 4 => {
+                let v: Vec<f32> = a.iter().map(|x| self.resolve(x).as_float().unwrap_or(0.0)).collect();
+                [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]
+            }
+            _ => [0.0; 4],
+        }
     }
 
     /// Page `page`'s `/Annots`.
@@ -1102,7 +1128,7 @@ impl<'a> Inspector<'a> {
         let has_actions = self.carries_action(d)
             || widget.is_some_and(|w| self.carries_action(w))
             || kids.iter().any(|k| self.dict(k).is_some_and(|w| self.carries_action(w)));
-        let rect = widget.and_then(|w| w.get(b"Rect").ok()).map(|r| rect4(self.resolve(r)));
+        let rect = widget.and_then(|w| w.get(b"Rect").ok()).map(|r| self.rect4(r));
         out.push(Field { name: full, kind, value, page, tooltip: self.field_text(d, b"TU"), has_actions, rect });
     }
 
@@ -1237,16 +1263,6 @@ fn draw_flags(o: &Object) -> u32 {
         _ => 0,
     };
     u32::try_from(f).unwrap_or(0)
-}
-
-fn rect4(o: &Object) -> [f32; 4] {
-    match o {
-        Object::Array(a) if a.len() == 4 => {
-            let v: Vec<f32> = a.iter().map(|x| x.as_float().unwrap_or(0.0)).collect();
-            [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]
-        }
-        _ => [0.0; 4],
-    }
 }
 
 #[cfg(test)]

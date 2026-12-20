@@ -141,6 +141,21 @@ fn an_annots_array_two_pages_share_is_counted_on_the_first() {
     assert_eq!(positions(&d), vec![(0, 0), (2, 0), (2, 1)]);
 }
 
+#[test]
+fn an_annots_array_reached_through_another_reference_is_still_shared() {
+    // Page 2's /Annots is 7 0 R, a reference to 6 0 R: the same array, counted on page 1 only.
+    let d = file(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots 6 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots 7 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Square /Rect [0 0 1 1] >>".to_vec(),
+        b"[<< /Type /Annot /Subtype /3D /Rect [0 0 1 1] >>]".to_vec(),
+        b"6 0 R".to_vec(),
+    ]);
+    assert_eq!(positions(&d), vec![(0, 0)]);
+}
+
 /// The `(page, position)` of each shown 3D annotation, without its rectangle.
 fn positions(d: &Document) -> Vec<(usize, usize)> {
     shown_model_3d_positions(d).expect("lists").into_iter().map(|s| (s.page, s.index)).collect()

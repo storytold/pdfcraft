@@ -1138,3 +1138,54 @@ mod page_count_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod reindex_tests {
+    use std::sync::Arc;
+
+    use pdfcraft_render::{Annot3d, Format3d};
+
+    use super::reindex_annots_3d;
+
+    /// A one-page document whose page has `annots` as its `/Annots`.
+    fn cos(annots: &str) -> pdfcraft_cos::Document {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots {annots} >>"),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        pdfcraft_cos::Document::open(Arc::new(out)).expect("opens")
+    }
+
+    fn listed(rect: [f32; 4]) -> Annot3d {
+        Annot3d { page: 0, index: 1, rect, format: Format3d::Prc, view: None }
+    }
+
+    #[test]
+    fn a_model_is_moved_only_when_its_rect_shows_it_is_the_same_one() {
+        let doc = cos("[<< /Type /Annot /Subtype /3D /Rect [350 350 50 50] >>]");
+        // The same model, now first: moved, its /Rect compared normalized.
+        let mut same = [listed([50.0, 50.0, 350.0, 350.0])];
+        assert!(reindex_annots_3d(&mut same, &doc));
+        assert_eq!(same[0].index, 0);
+        // Another model in its place: the list is left as it was, for a fresh inspection.
+        let mut other = [listed([10.0, 10.0, 20.0, 20.0])];
+        assert!(!reindex_annots_3d(&mut other, &doc));
+        assert_eq!(other[0].index, 1);
+        // A model without four numbers in its /Rect can't be told apart, so it is inspected again.
+        let mut unsure = [listed([0.0; 4])];
+        assert!(!reindex_annots_3d(&mut unsure, &cos("[<< /Type /Annot /Subtype /3D /Rect [0 0 1] >>]")));
+    }
+}

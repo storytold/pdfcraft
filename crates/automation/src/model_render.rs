@@ -42,7 +42,10 @@ impl Automation {
         }
         let prc = PrcFile::parse(&model.data).map_err(|e| failed(format!("the 3D model could not be read: {e}")))?;
         let meshes = assemble(&prc).map_err(failed)?;
-        let annot = doc.info.annots_3d.iter().find(|m| m.page == page && m.index == index);
+        // The chosen annotation itself, not its entry in `doc.info.annots_3d`: that list leaves out
+        // a hidden model, one listed twice and any past its limit, whose views are still saved.
+        let annot = pdfcraft_render::annot_3d(doc.bytes.clone(), doc.password.as_deref(), page, index);
+        let annot = annot.as_ref();
         let centre = Bounds::of(&meshes).map_or([0.0; 3], |b| b.centre());
         let framing = ["direction", "perspective", "orbit"].iter().any(|k| a.get(k).is_some());
         let chosen = match a.opt_str("view")? {
@@ -54,8 +57,9 @@ impl Automation {
             Some("fit") => None,
             Some(_) => return Err(Args::wrong("view", "\"saved\" or \"fit\"")),
             // The saved view is only the default: one whose camera can't be built (a /CO so
-            // small the eye and the target coincide, say) falls back to the fitted view, as
-            // before saved views were read. Asked for by name, the same view is an error.
+            // small the eye and the target coincide, or an /OS so small the scale overflows)
+            // falls back to the fitted view, as before saved views were read. Asked for by
+            // name, the same view is an error.
             None if !framing => annot
                 .and_then(|m| m.view)
                 .filter(|view| Camera::from_view(view.camera_to_world, view.center_of_orbit, lens(view.projection), [1.0, 1.0], centre).is_ok()),

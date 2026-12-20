@@ -200,6 +200,15 @@ impl Camera {
                 Projection::Perspective { fov_y: 2.0 * (half.tan() * h / side(s)).atan().to_degrees() }
             }
         };
+        // A scale so small the visible height overflows (a subnormal /OS, say) is refused here
+        // rather than by the rasteriser, so a caller can tell an unusable view up front.
+        let lens_usable = match projection {
+            Projection::Orthographic { height } => height.is_finite() && height > 0.0,
+            Projection::Perspective { fov_y } => fov_y.is_finite() && fov_y > 0.0 && fov_y < 180.0,
+        };
+        if !lens_usable {
+            return Err(RenderError::Camera("the view's scale is out of range"));
+        }
         let camera = Camera { eye, target, up, projection };
         camera.basis()?;
         Ok(camera)

@@ -140,6 +140,23 @@ fn a_saved_view_whose_camera_cant_be_built_falls_back_to_fit_unless_asked_for() 
 }
 
 #[test]
+fn a_hidden_model_is_drawn_as_its_saved_view_shows_it() {
+    let (dir, mut a) = setup("view-hidden");
+    // Flagged Hidden, so the viewer's list of models leaves it out, yet its view is saved.
+    let view = "/F 2 /3DV << /Type /3DView /XN (Top) /C2W [1 0 0 0 1 0 0 0 -1 0 0 10] /CO 10 \
+                /P << /Subtype /O /OS 0.25 /OB /Min >> /BG << /C [0 0 1] >> >>";
+    std::fs::write(dir.join("in/hidden.pdf"), pdf_with("PRC", TRIANGLE_PRC_HEX, view)).unwrap();
+    let doc = open(&mut a, "hidden.pdf");
+    for args in
+        [json!({ "doc": doc, "page": 1, "width": 64, "height": 64 }), json!({ "doc": doc, "page": 1, "width": 64, "height": 64, "view": "saved" })]
+    {
+        let out = a.call("model_render", &args).unwrap();
+        let Content::Png { data, .. } = &out[0] else { panic!("expected a PNG") };
+        assert_eq!(rgb(data, 1, 1), [0, 0, 255], "the view's background");
+    }
+}
+
+#[test]
 fn a_compressed_prc_model_is_rebuilt_and_drawn() {
     let (dir, mut a) = setup("prc-compressed");
     std::fs::write(dir.join("in/compressed.pdf"), pdf("PRC", COMPRESSED_TRIANGLE_PRC_HEX)).unwrap();

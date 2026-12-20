@@ -857,11 +857,12 @@ fn models_3d_are_listed_with_their_format_and_view_and_not_as_comments() {
 }
 
 /// A null `/3DV`, a name matching `/IN` (not `/XN`) though written in UTF-16BE, a hidden and a no-view annotation, and a
-/// view whose y and z axes are parallel, and a name matching the `/XN` of a view whose `/IN` is null.
+/// view whose y and z axes are parallel, a name matching the `/XN` of a view whose `/IN` is null (its
+/// `/Rect` of indirect numbers), and the first annotation listed again.
 const MODEL_VIEW_EDGES: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 13 0 R] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 13 0 R 4 0 R] >> endobj
 4 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV null >> endobj
 5 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV <FEFF0076006900650077002D0031> >> endobj
 6 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /F 2 >> endobj
@@ -873,7 +874,9 @@ endstream endobj
 10 0 obj << /Type /3DView /IN (view-1) /XN (Front) /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 >> endobj
 11 0 obj << /Type /3DView /XN (Flat) /C2W [1 0 0 0 1 0 0 2 0 0 0 0] /CO 10 >> endobj
 12 0 obj << /Type /3DView /IN null /XN (Side) /C2W [1 0 0 0 0 -1 0 1 0 0 -10 0] /CO 10 >> endobj
-13 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 10 10] /3DD 9 0 R /3DV (Side) >> endobj
+13 0 obj << /Type /Annot /Subtype /3D /Rect [0 0 14 0 R 15 0 R] /3DD 9 0 R /3DV (Side) >> endobj
+14 0 obj 20 endobj
+15 0 obj 30 endobj
 trailer << /Root 1 0 R >>
 %%EOF";
 
@@ -891,6 +894,25 @@ fn model_views_follow_null_selectors_and_internal_names_and_skip_hidden_models_a
     // hidden. Index 4: the named view has no usable camera. Index 5: a null `/IN` is absent, so
     // `(Side)` matches the third view's `/XN`.
     assert_eq!(listed, [(0, Some(front)), (1, Some(front)), (4, None), (5, Some(front))]);
+    // Index 6 lists the first annotation again, so it is counted once. A /Rect's numbers may be indirect.
+    assert_eq!(info.annots_3d[3].rect, [0.0, 0.0, 20.0, 30.0]);
+}
+
+#[test]
+fn any_3d_annotation_is_read_with_its_view_hidden_repeated_or_not() {
+    let bytes = Arc::new(MODEL_VIEW_EDGES.to_vec());
+    let at = |index| super::annot_3d(bytes.clone(), None, 0, index);
+    // Hidden (2) and NoView (3) models, left out of `annots_3d`, still have the stream's `/DV`.
+    for index in [2, 3] {
+        let a = at(index).expect("a 3D annotation");
+        assert_eq!((a.page, a.index, a.view.map(|v| v.center_of_orbit)), (0, index, Some(10.0)));
+    }
+    // The first annotation's second listing reads as the first does.
+    assert_eq!(at(6).map(|a| (a.index, a.view)), at(0).map(|a| (6, a.view)));
+    assert_eq!(at(5).map(|a| a.rect), Some([0.0, 0.0, 20.0, 30.0]));
+    // Past the list, and on no page, there is none.
+    assert!(at(7).is_none());
+    assert!(super::annot_3d(bytes.clone(), None, 1, 0).is_none());
 }
 
 const ATTACHMENTS: &[u8] = b"%PDF-1.7
