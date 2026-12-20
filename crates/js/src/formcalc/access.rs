@@ -266,7 +266,7 @@ impl Interp<'_> {
             }),
             Val::Layout => Ok(Val::Sink),
             Val::Event => Ok(match name.to_ascii_lowercase().as_str() {
-                "name" => Val::Str(self.event.activity.clone()),
+                "name" => Val::Str(self.event.script_name().to_owned()),
                 "newtext" | "fulltext" => Val::Str(self.event.new_text.clone()),
                 "prevtext" => Val::Str(self.event.prev_text.clone()),
                 "change" => Val::Str(String::new()),
