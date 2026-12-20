@@ -89,7 +89,7 @@ impl Interp<'_> {
             }
             "count" => {
                 // Non-null values and objects: an empty field doesn't count, a subform does.
-                let vals = self.arg_values_keeping(args, true)?;
+                let vals = self.arg_values_keeping(args, true, false)?;
                 let counts = |v: &Val| match v {
                     Val::Node(i) => self.node(*i).is_some_and(|n| !matches!(n.kind, XfaKind::Field | XfaKind::ExclGroup) || !n.value.is_empty()),
                     other => !self.is_null(other),
@@ -439,57 +439,70 @@ impl Interp<'_> {
         Ok(Some(value))
     }
 
+    /// Evaluate every required argument in order, even after a null is encountered, so later
+    /// arguments still have their side effects. An incomplete set cannot produce a number.
+    fn required_numbers<const N: usize>(&mut self, args: &[Expr]) -> R<Option<[f64; N]>> {
+        let mut values = [0.0; N];
+        let mut complete = true;
+        for (i, value) in values.iter_mut().enumerate() {
+            match self.arg_num_or_null(args, i)? {
+                Some(n) => *value = n,
+                None => complete = false,
+            }
+        }
+        Ok(complete.then_some(values))
+    }
+
     fn financial_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
         let value = match lower {
             "fv" => {
-                let (p, r, k) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([p, r, k]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 Val::Num(if r == 0.0 { p * k } else { p * (((1.0 + r).powf(k) - 1.0) / r) })
             }
             "pv" => {
-                let (p, r, k) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([p, r, k]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 Val::Num(if r == 0.0 { p * k } else { p * ((1.0 - (1.0 + r).powf(-k)) / r) })
             }
             "pmt" => {
-                let (pv, r, k) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([pv, r, k]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 if k <= 0.0 {
                     return Err("Pmt needs a positive number of periods".into());
                 }
                 Val::Num(if r == 0.0 { pv / k } else { pv * r / (1.0 - (1.0 + r).powf(-k)) })
             }
             "term" => {
-                let (p, r, fv) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([p, r, fv]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 if p <= 0.0 || r <= 0.0 || fv <= 0.0 {
                     return Err("Term needs positive arguments".into());
                 }
                 Val::Num(((fv * r / p) + 1.0).ln() / (1.0 + r).ln())
             }
             "cterm" => {
-                let (r, fv, pv) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([r, fv, pv]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 if r <= 0.0 || fv <= 0.0 || pv <= 0.0 {
                     return Err("CTerm needs positive arguments".into());
                 }
                 Val::Num((fv / pv).ln() / (1.0 + r).ln())
             }
             "rate" => {
-                let (fv, pv, k) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([fv, pv, k]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 if fv <= 0.0 || pv <= 0.0 || k <= 0.0 {
                     return Err("Rate needs positive arguments".into());
                 }
                 Val::Num((fv / pv).powf(1.0 / k) - 1.0)
             }
             "npv" => {
-                let r = self.arg_num(args, 0)?;
-                let flows = self.arg_values(args.get(1..).unwrap_or_default())?;
+                let r = self.arg_num_or_null(args, 0)?;
+                let flows = self.arg_values_keeping(args.get(1..).unwrap_or_default(), false, true)?;
+                let Some(r) = r else { return Ok(Some(Val::Null)) };
+                if flows.is_empty() || flows.iter().any(|v| self.is_null(v)) {
+                    return Ok(Some(Val::Null));
+                }
                 Val::Num(flows.iter().enumerate().map(|(i, v)| self.to_num(v) / (1.0 + r).powi(i as i32 + 1)).sum())
             }
             "ipmt" | "ppmt" => {
-                let (pv, annual, pmt, first, count) = (
-                    self.arg_num(args, 0)?,
-                    self.arg_num(args, 1)?,
-                    self.arg_num(args, 2)?,
-                    self.arg_num(args, 3)?.max(1.0),
-                    self.arg_num(args, 4)?.max(1.0),
-                );
+                let Some([pv, annual, pmt, first, count]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
+                let (first, count) = (first.max(1.0), count.max(1.0));
                 // The rate is annual and the payments monthly (FormCalc specification, IPmt and PPmt).
                 let r = annual / 12.0;
                 // A payment below the first month's interest repays nothing, and both answer 0.
@@ -521,7 +534,7 @@ impl Interp<'_> {
                 Val::Num(if lower == "ipmt" { interest } else { principal })
             }
             "apr" => {
-                let (principal, payment, periods) = (self.arg_num(args, 0)?, self.arg_num(args, 1)?, self.arg_num(args, 2)?);
+                let Some([principal, payment, periods]) = self.required_numbers(args)? else { return Ok(Some(Val::Null)) };
                 if principal <= 0.0 || payment <= 0.0 || periods <= 0.0 {
                     return Err("Apr needs positive arguments".into());
                 }
