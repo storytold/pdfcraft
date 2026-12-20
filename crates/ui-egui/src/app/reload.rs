@@ -281,7 +281,7 @@ mod tests {
         app.views.push(twin);
         app.views[0].redactions_applied = 1;
         app.views[1].redactions_applied = 1;
-        app.reload_view(&ctx, 0, Arc::new(fixture(2)), FileStamp::at(&path));
+        app.reload_view(&ctx, 0, Arc::new(fixture(2)), FileStamp::at(std::path::Path::new(&path)));
         assert_eq!(app.views[1].redactions_applied, 0);
     }
 
