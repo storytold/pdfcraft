@@ -974,6 +974,46 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
+    #[test]
+    fn som_descendant_indices_stay_with_the_first_matching_branch() {
+        let mut root = form();
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let run = |root: &XfaNode, js: &str, calc: &str, expected: &str| {
+            let doc = XfaDoc::default();
+            let a = run_xfa(js, &event, &doc, root, Limits::default());
+            assert_eq!(a.error, None, "{a:?}");
+            assert_eq!(a.result.as_deref(), Some(expected), "{js}");
+            let b = crate::formcalc::run_formcalc(calc, &event, &doc, root, Limits::default());
+            assert_eq!(b.error, None, "{b:?}");
+            assert_eq!(b.result.as_deref(), Some(expected), "{calc}");
+        };
+        run(
+            &root,
+            r#"[xfa.resolveNode('$form..amount').rawValue, Number(xfa.resolveNode('$form..amount[1]') === null), xfa.resolveNodes('$form..amount[*]').length].join('|')"#,
+            r#"Concat(xfa.resolveNode("$form..amount").rawValue, "|", not Exists(xfa.resolveNode("$form..amount[1]")), "|", Count(xfa.resolveNodes("$form..amount[*]")))"#,
+            "10|1|1",
+        );
+
+        // The first row now holds two same-named fields, and the second row holds another.
+        let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
+        table.children[0].children.push(XfaNode { index: 1, ..field("amount", "form1[0].page1[0].table[0].row[0].amount[1]", "11", true) });
+        run(
+            &root,
+            r#"var l = xfa.resolveNodes('$form..amount[*]'); [xfa.resolveNode('$form..amount[1]').rawValue, Number(xfa.resolveNode('$form..amount[2]') === null), l.length, l.item(0).rawValue + l.item(1).rawValue].join('|')"#,
+            r#"Concat(xfa.resolveNode("$form..amount[1]").rawValue, "|", not Exists(xfa.resolveNode("$form..amount[2]")), "|", Count(xfa.resolveNodes("$form..amount[*]")), "|", Sum(xfa.resolveNodes("$form..amount[*]")))"#,
+            "11|1|2|21",
+        );
+        let result = run_xfa(
+            "xfa.resolveNode('$form..amount[1].border').className + '|' + (xfa.resolveNode('$form..amount[2].border') === null)",
+            &event,
+            &XfaDoc::default(),
+            &root,
+            Limits::default(),
+        );
+        assert_eq!(result.error, None, "{result:?}");
+        assert_eq!(result.result.as_deref(), Some("border|true"));
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]
