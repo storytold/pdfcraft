@@ -239,3 +239,20 @@ fn suggestions_are_alphabetical_across_cases_and_not_repeated() {
     let d = Dictionary::from_word_list("straße\nstrasse\n");
     assert_eq!(d.suggest("STRASE"), vec!["STRASSE".to_string()]);
 }
+
+#[test]
+fn composed_and_decomposed_accents_are_the_same_word() {
+    let composed = Dictionary::from_word_list("caf\u{e9}\n");
+    assert!(composed.check("cafe\u{301} caf\u{e9}").misspellings.is_empty());
+    let decomposed = Dictionary::from_word_list("cafe\u{301}\n");
+    assert!(decomposed.check("caf\u{e9} cafe\u{301}").misspellings.is_empty());
+    let found = composed.check("caf\u{e9} cafe\u{301}e");
+    assert_eq!(found.misspellings.iter().map(|m| m.word.as_str()).collect::<Vec<_>>(), vec!["cafe\u{301}e"]);
+}
+
+#[test]
+fn a_single_letter_with_a_mark_is_left_alone() {
+    let d = english();
+    assert!(d.check("x\u{301} the").misspellings.is_empty());
+    assert_eq!(d.check("x\u{301}y").misspellings.len(), 1);
+}

@@ -13,6 +13,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 /// Most words a dictionary holds; further words are refused and [`Dictionary::truncated`] says so.
@@ -272,9 +273,10 @@ fn is_letter(c: char) -> bool {
     c.is_alphabetic() && !is_apostrophe(c)
 }
 
-/// Typographic apostrophes are the plain one.
+/// Typographic apostrophes are the plain one, and accents are composed (NFC), so "é" typed as
+/// e + U+0301 is the same word as a precomposed "é".
 fn normalise(word: &str) -> String {
-    word.replace(['\u{2019}', '\u{2018}', '\u{02bc}'], "'")
+    word.nfc().map(|c| if matches!(c, '\u{2019}' | '\u{2018}' | '\u{02bc}') { '\'' } else { c }).collect()
 }
 
 fn lowercase(word: &str) -> String {
@@ -388,7 +390,9 @@ fn collect_words(piece: &str, base: usize, limit: usize, out: &mut Vec<(usize, u
         let length = end - start;
         let abs_start = base + start;
         let abs_end = base + end;
-        if length > 1
+        // A single letter with its marks ("x\u{301}") is still a single letter.
+        let letters = chars.get(start..end).map_or(0, |word| word.iter().filter(|&&c| is_letter(c)).count());
+        if letters > 1
             && length <= MAX_WORD_CHARS
             && abs_end <= limit
             && let Some(word) = chars.get(start..end)
