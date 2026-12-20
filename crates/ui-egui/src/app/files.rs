@@ -82,6 +82,40 @@ pub(crate) type OpenedZone = Result<Vec<u8>, String>;
 pub(crate) struct UnreadZone {
     why: String,
     file: std::path::PathBuf,
+    /// Whether what `file` has later is still this version's zone.
+    reread: ReRead,
+}
+
+/// When an [`UnreadZone`]'s file may be read again for the zone it couldn't give.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReRead {
+    /// Any time: the document opened from that file, which still has its zone.
+    Always,
+    /// While the file still has this stamp: a reloaded version whose file changed again before
+    /// its zone was read. Once replaced, the file's zone is a later version's.
+    WhileStamped(craft::platform::watch::FileStamp),
+    /// Never: a reloaded version whose stamp wasn't taken, so the file can't be told to be it.
+    Never,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl UnreadZone {
+    /// The zone read again from the file, when the file is still the version the document holds
+    /// (checked before and after the read). `None` when it isn't, can't be told to be, or has
+    /// no zone that reads.
+    fn reread(&self) -> Option<Vec<u8>> {
+        let still = || match self.reread {
+            ReRead::Always => true,
+            ReRead::WhileStamped(stamp) => craft::platform::watch::FileStamp::at(&self.file) == Some(stamp),
+            ReRead::Never => false,
+        };
+        if !still() {
+            return None;
+        }
+        let zone = pdfcraft_platform::zone::zone_of(&self.file).ok().flatten()?;
+        still().then_some(zone)
+    }
 }
 
 /// The Mark-of-the-Web the files a document writes carry, taken when the write is asked for, so a
@@ -100,19 +134,21 @@ impl CopyMark {
     /// Give `dest`, just written, the zone: an attachment tab's always, a document's own only on a
     /// `copy` (a file other than its own, which the atomic writer replaces in place,
     /// storytold/craft-libs#4854). A zone that couldn't be read at open is read again from the
-    /// file it opened from, else `dest` gets the Internet zone
-    /// ([`pdfcraft_platform::zone::mark_unread`]). Best effort: `Some` says `dest` may not carry
-    /// the zone, and why.
+    /// file it opened from, while that file is still the version the document holds
+    /// ([`UnreadZone::reread`]), else `dest` gets the Internet zone. Best effort: `Some` says `dest`
+    /// may not carry the zone, and why.
     pub(crate) fn mark(&self, dest: &std::path::Path, copy: bool) -> Option<ZoneLoss> {
         let not_written = |e: std::io::Error| ZoneLoss::NotWritten(e.to_string());
         match self {
             CopyMark::Attachment(zone) => pdfcraft_platform::zone::mark_with(dest, zone).err().map(not_written),
             CopyMark::Opened(_) if !copy => None,
             CopyMark::Opened(Ok(zone)) => pdfcraft_platform::zone::mark_with(dest, zone).err().map(not_written),
-            CopyMark::Opened(Err(unread)) => match pdfcraft_platform::zone::mark_unread(dest, Some(&unread.file)) {
-                Ok(true) => None,
-                Ok(false) => Some(ZoneLoss::Unknown(unread.why.clone())),
-                Err(e) => Some(not_written(e)),
+            CopyMark::Opened(Err(unread)) => match unread.reread() {
+                Some(zone) => pdfcraft_platform::zone::mark_with(dest, &zone).err().map(not_written),
+                None => match pdfcraft_platform::zone::mark_with(dest, pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()) {
+                    Ok(()) => Some(ZoneLoss::Unknown(unread.why.clone())),
+                    Err(e) => Some(not_written(e)),
+                },
             },
         }
     }
@@ -793,7 +829,7 @@ impl PdfCraftApp {
         match self.opened_zones.get(&doc) {
             Some(Ok(zone)) => Some(zone.clone()),
             // Read again from the file it opened from, not the document's path now (a copy).
-            Some(Err(unread)) => pdfcraft_platform::zone::zone_from(Some(&unread.file)),
+            Some(Err(unread)) => unread.reread().or_else(|| pdfcraft_platform::zone::zone_from(None)),
             None => pdfcraft_platform::zone::zone_from(source.map(std::path::Path::new)),
         }
     }
@@ -827,7 +863,7 @@ impl PdfCraftApp {
                 self.opened_zones.remove(&id);
             }
             Err(why) => {
-                self.opened_zones.insert(id, Err(UnreadZone { why, file: path.to_path_buf() }));
+                self.opened_zones.insert(id, Err(UnreadZone { why, file: path.to_path_buf(), reread: ReRead::Always }));
             }
         }
     }
@@ -840,9 +876,10 @@ impl PdfCraftApp {
     /// The zone is read after the bytes, so a later version may be there by then (or the version
     /// can't be told, with no `stamp`): what is read isn't this version's zone. A zone recorded
     /// before stays, as for a version with none; a document that had none takes its zone as
-    /// unknown, so its copies get the zone the file has when they are made, or the Internet zone
-    /// and a notice, rather than pass for local files. The later version's own reload records its
-    /// zone by the same rules.
+    /// unknown, so its copies get the Internet zone and a notice rather than pass for local files.
+    /// The file is read again for a copy only while it still has this version's stamp: a newer
+    /// file's zone isn't this version's. The later version's own reload records its zone by the
+    /// same rules.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reload_zone(&mut self, id: DocId, stamp: Option<craft::platform::watch::FileStamp>) {
         if self.attachment_zones.contains_key(&id) {
@@ -852,10 +889,13 @@ impl PdfCraftApp {
         let path = std::path::Path::new(&path);
         let zone = read_zone_at(path);
         if stamp.is_none() || craft::platform::watch::FileStamp::at(path) != stamp {
+            // The file may be read again for this version's zone only while it is still this
+            // version; with no stamp it can't be told to be.
             let file = path.to_path_buf();
+            let reread = stamp.map_or(ReRead::Never, ReRead::WhileStamped);
             self.opened_zones
                 .entry(id)
-                .or_insert_with(|| Err(UnreadZone { why: tl!("the file changed again while it was reloaded").to_string(), file }));
+                .or_insert_with(|| Err(UnreadZone { why: tl!("the file changed again while it was reloaded").to_string(), file, reread }));
             return;
         }
         if !matches!(zone, Ok(None)) {

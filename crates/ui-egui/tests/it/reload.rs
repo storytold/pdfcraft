@@ -83,13 +83,18 @@ impl Drop for TempPdf {
 /// An app on a host whose jobs wait for the test (`ManualJobs`) and whose watcher looks inline
 /// on each pass.
 fn app_with(jobs: Arc<craft::host::ManualJobs>) -> PdfCraftApp {
+    app_with_files(jobs, Arc::new(craft::host::NoPickFiles::default()))
+}
+
+/// [`app_with`] whose file service is `files`.
+fn app_with_files(jobs: Arc<craft::host::ManualJobs>, files: Arc<dyn craft::host::Files>) -> PdfCraftApp {
     use craft::host::{AppInfo, Host, Wake};
     use craft::platform::clipboard::{Clipboard, SystemClipboard};
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
     use pdfcraft_ui_egui::AppServices;
     let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" };
-    let host = Host::builder(info).jobs(jobs).files(Arc::new(craft::host::NoPickFiles::default())).build();
+    let host = Host::builder(info).jobs(jobs).files(files).build();
     let (intake, _sender) = FileIntake::new(Wake::none());
     let watch = FileWatch::new(Wake::none()).inline();
     let services = AppServices::new(Wake::none(), Clipboard::new(SystemClipboard::new()), None, None, intake, watch);
@@ -534,4 +539,55 @@ fn a_version_replaced_before_its_zone_is_read_has_an_unknown_zone() {
     h.run_steps(4);
     assert_eq!(pages(&h), 5, "then the finished build");
     assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "a version without a zone keeps the unknown one: {:?}", h.state().opened_zone(id));
+}
+
+/// Windows: a copy of a version whose zone couldn't be read before the file changed again gets
+/// the Internet zone and a notice, not the zone the newer file has: that zone isn't this
+/// version's (CodeRabbit on #8050). The held version is from the internet; the build that
+/// replaces it carries a local-intranet zone.
+#[cfg(windows)]
+#[test]
+fn a_copy_of_a_replaced_version_does_not_take_the_newer_files_zone() {
+    let file = TempPdf::new("zone-replaced-copy", &fixture(2));
+    let copy = file.dir.join("copy.pdf");
+    let files = Arc::new(crate::editing::DiskSaves::default());
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let (queue, service, path) = (jobs.clone(), files.clone(), file.path.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_with_files(jobs, service);
+        app.open_path(&path);
+        app
+    });
+    queue.run_all();
+    h.run_steps(4);
+    h.set_option("dialog", "page.rotate_dialog").unwrap();
+    h.run_steps(2);
+    let stream = format!("{}:Zone.Identifier", file.path);
+    std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/thesis.pdf\r\n").unwrap();
+    file.rebuild(&fixture(4));
+    h.run_steps(4);
+    assert_eq!(pages(&h), 2, "held under the dialog");
+    // The next build, part-way through when the dialog closes, has another zone.
+    let newer = "[ZoneTransfer]\r\nZoneId=1\r\n";
+    std::fs::write(&stream, newer).unwrap();
+    let whole = fixture(5);
+    let cut = whole.windows(9).position(|w| w == b"\n10 0 obj").unwrap();
+    file.rebuild(&whole[..cut]);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(pages(&h), 4, "the held version is shown");
+    files.picks.queue(craft::host::Picked::Saved { path: copy.clone(), file_type: None });
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().save_active(&ctx, SaveTarget::As), "Save As awaits the picker");
+    queue.run_all();
+    h.run_steps(3);
+    queue.run_all();
+    h.run_steps(3);
+    assert!(copy.is_file(), "the copy is written");
+    let zone = pdfcraft_platform::zone::read_zone(&copy);
+    assert_ne!(zone.as_deref(), Some(newer.as_bytes()), "the copy doesn't take the newer file's zone");
+    assert_eq!(zone.as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "it gets the Internet zone");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("could not be copied"), "and says so: {notice:?}");
 }

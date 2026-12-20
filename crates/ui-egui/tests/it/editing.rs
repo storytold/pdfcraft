@@ -581,8 +581,8 @@ fn save_as_to_a_new_file_drops_earlier_revisions() {
 /// a test that checks what a save leaves on the file itself.
 #[cfg(windows)]
 #[derive(Default)]
-struct DiskSaves {
-    picks: craft::host::ScriptedFiles,
+pub(crate) struct DiskSaves {
+    pub(crate) picks: craft::host::ScriptedFiles,
     disk: craft::host::NoPickFiles,
 }
 
