@@ -13,6 +13,7 @@ fn listing(name: &str, page: usize, rect: [f64; 4]) -> SignatureInfo {
     SignatureInfo {
         field: name.into(),
         signed: false,
+        read_only: false,
         page: Some(page),
         rect: Some(rect),
         visible: true,
@@ -88,10 +89,20 @@ fn tabbed<'a>(cases: &[(&'a str, SignatureInfo, Vec<FormField>, bool)]) -> Vec<&
 #[test]
 fn sign_tabs_mark_an_empty_field_that_a_click_signs() {
     let approver = [listing("Approver", 0, RECT)];
-    assert_eq!(sign_tabs(&approver, &[field("Approver", 0, RECT)], 0, true), vec![("Approver", RECT)]);
+    assert_eq!(sign_tabs(&approver, &[field("Approver", 0, RECT)], 0, true), vec![("Approver", RECT, 0)]);
     let later = [listing("Witness", 1, RECT)];
-    assert_eq!(sign_tabs(&later, &[field("Witness", 1, RECT)], 1, true), vec![("Witness", RECT)]);
+    assert_eq!(sign_tabs(&later, &[field("Witness", 1, RECT)], 1, true), vec![("Witness", RECT, 0)]);
     assert!(sign_tabs(&later, &[field("Witness", 1, RECT)], 0, true).is_empty(), "not on the page before");
+}
+
+/// #10488: each tab carries the index of the signature field a click signs, from the same pass, so the canvas needs
+/// no look-up by name: a field of another kind before it, even one with the same name, is not the one it signs.
+#[test]
+fn sign_tabs_carry_the_index_of_the_field_they_sign() {
+    let mut text = field("Approver", 0, RECT);
+    text.kind = FormFieldKind::Text;
+    let form = [field("Other", 0, [0.0, 0.0, 10.0, 10.0]), text, field("Approver", 0, RECT)];
+    assert_eq!(sign_tabs(&[listing("Approver", 0, RECT)], &form, 0, true), vec![("Approver", RECT, 2)]);
 }
 
 /// Signed, invisible, other-page and unplaced fields get no tab. Each case is checked on its
