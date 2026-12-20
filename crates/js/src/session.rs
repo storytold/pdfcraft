@@ -201,6 +201,7 @@ impl Realm {
                     reset_calls: 0,
                     calculation_evaluations: 0,
                     calculation_limit_exceeded: false,
+                    rollback_work: 0,
                     call: None,
                 },
                 Limits::default(),
@@ -208,12 +209,12 @@ impl Realm {
             if initial.execution_refused {
                 return initial;
             }
-            let (fields, reset_calls, calculation_evaluations) = crate::host::host(ctx)
+            let (fields, reset_calls, calculation_evaluations, rollback_work) = crate::host::host(ctx)
                 .map(|h| {
                     let h = h.borrow();
-                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations)
+                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations, h.rollback_work)
                 })
-                .unwrap_or((job.fields, 0, 0));
+                .unwrap_or((job.fields, 0, 0, 0));
             let saved = link.then(|| crate::timers::save(ctx)).flatten();
             // The script runs with the layers as the document scripts left them (#8277).
             let mut doc = job.doc.clone();
@@ -236,6 +237,7 @@ impl Realm {
                     reset_calls,
                     calculation_evaluations,
                     calculation_limit_exceeded: initial.calculation_limit_exceeded,
+                    rollback_work,
                     call: None,
                 },
                 Limits::default(),
@@ -284,6 +286,7 @@ impl Realm {
                     reset_calls: 0,
                     calculation_evaluations: 0,
                     calculation_limit_exceeded: false,
+                    rollback_work: 0,
                     call: None,
                 },
                 Limits::default(),
@@ -330,6 +333,7 @@ impl Realm {
                 reset_calls: 0,
                 calculation_evaluations: 0,
                 calculation_limit_exceeded: false,
+                rollback_work: 0,
                 call,
             },
             Limits::default(),
@@ -399,7 +403,28 @@ enum WorkerRequest {
 struct WorkerJob {
     request: WorkerRequest,
     reset_realm: bool,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     reply: mpsc::Sender<InteractiveEvent>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CancelOnDrop(Option<Arc<std::sync::atomic::AtomicBool>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CancelOnDrop {
+    fn cancel(&mut self) {
+        if let Some(flag) = self.0.take() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -411,6 +436,7 @@ pub struct ScriptSession {
     executing: Arc<std::sync::atomic::AtomicBool>,
     reset_realm: bool,
     busy: Arc<std::sync::atomic::AtomicBool>,
+    cancel: CancelOnDrop,
     worker_lifetime: std::sync::Weak<()>,
     instances: FieldInstances,
     icon_epoch: u64,
@@ -446,12 +472,13 @@ impl ScriptSession {
                     let _lifetime = lifetime;
                     let _permit = permit;
                     let mut realm = Realm::new();
-                    while let Ok(WorkerJob { request, reset_realm, reply }) = rx.recv() {
+                    while let Ok(WorkerJob { request, reset_realm, cancel, reply }) = rx.recv() {
                         if reset_realm {
                             realm = Realm::new();
                         }
                         let interactive = matches!(&request, WorkerRequest::Script { english_retry: false, .. });
                         crate::interaction::set_host(interactive.then(|| reply.clone()));
+                        crate::host::set_cancel_flag(Some(cancel));
                         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match request {
                             WorkerRequest::Script { job, english_retry: true } => crate::with_english_printd(true, || {
                                 crate::run::run_shared_here(
@@ -475,6 +502,7 @@ impl ScriptSession {
                                 },
                             },
                         }));
+                        crate::host::set_cancel_flag(None);
                         crate::interaction::set_host(None);
                         let out = out.unwrap_or_else(|_| {
                             realm = Realm::new();
@@ -504,12 +532,14 @@ impl ScriptSession {
             self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
             return Err("script worker unavailable".into());
         };
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.executing.store(true, SeqCst);
-        sender.try_send(WorkerJob { request, reset_realm: self.reset_realm, reply: tx }).map_err(|_| {
+        sender.try_send(WorkerJob { request, reset_realm: self.reset_realm, cancel: cancel.clone(), reply: tx }).map_err(|_| {
             self.executing.store(false, SeqCst);
             self.busy.store(false, SeqCst);
             "script worker disconnected"
         })?;
+        self.cancel = CancelOnDrop(Some(cancel));
         self.reset_realm = false;
         Ok(rx)
     }
@@ -524,10 +554,12 @@ impl ScriptSession {
     }
     /// Acknowledge a received completion before applying its edits on the same document realm.
     pub fn acknowledge_completion(&mut self) {
+        self.cancel.0 = None;
         self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
     }
     /// Detach the old worker and retain its lifetime so it still occupies this document's slot.
     pub fn retire_timed_out_worker(&mut self) {
+        self.cancel.cancel();
         self.sender = None;
         self.acknowledge_completion();
     }
@@ -538,6 +570,7 @@ impl ScriptSession {
         Self {
             sender: self.sender.take(),
             executing: self.executing.clone(),
+            cancel: CancelOnDrop(self.cancel.0.take()),
             worker_lifetime: self.worker_lifetime.clone(),
             reset_realm: true,
             ..Self::default()

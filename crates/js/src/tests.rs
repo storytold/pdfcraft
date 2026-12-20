@@ -576,6 +576,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         calculation_evaluations: 0,
         calculation_limit_exceeded: false,
         calculation_work: 0,
+        rollback_work: 0,
         current_event: JsValue::undefined(),
         event_stores: Vec::new(),
         reset_calls: 0,
@@ -3702,8 +3703,9 @@ fn rc_getters_and_job_limit_errors_preserve_outcome_state() {
     assert_eq!(getter_veto.error, None, "{getter_veto:?}");
     assert!(!getter_veto.rc, "{getter_veto:?}");
 
-    // An `event.rc` getter that queues an unrelated job on each read settles without failing, while
-    // a getter whose queued job flips `allow` to `false` prevents `calculateNow()` from committing.
+    // An `event.rc` getter queueing a finite job (such as a first-read logging job) settles once
+    // a read queues no further jobs, while a getter whose queued job flips `allow` to `false`
+    // prevents `calculateNow()` from committing.
     let calculations = vec![
         (
             0,
@@ -3852,6 +3854,348 @@ fn custom_getters_proxy_rollback_and_truncated_world_settle_safely() {
     );
     assert_eq!(change_getter_mutates_value_obj.error, None, "{change_getter_mutates_value_obj:?}");
     assert_eq!(change_getter_mutates_value_obj.value, "new");
+}
+
+/// Failed calculations refuse recovery when an outer `event.value` object was mutated in place or
+/// an unremovable prototype-chain shadow remains, and restore configurable prototype-chain shadows.
+#[test]
+fn rollback_verifies_mutated_objects_and_prototype_shadows() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let fields = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]);
+
+    // 1. Mutated outer `event.value` object on calculation rollback refuses recovery, while an
+    //    unchanged `event.value` object recovers cleanly.
+    let mutated_outer_obj = run_shared_calculations(
+        "globalThis.outer = event; event.value = { label: 'old', toString: function () { return this.label; } }; calculateNow(); void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "Promise.resolve().then(function () { outer.value.label = 'new'; }); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert!(mutated_outer_obj.execution_refused, "{mutated_outer_obj:?}");
+    assert!(mutated_outer_obj.error.is_some(), "{mutated_outer_obj:?}");
+
+    let unchanged_outer_obj = run_shared_calculations(
+        "event.value = { label: 'old', toString: function () { return this.label; } }; calculateNow(); void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert!(!unchanged_outer_obj.execution_refused, "{unchanged_outer_obj:?}");
+    assert_eq!(unchanged_outer_obj.error, None, "{unchanged_outer_obj:?}");
+    assert_eq!(unchanged_outer_obj.value, "old");
+
+    // 2. Configurable read-only prototype shadow is removed on rollback; non-configurable one
+    //    refuses recovery.
+    let setup_chain = "var base = { rc: true }; var head = Object.create(base); globalThis.head = head; \
+                       delete event.rc; Object.setPrototypeOf(event, head); calculateNow(); event.rc = false; void 0;";
+    let restored_shadow = run_shared_calculations(
+        setup_chain,
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "Object.defineProperty(head, 'rc', { value: true, writable: false, configurable: true }); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert_eq!(restored_shadow.error, None, "{restored_shadow:?}");
+    assert!(!restored_shadow.execution_refused, "{restored_shadow:?}");
+    assert!(!restored_shadow.rc, "{restored_shadow:?}");
+
+    let stuck_shadow = run_shared_calculations(
+        setup_chain,
+        &keystroke,
+        &doc(),
+        fields,
+        &[],
+        &[(0, "Object.defineProperty(head, 'rc', { value: true, writable: false, configurable: false }); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert!(stuck_shadow.execution_refused, "{stuck_shadow:?}");
+    assert!(stuck_shadow.error.is_some(), "{stuck_shadow:?}");
+}
+
+/// Rollback recovers unchanged >128-object `event.value` graphs and aliased prototype-chain
+/// objects (refusing if mutated past the 128th element), closure-captured `rc` getters observe
+/// delayed vetoes, and unbounded job-queueing `rc` getters fail as unsettled.
+#[test]
+fn rollback_handles_large_graphs_aliased_chains_and_closure_rc_getters() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let fields = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]);
+
+    // Unchanged >128-object `event.value` recovers cleanly; mutating element 128 refuses recovery.
+    let large_unchanged = run_shared_calculations(
+        "event.value = { items: Array.from({ length: 129 }, () => ({})), toString: function () { return 'old'; } }; calculateNow(); void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert_eq!(large_unchanged.error, None, "{large_unchanged:?}");
+    assert!(!large_unchanged.execution_refused, "{large_unchanged:?}");
+    assert_eq!(large_unchanged.value, "old");
+
+    let large_mutated = run_shared_calculations(
+        "globalThis.outer = event; event.value = { items: Array.from({ length: 129 }, () => ({})), toString: function () { return 'old'; } }; calculateNow(); void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "outer.value.items[128].x = 1; Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert!(large_mutated.execution_refused, "{large_mutated:?}");
+    assert!(large_mutated.error.is_some(), "{large_mutated:?}");
+
+    // `event.value` referencing a restored prototype-chain object recovers once the shadow is removed.
+    let aliased_chain = run_shared_calculations(
+        "var base = { rc: true }; var head = Object.create(base); globalThis.head = head; \
+         delete event.rc; Object.setPrototypeOf(event, head); \
+         event.value = { head: head, toString: function () { return 'old'; } }; \
+         calculateNow(); event.rc = false; void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "Object.defineProperty(head, 'rc', { value: true, writable: false, configurable: true }); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert_eq!(aliased_chain.error, None, "{aliased_chain:?}");
+    assert!(!aliased_chain.execution_refused, "{aliased_chain:?}");
+    assert_eq!(aliased_chain.value, "old");
+    assert!(!aliased_chain.rc, "{aliased_chain:?}");
+
+    // Closure-captured `remaining = 2` getter observes the delayed veto and does not commit.
+    let closure_veto = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(
+            0,
+            "Object.defineProperty(event, 'rc', { get: (() => { let remaining = 2; return () => { const r = remaining > 0; if (r) Promise.resolve().then(() => { remaining--; }); return r; }; })() }); event.value = 'must-not-commit';"
+                .into(),
+        )],
+        Limits::default(),
+    );
+    assert_eq!(closure_veto.error, None, "{closure_veto:?}");
+    assert!(closure_veto.changed.is_empty(), "closure veto must not commit: {closure_veto:?}");
+
+    // Unbounded job-queueing `event.rc` getter reports unsettled and does not commit.
+    let unbounded_rc_getter = run_shared_calculations(
+        "calculateNow();",
+        &Event::doc("Console"),
+        &doc(),
+        fields,
+        &[],
+        &[(0, "Object.defineProperty(event, 'rc', { get: function () { Promise.resolve().then(function () {}); return true; } }); event.value = 'unsettled';".into())],
+        Limits::default(),
+    );
+    assert_eq!(unbounded_rc_getter.error, None, "{unbounded_rc_getter:?}");
+    assert!(unbounded_rc_getter.console.iter().any(|m| m.contains("did not settle")), "{unbounded_rc_getter:?}");
+    assert!(unbounded_rc_getter.changed.is_empty(), "unsettled rc getter must not commit: {unbounded_rc_getter:?}");
+}
+
+/// Repeated rollback snapshots over large object graphs hit the cumulative work budget, and
+/// cooperative cancellation aborts rollback traversal cleanly.
+#[test]
+fn rollback_traversal_respects_cumulative_work_budget_and_cancellation() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let fields: Arc<Vec<FieldState>> = (0..100).map(|i| FieldState::new(format!("f{i}"), FieldType::Text, vec![])).collect::<Vec<_>>().into();
+    let calculations: Vec<(usize, String)> = (0..100).map(|i| (i, "event.value = '1';".into())).collect();
+
+    let budget_out = run_shared_calculations(
+        "event.value = { items: Array.from({ length: 500 }, () => ({ a: 1, b: 2 })) }; \
+         try { calculateNow(); } catch (e) {} void 0;",
+        &keystroke,
+        &doc(),
+        fields,
+        &[],
+        &calculations,
+        Limits::default(),
+    );
+    assert!(budget_out.calculation_limit_exceeded, "{budget_out:?}");
+    assert!(budget_out.error.as_deref().is_some_and(|e| e.contains("work limit")), "{budget_out:?}");
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        struct CancelGuard;
+        impl Drop for CancelGuard {
+            fn drop(&mut self) {
+                crate::host::set_cancel_flag(None);
+            }
+        }
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::host::set_cancel_flag(Some(flag));
+        let _guard = CancelGuard;
+        let single_field = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]);
+        let cancel_out = crate::run::run_shared_here(
+            "event.value = { a: 1 }; calculateNow(); void 0;",
+            &keystroke,
+            &doc(),
+            single_field,
+            &[],
+            &[(0, "event.value = '1';".into())],
+            Limits::default(),
+        );
+        assert!(cancel_out.error.as_deref().is_some_and(|e| e.contains("within its limit")), "{cancel_out:?}");
+        assert!(!cancel_out.calculation_limit_exceeded, "{cancel_out:?}");
+    }
+}
+
+/// Failed prototype-chain restoration must never leave a cyclic prototype chain, while
+/// reversible reordered prototype chains recover cleanly.
+#[test]
+fn rollback_prototype_restoration_prevents_cycles_and_recovers_reordered_chains() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let fields = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]);
+
+    let cycle_prevented = run_shared_calculations(
+        "var b = { rc: true }; var a = Object.create(b); globalThis.a = a; globalThis.b = b; \
+         delete event.rc; Object.setPrototypeOf(event, a); \
+         try { calculateNow(); } catch (e) {} \
+         ('missing' in a) + ':' + ('missing' in b);",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "Object.setPrototypeOf(a, null); Object.setPrototypeOf(b, a); Object.preventExtensions(b); throw new Error('boom');".into())],
+        Limits::default(),
+    );
+    assert!(cycle_prevented.execution_refused, "{cycle_prevented:?}");
+    assert!(cycle_prevented.error.is_some(), "{cycle_prevented:?}");
+    assert_eq!(cycle_prevented.result.as_deref(), Some("false:false"));
+
+    let reordered_recovered = run_shared_calculations(
+        "var b = { rc: true }; var a = Object.create(b); globalThis.a = a; globalThis.b = b; \
+         delete event.rc; Object.setPrototypeOf(event, a); \
+         calculateNow(); \
+         (Object.getPrototypeOf(a) === b) + ':' + ('missing' in a) + ':' + event.rc;",
+        &keystroke,
+        &doc(),
+        fields,
+        &[],
+        &[(0, "Object.setPrototypeOf(a, null); Object.setPrototypeOf(b, a); Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert_eq!(reordered_recovered.error, None, "{reordered_recovered:?}");
+    assert!(!reordered_recovered.execution_refused, "{reordered_recovered:?}");
+    assert_eq!(reordered_recovered.result.as_deref(), Some("true:false:true"));
+    assert!(reordered_recovered.rc, "{reordered_recovered:?}");
+}
+
+/// Global padding functions must not displace backing state from the world fingerprint when a
+/// custom `event.change` getter mutates state read by a custom `event.value` getter.
+#[test]
+fn world_fingerprint_skips_padding_functions_so_backing_state_revalidates() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    keystroke.change = "init".into();
+    let out = run_shared(
+        "for (var i = 0; i < 150; i++) globalThis['pad' + i] = function () {}; \
+         globalThis.backing = { label: 'old' }; \
+         Object.defineProperty(event, 'value', { configurable: true, get: function () { return backing.label; } }); \
+         Object.defineProperty(event, 'change', { configurable: true, get: function () { backing.label = 'new'; return 'c'; } }); void 0;",
+        &keystroke,
+        &doc(),
+        Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]),
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.value, "new");
+    assert_eq!(out.change, "c");
+}
+
+/// Oversized exotic `TypedArray` buffers and dense arrays are bounded before enumerating keys.
+#[test]
+fn rollback_bounds_oversized_typed_arrays_and_dense_arrays_before_enumeration() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    let fields = Arc::new(vec![FieldState::new("a", FieldType::Text, vec![])]);
+
+    let typed_array_ok = run_shared_calculations(
+        "event.value = new Uint8Array(64 * 1024 * 1024); calculateNow(); event.value = 'ok'; void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "event.value = '1';".into())],
+        Limits::default(),
+    );
+    assert_eq!(typed_array_ok.error, None, "{typed_array_ok:?}");
+    assert_eq!(typed_array_ok.value, "ok");
+
+    let typed_array_mutated = run_shared_calculations(
+        "globalThis.outer = event; \
+         event.value = { buf: new Uint8Array(64 * 1024 * 1024), toString: function () { return 'ok'; } }; \
+         calculateNow(); void 0;",
+        &keystroke,
+        &doc(),
+        fields.clone(),
+        &[],
+        &[(0, "outer.value.buf[0] = 99; Promise.reject('boom');".into())],
+        Limits::default(),
+    );
+    assert!(typed_array_mutated.execution_refused, "{typed_array_mutated:?}");
+    assert!(typed_array_mutated.error.is_some(), "{typed_array_mutated:?}");
+
+    let dense_array_bounded = run_shared_calculations(
+        "event.value = { arr: new Array(100000).fill(0), toString: function () { return 'ok'; } }; \
+         try { calculateNow(); } catch (e) {} void 0;",
+        &keystroke,
+        &doc(),
+        fields,
+        &[],
+        &[(0, "event.value = '1';".into())],
+        Limits::default(),
+    );
+    assert!(dense_array_bounded.calculation_limit_exceeded, "{dense_array_bounded:?}");
+    assert!(dense_array_bounded.error.as_deref().is_some_and(|e| e.contains("work limit")), "{dense_array_bounded:?}");
+}
+
+/// Skipping an oversized backing array during `world_fingerprint` must not authorize reusing a
+/// stale cached custom getter value.
+#[test]
+fn skipped_oversized_backing_array_never_returns_stale_getter_value() {
+    let mut keystroke = Event::field("Keystroke", "qty", "4");
+    keystroke.kind = "Field".into();
+    keystroke.change = "init".into();
+    let out = run_shared(
+        "globalThis.backing = new Array(65537).fill('old'); \
+         Object.defineProperty(event, 'value', { configurable: true, get: function () { return backing[0]; } }); \
+         Object.defineProperty(event, 'change', { configurable: true, get: function () { backing[0] = 'new'; return 'c'; } }); void 0;",
+        &keystroke,
+        &doc(),
+        Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]),
+        &[],
+        Limits::default(),
+    );
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("did not settle")) || out.value == "new", "{out:?}");
+
+    let typed_out = run_shared(
+        "globalThis.backing = new Uint8Array([1]); \
+         Object.defineProperty(event, 'value', { configurable: true, get: function () { return String(backing[0]); } }); \
+         Object.defineProperty(event, 'change', { configurable: true, get: function () { backing[0] = 2; return 'c'; } }); void 0;",
+        &keystroke,
+        &doc(),
+        Arc::new(vec![FieldState::new("qty", FieldType::Text, vec![])]),
+        &[],
+        Limits::default(),
+    );
+    assert!(typed_out.error.as_deref().is_some_and(|e| e.contains("did not settle")) || typed_out.value == "2", "{typed_out:?}");
 }
 
 /// Event value/change conversion jobs settle cleanly up to the refresh cap, reject non-settling

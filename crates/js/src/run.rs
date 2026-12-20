@@ -150,6 +150,7 @@ pub(crate) fn run_shared_here(
             reset_calls: 0,
             calculation_evaluations: 0,
             calculation_limit_exceeded: false,
+            rollback_work: 0,
             call: None,
         },
         limits,
@@ -203,6 +204,7 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) reset_calls: usize,
     pub(crate) calculation_evaluations: usize,
     pub(crate) calculation_limit_exceeded: bool,
+    pub(crate) rollback_work: usize,
     /// A timer's function to call in place of the script (#169).
     pub(crate) call: Option<JsObject>,
 }
@@ -281,6 +283,7 @@ pub(crate) fn run_in_context(
         calculation_evaluations: setup.calculation_evaluations,
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
         calculation_work: 0,
+        rollback_work: setup.rollback_work,
         current_event: JsValue::undefined(),
         event_stores: Vec::new(),
         reset_calls: setup.reset_calls,

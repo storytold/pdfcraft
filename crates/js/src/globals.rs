@@ -290,6 +290,9 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     let calculations = {
         let shared = host(ctx)?;
         let mut h = shared.borrow_mut();
+        if super::host::is_cancelled() {
+            return Err(error("script worker did not complete within its limit"));
+        }
         if h.calculation_limit_exceeded {
             return Err(error("script calculation work limit exceeded"));
         }
@@ -315,6 +318,9 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
             {
                 let shared = host(ctx)?;
                 let mut h = shared.borrow_mut();
+                if super::host::is_cancelled() {
+                    return Err(error("script worker did not complete within its limit"));
+                }
                 if h.calculation_limit_exceeded || h.calculation_evaluations >= super::run::MAX_CALCULATE_STEPS {
                     h.calculation_limit_exceeded = true;
                     return Err(error("script calculation work limit exceeded"));
@@ -394,6 +400,7 @@ fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
                             || h.reset_limit_exceeded
                             || h.rollback_failed.is_some()
                             || job_limit
+                            || super::host::is_cancelled()
                         {
                             drop(h);
                             if let Some(saved) = timers_before {
