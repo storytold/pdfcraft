@@ -3,9 +3,10 @@
 //! mark every match, set the default box colour and overlay text, and apply all marks (with a
 //! confirmation, as Acrobat asks) or clear them.
 
+use craft::host::{PickRequest, WriteIntent};
 use pdfcraft_engine::{Edit, NewAnnotation, REDACTION_CODE_SETS, RedactPattern, RedactionCodeSet, Rgb, Shape, Style, rect_quad};
 
-use crate::PdfCraftApp;
+use crate::{FilePurpose, PdfCraftApp};
 
 pub(crate) mod dialogs;
 pub(crate) mod tool;
@@ -242,6 +243,28 @@ impl PdfCraftApp {
             self.apply_edit(ctx, Edit::Batch { label: "Mark for redaction".into(), edits });
         }
         n
+    }
+
+    /// Find text and redact ▸ Export list: ask where, then save the words the search uses as UTF-8
+    /// text, one per line, the way Import list reads them. A full list stays below the size Import
+    /// accepts ([`MAX_WORD_LIST_BYTES`]).
+    pub(crate) fn export_redact_words(&mut self) {
+        let words = pdfcraft_engine::redact_word_list(&self.redact_search.words);
+        if words.is_empty() {
+            return;
+        }
+        let text = words.join("\n") + "\n";
+        let request = PickRequest::save(FilePurpose::RedactWords.key())
+            .filter(tl!("Text"), &["txt"])
+            .file_name("redaction-words.txt")
+            .suggested_extension("txt");
+        self.pick_first(request, None, move |app, _, path| {
+            let name = path.display().to_string();
+            match app.host.files().write(&path, text.as_bytes(), WriteIntent::SaveAs) {
+                Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &name)]),
+                Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
+            }
+        });
     }
 
     /// Mark whole `pages` (0-based) with the current redaction properties.
