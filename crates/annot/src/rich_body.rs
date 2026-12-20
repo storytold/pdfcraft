@@ -117,9 +117,18 @@ fn runs_of(doc: &Document, d: &Dict) -> Option<Vec<Run>> {
     let runs = parse_rich(&rc);
     let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
     let contents = d.get(b"Contents").and_then(|o| doc.resolve(o).as_string().map(PdfString::to_text)).unwrap_or_default();
-    // `/RC` cannot hold what XML cannot write, which `/Contents` keeps.
-    let same =
-        |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !xml_unwritable(*c)).collect::<String>().trim_end().to_string();
+    // `/RC` cannot hold what XML cannot write, which `/Contents` keeps; and spaces compare as XFA
+    // rich text shows them: repeated ones as one, a tab or no-break space (a space run's) as a space.
+    let same = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        for c in s.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|c| !xml_unwritable(*c)) {
+            let c = if matches!(c, '\t' | '\u{a0}') { ' ' } else { c };
+            if !(c == ' ' && out.ends_with(' ')) {
+                out.push(c);
+            }
+        }
+        out.trim_end().to_string()
+    };
     (!runs.is_empty() && same(&plain) == same(&contents)).then_some(runs)
 }
 
@@ -140,6 +149,29 @@ fn escape(s: &str) -> String {
             c => out.push(c),
         }
     }
+    out
+}
+
+/// XFA rich text shows repeated spaces as one unless they are a space run (`xfa-spacerun:yes`),
+/// so repeated spaces are written as one, as `/Contents` keeps them.
+fn space_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut spaces = 0;
+    let flush = |out: &mut String, spaces: usize| match spaces {
+        0 => {}
+        1 => out.push(' '),
+        n => out.push_str(&format!("<span style=\"xfa-spacerun:yes\">{}</span>", " ".repeat(n))),
+    };
+    for c in text.chars() {
+        if c == ' ' {
+            spaces += 1;
+        } else {
+            flush(&mut out, spaces);
+            spaces = 0;
+            out.push(c);
+        }
+    }
+    flush(&mut out, spaces);
     out
 }
 
@@ -196,11 +228,12 @@ fn rich_string(runs: &[Run]) -> Result<String, AnnotError> {
             if line.is_empty() {
                 continue;
             }
-            let text = escape(line);
+            let text = space_runs(&escape(line));
+            // The size goes outside a superscript or subscript, which XFA rich text takes no size in.
             if style.is_empty() {
                 body.push_str(&format!("{open}{text}{close}"));
             } else {
-                body.push_str(&format!("{open}<span style=\"{}\">{text}</span>{close}", style.join(";")));
+                body.push_str(&format!("<span style=\"{}\">{open}{text}{close}</span>", style.join(";")));
             }
         }
     }

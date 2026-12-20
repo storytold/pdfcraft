@@ -6552,3 +6552,35 @@ fn a_comment_body_without_text_clears_the_comment_like_empty_contents() {
         assert!(d.get(b"Contents").is_none() && d.get(b"RC").is_none(), "{body:?}");
     }
 }
+
+#[test]
+fn a_comment_body_keeps_its_spacing_and_scripts_where_xfa_rich_text_readers_look() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let runs = [Run { bold: true, ..Run::plain("A  B") }, Run { script: Script::Super, size: Some(18.0), ..Run::plain("2") }];
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let rc = crate::lookup::annot_dict(&doc, r).get(b"RC").and_then(Object::as_string).unwrap().to_text();
+    // XFA rich text collapses repeated spaces unless they are a space run, and takes no
+    // font size inside a superscript or subscript.
+    assert!(rc.contains("xfa-spacerun:yes") && !rc.contains("A  B"), "{rc}");
+    assert!(!rc.contains("<sup><span"), "{rc}");
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(runs.to_vec()));
+}
+
+#[test]
+fn a_comment_body_matches_contents_whose_spaces_xfa_would_show_the_same() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    for (rc, contents) in
+        [("<body><p><b>A  B</b></p></body>", "A B"), ("<body><p><b>A<span style=\"xfa-spacerun:yes\">&#160; </span>B</b></p></body>", "A  B")]
+    {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(contents));
+            d.set(b"RC".to_vec(), PdfString::text(rc));
+        })
+        .unwrap();
+        assert!(rich_contents(&doc, 0, note).unwrap().is_some_and(|runs| runs.iter().all(|run| run.bold)), "{rc}");
+    }
+}
