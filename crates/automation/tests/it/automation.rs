@@ -17815,6 +17815,9 @@ fn sign_list_says_what_unknown_covers() {
     let def = tools().into_iter().find(|t| t.name == "sign_list").unwrap();
     let d = &def.description;
     assert!(!d.contains("unknown = intact"), "{d}");
-    assert!(d.contains("can't check the signature yet") && d.contains("before the signed bytes are compared"), "{d}");
-    assert!(d.contains("the bytes match but") && d.contains("isn't trusted") && d.contains("/DSS"), "{d}");
+    assert!(d.contains("can't check part of the signature yet") && d.contains("before the signed bytes are compared"), "{d}");
+    // An unsupported signer key is found after the bytes match: only the signature value is unchecked.
+    assert!(d.contains("the bytes match but the signature value over them is unchecked"), "{d}");
+    assert!(d.contains("isn't trusted") && d.contains("isn't issued for signing or timestamping") && d.contains("critical extension"), "{d}");
+    assert!(d.contains("/DSS"), "{d}");
 }
