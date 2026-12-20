@@ -6602,6 +6602,22 @@ fn a_comment_body_whose_space_run_contents_no_longer_has_is_stale() {
 }
 
 #[test]
+fn a_space_before_a_space_run_counts_once_more_in_contents() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let rc = "<body><p>A <span style=\"xfa-spacerun:yes\"> </span>B</p></body>";
+    for (contents, current) in [("A  B", true), ("A B", false)] {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(contents));
+            d.set(b"RC".to_vec(), PdfString::text(rc));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap().is_some(), current, "{contents:?}: a plain space and a space run show two");
+    }
+}
+
+#[test]
 fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_break() {
     let mut doc = fixture();
     let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();

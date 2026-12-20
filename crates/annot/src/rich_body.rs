@@ -212,7 +212,8 @@ fn shown(text: &str, kept_spaces: &[usize]) -> Vec<(char, bool)> {
 /// Whether rich text shows as `contents` does. Spaces compare a stretch at a time: a stretch of
 /// space-run spaces shows each of them, so `contents` needs that many; a stretch with other spaces
 /// shows them as one, so `contents` may have any number (as other writers keep repeated spaces in
-/// `/Contents` without a space run), but no fewer than the space-run spaces among them.
+/// `/Contents` without a space run), but no fewer than it shows: the space-run spaces among them
+/// plus one for the other spaces.
 fn shows_the_same(rich: &[(char, bool)], contents: &[(char, bool)]) -> bool {
     let (mut i, mut j) = (0, 0);
     loop {
@@ -233,7 +234,7 @@ fn shows_the_same(rich: &[(char, bool)], contents: &[(char, bool)]) -> bool {
                     spaces += 1;
                     j += 1;
                 }
-                if if collapsible { spaces < kept.max(1) } else { spaces != kept } {
+                if if collapsible { spaces < kept + 1 } else { spaces != kept } {
                     return false;
                 }
             }
