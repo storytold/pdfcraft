@@ -4,6 +4,7 @@ use super::{
     Arc, Border, Ctx, Draw, ExclGroup, Face, Field, Font, Layout, Layouter, MAX_DEPTH, MAX_IMAGE_BYTES, Node, Para, Rect, SomIndices, Stroke,
     Subform, Value, XfaError, data_path, text,
 };
+use crate::model::Hand;
 
 impl Layouter<'_> {
     // ───────────────────────────────────────────────────────────────────────── drawing
@@ -350,7 +351,7 @@ impl Layouter<'_> {
         match &d.value {
             Value::Text(_) | Value::Rich(_) => self.draw_value_text(&d.value, inner, &ctx.font, &ctx.para, &ctx.som),
             Value::Image { content_type, data, .. } => self.draw_image(data, content_type, inner),
-            Value::Line { slope_up, edge } => {
+            Value::Line { slope_up, edge, hand } => {
                 if !edge.visible() {
                     return Ok(());
                 }
@@ -361,9 +362,9 @@ impl Layouter<'_> {
                 let thin = inner.w <= width * 2.0 || inner.h <= width * 2.0;
                 let vertical = d.common.w.is_none() || (d.common.h.is_some() && thin && inner.h > inner.w);
                 let horizontal = !vertical && (d.common.h.is_none() || thin);
-                let (from, to) = if vertical {
+                let (mut from, mut to) = if vertical {
                     let x = inner.x + inner.w / 2.0;
-                    ((x, inner.y), (x, inner.bottom()))
+                    if *slope_up { ((x, inner.bottom()), (x, inner.y)) } else { ((x, inner.y), (x, inner.bottom())) }
                 } else if horizontal {
                     let y = inner.y + inner.h / 2.0;
                     ((inner.x, y), (inner.right(), y))
@@ -372,6 +373,21 @@ impl Layouter<'_> {
                 } else {
                     ((inner.x, inner.y), (inner.right(), inner.bottom()))
                 };
+                // XFA 3.3 p. 768 specifies the side relative to travel from start to end.
+                // Page y grows down, so (-dy, dx) is the right-hand normal. Shift the stroke
+                // centre by half its drawn width, keeping both ends parallel to the vector.
+                let shift = match hand {
+                    Hand::Even => 0.0,
+                    Hand::Left => -width / 2.0,
+                    Hand::Right => width / 2.0,
+                };
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+                let length = dx.hypot(dy);
+                if shift != 0.0 && length > 0.0 {
+                    let (x, y) = (-dy / length * shift, dx / length * shift);
+                    from = (from.0 + x, from.1 + y);
+                    to = (to.0 + x, to.1 + y);
+                }
                 self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed })
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
