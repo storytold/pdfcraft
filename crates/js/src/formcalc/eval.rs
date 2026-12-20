@@ -221,6 +221,12 @@ impl Interp<'_> {
         Ok(self.to_str(&v))
     }
 
+    /// String argument with null kept distinct from a literal empty string.
+    pub(super) fn arg_str_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<String>> {
+        let v = self.arg(args, i)?;
+        Ok(if self.is_null(&v) { None } else { Some(self.to_str(&v)) })
+    }
+
     /// Every value the arguments hold, lists flattened, nulls left out.
     pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
         self.arg_values_keeping(args, false)

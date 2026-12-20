@@ -1772,6 +1772,44 @@ mod formcalc {
     }
 
     #[test]
+    fn string_builtins_distinguish_null_from_empty_text() {
+        for script in [
+            "At(total, \"x\")",
+            "At(\"abc\", null)",
+            "Concat(total, null)",
+            "Left(null, 2)",
+            "Left(\"abc\", total)",
+            "Right(total, 2)",
+            "Right(\"abc\", null)",
+            "Len(total)",
+            "Lower(null)",
+            "Upper(total)",
+            "Ltrim(total)",
+            "Rtrim(null)",
+            "Space(total)",
+            "Str(total, 6, 2)",
+            "Substr(null, 2, 1)",
+            "Substr(\"abc\", total, 1)",
+            "Substr(\"abc\", 2, null)",
+            "Stuff(total, 2, 1, \"x\")",
+            "Stuff(\"abc\", null, 1, \"x\")",
+            "Stuff(\"abc\", 2, null, \"x\")",
+            "Replace(total, \"b\", \"x\")",
+            "Replace(\"abc\", null, \"x\")",
+        ] {
+            assert_eq!(calc(&format!("{script} == null")), "1", "{script}");
+        }
+        assert_eq!(calc(r#"Concat(null, "", total) == null"#), "0");
+        assert_eq!(calc(r#"Concat("a", null, total, "b")"#), "ab");
+        assert_eq!(calc(r#"Len("")"#), "0");
+        assert_eq!(calc(r#"Left("", 1) == null"#), "0");
+        assert_eq!(calc(r#"At("abc", "")"#), "1");
+        assert_eq!(calc(r#"Stuff("abc", 2, 1, null)"#), "ac");
+        assert_eq!(calc(r#"Replace("abc", "b", null)"#), "ac");
+        assert_eq!(calc(r#"var n = 0 func Inc() do n = n + 1 1 endfunc Left(null, Inc()) n"#), "1");
+    }
+
+    #[test]
     fn round_keeps_huge_values_finite() {
         assert_eq!(calc("Round(1e300, 12) == 1e300"), "1");
         assert_eq!(calc("Round(1.2345, 2)"), "1.23");

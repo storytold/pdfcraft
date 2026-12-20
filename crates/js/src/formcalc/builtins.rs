@@ -163,55 +163,70 @@ impl Interp<'_> {
             }
             // ── strings
             "at" => {
-                let (s, sub) = (self.arg_str(args, 0)?, self.arg_str(args, 1)?);
-                Val::Num(if sub.is_empty() { 0.0 } else { s.find(&sub).map_or(0.0, |b| s[..b].chars().count() as f64 + 1.0) })
+                let (s, sub) = (self.arg_str_or_null(args, 0)?, self.arg_str_or_null(args, 1)?);
+                let (Some(s), Some(sub)) = (s, sub) else { return Ok(Val::Null) };
+                Val::Num(s.find(&sub).map_or(0.0, |b| s[..b].chars().count() as f64 + 1.0))
             }
             "concat" => {
                 let mut out = String::new();
+                let mut any_value = false;
                 for i in 0..args.len() {
-                    out.push_str(&self.arg_str(args, i)?);
-                    if out.len() > MAX_STRING {
-                        return Err(STRING_TOO_LONG.into());
+                    if let Some(s) = self.arg_str_or_null(args, i)? {
+                        any_value = true;
+                        out.push_str(&s);
+                        if out.len() > MAX_STRING {
+                            return Err(STRING_TOO_LONG.into());
+                        }
                     }
                 }
-                Val::Str(out)
+                if any_value { Val::Str(out) } else { Val::Null }
             }
             "left" => {
-                let (s, k) = (self.arg_str(args, 0)?, self.arg_num(args, 1)?.max(0.0) as usize);
-                Val::Str(s.chars().take(k).collect())
+                let (s, k) = (self.arg_str_or_null(args, 0)?, self.arg_num_or_null(args, 1)?);
+                let (Some(s), Some(k)) = (s, k) else { return Ok(Val::Null) };
+                Val::Str(s.chars().take(k.max(0.0) as usize).collect())
             }
             "right" => {
-                let (s, k) = (self.arg_str(args, 0)?, self.arg_num(args, 1)?.max(0.0) as usize);
+                let (s, k) = (self.arg_str_or_null(args, 0)?, self.arg_num_or_null(args, 1)?);
+                let (Some(s), Some(k)) = (s, k) else { return Ok(Val::Null) };
                 let len = s.chars().count();
-                Val::Str(s.chars().skip(len.saturating_sub(k)).collect())
+                Val::Str(s.chars().skip(len.saturating_sub(k.max(0.0) as usize)).collect())
             }
-            "len" => Val::Num(self.arg_str(args, 0)?.chars().count() as f64),
-            "lower" => Val::Str(self.arg_str(args, 0)?.to_lowercase()),
-            "upper" => Val::Str(self.arg_str(args, 0)?.to_uppercase()),
-            "ltrim" => Val::Str(self.arg_str(args, 0)?.trim_start().to_string()),
-            "rtrim" => Val::Str(self.arg_str(args, 0)?.trim_end().to_string()),
+            "len" => self.arg_str_or_null(args, 0)?.map_or(Val::Null, |s| Val::Num(s.chars().count() as f64)),
+            "lower" => self.arg_str_or_null(args, 0)?.map_or(Val::Null, |s| Val::Str(s.to_lowercase())),
+            "upper" => self.arg_str_or_null(args, 0)?.map_or(Val::Null, |s| Val::Str(s.to_uppercase())),
+            "ltrim" => self.arg_str_or_null(args, 0)?.map_or(Val::Null, |s| Val::Str(s.trim_start().to_string())),
+            "rtrim" => self.arg_str_or_null(args, 0)?.map_or(Val::Null, |s| Val::Str(s.trim_end().to_string())),
             "space" => {
-                let k = self.arg_num(args, 0)?.clamp(0.0, MAX_STRING as f64) as usize;
+                let Some(k) = self.arg_num_or_null(args, 0)? else { return Ok(Val::Null) };
+                let k = k.clamp(0.0, MAX_STRING as f64) as usize;
                 Val::Str(" ".repeat(k))
             }
             "str" => {
-                let v = self.arg_num(args, 0)?;
+                let v = self.arg_num_or_null(args, 0)?;
                 let width = if args.len() > 1 { self.arg_num(args, 1)?.clamp(0.0, 1000.0) as usize } else { 10 };
                 let prec = if args.len() > 2 { self.arg_num(args, 2)?.clamp(0.0, 20.0) as usize } else { 0 };
+                let Some(v) = v else { return Ok(Val::Null) };
                 let text = fixed(v, prec);
                 Val::Str(if text.len() > width { "*".repeat(width) } else { format!("{text:>width$}") })
             }
             "substr" => {
-                let s = self.arg_str(args, 0)?;
-                let start = self.arg_num(args, 1)?.max(1.0) as usize;
-                let len = self.arg_num(args, 2)?.max(0.0) as usize;
+                let s = self.arg_str_or_null(args, 0)?;
+                let start = self.arg_num_or_null(args, 1)?;
+                let len = self.arg_num_or_null(args, 2)?;
+                let (Some(s), Some(start), Some(len)) = (s, start, len) else { return Ok(Val::Null) };
+                let start = start.max(1.0) as usize;
+                let len = len.max(0.0) as usize;
                 Val::Str(s.chars().skip(start - 1).take(len).collect())
             }
             "stuff" => {
-                let s = self.arg_str(args, 0)?;
-                let start = self.arg_num(args, 1)?.max(1.0) as usize;
-                let del = self.arg_num(args, 2)?.max(0.0) as usize;
+                let s = self.arg_str_or_null(args, 0)?;
+                let start = self.arg_num_or_null(args, 1)?;
+                let del = self.arg_num_or_null(args, 2)?;
                 let ins = if args.len() > 3 { self.arg_str(args, 3)? } else { String::new() };
+                let (Some(s), Some(start), Some(del)) = (s, start, del) else { return Ok(Val::Null) };
+                let start = start.max(1.0) as usize;
+                let del = del.max(0.0) as usize;
                 let chars: Vec<char> = s.chars().collect();
                 let a = start.saturating_sub(1).min(chars.len());
                 let b = a.saturating_add(del).min(chars.len());
@@ -222,8 +237,9 @@ impl Interp<'_> {
                 Val::Str(out)
             }
             "replace" => {
-                let (s, old) = (self.arg_str(args, 0)?, self.arg_str(args, 1)?);
+                let (s, old) = (self.arg_str_or_null(args, 0)?, self.arg_str_or_null(args, 1)?);
                 let new = if args.len() > 2 { self.arg_str(args, 2)? } else { String::new() };
+                let (Some(s), Some(old)) = (s, old) else { return Ok(Val::Null) };
                 if old.is_empty() {
                     return Ok(Val::Str(s));
                 }
