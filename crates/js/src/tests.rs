@@ -170,6 +170,18 @@ fn get_page_box_rejects_unknown_boxes_and_invalid_pages() {
 }
 
 #[test]
+fn get_page_label_defaults_to_the_first_page_and_checks_indices() {
+    let ev = Event::doc("Console");
+    let out = go("JSON.stringify([this.getPageLabel(), this.getPageLabel(2)])", &ev);
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some(r#"["1","3"]"#));
+    for arg in ["-1", "3", "0.5", "NaN", "Infinity", "'0'"] {
+        let out = go(&format!("this.getPageLabel({arg})"), &ev);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains("getPageLabel page")), "{arg}: {out:?}");
+    }
+}
+
+#[test]
 fn numbers_with_leading_zeros_stay_text() {
     let o = go("event.value = typeof getField('zip').value + ':' + typeof getField('qty').value;", &Event::field("Calculate", "total", ""));
     assert_eq!(o.value, "string:number");

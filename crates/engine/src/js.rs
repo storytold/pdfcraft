@@ -580,6 +580,7 @@ impl JsRunner {
             info: info(cos),
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
+            page_labels: page_label_source(cos),
             xfa,
             templates,
             zoom: 100.0,
@@ -646,6 +647,18 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
         Request::Highlight(on) => Some(*on),
         _ => None,
     })
+}
+
+/// A compact snapshot of custom page labels, with formatting errors deferred to the script.
+fn page_label_source(cos: &pdfcraft_cos::Document) -> Option<pdfcraft_js::PageLabelSource> {
+    // Documents without a label tree need no extra page walk or stored lookup.
+    let catalog = cos.get(cos.root()?);
+    catalog.as_dict()?.get(b"PageLabels")?;
+    let labels = pdfcraft_organize::PageLabels::new(cos).map_err(|e| e.to_string());
+    Some(pdfcraft_js::PageLabelSource::new(move |page| match &labels {
+        Ok(labels) => labels.label(page).map_err(|e| e.to_string()),
+        Err(why) => Err(why.clone()),
+    }))
 }
 
 /// The Info dictionary as `this.info` keys (lower-case).

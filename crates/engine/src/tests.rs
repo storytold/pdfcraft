@@ -8088,6 +8088,42 @@ fn js_get_page_box_reads_effective_boxes_without_editing_the_document() {
 }
 
 #[test]
+fn js_get_page_label_tracks_relabeling_and_undo_without_editing() {
+    let (mut s, id) = session_with(5);
+    let read = |s: &mut Session| {
+        let history = s.get(id).unwrap().can_undo().map(str::to_owned);
+        let out = s.run_javascript(id, "JSON.stringify(Array.from({ length: this.numPages }, (_, i) => this.getPageLabel(i)))", None).unwrap();
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(s.get(id).unwrap().can_undo(), history.as_deref());
+        out.result.unwrap()
+    };
+    assert_eq!(read(&mut s), r#"["1","2","3","4","5"]"#);
+    use pdfcraft_organize::LabelStyle;
+    s.apply(id, Edit::NumberPages { from: 0, to: 1, style: LabelStyle::LowerRoman, prefix: String::new(), first: 1 }).unwrap();
+    s.apply(id, Edit::NumberPages { from: 2, to: 3, style: LabelStyle::UpperAlpha, prefix: "§".into(), first: 27 }).unwrap();
+    assert_eq!(read(&mut s), r#"["i","ii","§AA","§BB","5"]"#);
+    s.undo(id).unwrap();
+    assert_eq!(read(&mut s), r#"["i","ii","3","4","5"]"#);
+    s.redo(id).unwrap();
+    assert_eq!(read(&mut s), r#"["i","ii","§AA","§BB","5"]"#);
+}
+
+#[test]
+fn js_get_page_label_reports_a_cyclic_number_tree() {
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(fixture(1))).unwrap();
+    let root = cos.root().unwrap();
+    let tree = cos.add(pdfcraft_cos::Object::Null);
+    let mut node = pdfcraft_cos::Dict::new();
+    node.set(b"Kids".to_vec(), pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Ref(tree)]));
+    cos.set(tree, pdfcraft_cos::Object::Dict(node));
+    // A reference cycle in the label tree, distinct from the intact page tree.
+    cos.update_dict(root, |d| d.set(b"PageLabels".to_vec(), pdfcraft_cos::Object::Ref(tree))).unwrap();
+    let runner = js::JsRunner::new(&cos, "cyclic-labels.pdf", false);
+    let out = pdfcraft_js::run("this.getPageLabel()", &pdfcraft_js::Event::doc("Console"), &runner.doc, &[], &[], Default::default());
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("getPageLabel") && e.contains("cycle")), "{out:?}");
+}
+
+#[test]
 fn automatic_field_scripts_cannot_print() {
     use pdfcraft_forms::{FieldEvent, Scripts};
     let cos = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();

@@ -166,6 +166,34 @@ impl Event {
     }
 }
 
+/// Immutable lookup supplied by the PDF host. It can retain compact page-label ranges
+/// instead of copying a formatted string for every page into each script job.
+#[derive(Clone)]
+pub struct PageLabelSource(std::sync::Arc<dyn Fn(usize) -> Result<String, String> + Send + Sync>);
+
+impl PageLabelSource {
+    pub fn new(lookup: impl Fn(usize) -> Result<String, String> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(lookup))
+    }
+
+    pub(crate) fn label(&self, page: usize) -> Result<String, String> {
+        (self.0)(page)
+    }
+}
+
+impl std::fmt::Debug for PageLabelSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageLabelSource").finish_non_exhaustive()
+    }
+}
+
+// Clones of the same immutable snapshot share its lookup.
+impl PartialEq for PageLabelSource {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
@@ -183,6 +211,8 @@ pub struct DocInfo {
     pub page_boxes: Vec<[[f64; 4]; 5]>,
     /// Clockwise page rotations, normalized to 0, 90, 180 or 270 degrees.
     pub page_rotations: Vec<i64>,
+    /// Custom page-label lookup. Without one, physical page numbering applies.
+    pub page_labels: Option<PageLabelSource>,
     /// The document has an XFA form, so scripts see `xfa_installed`.
     pub xfa: bool,
     /// The page templates, with whether each is hidden (`this.templates`, #1429).
