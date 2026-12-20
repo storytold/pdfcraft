@@ -11,8 +11,10 @@
 //! dark text hides it just as well, the way forms are "whited out"; that is reported as its
 //! own kind, [`FindingKind::HiddenUnderWhite`], so callers can decide (#2385).
 //!
-//! Covers come from the page content — `re` rectangles and single closed `m`/`l` subpaths whose
-//! four corners form an axis-aligned rectangle in user space (#1510), filled opaquely, and a
+//! Covers come from the page content — `re` rectangles and closed `m`/`l` subpaths whose
+//! four corners form an axis-aligned rectangle in user space (#1510), every such subpath of a
+//! filled path counting, with the holes the even-odd rule or opposite windings cut out of
+//! overlapping ones, filled opaquely, and a
 //! thick opaque stroke along one axis (a "marker" line, its round or square caps included) — and
 //! from the annotations: an opaque `/Highlight` dark enough to hide the text under it (#2385), and
 //! an opaque filled `/Square` likewise, or white (#2854). A `/Redact` mark is reported whatever its
@@ -90,6 +92,8 @@ pub enum AuditError {
     Text(usize, String),
     #[error("content walk exceeded the operator bound")]
     TooManyOps,
+    #[error("filled paths overlap in more ways than the audit works out")]
+    TooMuchPathWork,
     #[error("form XObjects nest deeper than the audit follows")]
     TooDeep,
     #[error("content walk entered more form XObjects than the audit follows")]
@@ -232,15 +236,17 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
     let mut budget = Budget { limits, comparisons: 0, page_cost: 0, covered_text: 0 };
     let mut out = Vec::new();
     for (n, page) in pdfcraft_model::pages(doc).iter().enumerate() {
+        let crop = page.crop(doc);
         // The glyphs themselves: `/ActualText` is the file's own claim about them, and an empty
         // or substitute one must not hide text a cover sits on.
-        let lines = pdfcraft_edit::glyph_text_lines(doc, page).map_err(|e| AuditError::Text(n, e.to_string()))?;
+        let mut blank_clips = std::collections::HashSet::new();
+        let lines = pdfcraft_edit::glyph_text_lines_with_blank_clips(doc, page, &mut blank_clips).map_err(|e| AuditError::Text(n, e.to_string()))?;
         budget.start_page(&lines);
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
-        for r in cover::filled_rects(doc, &page.dict)? {
+        for r in cover::filled_rects(doc, &page.dict, &blank_clips)? {
             if let Some(covered) = budget.hidden_text(&lines, copying, std::slice::from_ref(&r.rect), |line| hides(&r, line))? {
                 let covered_text = budget.report_text(covered, copying)?;
-                out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: r.rect, covered_text });
+                out.push(AuditFinding { page: n, kind: rect_kind(&r), rect: reported(r.rect, crop), covered_text });
             }
         }
         // 2. Redact annotations that were never applied, and highlights and filled squares that
@@ -263,6 +269,38 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
     Ok(out)
 }
 
+/// The rectangle a finding reports for a cover at `rect`: an edge that overflowed to infinity (a fill under a huge
+/// scale), or is finite but too large to survive the consumers' f32 narrowing and x100 rounding, is the page's `crop`
+/// edge on that side, so the finding keeps numbers JSON can carry (#9530, #9975). Which text the cover hides is still
+/// decided on `rect` itself.
+fn reported(rect: [f64; 4], crop: [f64; 4]) -> [f64; 4] {
+    // An unusable low edge becomes the crop's low edge, but no higher than the usable high edge (a cover wholly left
+    // of or below the page); an unusable high edge likewise no lower than the usable low edge. The box stays ordered.
+    let fits = |v: f64| {
+        let f = v as f32;
+        f.is_finite() && (f * 100.0).is_finite()
+    };
+    let low = |lo: f64, hi: f64, c: f64| {
+        if fits(lo) {
+            lo
+        } else if fits(hi) {
+            c.min(hi)
+        } else {
+            c
+        }
+    };
+    let high = |lo: f64, hi: f64, c: f64| {
+        if fits(hi) {
+            hi
+        } else if fits(lo) {
+            c.max(lo)
+        } else {
+            c
+        }
+    };
+    [low(rect[0], rect[2], crop[0]), low(rect[1], rect[3], crop[1]), high(rect[0], rect[2], crop[2]), high(rect[1], rect[3], crop[3])]
+}
+
 /// A filled rectangle is a faux-redaction cover for a text line iff it was painted strictly
 /// after the start of the line, overlaps it substantially, and is dark enough against the line's
 /// color to make the text unreadable. Light covers (table shading, highlights) over dark text fail
@@ -282,10 +320,16 @@ fn rect_kind(rect: &cover::FilledRect) -> FindingKind {
 /// Does `rect` hide `line`: painted after the start of the line and over it, and white or a cover
 /// ([`is_cover`]). Light covers in between (table shading) are not flagged.
 fn hides(rect: &cover::FilledRect, line: &TextLine) -> bool {
-    match rect_kind(rect) {
+    let kind = rect_kind(rect);
+    let hides = match kind {
         FindingKind::HiddenUnderWhite => rect.pos > line.first_paint_pos() && covers(&rect.rect, line),
         _ => is_cover(rect, line),
-    }
+    };
+    hides
+        && !rect
+            .glyph_source
+            .as_ref()
+            .is_some_and(|source| line.drawn_within(&source.operators) && !(source.painted && kind == FindingKind::HiddenUnderWhite))
 }
 
 /// Does `cover` hide a substantial part of what `line` draws? Three ways, any is enough:
@@ -393,6 +437,8 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
     // A missing /Annots means no marks; a malformed one fails the audit.
     let Some(items) = resolved.as_array() else { return Err(AuditError::BadAnnots) };
     let mut out = Vec::new();
+    // Made on the first appearance stream that has to be read, for the whole page.
+    let mut appearances: Option<cover::AppearanceCheck> = None;
     for a in items {
         // Borrowed from the resolved object: one large dictionary listed many times is not
         // copied once per listing.
@@ -409,9 +455,8 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
         let flags = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
         let drawn = flags & (2 | 32) == 0;
         // The color the annotation paints opaquely: a highlight's `/C`, a square's interior `/IC`.
-        // `None`: no color (drawn transparent), or `/CA` below 1.
-        let opaque = |key: &[u8]| -> Option<[f64; 3]> {
-            let alpha = dict.get(b"CA").and_then(|a| doc.resolve(a).as_f64()).unwrap_or(1.0);
+        // `None`: no color (drawn transparent), or `alpha` below 1.
+        let opaque = |key: &[u8], alpha: f64| -> Option<[f64; 3]> {
             let rgb = match nums(key).as_slice() {
                 [g] => [*g, *g, *g],
                 [r, g, b] => [*r, *g, *b],
@@ -423,16 +468,29 @@ fn annots(doc: &Document, page: &Dict) -> Result<Vec<Annot>, AuditError> {
             }
             Some(rgb.map(|v| v.clamp(0.0, 1.0)))
         };
+        let alpha = |key: &[u8]| dict.get(key).and_then(|a| doc.resolve(a).as_f64());
         let kind = match subtype(doc, dict)?.as_deref() {
             Some(b"Redact") => Mark::Redact,
-            Some(b"Highlight") => match opaque(b"C") {
+            Some(b"Highlight") => match opaque(b"C", alpha(b"CA").unwrap_or(1.0)) {
                 Some(rgb) if drawn => Mark::Highlight(rgb),
                 _ => continue,
             },
-            Some(b"Square") => match opaque(b"IC") {
-                Some(rgb) if drawn => Mark::Square(rgb),
-                _ => continue,
-            },
+            Some(b"Square") => {
+                // With an appearance stream, what that paints is what shows: its own opacity
+                // decides, not the annotation's keys. Without one, the fill's opacity is `/ca`,
+                // or `/CA` when `/ca` is absent; `/CA` alone is then for the border (as
+                // pdfcraft-annot reads the pair).
+                let fill_alpha = if dict.get(b"AP").is_some() {
+                    let checker = appearances.get_or_insert_with(|| cover::AppearanceCheck::new(doc));
+                    if checker.paints_opaque(doc, dict) { 1.0 } else { 0.0 }
+                } else {
+                    alpha(b"ca").or_else(|| alpha(b"CA")).unwrap_or(1.0)
+                };
+                match opaque(b"IC", fill_alpha) {
+                    Some(rgb) if drawn => Mark::Square(rgb),
+                    _ => continue,
+                }
+            }
             _ => continue,
         };
         let v = nums(b"Rect");
