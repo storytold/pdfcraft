@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
-//! The logger must reach disk while the real desktop app is running, before it can be closed.
+//! The logger must reach disk while the real desktop app is running, before it can be closed, and
+//! `--control 0` must say on standard error which port the system picked (#9158).
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -40,13 +41,12 @@ fn startup_breadcrumbs_reach_the_portable_log_before_quit() {
         std::fs::copy(bin, &exe).unwrap();
     }
     std::fs::write(root.join("portable.txt"), []).unwrap();
-    let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
     let mut secret = [0_u8; 32];
     std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut secret).unwrap();
     let token: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
     let mut app = Running(
         Command::new(exe)
-            .args(["--new-window", "--control", &port.to_string()])
+            .args(["--new-window", "--control", "0"])
             .env("PDFCRAFT_CONTROL_TOKEN", &token)
             .env("HOME", &root)
             .env("XDG_RUNTIME_DIR", &root)
@@ -58,20 +58,35 @@ fn startup_breadcrumbs_reach_the_portable_log_before_quit() {
             .env("PDFCRAFT_RENDERER", "gl")
             .env("RUST_LOG", "info")
             .env("LIBGL_ALWAYS_SOFTWARE", "1")
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
     );
+    // The address the app prints once it listens; the rest of standard error is drained so the app
+    // never blocks on a full pipe.
+    let (addresses, address) = std::sync::mpsc::channel::<SocketAddr>();
+    let stderr = app.0.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(addr) = line.strip_prefix("pdfcraft: control server listening on ").and_then(|a| a.parse().ok()) {
+                let _ = addresses.send(addr);
+            }
+        }
+    });
     let deadline = Instant::now() + Duration::from_secs(60);
     let log = root.join("PdfCraftData/logs/pdfcraft.log");
+    let mut listening = None;
     let mut socket = loop {
+        listening = listening.or_else(|| address.try_recv().ok());
         if log.exists()
             && std::fs::read_to_string(&log).unwrap_or_default().contains("first UI pass finished")
-            && let Ok(socket) = TcpStream::connect(("127.0.0.1", port))
+            && let Some(addr) = listening
+            && let Ok(socket) = TcpStream::connect(addr)
         {
             break socket;
         }
         assert!(app.0.try_wait().unwrap().is_none(), "PdfCraft exited during startup");
-        assert!(Instant::now() < deadline, "startup log: {:?}", std::fs::read_to_string(&log));
+        assert!(Instant::now() < deadline, "listening on {listening:?}; startup log: {:?}", std::fs::read_to_string(&log));
         std::thread::sleep(Duration::from_millis(100));
     };
     let log = std::fs::read_to_string(log).unwrap();
