@@ -637,6 +637,9 @@ pub struct OptimizeRun {
     /// when it is smaller than this, so a copy that isn't is never saved, whatever the document
     /// has become since.
     pub source_len: usize,
+    /// The document as the job found it, for the copy's Mark-of-the-Web (#7887): a reload while the
+    /// job runs may record another version's zone.
+    pub(crate) target: crate::workflows::create_ui::CopyTarget,
 }
 
 /// The queue of optimization runs, keyed by document: one run per document, and one at a time by the app's own rule.
@@ -747,7 +750,7 @@ impl PdfCraftApp {
         }
         let job = match self.session.optimize_job(id, settings, discard) {
             Ok(job) => job,
-            Err(e) => return self.save_optimized(id, kind, Err(e), destination),
+            Err(e) => return self.save_optimized(id, kind, Err(e), destination, None),
         };
         let check = job.copy_check();
         let source_len = self.session.get(id).map_or(0, |d| d.bytes.len());
@@ -780,7 +783,8 @@ impl PdfCraftApp {
             }
             Ok((bytes, report))
         });
-        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage, source_len });
+        let target = crate::workflows::create_ui::CopyTarget::of(self, id);
+        self.optimize_run = Some(OptimizeRun { doc: id, kind, destination, progress, stage, source_len, target });
         self.show_optimize_stage();
     }
 
@@ -813,7 +817,7 @@ impl PdfCraftApp {
             let Some(run) = self.optimize_run.as_ref().filter(|run| run.doc == done.key) else { continue };
             let (doc, kind, destination, source_len) = (run.doc, run.kind, run.destination.clone(), run.source_len);
             let cancelled = run.progress.cancelled();
-            self.optimize_run = None;
+            let target = self.optimize_run.take().map(|run| run.target);
             notices::end_progress(self, ProgressKey::Optimize);
             match done.result {
                 Err(EditError::Cancelled) => self.notify_tr("Optimization cancelled"),
@@ -827,7 +831,7 @@ impl PdfCraftApp {
                         let detail = if kind == OptimizeKind::Advanced { summary(&r) } else { String::new() };
                         (b, detail)
                     });
-                    self.save_optimized(doc, kind, result, destination);
+                    self.save_optimized(doc, kind, result, destination, target);
                 }
             }
             return;
@@ -959,7 +963,15 @@ mod tests {
                 app.open_bytes(&egui::Context::default(), "notes.txt", None, b"hello".to_vec()).unwrap();
                 let (_, doc) = app.active_ids().unwrap();
                 app.optimize_jobs.submit(doc, Priority::BACKGROUND, |_| Err(EditError::Cancelled));
-                app.optimize_run = Some(OptimizeRun { doc, kind: OptimizeKind::Advanced, destination: None, progress: p, stage: s, source_len: 0 });
+                app.optimize_run = Some(OptimizeRun {
+                    doc,
+                    kind: OptimizeKind::Advanced,
+                    destination: None,
+                    progress: p,
+                    stage: s,
+                    source_len: 0,
+                    target: Default::default(),
+                });
                 app
             }
         });
