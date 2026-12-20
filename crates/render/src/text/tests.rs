@@ -170,6 +170,24 @@ fn marked_text(pdf: &Pdf, page: usize) -> PageText {
     extract_page(pdf, page, &InterpreterSettings::default()).unwrap()
 }
 
+/// Each span's replacement (a named property reused by many spans decodes afresh every time) is
+/// charged against the page's allowance; past it a span opens no replacement.
+#[test]
+fn replacement_text_is_charged_against_the_page_allowance() {
+    use super::device::MAX_ACTUAL_TEXT;
+    let text = vec![b'A'; 64 << 10];
+    let mut dev = super::device::TextDevice::new();
+    let mut opened = 0usize;
+    for _ in 0..1000 {
+        dev.begin_marked_content(b"Span", None);
+        dev.actual_text(&text);
+        opened += usize::from(dev.actual.is_some());
+        dev.end_marked_content();
+    }
+    // Each is charged both kept copies; none may be opened beyond the allowance.
+    assert!(opened > 0 && opened * 2 * text.len() <= MAX_ACTUAL_TEXT, "{opened}");
+}
+
 #[test]
 fn redraws_of_a_long_replacement_share_a_text_budget() {
     let long = "0041".repeat(32 * 1024);
@@ -269,7 +287,7 @@ fn actual_text_follows_the_pdf_rules_for_marked_content() {
         // Empty: the marked glyphs stand for no text (a soft hyphen at a line break); the gap
         // the hyphen leaves still reads as one.
         "BT /F1 20 Tf 1 0 0 1 100 150 Tm (co) Tj /Span <</ActualText ()>> BDC (-) Tj EMC (op) Tj ET",
-        // Across two lines: each glyph keeps its own text, so selection and lines still work.
+        // Across two lines: the replacement still stands for both, read once at the first line.
         "BT /F1 20 Tf 1 0 0 1 100 150 Tm /Span <</ActualText (Q)>> BDC (x) Tj 0 -40 Td (y) Tj EMC ET",
         // Unbalanced: a stray EMC first, and a replacement the page never closes.
         "EMC BT /F1 20 Tf 1 0 0 1 100 150 Tm (a) Tj /Span <</ActualText (fi)>> BDC (xy) Tj ET",
@@ -277,7 +295,115 @@ fn actual_text_follows_the_pdf_rules_for_marked_content() {
         "BT /F1 20 Tf 1 0 0 1 100 150 Tm /P <</MCID 0>> BDC (ab) Tj EMC /Artifact BMC (c) Tj EMC ET",
     ]);
     let plain: Vec<String> = (0..6).map(|p| marked_text(&pdf, p).plain_text()).collect();
-    assert_eq!(plain, ["ofice", "AB", "co op", "x\ny", "afi", "abc"]);
+    assert_eq!(plain, ["ofice", "AB", "co op", "Q", "afi", "abc"]);
+}
+
+/// ISO 32000-2 §14.9.4: `/ActualText` replaces the whole marked-content sequence, however many lines it
+/// spans (PDFBOX-5868 wraps groups of lines in a tab replacement). The replacement reads once, boxed on its
+/// first line, so selection, lines and Find still work; the glyphs of its other lines read as nothing.
+#[test]
+fn actual_text_across_several_lines_replaces_all_of_them() {
+    let pdf = marked_pages(&[
+        "BT /F1 20 Tf 1 0 0 1 20 250 Tm (Before) Tj ET /Span <</ActualText (Replaced)>> BDC \
+         BT /F1 20 Tf 1 0 0 1 20 200 Tm (Shown one) Tj 0 -30 Td (Shown two) Tj ET EMC BT /F1 20 Tf 1 0 0 1 20 100 Tm (After) Tj ET",
+        // A tab stands for nothing, as an empty replacement does.
+        "BT /F1 20 Tf 1 0 0 1 20 250 Tm (Before) Tj ET /Span <</ActualText <FEFF0009>>> BDC \
+         BT /F1 20 Tf 1 0 0 1 20 200 Tm (Hidden one) Tj 0 -30 Td (Hidden two) Tj ET EMC BT /F1 20 Tf 1 0 0 1 20 100 Tm (After) Tj ET",
+        // Turning away from the first glyph's direction ends its line too.
+        "BT /F1 20 Tf /Span <</ActualText (Up)>> BDC 1 0 0 1 20 200 Tm (ab) Tj 0 1 -1 0 150 100 Tm (cd) Tj EMC ET",
+        // Lines set closer than their glyph boxes are tall: the boxes overlap, the baselines don't.
+        "BT /F1 20 Tf 1 0 0 1 20 200 Tm /Span <</ActualText (Tight)>> BDC (ab) Tj 0 -15 Td (cd) Tj EMC ET",
+        // A small glyph, then large ones on its baseline: one line, boxed to the large glyphs' end.
+        "BT 1 0 0 1 20 200 Tm /Span <</ActualText (Mixed)>> BDC /F1 8 Tf (a) Tj /F1 20 Tf (bbbb) Tj EMC ET",
+    ]);
+    let text = marked_text(&pdf, 0);
+    assert_eq!(text.plain_text(), "Before\nReplaced\nAfter");
+    // The replacement is boxed on its first line (view space, y down: the line at y = 200 sits near 100).
+    let at = text.glyphs.iter().position(|g| g.text == "Replaced").unwrap();
+    let r = text.glyphs[at].rect;
+    assert!(r[1] > 70.0 && r[3] < 110.0, "{r:?}");
+    assert_eq!(text.find("Replaced").len(), 1);
+    assert!(text.find("Shown").is_empty());
+    assert_eq!(marked_text(&pdf, 1).plain_text(), "Before\nAfter");
+    assert_eq!(marked_text(&pdf, 2).plain_text(), "Up");
+    // Each case's box (view space, y down): the first line's em box spans y 84-104.
+    let boxed = |page: usize, text: &str| {
+        let page = marked_text(&pdf, page);
+        assert_eq!(page.plain_text(), text);
+        page.glyphs.iter().find(|g| g.text == text).map(|g| g.rect).unwrap()
+    };
+    let tight = boxed(3, "Tight");
+    assert!(tight[3] < 105.0, "the second line's box reaches y 119: {tight:?}");
+    let mixed = boxed(4, "Mixed");
+    // "a" at 8 pt ends near x 24.4, the four "b"s at 20 pt near x 68.9.
+    assert!(mixed[2] > 68.0 && mixed[1] < 85.0, "{mixed:?}");
+}
+
+/// A replacement the content never closes has no known extent: when it covers several lines it
+/// must not hide the rest of the page, so its glyphs keep their own text.
+#[test]
+fn unclosed_actual_text_over_several_lines_keeps_the_page_readable() {
+    let pdf = marked_pages(&[
+        "BT /F1 20 Tf 1 0 0 1 20 250 Tm /Span <</ActualText (fi)>> BDC (xy) Tj 0 -30 Td (Second line) Tj 0 -30 Td (Third line) Tj ET",
+        // An unclosed inner sequence uses up the replacement's EMC.
+        "BT /F1 20 Tf 1 0 0 1 20 250 Tm /Span <</ActualText (Q)>> BDC /P BMC (head) Tj EMC 0 -30 Td (Body one) Tj 0 -30 Td (Body two) Tj ET",
+    ]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "xy\nSecond line\nThird line");
+    assert_eq!(marked_text(&pdf, 1).plain_text(), "head\nBody one\nBody two");
+}
+
+/// A superscript on the replacement's first line (text rise, ISO 32000-2 §9.3.7) stays in its
+/// box, and so do the glyphs after it; so do the first line's glyphs drawn after a run on the
+/// next line, which stays out. A small first line with a larger one set close below it (`Td`,
+/// no text rise) is no superscript: the larger line stays out.
+#[test]
+fn actual_text_boxes_keep_superscripts_and_glyphs_drawn_after_another_line() {
+    let sup = "/F1 20 Tf 1 0 0 1 20 200 Tm (ab) Tj /F1 8 Tf 12 Ts (2) Tj /F1 20 Tf 0 Ts (cd) Tj";
+    let back = "/F1 20 Tf 1 0 0 1 20 200 Tm (ab) Tj 1 0 0 1 20 160 Tm (xy) Tj 1 0 0 1 60 200 Tm (ef) Tj";
+    let small_first = "1 0 0 1 20 200 Tm /F1 8 Tf (ab) Tj /F1 20 Tf 0 -15 Td (cd) Tj";
+    let pages = [
+        format!("BT /Span <</ActualText (Sup)>> BDC {sup} EMC ET"),
+        format!("BT {sup} ET"),
+        format!("BT /Span <</ActualText (Back)>> BDC {back} EMC ET"),
+        format!("BT {back} ET"),
+        format!("BT /Span <</ActualText (Small)>> BDC {small_first} EMC ET"),
+        format!("BT {small_first} ET"),
+    ];
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let boxed = |page: usize, text: &str| {
+        let t = marked_text(&pdf, page);
+        assert_eq!(t.plain_text(), text);
+        t.glyphs.iter().find(|g| g.text == text).map(|g| g.rect).unwrap()
+    };
+    let glyph = |page: usize, text: &str| marked_text(&pdf, page).glyphs.iter().find(|g| g.text == text).map(|g| g.rect).unwrap();
+    let (sup_box, two, d) = (boxed(0, "Sup"), glyph(1, "2"), glyph(1, "d"));
+    assert!((sup_box[1] - two[1]).abs() < 0.01, "up to the superscript's top: {sup_box:?}, 2 at {two:?}");
+    assert!((sup_box[2] - d[2]).abs() < 0.01, "on to the end of the line: {sup_box:?}, d at {d:?}");
+    let (back_box, f, y) = (boxed(2, "Back"), glyph(3, "f"), glyph(3, "y"));
+    assert!((back_box[2] - f[2]).abs() < 0.01, "the first line's last run is in: {back_box:?}, f at {f:?}");
+    assert!(back_box[3] < y[1], "the next line stays out: {back_box:?}, y at {y:?}");
+    let (small_box, b, c, d) = (boxed(4, "Small"), glyph(5, "b"), glyph(5, "c"), glyph(5, "d"));
+    assert!((small_box[2] - b[2]).abs() < 0.01, "up to the first line's end: {small_box:?}, b at {b:?}, d at {d:?}");
+    assert!((small_box[3] - b[3]).abs() < 0.01, "the larger line below stays out: {small_box:?}, b at {b:?}, c at {c:?}");
+}
+
+/// A vertical glyph is as wide across its column as its horizontal width, centred on the column
+/// (ISO 32000-2 §9.7.4.3), so its place across the column is the middle, whatever its width: a
+/// glyph three times as wide in the next column, 18 units away on either side, stays out of the
+/// first column's replacement box.
+#[test]
+fn actual_text_in_a_vertical_column_keeps_the_next_column_out() {
+    for next in [82, 118] {
+        let text = vertical_latin(
+            &[(36, 500), (37, 1500)],
+            None,
+            &format!("/Span <</ActualText (Q)>> BDC BT /F1 20 Tf 1 0 0 1 100 340 Tm <0024> Tj 1 0 0 1 {next} 340 Tm <0025> Tj ET EMC"),
+        );
+        assert_eq!(text.plain_text(), "Q", "{next}");
+        let q = text.glyphs.iter().find(|g| g.text == "Q").map(|g| g.rect).unwrap();
+        // The first glyph is 20 × 0.5 = 10 wide, centred on x = 100.
+        assert!(q[0] > 94.9 && q[2] < 105.1, "next column at {next}: {q:?}");
+    }
 }
 
 #[test]
@@ -1327,6 +1453,85 @@ fn limited_search_stops_after_the_requested_matches() {
     assert_eq!(text.find_opts_limited("o", false, false, 10), vec![0..1, 1..2, 2..3, 3..4]);
 }
 
+fn tall(t: &str, x0: f32, y0: f32, x1: f32, h: f32) -> TextGlyph {
+    let rect = [x0, y0, x1, y0 + h];
+    TextGlyph { text: t.into(), rect, quad: [[x0, y0], [x1, y0], [x1, rect[3]], [x0, rect[3]]], direction: [1.0, 0.0] }
+}
+
+/// #3172: blanks drawn over big digits must not show inside the number, and the word gap next to big digits follows
+/// the glyphs it lies between.
+#[test]
+fn blanks_under_a_number_and_a_word_gap_next_to_big_digits() {
+    // Big dark digits, then a smaller sentence drawn over them with blanks where the digits sit.
+    let mut v = Vec::new();
+    for (t, x) in [("5", 0.0), ("0", 6.0), ("1", 100.0), ("4", 106.0)] {
+        v.push(tall(t, x, 3.0, x + 6.0, 34.0));
+    }
+    for (t, x) in [("F", 16.5), ("R", 22.5), (" ", 100.0), (" ", 106.0), ("C", 130.0), ("D", 136.0)] {
+        v.push(tall(t, x, 6.0, x + 6.0, 28.0));
+    }
+    assert_eq!(layout(v).plain_text(), "50 FR 14 CD");
+}
+
+/// #3172: a word break on the covered blank that opens an overprinted run moves to the run's next glyph.
+#[test]
+fn a_covered_leading_blank_keeps_the_word_break_of_its_run() {
+    let v = vec![
+        g("1", 0.0, 10.0, 6.0),
+        // " X" drawn over the "1": the blank is covered, and "X" sits right behind it.
+        g(" ", 0.0, 10.0, 6.0),
+        g("X", 6.0, 10.0, 12.0),
+    ];
+    assert_eq!(layout(v).plain_text(), "1 X");
+}
+
+/// #3172: a superscript keeps the line's word-gap threshold, not its own smaller height's, so a small gap before it is
+/// no word break.
+#[test]
+fn a_superscript_close_to_its_host_takes_no_space() {
+    let v = vec![g("a", 0.0, 10.0, 6.0), g("x", 6.0, 10.0, 12.0), tall("2", 13.2, 7.0, 16.8, 6.0)];
+    assert_eq!(layout(v).plain_text(), "ax2");
+}
+
+/// #3172: a combining mark is measured by its cluster's base. Its own small box would shrink the word-gap threshold
+/// next to it, so a close letter after "á" read as a new word (noted in review).
+#[test]
+fn a_letter_close_after_a_combining_mark_takes_no_space() {
+    let v = vec![
+        g("x", 0.0, 10.0, 6.0),
+        g("a", 6.0, 10.0, 12.0),
+        tall("\u{301}", 10.0, 19.0, 12.0, 1.0),
+        g("b", 13.0, 10.0, 19.0),
+        g("y", 19.0, 10.0, 25.0),
+    ];
+    assert_eq!(layout(v).plain_text(), "xa\u{301}by");
+}
+
+/// #3172: a superscript too small for the sub- and superscript test (under half its host's height) still keeps the
+/// line's word-gap threshold next to its host: its height says no more about that gap (noted in review).
+#[test]
+fn a_tiny_superscript_close_to_its_host_takes_no_space() {
+    let v = vec![g("a", 0.0, 10.0, 6.0), g("b", 6.0, 10.0, 12.0), tall("2", 13.0, 9.5, 15.4, 4.0)];
+    assert_eq!(layout(v).plain_text(), "ab2");
+}
+
+/// #3172: only another run's ink drops a blank. A space its own run's letter is kerned over is still that run's word
+/// break, even on a line where another run overprints elsewhere.
+#[test]
+fn a_blank_its_own_letters_overlap_stays_a_word_break() {
+    let v = vec![
+        // "A B" with the space pulled back under the "A", and the "B" kerned close: the space is the only word break.
+        g("A", 0.0, 10.0, 6.0),
+        g(" ", 2.0, 10.0, 8.0),
+        g("B", 6.5, 10.0, 12.5),
+        // A word far right, then a run drawn back over the "B", so the line's runs collide.
+        g("Q", 200.0, 10.0, 206.0),
+        g("1", 7.5, 10.0, 13.5),
+    ];
+    let text = layout(v).plain_text();
+    assert!(text.starts_with("A B"), "{text:?}");
+}
+
 fn word(v: &mut Vec<TextGlyph>, s: &str, x: f32, y: f32, advance: f32) {
     for (i, c) in s.chars().enumerate() {
         let x0 = x + i as f32 * advance;
@@ -1346,6 +1551,122 @@ fn fake_bold_duplicates_are_removed() {
     // A zero-width combining mark redrawn on itself is dropped too.
     let v = vec![g("e", 10.0, 10.0, 16.0), g("\u{301}", 13.0, 10.0, 13.0), g("e", 10.0, 10.0, 16.0), g("\u{301}", 13.0, 10.0, 13.0)];
     assert_eq!(layout(v).plain_text(), "e\u{301}");
+}
+
+/// Text drawn once per column clip: "WO" and the `edge` glyphs, lots of other text, then the `second_pass`.
+fn column_passes(edge: &[TextGlyph], second_pass: &[TextGlyph]) -> String {
+    let mut v = Vec::new();
+    word(&mut v, "WO", 10.0, 10.0, 6.0);
+    v.extend_from_slice(edge);
+    for k in 0..50 {
+        word(&mut v, "xx", 100.0, 40.0 + 14.0 * k as f32, 6.0);
+    }
+    v.extend_from_slice(second_pass);
+    layout(v).plain_text()
+}
+
+/// #3173: a page drawn once per column clip draws a glyph on the clip edge in both passes, far apart in drawing order.
+#[test]
+fn a_glyph_redrawn_by_the_other_column_pass_is_dropped() {
+    let mut v = Vec::new();
+    word(&mut v, "WO", 10.0, 10.0, 6.0);
+    v.push(g("R", 22.0, 10.0, 28.0));
+    word(&mut v, "illu", 10.0, 30.0, 6.0);
+    v.push(g("s", 34.0, 30.0, 40.0));
+    // The other pass: lots of other text, then the same glyphs at (almost) the same place and the rest of each word.
+    for k in 0..50 {
+        word(&mut v, "xx", 100.0, 40.0 + 14.0 * k as f32, 6.0);
+    }
+    v.push(g("R", 22.0, 10.0, 28.0));
+    word(&mut v, "LD", 28.0, 10.0, 6.0);
+    v.push(g("s", 33.99, 30.0, 39.99));
+    word(&mut v, "trated", 40.0, 30.0, 6.0);
+    let text = layout(v).plain_text();
+    assert!(text.lines().any(|l| l == "WORLD"), "{text}");
+    assert!(text.lines().any(|l| l == "illustrated"), "{text}");
+}
+
+/// #3173: the second pass draws the glyph a little taller, so its grid cell must still be the one of the first copy.
+#[test]
+fn a_redrawn_glyph_of_slightly_different_height_is_dropped() {
+    // Far from the page origin, a grid cell sized by each glyph's own height would put the two copies three cells apart.
+    let mut v = Vec::new();
+    word(&mut v, "WO", 150.0, 150.0, 6.0);
+    v.push(em_box("R", 162.0, 150.0, 168.0, 160.0));
+    for k in 0..50 {
+        word(&mut v, "xx", 300.0, 200.0 + 14.0 * k as f32, 6.0);
+    }
+    v.push(em_box("R", 162.0, 150.0, 168.0, 160.3));
+    word(&mut v, "LD", 168.0, 150.0, 6.0);
+    let text = layout(v).plain_text();
+    assert!(text.lines().any(|l| l == "WORLD"), "{text}");
+}
+
+/// #3173: a fake-bold copy after the last glyph of a pass does not hide that the glyph ends its run.
+#[test]
+fn a_fake_bold_copy_at_the_end_of_a_pass_does_not_hide_the_run_end() {
+    let mut second = vec![g("R", 22.0, 10.0, 28.0)];
+    word(&mut second, "LD", 28.0, 10.0, 6.0);
+    let text = column_passes(&[g("R", 22.0, 10.0, 28.0), g("R", 22.1, 10.0, 28.1)], &second);
+    assert!(text.lines().any(|l| l == "WORLD"), "{text}");
+}
+
+/// A glyph redrawn five or more times in a row at its own place prints once: the copies past the
+/// four-glyph window still match the kept glyph they follow.
+#[test]
+fn many_copies_of_a_glyph_in_a_row_print_once() {
+    let mut v = Vec::new();
+    word(&mut v, "WOR", 10.0, 10.0, 6.0);
+    for _ in 0..7 {
+        v.push(g("L", 28.0, 10.0, 34.0));
+    }
+    v.push(g("D", 34.0, 10.0, 40.0));
+    assert_eq!(layout(v).plain_text(), "WORLD");
+}
+
+/// #3173: the far redraw check reaches as far as a redraw may sit vertically, for a tall, narrow
+/// glyph whose horizontal tolerance is much smaller than its vertical one.
+#[test]
+fn a_tall_narrow_glyph_redrawn_a_little_higher_is_dropped() {
+    let mut v = vec![em_box("|", 10.0, 100.0, 11.0, 140.0)];
+    for k in 0..50 {
+        word(&mut v, "xx", 100.0, 200.0 + 14.0 * k as f32, 6.0);
+    }
+    v.push(em_box("|", 10.0, 107.0, 11.0, 147.0));
+    let text = layout(v).plain_text();
+    assert_eq!(text.matches('|').count(), 1, "{text}");
+}
+
+/// #3173: a glyph followed by its superscript is inside a run, so a later run starting at its place is not its redraw.
+#[test]
+fn a_glyph_followed_by_its_superscript_is_not_a_run_end() {
+    let mut v = vec![em_box("H", 10.0, 10.0, 16.0, 20.0), em_box("2", 16.0, 16.0, 19.0, 22.0)];
+    for k in 0..50 {
+        word(&mut v, "xx", 100.0, 40.0 + 14.0 * k as f32, 6.0);
+    }
+    v.push(em_box("H", 10.0, 10.0, 16.0, 20.0));
+    v.push(em_box("O", 16.0, 10.0, 22.0, 20.0));
+    let text = layout(v).plain_text();
+    assert_eq!(text.matches('H').count(), 2, "{text}");
+}
+
+/// #3173: a glyph kept in a cell does not hide the earlier glyph there that the redraw matches.
+#[test]
+fn a_redraw_is_matched_against_earlier_glyphs_of_the_same_cell() {
+    // A narrow "l" at 10 ends its line, a second one 0.8 pt to the right (more than a half of its width) is its own letter,
+    // and the last one, more than 4 glyphs later, redraws the first.
+    let v = vec![
+        g("l", 10.0, 10.0, 11.0),
+        g("Z", 200.0, 100.0, 206.0),
+        g("l", 10.8, 10.0, 11.8),
+        g("Y", 300.0, 200.0, 306.0),
+        g("Z", 300.0, 300.0, 306.0),
+        g("Y", 300.0, 400.0, 306.0),
+        g("Z", 300.0, 500.0, 306.0),
+        g("l", 10.0, 10.0, 11.0),
+    ];
+    let text = layout(v).plain_text();
+    assert_eq!(text.matches('l').count(), 2, "{text}");
 }
 
 /// #1467: condensed text (80 Tz and below, OCR layers fitted to the scan) sets narrow letters
@@ -2268,6 +2589,62 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// Issue #5616: a smaller run drawn across a larger one is not a sub- or superscript of it, so
+/// their glyphs are not interleaved.
+#[test]
+fn overlapping_runs_of_different_sizes_stay_separate() {
+    let text = page_text("BT /F1 10 Tf 1 0 0 1 75 122 Tm (Fuel) Tj ET\nBT /F1 16 Tf 1 0 0 1 72 126.69 Tm (COPY ME) Tj ET\n");
+    assert!(text.contains("Fuel") && text.contains("COPY ME"), "{text:?}");
+}
+
+/// #9983: a small stamp overlapping the end of a word is not a superscript; keep the words and
+/// the stamp whole across small position changes. Genuine super/subscripts stay attached (see
+/// stacked_superscript_and_subscript_drawn_after_the_body_stay_on_the_line).
+#[test]
+fn partly_overlapping_small_stamp_does_not_interleave_words() {
+    for dx in [0.0f32, 0.5, 1.0, 1.5, 2.0] {
+        let ops = format!(
+            "BT /F1 10 Tf 1 0 0 1 72 300 Tm (epsilon) Tj 1 0 0 1 114 300 Tm (zeta) Tj 1 0 0 1 138 300 Tm (elm) Tj \
+             1 0 0 1 72 280 Tm (theta) Tj ET\n\
+             BT /F1 5 Tf 1 0 0 1 {} 304 Tm (APPROVED) Tj ET",
+            145.0 + dx
+        );
+        let text = page_text(&ops);
+        assert!(
+            text.contains("epsilon") && text.contains("zeta") && text.contains("elm") && text.contains("theta") && text.contains("APPROVED"),
+            "dx {dx}: words and stamp whole: {text:?}"
+        );
+    }
+}
+
+/// A two-digit reference drawn last, over the spaces after its word, belongs there and not
+/// after the rest of the line. It is not a stamp on top of the letters.
+#[test]
+fn a_two_digit_reference_over_spaces_stays_by_its_word() {
+    let text = page_text("BT /F1 12 Tf 1 0 0 1 40 300 Tm (the word    follows here) Tj /F1 8 Tf 1 0 0 1 88 305.5 Tm (12) Tj ET");
+    assert_eq!(text.split_whitespace().collect::<String>(), "theword12followshere");
+}
+
+/// A superscript and a subscript at the same x, drawn after the body text, both attach to the line: the first
+/// one attached does not count as a glyph the second is drawn across.
+#[test]
+fn stacked_superscript_and_subscript_drawn_after_the_body_stay_on_the_line() {
+    let text = page_text(
+        "BT /F1 12 Tf 1 0 0 1 40 300 Tm (value x) Tj 1 0 0 1 90 300 Tm (= five) Tj \
+         /F1 8 Tf 1 0 0 1 78.5 305.5 Tm (2) Tj 1 0 0 1 78.5 297 Tm (i) Tj ET",
+    );
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.starts_with("value x") && text.ends_with("= five") && text.contains('2') && text.contains('i'), "{text:?}");
+}
+
+/// A footnote number drawn over a run of spaces in its line is not drawn across any text, so it stays on the line.
+#[test]
+fn footnote_number_over_spaces_stays_on_the_line() {
+    let text = page_text("BT /F1 12 Tf 1 0 0 1 40 300 Tm (the word   follows here) Tj /F1 8 Tf 1 0 0 1 88 305.5 Tm (1) Tj ET");
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.contains('1') && text.contains("follows here"), "{text:?}");
+}
+
 #[test]
 fn short_doubled_word_at_same_origin_does_not_interleave() {
     let ops = "BT /F1 12 Tf 50 Tz 1 0 0 1 100 200 Tm (world) Tj ET\n".repeat(2);
@@ -3182,6 +3559,104 @@ fn truetype_without_an_encoding_reads_its_codes_as_win_ansi() {
     let expected = "Rückfragen für Überhitzungsschutz: können, weiß, Café";
     assert_eq!(ocr_layer_text(4, false), expected, "symbolic, no /ToUnicode");
     assert_eq!(ocr_layer_text(32, true), expected, "nonsymbolic, /ToUnicode for ASCII only");
+}
+
+/// #3713: a Chinese label spread to the width of a longer one (分散對齊, as on Taiwanese forms)
+/// is one show with character spacing, so every gap of the label is the same, while the value
+/// beside it has none. The line's typical gap is therefore the value's zero, and from half a
+/// line height upwards each of the label's gaps read as a word gap: 「受文者」 copied as
+/// 「受 文 者」 and Find no longer matched it. A repeated gap is spacing, whatever its width.
+#[test]
+fn a_chinese_label_spread_by_character_spacing_keeps_its_characters_together() {
+    // `Tc` is added after every glyph of the string (ISO 32000-2 §9.3.2), so the gap before
+    // the value is the spacing too; the value's own glyphs follow at `0 Tc`.
+    let line = |tc: f32| {
+        let mut v = Vec::new();
+        let mut x = 0.0;
+        for ch in ["受", "文", "者"] {
+            v.push(em_box(ch, x, 0.0, x + 12.0, 12.0));
+            x += 12.0 + tc;
+        }
+        for ch in ["如", "正", "本"] {
+            v.push(em_box(ch, x, 0.0, x + 12.0, 12.0));
+            x += 12.0;
+        }
+        layout(v).plain_text()
+    };
+    // A tenth of the font size up to a whole em: the issue's nine steps, the last three of
+    // which used to break.
+    for tc in [1.2, 2.4, 3.0, 3.6, 4.2, 4.8, 6.0, 9.0, 12.0] {
+        assert_eq!(line(tc), "受文者如正本", "{tc} pt of character spacing");
+    }
+
+    // A gap that stands on its own is still a word gap. The width is what the review caught: a
+    // whole line height swallowed any isolated gap under one em, so two cells of a form row set
+    // 9pt apart on a 12pt line copied as one word. Half a line height upwards is a gap, which is
+    // the width Hangul already used; below it is still spacing.
+    let cells = |gap: f32| {
+        let mut v = Vec::new();
+        for (i, ch) in ["姓", "名"].iter().enumerate() {
+            let x = i as f32 * 12.0;
+            v.push(em_box(ch, x, 0.0, x + 12.0, 12.0));
+        }
+        for (i, ch) in ["王", "小", "明"].iter().enumerate() {
+            let x = 24.0 + gap + i as f32 * 12.0;
+            v.push(em_box(ch, x, 0.0, x + 12.0, 12.0));
+        }
+        layout(v).plain_text()
+    };
+    // Two character widths, as before, and then the band that used to be lost: half a line
+    // height and up. 6.0 is the boundary itself, which is a gap.
+    for gap in [24.0, 18.0, 12.0, 9.0, 7.2, 6.0] {
+        assert_eq!(cells(gap), "姓名 王小明", "{gap} pt between the two cells");
+    }
+    // And below it, still spacing rather than a gap -- one isolated narrow gap must not start
+    // splitting a label that happens to carry one.
+    for gap in [5.4, 3.0, 1.2, 0.0] {
+        assert_eq!(cells(gap), "姓名王小明", "{gap} pt is spacing, not a gap");
+    }
+}
+
+/// Korean is written with spaces between words (띄어쓰기), and a file may write them as
+/// position rather than as space characters, so the rule for Chinese and Japanese -- where a
+/// gap between two characters is never a word gap -- must not reach Hangul (#3722 review).
+#[test]
+fn korean_words_separated_by_position_keep_their_spaces() {
+    let line = |gap: f32| {
+        let mut v = Vec::new();
+        let mut x = 0.0;
+        for word in ["안녕", "하세요", "여러분"] {
+            for ch in word.chars() {
+                v.push(em_box(&ch.to_string(), x, 0.0, x + 12.0, 12.0));
+                x += 12.0;
+            }
+            x += gap;
+        }
+        layout(v).plain_text()
+    };
+    // Half the line height upwards is a word gap, as it was before the Chinese rule changed.
+    for gap in [6.0, 7.0, 9.0, 12.0] {
+        assert_eq!(line(gap), "안녕 하세요 여러분", "{gap} pt between the words");
+    }
+    // Below that it is letter spacing, which is unchanged.
+    assert_eq!(line(3.0), "안녕하세요여러분");
+}
+
+/// Halfwidth Hangul jamo are Hangul too: equal gaps between them from half a line height up are
+/// word gaps, not the character spacing of spread Chinese text.
+#[test]
+fn halfwidth_hangul_separated_by_equal_gaps_keeps_its_spaces() {
+    let mut v = Vec::new();
+    let mut x = 0.0;
+    // A one-letter word between two others: its two word gaps repeat each other.
+    for word in ["\u{FFA1}\u{FFA2}", "\u{FFA4}", "\u{FFA7}\u{FFA8}"] {
+        for ch in word.chars() {
+            v.push(em_box(&ch.to_string(), x, 0.0, x + 6.0, 12.0));
+            x += 6.0;
+        }
+        x += 7.0;
+    }
+    assert_eq!(layout(v).plain_text(), "\u{FFA1}\u{FFA2} \u{FFA4} \u{FFA7}\u{FFA8}");
 }
 
 /// Issue #2929: a footnote reference (superscript) on a line stays in that line instead of

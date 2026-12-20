@@ -1,5 +1,5 @@
+use super::text_cache::TextSource;
 use super::*;
-use pdfcraft_platform::staging::STAGING_ATTEMPTS;
 
 /// `n` pages, page i showing "Page i".
 fn numbered_pages(n: usize) -> Vec<u8> {
@@ -76,7 +76,7 @@ fn search_cache_stays_bounded_reextracts_and_follows_edits_and_close() {
         assert_eq!(found["count"], 200, "eviction inside a batch must not discard its matches");
         eprintln!("200 pages searched: {} resident pages, {} estimated bytes (budget 16384)", a.texts.len(), a.texts.bytes());
     }
-    assert!(a.texts.get(first, 0).is_none());
+    assert!(a.texts.get(first, 0, TextSource::Stored).is_none());
     let text = a.page_texts(first, &[0]).unwrap().remove(0);
     assert_eq!(text.plain_text(), "Page 1");
     let again = a.page_texts(first, &[0]).unwrap().remove(0);
@@ -97,8 +97,8 @@ fn strict_text_collection_refuses_partial_results_but_keeps_successful_pages() {
     let id = search_document(&mut a, 3);
     let error = a.page_texts(id, &[0, 3, 1]).unwrap_err();
     assert!(error.to_string().contains("page 4: page is out of range"));
-    assert!(a.texts.get(id, 0).is_some());
-    assert!(a.texts.get(id, 1).is_some(), "successful extraction after the failed entry is retained");
+    assert!(a.texts.get(id, 0, TextSource::Stored).is_some());
+    assert!(a.texts.get(id, 1, TextSource::Stored).is_some(), "successful extraction after the failed entry is retained");
     let results = a.page_text_results(id, &[2], &mut |_, _, _| vec![]).unwrap();
     assert!(results[0].1.is_err(), "a missing worker result must not become an empty page");
 }
@@ -121,7 +121,7 @@ fn search_keeps_matches_around_failed_pages_and_continuations() {
     assert_eq!(all["warnings"][1]["page"], 7);
     assert!(all.get("next").is_none());
     assert_eq!(all["matches"][13]["page"], 16);
-    assert!(a.texts.get(id, 7).is_some(), "success after a failure in the same batch is cached");
+    assert!(a.texts.get(id, 7, TextSource::Stored).is_some(), "success after a failure in the same batch is cached");
     let mut args = json!({ "doc": id.0, "query": "Page", "limit": 4 });
     let mut matches = Vec::new();
     let mut warned = Vec::new();
@@ -398,125 +398,6 @@ fn staging_dir(test: &str) -> PathBuf {
     dir
 }
 
-fn staged(dir: &Path, suffix: u64) -> PathBuf {
-    dir.join(format!(".out.pdf.{suffix:016x}.pdfcraft-tmp"))
-}
-
-fn read(p: &Path) -> String {
-    std::fs::read_to_string(p).unwrap()
-}
-
-/// A symbolic link to a file, where the system allows one (Windows needs Developer Mode or an
-/// administrator for it).
-fn file_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link)
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_file(target, link)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Err(std::io::Error::other(format!("no symbolic links here: {} {}", target.display(), link.display())))
-    }
-}
-
-#[test]
-fn staging_never_writes_through_a_file_planted_at_its_name() {
-    let dir = staging_dir("planted");
-    // A file elsewhere that a planted link points at.
-    let outside = dir.join("outside.txt");
-    std::fs::write(&outside, "PRECIOUS").unwrap();
-    let target = dir.join("out.pdf");
-    // A hard link needs no privileges on any system, and writing to it writes to `outside`.
-    std::fs::hard_link(&outside, staged(&dir, 1)).unwrap();
-    std::fs::write(staged(&dir, 2), "PLANTED").unwrap();
-    write_atomic_with(&target, b"NEW", [1, 2, 3]).unwrap();
-    assert_eq!(read(&target), "NEW");
-    assert_eq!(read(&outside), "PRECIOUS");
-    assert_eq!(read(&staged(&dir, 1)), "PRECIOUS");
-    assert_eq!(read(&staged(&dir, 2)), "PLANTED");
-    assert!(!staged(&dir, 3).exists(), "the staging file was renamed into place");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn staging_never_writes_through_a_symbolic_link_planted_at_its_name() {
-    let dir = staging_dir("symlink");
-    let outside = dir.join("outside.txt");
-    std::fs::write(&outside, "PRECIOUS").unwrap();
-    let target = dir.join("out.pdf");
-    if let Err(e) = file_symlink(&outside, &staged(&dir, 1)) {
-        eprintln!("symbolic links not checked: {e}");
-        return;
-    }
-    write_atomic_with(&target, b"NEW", [1, 2]).unwrap();
-    assert_eq!(read(&target), "NEW");
-    assert_eq!(read(&outside), "PRECIOUS");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn staging_never_creates_a_file_through_a_dangling_link_at_its_name() {
-    let dir = staging_dir("dangling");
-    let unborn = dir.join("created-through-a-link.txt");
-    let target = dir.join("out.pdf");
-    if let Err(e) = file_symlink(&unborn, &staged(&dir, 1)) {
-        eprintln!("symbolic links not checked: {e}");
-        return;
-    }
-    write_atomic_with(&target, b"NEW", [1, 2]).unwrap();
-    assert_eq!(read(&target), "NEW");
-    assert!(!unborn.exists(), "nothing was created through the dangling link");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn staging_gives_up_rather_than_reuse_a_taken_name() {
-    let dir = staging_dir("taken");
-    let target = dir.join("out.pdf");
-    std::fs::write(&target, "OLD").unwrap();
-    for s in 1..=STAGING_ATTEMPTS as u64 {
-        std::fs::write(staged(&dir, s), "PLANTED").unwrap();
-    }
-    assert!(write_atomic_with(&target, b"NEW", 1..).is_err());
-    assert_eq!(read(&target), "OLD");
-    for s in 1..=STAGING_ATTEMPTS as u64 {
-        assert_eq!(read(&staged(&dir, s)), "PLANTED");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_failed_staging_sync_keeps_the_destination_and_cleans_up() {
-    for exists in [false, true] {
-        let dir = staging_dir(if exists { "sync-existing" } else { "sync-new" });
-        let target = dir.join("out.pdf");
-        if exists {
-            std::fs::write(&target, "OLD").unwrap();
-        }
-        let result = write_atomic_synced(&target, b"NEW", [1], |_| {
-            assert_eq!(std::fs::read(staged(&dir, 1)).unwrap(), b"NEW", "sync follows writing");
-            if exists {
-                assert_eq!(read(&target), "OLD", "sync precedes publication");
-            }
-            Err(std::io::Error::other("injected storage sync failure"))
-        });
-        assert!(result.is_err(), "sync failure must refuse publication");
-        assert!(result.unwrap_err().to_string().contains("injected storage sync failure"));
-        if exists {
-            assert_eq!(read(&target), "OLD");
-            assert_eq!(listing(&dir), ["out.pdf"]);
-        } else {
-            assert!(!target.exists());
-            assert!(listing(&dir).is_empty());
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
 #[test]
 fn invalid_save_bytes_never_reach_publication_or_mark_saved() {
     let dir = staging_dir("invalid-save-bytes");
@@ -587,10 +468,10 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     json(&mut a, "page_rotate", json!({"doc": id.0, "pages": [1], "degrees": 90}));
     let args = json!({"doc": id.0});
     let before = summary(a.doc(&Args(&args)).unwrap());
-    let result = a.doc_save_with(&Args(&args), |path, bytes| {
-        write_atomic_synced(path, bytes, [1], |_| Err(std::io::Error::other("injected storage sync failure")))
-    });
-    assert!(result.is_err());
+    // The writer refuses as a storage whose flush fails does: nothing reaches the file.
+    let result = a.doc_save_with(&Args(&args), |_, _| Err(failed("injected storage sync failure".to_string())));
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("injected storage sync failure") && error.contains("Save As"), "the refusal says how to keep the work: {error}");
     let doc = a.doc(&Args(&args)).unwrap();
     assert!(doc.dirty);
     assert_eq!(summary(doc), before, "failed save must not reset history or saved state");
@@ -602,78 +483,11 @@ fn a_failed_save_sync_keeps_the_document_dirty_and_can_be_retried() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn successful_staging_sync_precedes_publication() {
-    let dir = staging_dir("sync-success");
-    let target = dir.join("out.pdf");
-    std::fs::write(&target, "OLD").unwrap();
-    let mut called = false;
-    write_atomic_synced(&target, b"NEW", [1], |file| {
-        called = true;
-        assert_eq!(read(&target), "OLD");
-        assert_eq!(std::fs::read(staged(&dir, 1)).unwrap(), b"NEW");
-        file.sync_all()
-    })
-    .unwrap();
-    assert!(called);
-    assert_eq!(read(&target), "NEW");
-    assert_eq!(listing(&dir), ["out.pdf"]);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// The names in a folder: what a test can see was left behind.
 fn listing(dir: &Path) -> Vec<String> {
     let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     names.sort();
     names
-}
-
-#[test]
-fn staging_names_differ_between_saves_and_fit_long_names() {
-    let suffixes: std::collections::HashSet<u64> = staging_suffixes().take(64).collect();
-    assert_eq!(suffixes.len(), 64);
-    assert_ne!(staging_suffixes().next(), staging_suffixes().next(), "each save draws new names");
-    // 60 four-byte characters: a 244-byte name, within every system's limit. Its staging name
-    // must be too (on Linux the whole name in it would be 275 bytes).
-    let dir = staging_dir("long");
-    let name = format!("{}.pdf", "\u{1F600}".repeat(60));
-    write_atomic(&dir.join(&name), b"NEW").unwrap();
-    assert_eq!(read(&dir.join(&name)), "NEW");
-    assert_eq!(listing(&dir), [name], "no staging file is left behind");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_folder_at_the_staging_name_is_left_alone() {
-    let dir = staging_dir("folder");
-    std::fs::create_dir(staged(&dir, 1)).unwrap();
-    std::fs::write(staged(&dir, 1).join("inside.txt"), "PLANTED").unwrap();
-    let target = dir.join("out.pdf");
-    write_atomic_with(&target, b"NEW", [1, 2]).unwrap();
-    assert_eq!(read(&target), "NEW");
-    assert_eq!(read(&staged(&dir, 1).join("inside.txt")), "PLANTED");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Windows refuses to replace a read-only file, so the rename fails: the staging file must not
-/// be left behind.
-#[cfg(windows)]
-#[test]
-fn a_failed_rename_removes_the_staging_file() {
-    let dir = staging_dir("readonly");
-    let target = dir.join("out.pdf");
-    std::fs::write(&target, "OLD").unwrap();
-    let mut perms = std::fs::metadata(&target).unwrap().permissions();
-    perms.set_readonly(true);
-    std::fs::set_permissions(&target, perms.clone()).unwrap();
-    let e = write_atomic_with(&target, b"NEW", [7]).unwrap_err();
-    assert!(e.to_string().contains(&target.display().to_string()), "the rename failed, not the staging: {e}");
-    assert_eq!(read(&target), "OLD");
-    assert_eq!(listing(&dir), ["out.pdf"], "the staging file was removed");
-    #[allow(clippy::permissions_set_readonly_false)]
-    perms.set_readonly(false);
-    std::fs::set_permissions(&target, perms).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A recovered document, or a new one, rotated and then undone still has never been saved:
@@ -725,6 +539,16 @@ fn tool_file_reads_refuse_inputs_exceeding_512_mib() {
         assert!(err.contains("input exceeds 512 MiB"), "{tool}: {err}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_match_text_is_clipped_at_a_character_boundary() {
+    use crate::pages::{FIND_MAX_MATCH_TEXT_BYTES, clip_match_text};
+    assert_eq!(clip_match_text("short".into()), ("short".into(), false));
+    // A multi-byte character straddling the limit is dropped whole.
+    let long = format!("{}é", "a".repeat(FIND_MAX_MATCH_TEXT_BYTES - 1));
+    let (clipped, cut) = clip_match_text(long);
+    assert!(cut && clipped.len() == FIND_MAX_MATCH_TEXT_BYTES - 1);
 }
 
 #[test]
@@ -781,4 +605,48 @@ fn replace_all_reports_a_page_whose_text_cannot_be_read() {
         a.text_replace_with(&Args(&json!({ "doc": id.0, "find": "Page", "replace": "Sheet", "all": false, "pages": [2, 3] })), &mut extract).unwrap();
     assert_eq!((r["replaced"].clone(), r["changed"].clone(), r["skipped_by"]["refused"].clone()), (json!(0), json!(false), json!(1)), "{r}");
     assert!(r["refusals"][0].as_str().unwrap().starts_with("page 2:"), "{r}");
+}
+
+/// A stronger `target_bytes` step whose smaller copy does not reopen ends the attempts, and the
+/// smallest copy that did reopen is kept, not dropped with it.
+#[test]
+fn a_target_step_that_does_not_reopen_keeps_the_copy_that_did() {
+    use crate::documents::climb;
+    let copy = |n: usize| std::sync::Arc::new(vec![0u8; n]);
+    let settings = pdfcraft_engine::optimize::Settings::default();
+    let mut sizes = [800, 600, 400].into_iter();
+    let mut checked = Vec::new();
+    let climbed = climb(
+        100,
+        &settings,
+        (copy(1000), ()),
+        |_| Ok((copy(sizes.next().unwrap()), ())),
+        // The second step's copy (600 bytes) does not reopen.
+        |b| {
+            checked.push(b.len());
+            b.len() != 600
+        },
+    )
+    .unwrap();
+    assert_eq!(climbed.bytes.len(), 800, "the first step's copy, which reopened, is kept");
+    assert_eq!(climbed.step, 1);
+    assert_eq!(climbed.attempts, 3, "the attempts stop at the copy that did not reopen");
+    assert_eq!(checked, [800, 600], "no step runs after it");
+
+    // A step whose copy isn't smaller is not kept, so it needs no check and ends nothing.
+    let mut sizes = [1200, 900].into_iter();
+    let mut checked = Vec::new();
+    let climbed = climb(
+        100,
+        &settings,
+        (copy(1000), ()),
+        |_| Ok((copy(sizes.next().unwrap_or(950)), ())),
+        |b| {
+            checked.push(b.len());
+            true
+        },
+    )
+    .unwrap();
+    assert_eq!(checked.first(), Some(&900), "the larger copy was not checked: {checked:?}");
+    assert_eq!(climbed.bytes.len(), 900);
 }
