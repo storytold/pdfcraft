@@ -212,6 +212,21 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn field_print_preserves_screen_visibility_in_all_display_states() {
+    let outcome = go(
+        "var f = getField('total'); var results = []; \
+         for (var state of [display.visible, display.hidden, display.noPrint, display.noView]) { \
+             f.display = state; var before = f.print; f.print = !before; \
+             results.push(before + ':' + f.display + ':' + f.print); \
+         } results.join('|');",
+        &Event::doc("Console"),
+    );
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.result.as_deref(), Some("true:2:false|false:3:true|false:0:true|true:1:false"));
+    assert_eq!(outcome.changed[0].display, DISPLAY_HIDDEN);
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);

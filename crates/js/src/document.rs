@@ -2,7 +2,7 @@ use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
     write_value,
 };
-use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
+use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
 
 macro_rules! getter {
@@ -90,6 +90,23 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let on = arg(args, 0).to_boolean();
             write(c, name, |f| f.display = if on { DISPLAY_HIDDEN } else { DISPLAY_VISIBLE })?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
+    let print_get = getter!(ctx, n, |f, _c| JsValue::from(matches!(f.display, DISPLAY_VISIBLE | DISPLAY_NO_VIEW)));
+    let print_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            let print = arg(args, 0).to_boolean();
+            write(c, name, |f| {
+                let on_screen = matches!(f.display, DISPLAY_VISIBLE | DISPLAY_NO_PRINT);
+                f.display = match (on_screen, print) {
+                    (true, true) => DISPLAY_VISIBLE,
+                    (true, false) => DISPLAY_NO_PRINT,
+                    (false, true) => DISPLAY_NO_VIEW,
+                    (false, false) => DISPLAY_HIDDEN,
+                };
+            })?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -373,6 +390,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("required"), Some(required_get), Some(required_set), rw)
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
+        .accessor(js_string!("print"), Some(print_get), Some(print_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
         .accessor(js_string!("charLimit"), Some(char_limit), None, rw)
         .accessor(js_string!("exportValues"), Some(export_values), None, rw)

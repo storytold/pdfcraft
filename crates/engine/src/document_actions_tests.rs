@@ -42,6 +42,49 @@ fn log(s: &Session, id: DocId) -> String {
     s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",")
 }
 
+#[test]
+fn field_print_reports_and_persists_effective_widget_print_visibility() {
+    use pdfcraft_cos::{Document, ObjRef, Object, SaveOptions, write_incremental};
+    // Visible, nonprinting with no /F, hidden, and print-only or fully suppressed by NoView.
+    // The print-only case also protects an unrelated flag through an indirect flag value.
+    for (flags, indirect, before, printed, after) in [
+        (Some(4), false, 0, true, 2),
+        (None, false, 2, false, 0),
+        (Some(6), false, 1, false, 3),
+        (Some(36 | 16), true, 3, true, 1),
+        (Some(32), false, 1, false, 3),
+    ] {
+        let mut cos = Document::open(Arc::new(form("", &[]))).unwrap();
+        let flags = flags.map(|n| if indirect { Object::Ref(cos.add(Object::Int(n))) } else { Object::Int(n) });
+        let widget = ObjRef::new(4, 0);
+        cos.update_dict(widget, |d| match flags {
+            Some(flags) => d.set(b"F".to_vec(), flags),
+            None => {
+                d.remove(b"F");
+            }
+        })
+        .unwrap();
+        let mut s = Session::new();
+        let id = s.open("print.pdf", None, Arc::new(write_incremental(&cos, &SaveOptions::default()).unwrap()), None).unwrap();
+        let read = "var f = getField('log'); f.display + ':' + f.print;";
+        let initial = format!("{before}:{printed}");
+        assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some(initial.as_str()));
+        let out = s.run_javascript(id, "var f = getField('log'); f.print = !f.print; f.display + ':' + f.print;", None).unwrap();
+        assert_eq!(out.error, None);
+        let expected = format!("{after}:{}", !printed);
+        assert_eq!(out.result.as_deref(), Some(expected.as_str()));
+        let bytes = s.get(id).unwrap().bytes.clone();
+        if indirect {
+            let cos = Document::open(bytes.clone()).unwrap();
+            assert_ne!(cos.get(widget).as_dict().unwrap().int(b"F").unwrap() & 16, 0, "an unrelated annotation flag was retained");
+        }
+        let reopened = s.open("reopened.pdf", None, bytes, None).unwrap();
+        assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some(expected.as_str()));
+        s.undo(id).unwrap();
+        assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some(initial.as_str()));
+    }
+}
+
 /// The open action runs once on opening, after the document scripts and in their realm, and
 /// sees `event.name` "Open"; its field change is applied.
 #[test]
