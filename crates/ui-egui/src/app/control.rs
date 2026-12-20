@@ -450,6 +450,13 @@ impl PdfCraftApp {
                     _ => return Err("comment-tool-pinned must be true or false".into()),
                 };
             }
+            ("comment-erase-whole-strokes", _) => {
+                self.comment_prefs.erase_whole_strokes = match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err("comment-erase-whole-strokes must be true or false".into()),
+                };
+            }
             ("hide-empty-highlight-hover", _) => {
                 self.comment_prefs.hide_empty_highlight_hover = match value {
                     "true" => true,

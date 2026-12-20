@@ -61,6 +61,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MarkAnnotation { .. }
         | Edit::ReplaceText { .. }
         | Edit::EraseInk { .. }
+        | Edit::EraseInkStrokes { .. }
         | Edit::LockAnnotation { .. }
         | Edit::MoveAnnotation { .. }
         | Edit::ReshapeAnnotation { .. }
@@ -829,6 +830,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::EraseInk { page, index, path, radius } => {
             pdfcraft_annot::erase_ink(doc, *page, *index, path, *radius, &cx.meta())?;
+        }
+        Edit::EraseInkStrokes { page, index, path, radius } => {
+            pdfcraft_annot::erase_ink_strokes(doc, *page, *index, path, *radius, &cx.meta())?;
         }
         Edit::FixHairlines { pages, settings } => {
             let fixed = pdfcraft_edit::fix_hairlines(doc, pages, settings)?;

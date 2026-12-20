@@ -69,6 +69,7 @@ pub(crate) fn scope_of(edit: &Edit) -> Scope {
         | Edit::LockAnnotation { .. }
         | Edit::ReplaceText { .. }
         | Edit::EraseInk { .. }
+        | Edit::EraseInkStrokes { .. }
         | Edit::MoveAnnotation { .. }
         | Edit::ReshapeAnnotation { .. }
         | Edit::SetAnnotationPopup { .. }

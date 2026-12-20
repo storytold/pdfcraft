@@ -2407,6 +2407,27 @@ fn the_eraser_cuts_strokes_and_removes_empty_drawings() {
     assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
 }
 
+#[test]
+fn the_whole_stroke_eraser_keeps_untouched_stroke_points() {
+    let mut doc = fixture();
+    let touched = vec![[100.0, 500.0], [300.0, 500.0]];
+    let untouched = vec![[100.0, 400.0], [170.0, 390.0], [300.0, 400.0]];
+    let dot = vec![[300.0, 600.0]];
+    let shape = Shape::Ink { strokes: vec![touched, untouched.clone(), dot.clone()] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    assert!(erase_ink_strokes(&mut doc, 0, i, &[[200.0, 530.0], [200.0, 470.0]], 5.0, &meta("e")).unwrap());
+    let kept = list(&doc, 0)[i].get(b"InkList").unwrap().as_array().unwrap().clone();
+    assert_eq!(kept.len(), 2);
+    for (stroke, expected) in kept.iter().zip([untouched, dot]) {
+        let coords: Vec<_> = stroke.as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect();
+        assert_eq!(coords, expected.concat(), "the untouched stroke has its original points");
+    }
+    assert!(!erase_ink_strokes(&mut doc, 0, i, &[[200.0, 500.0]], 5.0, &meta("e")).unwrap());
+    assert!(erase_ink_strokes(&mut doc, 0, i, &[[170.0, 390.0]], 5.0, &meta("e")).unwrap());
+    assert!(erase_ink_strokes(&mut doc, 0, i, &[[300.0, 600.0]], 5.0, &meta("e")).unwrap());
+    assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {

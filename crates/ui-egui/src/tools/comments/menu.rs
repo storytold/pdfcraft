@@ -370,11 +370,15 @@ pub(crate) fn quick_bar_controls(
         },
     );
     if tool.has_width() {
+        let options = if tool == CommentTool::Eraser { tl!("Eraser options") } else { tl!("Line thickness") };
         popover_from(
             ui,
-            tl!("Line thickness"),
-            |ui| IconButton::new(IconId::new("adjustments")).label(tl!("Line thickness")).show(ui).response,
+            options,
+            |ui| IconButton::new(IconId::new("adjustments")).label(options).show(ui).response,
             |ui| {
+                if tool == CommentTool::Eraser {
+                    ToggleButton::new(tl!("Erase whole strokes"), Bind::bound(&mut prefs.erase_whole_strokes)).show(ui);
+                }
                 let mut w = style.width;
                 SliderField::new(tl!("Line thickness"), Bind::bound(&mut w), tool.min_width()..=super::MAX_LINE_WIDTH).step(0.5).unit("pt").show(ui);
                 if w != style.width {
