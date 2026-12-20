@@ -6418,3 +6418,54 @@ fn a_comment_body_keeps_entities_before_non_ascii_text() {
         assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain(plain) }]), "{entity}");
     }
 }
+
+#[test]
+fn a_comment_body_reads_a_style_in_single_quotes_or_with_space_around_the_equals_sign() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let bold = Some(vec![Run { bold: true, ..Run::plain("x") }]);
+    for (span, expected) in [
+        ("<span style='font-weight:bold'>x</span>", bold.clone()),
+        ("<span style = \"font-weight:bold\">x</span>", bold.clone()),
+        ("<span dir=\"ltr\" style= 'font-weight:bold'>x</span>", bold),
+        // Only a whole attribute name is the style.
+        ("<span data-style=\"font-weight:bold\">x</span>", Some(vec![Run::plain("x")])),
+    ] {
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text("x"));
+            d.set(b"RC".to_vec(), PdfString::text(&format!("<body><p>{span}</p></body>")));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), expected, "{span}");
+    }
+}
+
+#[test]
+fn a_comment_body_reads_back_when_a_line_break_is_split_between_two_runs() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    // A CR ending one run and an LF starting the next are one line break, like CRLF inside a run.
+    for runs in [
+        vec![Run { bold: true, ..Run::plain("a\r") }, Run::plain("\nb")],
+        vec![Run { bold: true, ..Run::plain("a\r") }, Run::plain(""), Run::plain("\nb")],
+        vec![Run { bold: true, ..Run::plain("a\r\n") }, Run::plain("b")],
+        vec![Run { bold: true, ..Run::plain("a\n") }, Run::plain("\nb")],
+    ] {
+        set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+        let read = rich_contents(&doc, 0, note).unwrap().unwrap_or_else(|| panic!("{runs:?} must read back"));
+        let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
+        let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+        assert_eq!(read.iter().map(|run| run.text.as_str()).collect::<String>(), lines(&plain), "{runs:?}");
+    }
+}
+
+#[test]
+fn a_text_box_with_matching_rich_text_has_no_formatted_body() {
+    let mut doc = fixture();
+    let style = Style { color: [0.0, 0.0, 0.0], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+    let shape = Shape::TextBox { rect: [50.0, 600.0, 200.0, 640.0], font_size: 12.0 };
+    let boxed = add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: "box".into(), author: "Ada".into() }, &meta("t")).unwrap();
+    assert!(list(&doc, 0)[boxed].get(b"RC").is_some(), "a text box writes its own rich text");
+    assert_eq!(rich_contents(&doc, 0, boxed).unwrap(), None);
+}

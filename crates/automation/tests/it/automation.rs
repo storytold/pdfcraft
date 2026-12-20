@@ -17435,6 +17435,21 @@ fn a_comment_body_takes_formatting_through_the_tools_and_keeps_it_when_saved() {
     assert_eq!(listed["comments"][0]["replies"][0]["contents"], "&日本語<日本語");
 }
 
+#[test]
+fn a_text_box_lists_no_comment_body_and_keeps_its_contents_and_text_box_properties() {
+    let dir = workdir("text-box-no-body");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    let args = json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [10, 200, 190, 240], "contents": "Hello", "border_shape": "oval" });
+    ok(&mut a, "comment_add", args);
+    let listed = &ok(&mut a, "comment_list", json!({"doc": doc}))["comments"][0];
+    // Its own rich text matches its contents, but comment_edit's `body` refuses a text box.
+    assert!(listed.get("body").is_none(), "{listed}");
+    assert_eq!(listed["contents"], "Hello");
+    assert_eq!(listed["border_shape"], "oval");
+    assert!(a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": 1, "body": [{ "text": "x" }] })).is_err());
+}
+
 /// Encrypted with revision 4, whose crypt filter names AESV3 with a 16-byte key: it opens, but a
 /// rewrite can't be read again (empty user password, owner password "o"). `pad` zeros in an array
 /// on the page make the file larger than its rewrite, which packs the page into a compressed

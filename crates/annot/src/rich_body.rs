@@ -77,12 +77,16 @@ pub fn set_rich_contents(doc: &mut Document, page: usize, index: usize, runs: &[
 
 /// The formatted body of the comment at `(page, index)`: the runs of its `/RC`, or `None` when it
 /// has no rich text, or its rich text does not give the plain text in `/Contents` (another
-/// program changed one of them).
+/// program changed one of them). A text box keeps its own `/RC`, which `set_rich_contents` refuses
+/// to write, so it has no body here either.
 pub fn rich_contents(doc: &Document, page: usize, index: usize) -> Result<Option<Vec<Run>>, AnnotError> {
     let p = page_ref(doc, page)?;
     let entry = annots(doc, p).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let obj = doc.resolve(&entry);
     let d = obj.as_dict().filter(|d| is_comment_dict(d)).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+    if d.name(b"Subtype") == Some(b"FreeText") {
+        return Ok(None);
+    }
     Ok(runs_of(d))
 }
 
@@ -118,7 +122,13 @@ fn rich_string(runs: &[Run]) -> Result<String, AnnotError> {
         return Err(AnnotError::Invalid(format!("a run's font size must be {}–{} pt, not {size}", SIZE_RANGE.start(), SIZE_RANGE.end())));
     }
     let mut body = String::from("<p dir=\"ltr\">");
+    let mut ends_in_cr = false;
     for run in runs {
+        // A CR ending one run and an LF starting the next are one line break, as `/Contents` reads.
+        let text = if ends_in_cr { run.text.strip_prefix('\n').unwrap_or(&run.text) } else { &run.text };
+        if !run.text.is_empty() {
+            ends_in_cr = run.text.ends_with('\r');
+        }
         let mut style = Vec::new();
         if run.bold {
             style.push("font-weight:bold".to_string());
@@ -140,7 +150,7 @@ fn rich_string(runs: &[Run]) -> Result<String, AnnotError> {
             Script::Super => ("<sup>", "</sup>"),
             Script::Sub => ("<sub>", "</sub>"),
         };
-        for (i, line) in run.text.replace("\r\n", "\n").replace('\r', "\n").split('\n').enumerate() {
+        for (i, line) in text.replace("\r\n", "\n").replace('\r', "\n").split('\n').enumerate() {
             if i > 0 {
                 body.push_str("</p><p dir=\"ltr\">");
             }
@@ -275,11 +285,38 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// The attribute `name` of a tag's text (`span style="…"`).
+/// The attribute `name` of a tag's text (`span style="…"`), its value in double or single quotes
+/// and space allowed around `=`. Only a whole attribute name matches: `data-style` is not `style`.
 fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let at = tag.find(&format!("{name}=\""))? + name.len() + 2;
-    let rest = tag.get(at..)?;
-    rest.get(..rest.find('"')?)
+    let mut rest = tag.get(tag.find(|c: char| c.is_whitespace() || c == '/').unwrap_or(tag.len())..)?;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        if rest.is_empty() {
+            return None;
+        }
+        let end = rest.find(|c: char| c.is_whitespace() || c == '=' || c == '/').unwrap_or(rest.len());
+        let key = rest.get(..end)?;
+        rest = rest.get(end..)?.trim_start();
+        let value = match rest.strip_prefix('=').map(str::trim_start) {
+            None => "",
+            Some(after) => match after.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    let quoted = after.get(1..)?;
+                    let close = quoted.find(quote)?;
+                    rest = quoted.get(close + 1..)?;
+                    quoted.get(..close)?
+                }
+                _ => {
+                    let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                    rest = after.get(end..)?;
+                    after.get(..end)?
+                }
+            },
+        };
+        if key.eq_ignore_ascii_case(name) {
+            return Some(value);
+        }
+    }
 }
 
 struct ParseOut {
