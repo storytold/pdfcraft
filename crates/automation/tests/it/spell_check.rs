@@ -84,6 +84,9 @@ fn an_out_of_range_page_is_refused() {
         let e = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "words.txt", "page": page})).unwrap_err();
         assert!(matches!(e, ToolError::InvalidArgs(_)), "page {page}: {e}");
     }
+    // The page is refused before the word list is looked for.
+    let e = call(&mut a, "spell_check_comments", json!({"doc": doc, "dictionary": "nope.txt", "page": 3})).unwrap_err();
+    assert!(matches!(e, ToolError::InvalidArgs(_)), "{e}");
 }
 
 // Contributor-original PDF: a Square with text and a Circle grouped with it that keeps its own
@@ -148,4 +151,49 @@ fn only_returned_words_draw_on_the_suggestion_budget() {
     let few_typos = typo_suggestions(&few);
     assert!(!few_typos.is_empty() && few_typos.len() < typos.len());
     assert!(!few_typos.contains(&0));
+}
+
+// Contributor-original PDF: a comment on page 1 with a reply stored on page 2, and a reply to a
+// review state that answers no comment (the state has no `/IRT`), which comment_list shows nowhere.
+const THREAD_FIXTURE: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [5 0 R 6 0 R 7 0 R] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [8 0 R] >> endobj
+5 0 obj << /Type /Annot /Subtype /Text /Rect [20 20 40 40] /NM (root) /T (Alice) /Contents (Please check this) >> endobj
+6 0 obj << /Type /Annot /Subtype /Text /Rect [60 20 80 40] /NM (state) /T (Bob) /Contents (Accepted) /State (Accepted) /StateModel (Review) >> endobj
+7 0 obj << /Type /Annot /Subtype /Text /Rect [100 20 120 40] /NM (stray) /T (Bob) /Contents (Strayy) /IRT 6 0 R >> endobj
+8 0 obj << /Type /Annot /Subtype /Text /Rect [20 20 40 40] /NM (far) /T (Bob) /Contents (Farr reply) /IRT 5 0 R >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+#[test]
+fn replies_are_checked_where_comment_list_shows_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join("threads.pdf"), THREAD_FIXTURE).unwrap();
+    std::fs::write(dir.join("words.txt"), "please\ncheck\nthis\nreply\n").unwrap();
+    let mut a = Automation::new().with_root(dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = call(&mut a, "doc_open", json!({"path": "threads.pdf"})).unwrap()["doc"].as_u64().unwrap();
+    let listed = call(&mut a, "comment_list", json!({"doc": doc})).unwrap();
+    let ids: Vec<&str> = listed["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|c| std::iter::once(c).chain(c["replies"].as_array().into_iter().flatten()))
+        .filter_map(|c| c["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["root", "far"], "{listed}");
+
+    let mut words = |page: Option<u64>| -> Vec<String> {
+        let mut args = json!({"doc": doc, "dictionary": "words.txt"});
+        if let Some(page) = page {
+            args["page"] = json!(page);
+        }
+        let r = call(&mut a, "spell_check_comments", args).unwrap();
+        r["misspellings"].as_array().unwrap().iter().map(|m| format!("{}:{}", m["id"].as_str().unwrap(), m["word"].as_str().unwrap())).collect()
+    };
+    assert_eq!(words(None), ["far:Farr"]);
+    assert_eq!(words(Some(1)), ["far:Farr"], "the reply goes with its comment's page");
+    assert!(words(Some(2)).is_empty());
 }

@@ -9,13 +9,29 @@ const MAX_USER_WORDS: usize = 10_000;
 /// Candidate spellings tried for suggestions in one call, over all returned words: enough for
 /// thousands of words with a Latin alphabet; past it words get none.
 const SUGGESTION_BUDGET: usize = 2_000_000;
+/// Largest word list read: room for [`pdfcraft_spell::MAX_WORDS`] words of ordinary length, so a
+/// larger file is refused before it is read rather than held and scanned in the request loop.
+const MAX_DICTIONARY_BYTES: u64 = 128 * 1024 * 1024;
 
 impl Automation {
     pub(crate) fn spell_check_comments(&self, a: &Args) -> Result<Value> {
+        // The document and page are checked before the word list is read, which costs far more.
+        let all = self.comments(a)?;
+        let only = match a.opt_int("page")? {
+            Some(_) => Some(self.page(a)?),
+            None => None,
+        };
         let path = self.resolve(a.str("dictionary")?, false)?;
         // The list's text is dropped once read, so it is not held beside the dictionary.
         let mut dictionary = {
+            let too_large = || failed(format!("the dictionary is larger than {} MiB", MAX_DICTIONARY_BYTES >> 20));
+            if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_DICTIONARY_BYTES) {
+                return Err(too_large());
+            }
             let bytes = crate::read_input(&path)?;
+            if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
+                return Err(too_large());
+            }
             let text = String::from_utf8(bytes).map_err(|_| failed("the dictionary is not UTF-8 text: give a word list with one word per line"))?;
             Dictionary::from_word_list(&text)
         };
@@ -30,10 +46,6 @@ impl Automation {
             return Err(Args::wrong("words", "at most 10000 words"));
         }
         let rejected: Vec<&str> = user_words.iter().copied().filter(|w| !dictionary.add_word(w)).collect();
-        let only = match a.opt_int("page")? {
-            Some(_) => Some(self.page(a)?),
-            None => None,
-        };
         let limit = a.opt_int("limit")?.map_or(DEFAULT_LIMIT, |l| l.clamp(1, 10_000) as usize);
 
         let mut results = Vec::new();
@@ -42,9 +54,9 @@ impl Automation {
         let mut complete = true;
         let mut budget = SUGGESTION_BUDGET;
         let mut suggested: HashMap<String, Option<Vec<String>>> = HashMap::new();
-        // Comments and replies as comment_list threads them: review states and group members are
-        // neither, so their text is not checked.
-        for comment in self.comments(a)?.iter().filter(|c| c.state.is_none() && !c.is_group_member() && only.is_none_or(|p| c.page == p)) {
+        // Comments and replies as comment_list lists them, a reply with its comment's page: review
+        // states, group members and replies to no listed comment are neither.
+        for comment in crate::comments::listed_comments(&all, only) {
             let Some(text) = comment.contents.as_deref().filter(|t| !t.trim().is_empty()) else { continue };
             checked += 1;
             let outcome = dictionary.check(text);

@@ -271,3 +271,52 @@ fn capitals_that_spell_a_word_differently_are_suggested() {
     assert_eq!(d.suggest("STRASSX"), vec!["STRASSE".to_string()]);
     assert!(!d.suggest("strassx").contains(&"strasse".to_string()));
 }
+
+#[test]
+fn an_address_crossing_the_character_budget_is_still_not_prose() {
+    let d = english();
+    // The "@" lies past the budget, inside the look-ahead: the piece is an address, not "qqq".
+    let text = format!("{}qqq@example.org", " ".repeat(MAX_TEXT_CHARS - 3));
+    let found = d.check(&text);
+    assert!(found.misspellings.is_empty(), "{:?}", found.misspellings);
+    assert!(!found.complete);
+    // Past the look-ahead too: what the piece is can't be told, so none of it is reported.
+    let text = format!("{}qqq.{}@example.org", " ".repeat(MAX_TEXT_CHARS - 3), "x".repeat(MAX_WORD_CHARS));
+    let found = d.check(&text);
+    assert!(found.misspellings.is_empty(), "{:?}", found.misspellings);
+    assert!(!found.complete);
+}
+
+#[test]
+fn letters_of_capitals_that_spell_a_word_differently_are_suggested() {
+    let d = Dictionary::from_word_list("wei\u{df}\n");
+    assert_eq!(d.suggest("WEISX"), vec!["WEISS".to_string()]);
+    assert!(!d.knows("weiss"));
+}
+
+#[test]
+fn a_final_sigma_is_settled_after_each_edit() {
+    let d = Dictionary::from_word_list("\u{3ba}\u{3cc}\u{3c3}\u{3bc}\u{3bf}\u{3c2}\n");
+    // "ΚΌΣΜΟΣΧ" less its "Χ" is "ΚΌΣΜΟΣ", one edit away from the listed "κόσμος".
+    assert!(d.suggest("\u{39a}\u{38c}\u{3a3}\u{39c}\u{39f}\u{3a3}\u{3a7}").contains(&"\u{39a}\u{38c}\u{3a3}\u{39c}\u{39f}\u{3a3}".to_string()));
+}
+
+#[test]
+fn suggestions_sort_by_how_they_are_returned() {
+    let d = Dictionary::from_word_list("stra\u{df}e\nstrate\n");
+    assert_eq!(d.suggest("STRABE"), vec!["STRASSE".to_string(), "STRATE".to_string()]);
+}
+
+#[test]
+fn a_capital_with_a_separate_mark_matches_its_composed_lower_case() {
+    // "ǰ" has a composed form only in lower case: capitalised, it stays "J" + U+030C.
+    let d = Dictionary::from_word_list("\u{1f0}ava\n");
+    assert!(d.check("J\u{30c}ava \u{1f0}ava").misspellings.is_empty());
+}
+
+#[test]
+fn a_titlecase_initial_is_capitalised() {
+    let d = Dictionary::from_word_list("\u{1c6}ungla\n");
+    assert!(d.knows("\u{1c5}ungla"));
+    assert!(!d.knows("\u{1c5}Ungla"));
+}

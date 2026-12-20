@@ -67,6 +67,10 @@ impl Dictionary {
             let word = line.trim().trim_start_matches('\u{feff}');
             if !word.is_empty() && !word.starts_with('#') {
                 dictionary.add_word(word);
+                // Full: every later word would be refused, so the rest is not read.
+                if dictionary.truncated {
+                    break;
+                }
             }
         }
         dictionary
@@ -84,9 +88,10 @@ impl Dictionary {
             self.truncated = true;
             return false;
         }
-        self.alphabet.extend(word.chars().flat_map(char::to_lowercase));
         let lower = lowercase(&word);
         let capitals = normalise(&word.to_uppercase());
+        // The letters of its capitals too: "WEISX" can become "WEISS" (for "weiß") only with "s".
+        self.alphabet.extend(lower.chars().chain(lowercase(&capitals).chars()));
         if (word == lower || is_capitalised(&word)) && lowercase(&capitals) != lower {
             self.irregular_capitals.insert(capitals);
         }
@@ -129,7 +134,7 @@ impl Dictionary {
         if self.cased.contains(&word) {
             return true;
         }
-        if is_capitalised(&word) {
+        if has_capital_initial(&word) {
             return self.lower.contains(&lower);
         }
         if is_all_capitals(&word) {
@@ -171,11 +176,12 @@ impl Dictionary {
     pub fn suggest_within(&self, word: &str, budget: &mut usize) -> Option<Vec<String>> {
         let word = normalise(word);
         let chars: Vec<char> = lowercase(&word).chars().collect();
+        // A capital sigma lowercases to σ or, ending a word, ς: an edit can move the end, so each
+        // candidate's sigmas are lowercased again ("ΚΌΣΜΟΣΧ" less "Χ" is "κόσμος").
+        let capital_sigma = word.contains('Σ');
         if chars.is_empty() || chars.len() > MAX_WORD_CHARS {
             return Some(Vec::new());
         }
-        // Keyed by the lower-case candidate, so the order is alphabetical whatever case a
-        // suggestion comes out in.
         let mut found = BTreeMap::new();
         let mut candidate = String::new();
         let mut consider = |parts: &[&[char]], found: &mut BTreeMap<String, String>| {
@@ -183,6 +189,9 @@ impl Dictionary {
             *budget = left;
             candidate.clear();
             candidate.extend(parts.iter().flat_map(|part| part.iter()));
+            if capital_sigma {
+                candidate = lowercase(&candidate.replace(['σ', 'ς'], "Σ"));
+            }
             if let Some(suggestion) = self.suggestion_for(&candidate, &word)
                 // The word itself is no suggestion, but another case of it is ("cAt" → "cat").
                 && suggestion != word
@@ -215,17 +224,12 @@ impl Dictionary {
                 }
             }
         }
-        let mut suggestions: Vec<String> = Vec::new();
-        for suggestion in found.into_values() {
-            // Two entries can come out the same ("straße" and "strasse" both as "STRASSE").
-            if !suggestions.contains(&suggestion) {
-                suggestions.push(suggestion);
-            }
-            if suggestions.len() == MAX_SUGGESTIONS {
-                break;
-            }
-        }
-        Some(suggestions)
+        // Alphabetical by what is returned, whatever its case: "straße" comes out as "STRASSE",
+        // which sorts before "STRATE". Two entries can come out the same ("straße" and "strasse").
+        let mut suggestions: Vec<(String, String)> = found.into_values().map(|s| (lowercase(&s), s)).collect();
+        suggestions.sort_unstable();
+        suggestions.dedup();
+        Some(suggestions.into_iter().map(|(_, s)| s).take(MAX_SUGGESTIONS).collect())
     }
 
     /// The dictionary word a lower-case `candidate` stands for, in the case `word` is typed in.
@@ -286,8 +290,9 @@ fn normalise(word: &str) -> String {
     word.nfc().map(|c| if matches!(c, '\u{2019}' | '\u{2018}' | '\u{02bc}') { '\'' } else { c }).collect()
 }
 
+/// Lower case, composed again: "J" + U+030C lowercases to "j" + U+030C, which is "ǰ" in NFC.
 fn lowercase(word: &str) -> String {
-    word.to_lowercase()
+    word.to_lowercase().nfc().collect()
 }
 
 fn is_all_capitals(word: &str) -> bool {
@@ -297,6 +302,13 @@ fn is_all_capitals(word: &str) -> bool {
 fn is_capitalised(word: &str) -> bool {
     let mut chars = word.chars();
     chars.next().is_some_and(char::is_uppercase) && chars.as_str() == lowercase(chars.as_str())
+}
+
+/// Capitalised, also with a titlecase initial ("ǅungla"), which `char::is_uppercase` does not
+/// count. Only lookups use it: suggestions keep [`is_capitalised`], so they are not shaped as "Ǆ".
+fn has_capital_initial(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(|first| !first.to_lowercase().eq([first])) && chars.as_str() == lowercase(chars.as_str())
 }
 
 fn capitalise(word: &str) -> String {
@@ -314,9 +326,10 @@ fn capitalise(word: &str) -> String {
 /// Stops after [`MAX_TEXT_CHARS`] characters. Each piece is consumed only up to the remaining
 /// budget, plus [`MAX_WORD_CHARS`] of look-ahead (so a word that starts inside the budget and
 /// would cross it is detected and left out), plus one character to see that the piece continues.
-/// The non-prose test and lowercasing see only the budgeted prefix. Words that end inside the
-/// budget keep their ranges. The second return value is false when any character past the limit
-/// was not examined.
+/// The non-prose test sees the whole piece read, look-ahead included, so an e-mail address that
+/// crosses the limit is still one; a piece still running after the look-ahead could be one too,
+/// so none of its words are taken. Words that end inside the budget keep their ranges. The second
+/// return value is false when any character past the limit was not examined.
 fn words_of(text: &str) -> (Vec<(usize, usize, String)>, bool) {
     let mut out = Vec::new();
     let mut offset = 0usize;
@@ -348,18 +361,16 @@ fn words_of(text: &str) -> (Vec<(usize, usize, String)>, bool) {
         if piece_continues || piece_chars.len() > remaining {
             complete = false;
         }
-        let budget_end = remaining.min(piece_chars.len());
+        if piece_continues {
+            // The rest of this piece (and later pieces) lie past what we examine.
+            break;
+        }
         let scan: String = piece_chars.iter().collect();
-        let budgeted: String = piece_chars[..budget_end].iter().collect();
-        let trimmed = budgeted.trim_end();
+        let trimmed = scan.trim_end();
         let lower = lowercase(trimmed);
         let prose = !trimmed.chars().any(|c| c.is_numeric() || c == '@') && !lower.contains("://") && !starts_like_a_web_address(&lower);
         if prose {
             collect_words(&scan, offset, MAX_TEXT_CHARS, &mut out);
-        }
-        if piece_continues {
-            // The rest of this piece (and later pieces) lie past what we examine.
-            break;
         }
         offset = offset.saturating_add(piece_chars.len());
     }
