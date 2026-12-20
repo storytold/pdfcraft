@@ -15547,9 +15547,18 @@ fn a_supplied_script_run_as_a_field_is_held_to_the_console_rule() {
     assert!(!read_only(&s), "nothing changed");
     s.run_supplied_javascript(id, "getField('price').value = 4;", Some("price"), None, &[]).unwrap();
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["4"], "values may be filled in");
-    // A run as the document's own button script keeps the targeted treatment.
-    s.run_javascript(id, "getField('total').readonly = true;", Some("price")).unwrap();
-    assert!(read_only(&s));
+    // A timer the supplied script sets is held to the same rule when it fires (googlarz on
+    // #9847): the run that sets it passes, the change it makes later does not.
+    s.run_supplied_javascript(id, "app.setTimeOut(\"getField('total').readonly = true\", 10);", Some("price"), None, &[]).unwrap();
+    let fired = s.run_timers(id, 1_000.0);
+    assert_eq!(fired.ran, 1);
+    assert_eq!(fired.output.errors.len(), 1, "the refusal is reported: {:?}", fired.output.errors);
+    assert!(!read_only(&s), "the timer changed nothing");
+    // A run as the document's own button script keeps the targeted treatment, its timers too.
+    s.run_javascript(id, "app.setTimeOut(\"getField('total').readonly = true\", 10);", Some("price")).unwrap();
+    let fired = s.run_timers(id, 2_000.0);
+    assert_eq!((fired.ran, fired.output.errors.len()), (1, 0), "{:?}", fired.output.errors);
+    assert!(read_only(&s), "the document's own timer may");
 }
 
 /// Exporting comments or form data (an XFA form's datasets whole, as XML or XDP) copies them out

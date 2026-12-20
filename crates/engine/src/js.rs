@@ -383,7 +383,49 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
 }
 
 /// The changes a script made, against the fields as they were.
-fn changes(
+/// Whether `c` changes a field's properties (its flags, look, geometry, items or actions), not
+/// only its value: what console input may not do without modify permission (Table 22, bit 4).
+pub(crate) fn changes_properties(c: &FieldChange) -> bool {
+    // Spelled out so a property added to `FieldChange` must be placed here.
+    let FieldChange {
+        name: _,
+        object: _,
+        value: _,
+        formatted: _,
+        read_only,
+        required,
+        display,
+        rect,
+        stroke_color,
+        text_size,
+        line_width,
+        border_style,
+        user_name,
+        icon,
+        text_color,
+        fill_color,
+        caption,
+        options,
+        actions,
+    } = c;
+    read_only.is_some()
+        || required.is_some()
+        || display.is_some()
+        || rect.is_some()
+        || stroke_color.is_some()
+        || text_size.is_some()
+        || line_width.is_some()
+        || border_style.is_some()
+        || user_name.is_some()
+        || icon.is_some()
+        || text_color.is_some()
+        || fill_color.is_some()
+        || caption.is_some()
+        || options.is_some()
+        || !actions.is_empty()
+}
+
+pub(crate) fn changes(
     before: &[pdfcraft_js::FieldState],
     after: &[pdfcraft_js::FieldState],
     formatted: &std::collections::BTreeSet<String>,
@@ -1249,45 +1291,6 @@ impl Session {
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
         // items or actions) is a change to the form (Table 22, bit 4).
-        let properties = |c: &FieldChange| {
-            // Spelled out so a property added to `FieldChange` must be placed here.
-            let FieldChange {
-                name: _,
-                object: _,
-                value: _,
-                formatted: _,
-                read_only,
-                required,
-                display,
-                rect,
-                stroke_color,
-                text_size,
-                line_width,
-                border_style,
-                user_name,
-                icon,
-                text_color,
-                fill_color,
-                caption,
-                options,
-                actions,
-            } = c;
-            read_only.is_some()
-                || required.is_some()
-                || display.is_some()
-                || rect.is_some()
-                || stroke_color.is_some()
-                || text_size.is_some()
-                || line_width.is_some()
-                || border_style.is_some()
-                || user_name.is_some()
-                || icon.is_some()
-                || text_color.is_some()
-                || fill_color.is_some()
-                || caption.is_some()
-                || options.is_some()
-                || !actions.is_empty()
-        };
         // A script the caller supplied counts as console input whatever field it runs as (#9844).
         let console = (target.is_none() || supplied) && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
@@ -1295,10 +1298,14 @@ impl Session {
             let doc = self.get(id).ok_or(EditError::NoDocument)?;
             doc.allows_form_filling() && !doc.allows_modification()
         };
-        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
+        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(changes_properties) {
             Err(EditError::NotPermitted("changes to the document"))
         } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
+            // Timers this run sets are held to the same rule when they fire (googlarz on #9847).
+            self.hold_new_timers(id, console);
+            let applied = self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields));
+            self.hold_new_timers(id, false);
+            applied
         };
         if discard || result.is_err() {
             self.invalidate_javascript(id);

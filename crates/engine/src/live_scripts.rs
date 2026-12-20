@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use pdfcraft_js::{Outcome, Request};
 
-use crate::js::{JsOutput, Runtime, calculation_scripts, field_state};
+use crate::js::{JsOutput, Runtime, calculation_scripts, changes, changes_properties, field_state};
 use crate::{DocId, Document, EditError, Session};
 
 /// Most timers one call to [`Session::run_timers`] runs: a document asking for more at once
@@ -22,6 +22,9 @@ struct Due {
     repeat: bool,
     /// When it falls due, in milliseconds.
     at: f64,
+    /// Set by input the caller supplied (the console, `js_run`), or by a timer that was: when it
+    /// fires it is held to the console's rule on a fill-only document (googlarz on #9847).
+    held: bool,
 }
 
 /// How a document's page actions and timers show it while it is read. Nothing here is part of
@@ -42,6 +45,8 @@ pub(crate) struct LiveView {
     /// The caller's clock when it last looked, in milliseconds: a timer a button or the
     /// console sets counts from here.
     clock: f64,
+    /// The run whose outcome is being applied is the caller's input: timers it sets are held.
+    hold_new: bool,
 }
 
 impl LiveView {
@@ -57,12 +62,12 @@ impl LiveView {
     /// Keep the timers realm `runtime` reported after a run: new ones count from the clock,
     /// cleared ones go.
     fn schedule(&mut self, runtime: &Runtime, reported: &[pdfcraft_js::Timer]) {
-        let clock = self.clock;
+        let (clock, held) = (self.clock, self.hold_new);
         let timers = self.timers(runtime);
         timers.retain(|d| reported.iter().any(|t| t.id == d.id));
         for t in reported {
             if !timers.iter().any(|d| d.id == t.id) {
-                timers.push(Due { id: t.id, period_ms: t.period_ms, repeat: t.repeat, at: clock + f64::from(t.period_ms) });
+                timers.push(Due { id: t.id, period_ms: t.period_ms, repeat: t.repeat, at: clock + f64::from(t.period_ms), held });
             }
         }
         self.timers_of = (!self.timers.is_empty()).then(|| std::sync::Arc::downgrade(runtime));
@@ -204,6 +209,14 @@ fn take_view_changes(states: &[pdfcraft_js::FieldState], o: &mut Outcome) -> (Ve
 }
 
 impl Session {
+    /// Whether timers set by the script outcome applied next for document `id` are held to the
+    /// console's rule ([`Due::held`]).
+    pub(crate) fn hold_new_timers(&mut self, id: DocId, held: bool) {
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) {
+            doc.live.hold_new = held;
+        }
+    }
+
     /// After any script of document `id` ran (a button, the console, a page action, a timer):
     /// keep the timers its realm has, turn layers as it asked, and let a `display` written
     /// into the document win over how page actions and timers showed that field.
@@ -257,13 +270,23 @@ impl Session {
     /// a reset, changes the document (one undoable step). A timer runs unasked and again and
     /// again, so what it asks of the viewer (alerts, printing, navigation, links) goes to the
     /// console instead.
-    fn live_step(&mut self, id: DocId, script: &str, event: pdfcraft_js::Event, timer: Option<u32>, run: &mut ScriptRun) {
-        let (states, mut o) = match self.run_live(id, script, event, timer) {
+    fn live_step(&mut self, id: DocId, script: &str, event: pdfcraft_js::Event, timer: Option<(u32, bool)>, run: &mut ScriptRun) {
+        let held = timer.is_some_and(|(_, held)| held);
+        let (states, mut o) = match self.run_live(id, script, event, timer.map(|(t, _)| t)) {
             Ok(r) => r,
             Err(e) => return run.output.errors.push(e.to_string()),
         };
         let discard = o.execution_refused && !o.realm_untouched;
         let (shown, icons) = take_view_changes(&states, &mut o);
+        // A timer the caller's input set may fill fields in, as that input may, but not change
+        // their properties on a document that allows filling forms in but not modifying them
+        // (googlarz on #9847). What it shows or hides is the view's, not the document's.
+        let fill_only = self.get(id).is_some_and(|d| d.allows_form_filling() && !d.allows_modification());
+        if held && fill_only && !o.execution_refused && changes(&states, &o.changed, &o.formatted).iter().any(changes_properties) {
+            run.output.errors.push(EditError::NotPermitted("changes to the document").to_string());
+            self.invalidate_javascript(id);
+            return;
+        }
         if timer.is_some() {
             for a in std::mem::take(&mut o.alerts) {
                 o.console.push(format!("A timer's alert: {}", a.text));
@@ -282,7 +305,10 @@ impl Session {
         let layers_before = layers(self);
         // Page actions and timers run while the document is read: they add or show no template
         // pages (#1429), which would change the document as the reader moves through it.
-        match self.apply_script_outcome(id, &states, o, false, false) {
+        self.hold_new_timers(id, held);
+        let applied = self.apply_script_outcome(id, &states, o, false, false);
+        self.hold_new_timers(id, false);
+        match applied {
             Ok(o) => {
                 run.output.absorb(&o);
                 // Only now: a script whose edits are refused shows nothing it did either.
@@ -392,7 +418,7 @@ impl Session {
             }
             run.ran += 1;
             let event = pdfcraft_js::Event { kind: "App".into(), ..pdfcraft_js::Event::doc("Timer") };
-            self.live_step(id, "", event, Some(due.id), &mut run);
+            self.live_step(id, "", event, Some((due.id, due.held)), &mut run);
         }
         run
     }

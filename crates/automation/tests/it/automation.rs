@@ -16980,3 +16980,37 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
+
+/// #9844 (googlarz on #9847): `js_run` runs the caller's script under the console's rule whatever
+/// field it runs as: on a document that allows filling forms in but not modifying them, it may
+/// fill a value in but not change a field's properties.
+#[test]
+fn js_run_is_held_to_the_console_rule_on_a_fill_only_document() {
+    let dir = workdir("js-run-fill-only");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let field = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "text", "rect": [20.0, 120.0, 180.0, 142.0] }))["field"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "form.pdf" }));
+    let mut cos = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join("form.pdf")).unwrap())).unwrap();
+    cos.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1000,
+        encrypt_metadata: true,
+        seed: [9; 32],
+    })
+    .unwrap();
+    std::fs::write(dir.join("fill-only.pdf"), pdfcraft_cos::write_full(&cos, &Default::default()).unwrap()).unwrap();
+    let locked = ok(&mut a, "doc_open", json!({ "path": "fill-only.pdf" }))["doc"].as_u64().unwrap();
+    let refused = a.call("js_run", &json!({ "doc": locked, "field": field, "script": format!("getField('{field}').readonly = true;") }));
+    assert!(matches!(&refused, Err(ToolError::Failed(_))), "{refused:?}");
+    ok(&mut a, "js_run", json!({ "doc": locked, "field": field, "script": format!("getField('{field}').value = 'filled';") }));
+    let fields = ok(&mut a, "form_fields", json!({ "doc": locked }));
+    let listed = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == field.as_str()).cloned().unwrap();
+    assert_eq!(listed["value"], "filled", "{listed}");
+    assert_ne!(listed["read_only"], true, "{listed}");
+}
