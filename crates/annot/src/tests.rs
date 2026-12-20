@@ -6298,6 +6298,26 @@ fn a_comment_body_refuses_what_it_cannot_hold_and_stays_as_it_was() {
 }
 
 #[test]
+fn a_body_of_the_most_runs_reads_back_when_its_last_run_spans_lines() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    // Alternating looks keep every run apart; the last one's line break is written as a new paragraph.
+    let mut runs: Vec<Run> = (0..MAX_BODY_RUNS - 1).map(|i| Run { bold: i % 2 == 0, ..Run::plain("x") }).collect();
+    runs.push(Run { bold: MAX_BODY_RUNS % 2 == 1, ..Run::plain("last\nline") });
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(runs));
+    // One look change more than a body may hold is still refused on reading.
+    let spans: String = (0..=MAX_BODY_RUNS).map(|i| if i % 2 == 0 { "<b>x</b>" } else { "x" }).collect();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    doc.update_dict(r, |d| {
+        d.set(b"Contents".to_vec(), PdfString::text(&"x".repeat(MAX_BODY_RUNS + 1)));
+        d.set(b"RC".to_vec(), PdfString::text(&format!("<body><p>{spans}</p></body>")));
+    })
+    .unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None);
+}
+
+#[test]
 fn a_text_box_keeps_its_own_rich_text_and_plain_edits_drop_a_bodys_formatting() {
     let mut doc = fixture();
     let style = Style { color: [0.0, 0.0, 0.0], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };

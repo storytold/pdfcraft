@@ -314,10 +314,6 @@ impl ParseOut {
         if self.over || text.is_empty() {
             return;
         }
-        if self.runs.len() >= MAX_RUNS {
-            self.over = true;
-            return;
-        }
         let lead = if self.runs.is_empty() { self.pending_breaks } else { 0 };
         let add = text.chars().count();
         if !self.take(lead.saturating_add(add)) {
@@ -330,8 +326,12 @@ impl ParseOut {
             text
         };
         let run = look.run(text);
+        // Text that continues the last run's look adds no run, so it never counts against MAX_RUNS:
+        // a run split by a line break is written as two pieces of markup but read back as one.
+        let at_limit = self.runs.len() >= MAX_RUNS;
         match self.runs.last_mut() {
             Some(last) if last.same_look(&run) => last.text.push_str(&run.text),
+            _ if at_limit => self.over = true,
             _ => self.runs.push(run),
         }
     }
