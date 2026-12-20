@@ -338,7 +338,9 @@ impl PageReports {
                 r.region_drawn.retain(|(p, other), at| *p != page || other.0 == region.0 || *at > serial);
             }
             let notes = r.preview_off.entry(page).or_default();
-            notes.retain(|n| n.serial > serial || (n.region != region && (off.is_some() || n.region.0 == region.0)));
+            // A draw ends the older notes of its own picture kind only: a tile never retires the whole page's note.
+            let tiled = region.1.is_some();
+            notes.retain(|n| n.serial > serial || (n.region != region && (off.is_some() || n.region.0 == region.0 || n.region.1.is_some() != tiled)));
             if off.is_none() {
                 // Another tile's Busy fallback not yet asked for again is asked for now.
                 for note in notes.iter_mut().filter(|n| n.region != region && is_busy(n.warning)) {
@@ -803,6 +805,26 @@ mod tests {
         tile.preview(None);
         whole.preview(Some(busy()));
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "the whole page's fallback is kept");
+    }
+
+    /// The other completion order of the whole page and a tile at different sizes: the whole page falls back
+    /// Busy first, then the tile draws. The tile's draw leaves the whole page's note and asks for it again.
+    #[test]
+    fn a_tile_that_draws_keeps_a_busy_whole_page_note_and_asks_for_it_again() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
+        let id = session.open_new("blank.pdf", blank).expect("opens");
+        let reports = RenderReports::default();
+        let pages = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let request = ThumbRequest::for_cell(256.0, 1.0);
+        let look = pages.revision(&0usize, &request);
+        let whole = reports.at(0, (256, None));
+        let tile = reports.at(0, (1024, Some([0; 4])));
+        whole.preview(Some(busy()));
+        assert_eq!(pages.revision(&0usize, &request), look, "a fallback alone changes nothing");
+        tile.preview(None);
+        assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])], "the whole page's fallback is kept");
+        assert_ne!(pages.revision(&0usize, &request), look, "and the whole page is drawn again");
     }
 
     /// Renders 1, 2, 3 of one tile: 3 reports Busy, then 1 reports Busy, then 2 draws. The older
