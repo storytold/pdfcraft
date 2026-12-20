@@ -1515,6 +1515,73 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
 }
 
 #[test]
+fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
+    use pdfcraft_engine::{
+        Style,
+        measure::{Kind, NewMeasurement, Scale},
+    };
+    let dir = std::env::temp_dir().join(format!("pdfcraft-measure-panel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("visible.csv");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![csv.clone()])]));
+    let (mut h, _) = harness_with_files(1, files.clone());
+    let ctx = h.ctx.clone();
+    for (label, y) in [("First segment", 40.0), ("Second segment", 80.0)] {
+        let edit = pdfcraft_engine::Edit::AddMeasurement(NewMeasurement {
+            page: 0,
+            kind: Kind::Distance,
+            points: vec![[20.0, y], [80.0, y]],
+            scale: Scale::default(),
+            style: Style::default(),
+            label: label.into(),
+            author: String::new(),
+        });
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+    }
+    h.set_size(egui::vec2(1400.0, 1200.0));
+    assert!(h.execute("measure.scale"));
+    h.run_steps(5);
+    let list = h.get_by_label("Saved measurements").rect();
+    let first = h.get_by_label_contains("First segment").rect();
+    let second = h.get_by_label_contains("Second segment").rect();
+    assert!(
+        list.bottom() <= second.bottom() + second.height() && list.top() >= first.top() - first.height(),
+        "the list should fit its rows: {list:?}, {first:?}, {second:?}"
+    );
+    let export = h.get_by_label("Export measurements as CSV").rect();
+    assert!(
+        export.top() >= second.bottom() && export.is_positive() && h.ctx.content_rect().contains_rect(export),
+        "the export follows the measurements and fits: {export:?}"
+    );
+
+    // At a larger interface scale and in a shorter window, the whole panel can scroll.
+    h.set_size(egui::vec2(1250.0, 650.0));
+    h.set_option("ui-scale", "150").unwrap();
+    h.run_steps(5);
+    let scroll_area = h.get_by_label("Snap to drawing").rect().intersect(h.ctx.content_rect());
+    assert!(scroll_area.is_positive());
+    let export_visible = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_by_label("Export measurements as CSV").is_some_and(|node| {
+            let rect = node.rect();
+            rect.height() >= export.height() - 0.5 && h.ctx.content_rect().contains_rect(rect)
+        })
+    };
+    for _ in 0..15 {
+        if export_visible(&h) {
+            break;
+        }
+        wheel_over(&mut h, scroll_area, -180.0);
+    }
+    assert!(export_visible(&h), "the export can be scrolled fully into view");
+    h.get_by_label("Export measurements as CSV").click();
+    h.run_steps(4);
+    let written = files.file(&csv).or_else(|| std::fs::read(&csv).ok()).expect("the visible button exports the CSV");
+    let text = String::from_utf8(written).unwrap();
+    assert!(text.contains("First segment") && text.contains("Second segment"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     // #2752: a plan drawn at 1:50 is "1 mm = 50 mm". The page side of the scale was fixed in
     // points, so this stored 1 pt = 50 mm, 72 / 25.4 = 2.835 times too big.
