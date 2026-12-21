@@ -599,6 +599,22 @@ fn app_alert_titles_are_clipped_and_charged() {
 }
 
 #[test]
+fn printd_rejects_invalid_months_without_panicking() {
+    let o = go(
+        "var d = new Date(2024,11,1); var errors = 0;
+         for (var m of [Number.MAX_VALUE, Infinity, -1, 1.5, 12]) {
+             d.getMonth = function(){return m};
+             try { util.printd('mm', d); } catch(e) { if (String(e).includes('invalid date')) errors++; }
+         }
+         delete d.getMonth;
+         errors + '|' + util.printd('mm', d)",
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("5|12"));
+}
+
+#[test]
 fn printd_reads_a_long_literal_run_in_linear_work() {
     crate::PRINTD_SCANNED.store(0, std::sync::atomic::Ordering::Relaxed);
     let o = go("event.value = util.printd(new Array(20001).join('x'), new Date(2024, 0, 5)).length;", &Event::field("Calculate", "total", ""));
