@@ -407,6 +407,18 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn standard_info_keys_are_readable_in_any_case() {
+    let mut d = doc();
+    d.info.extend([("author".into(), "Kay".into()), ("custom".into(), "Private".into())]);
+    let script = r#"var m = this.info;
+        [m.Title, m.title, m.tItLe, m.AUTHOR, "Author" in m, typeof m.Subject,
+         m.custom, typeof m.Custom, Object.keys(m).length, typeof m.toString].join("|");"#;
+    let out = run(script, &Event::doc("Open"), &d, &fields(), &[], Limits::default());
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Order|Order|Order|Kay|true|undefined|Private|undefined|3|function"));
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

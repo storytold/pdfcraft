@@ -503,6 +503,26 @@ fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(s(&host(ctx)?.borrow().doc.file_name))
 }
 
+/// The document snapshot has lower-case keys. Match only standard Info keys in
+/// other cases, leaving custom properties, symbols and exact script-defined keys alone.
+fn info_key(args: &[JsValue], ctx: &mut Context) -> JsResult<(JsObject, boa_engine::property::PropertyKey)> {
+    let target = arg(args, 0).as_object().ok_or_else(|| error("missing document information"))?;
+    let key = arg(args, 1);
+    let exact = key.to_property_key(ctx)?;
+    if let Some(name) = key.as_string()
+        && name.len() <= "creationdate".len()
+        && !target.has_own_property(exact.clone(), ctx)?
+    {
+        let lower = name.to_std_string_escaped().to_ascii_lowercase();
+        if matches!(lower.as_str(), "title" | "author" | "subject" | "keywords" | "creator" | "producer" | "creationdate" | "moddate" | "trapped")
+            && target.has_own_property(JsString::from(lower.as_str()), ctx)?
+        {
+            return Ok((target, JsString::from(lower.as_str()).into()));
+        }
+    }
+    Ok((target, exact))
+}
+
 /// Build the information object from the current snapshot, omitting metadata removed by edits.
 fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let info = host(ctx)?.borrow().doc.info.clone();
@@ -510,7 +530,18 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     for (key, value) in info {
         object.property(JsString::from(key.as_str()), s(&value), Attribute::all());
     }
-    Ok(object.build().into())
+    // Resolve aliases on read so enumeration still lists each entry once.
+    let info = boa_engine::object::builtins::JsProxy::builder(object.build())
+        .get(|_, args, ctx| {
+            let (target, key) = info_key(args, ctx)?;
+            target.get(key, ctx)
+        })
+        .has(|_, args, ctx| {
+            let (target, key) = info_key(args, ctx)?;
+            target.has_property(key, ctx).map(JsValue::from)
+        })
+        .build(ctx)?;
+    Ok(info.into())
 }
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
