@@ -266,6 +266,13 @@ fn choice_and_check_box_object_model() {
 }
 
 #[test]
+fn util_printf_alternate_float_keeps_the_decimal_separator() {
+    let o = go("util.printf('%#.0f|%,2#.0f|%,3#+06.0f|%#.1f|%#d|%.0f', 42, 1234, 7, 2, 3, 4)", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("42.|1.234,|+0007,|2.0|3|4"));
+}
+
+#[test]
 fn util_printf_printd_and_printx() {
     let o = go(
         "event.value = [util.printf('%,0.2f', 1234567.891), util.printf('%05d|%s|%x', 42, 'hi', 255), util.printf('%,2.2f', 1234.5), \
