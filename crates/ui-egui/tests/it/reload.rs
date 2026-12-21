@@ -591,3 +591,60 @@ fn a_copy_of_a_replaced_version_does_not_take_the_newer_files_zone() {
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
     assert!(notice.contains("could not be copied"), "and says so: {notice:?}");
 }
+
+/// Windows: the same for a document whose zone couldn't be read when it opened. Once it is
+/// reloaded, its file is read again for a copy only while it is the version reloaded, so a copy
+/// of that version doesn't take the zone of the build that replaced it (CodeRabbit on #8050).
+#[cfg(windows)]
+#[test]
+fn a_copy_of_a_replaced_version_of_a_document_whose_zone_was_unread_does_not_take_the_newer_files_zone() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = TempPdf::new("zone-unread-replaced-copy", &fixture(2));
+    let copy = file.dir.join("copy.pdf");
+    let stream = format!("{}:Zone.Identifier", file.path);
+    std::fs::write(&stream, "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/thesis.pdf\r\n").unwrap();
+    // Another handle holds the stream without sharing it while the document opens, so its zone
+    // can't be read then.
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&stream).unwrap();
+    let files = Arc::new(crate::editing::DiskSaves::default());
+    let jobs = Arc::new(craft::host::ManualJobs::new());
+    let (queue, service, path) = (jobs.clone(), files.clone(), file.path.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app_with_files(jobs, service);
+        app.open_path(&path);
+        app
+    });
+    queue.run_all();
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "the zone is unread: {:?}", h.state().opened_zone(id));
+    drop(held);
+    h.set_option("dialog", "page.rotate_dialog").unwrap();
+    h.run_steps(2);
+    file.rebuild(&fixture(4));
+    h.run_steps(4);
+    assert_eq!(pages(&h), 2, "held under the dialog");
+    // The next build, part-way through when the dialog closes, has another zone.
+    let newer = "[ZoneTransfer]\r\nZoneId=1\r\n";
+    std::fs::write(&stream, newer).unwrap();
+    let whole = fixture(5);
+    let cut = whole.windows(9).position(|w| w == b"\n10 0 obj").unwrap();
+    file.rebuild(&whole[..cut]);
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    assert_eq!(pages(&h), 4, "the held version is shown");
+    files.picks.queue(craft::host::Picked::Saved { path: copy.clone(), file_type: None });
+    let ctx = h.ctx.clone();
+    assert!(!h.state_mut().save_active(&ctx, SaveTarget::As), "Save As awaits the picker");
+    queue.run_all();
+    h.run_steps(3);
+    queue.run_all();
+    h.run_steps(3);
+    assert!(copy.is_file(), "the copy is written");
+    let zone = pdfcraft_platform::zone::read_zone(&copy);
+    assert_ne!(zone.as_deref(), Some(newer.as_bytes()), "the copy doesn't take the newer file's zone");
+    assert_eq!(zone.as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "it gets the Internet zone");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.contains("could not be copied"), "and says so: {notice:?}");
+}

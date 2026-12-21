@@ -90,7 +90,8 @@ pub(crate) struct UnreadZone {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ReRead {
-    /// Any time: the document opened from that file, which still has its zone.
+    /// Any time: the document opened from that file, which still has its zone, and is still the
+    /// version it opened as (a reload narrows it to the version reloaded).
     Always,
     /// While the file still has this stamp: a reloaded version whose file changed again before
     /// its zone was read. Once replaced, the file's zone is a later version's.
@@ -878,8 +879,9 @@ impl PdfCraftApp {
     /// before stays, as for a version with none; a document that had none takes its zone as
     /// unknown, so its copies get the Internet zone and a notice rather than pass for local files.
     /// The file is read again for a copy only while it still has this version's stamp: a newer
-    /// file's zone isn't this version's. The later version's own reload records its zone by the
-    /// same rules.
+    /// file's zone isn't this version's. That holds too for a zone left unread from before, such
+    /// as one that couldn't be read at open. The later version's own reload records its zone by
+    /// the same rules.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn reload_zone(&mut self, id: DocId, stamp: Option<craft::platform::watch::FileStamp>) {
         if self.attachment_zones.contains_key(&id) {
@@ -888,18 +890,21 @@ impl PdfCraftApp {
         let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) else { return };
         let path = std::path::Path::new(&path);
         let zone = read_zone_at(path);
+        // The file may be read again for this version's zone only while it is still this version;
+        // with no stamp it can't be told to be.
+        let reread = stamp.map_or(ReRead::Never, ReRead::WhileStamped);
         if stamp.is_none() || craft::platform::watch::FileStamp::at(path) != stamp {
-            // The file may be read again for this version's zone only while it is still this
-            // version; with no stamp it can't be told to be.
             let file = path.to_path_buf();
-            let reread = stamp.map_or(ReRead::Never, ReRead::WhileStamped);
             self.opened_zones
                 .entry(id)
                 .or_insert_with(|| Err(UnreadZone { why: tl!("the file changed again while it was reloaded").to_string(), file, reread }));
-            return;
-        }
-        if !matches!(zone, Ok(None)) {
+        } else if !matches!(zone, Ok(None)) {
             self.record_zone(id, path, zone);
+        }
+        // The document is no longer the version it opened as: a zone left unread, whether this
+        // version's or one kept from before, is read again only while the file is this version.
+        if let Some(Err(unread)) = self.opened_zones.get_mut(&id) {
+            unread.reread = reread;
         }
     }
 
