@@ -424,6 +424,42 @@ fn a_button_caption_its_fonts_encoding_cant_hold_is_reported() {
     assert_eq!(undrawn_fields(&doc), [("go".to_string(), '\u{2000B}')]);
 }
 
+/// A button caption with letters WinAnsi lacks (`ř`, as XFA forms' "Vložit přílohu" buttons have)
+/// draws them from the bundled Inter face beside Helvetica instead of as `?`, as field values
+/// are (#6822), and is centred as drawn; a character no bundled face has is still reported.
+#[test]
+fn a_button_caption_draws_letters_winansi_lacks_from_the_bundled_face() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (attach) /Ff 65536 /DA (/Helv 10 Tf 0 g) /MK << /CA <FEFF0056006C006F017E0069007400200070015900ED006C006F00680075> >> /Rect [50 700 170 720] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    redraw_field(&mut doc, "attach").unwrap();
+    assert!(undrawn_fields(&doc).is_empty(), "{:?}", undrawn_fields(&doc));
+    let w = field(&fields(&doc), "attach").widgets[0].clone();
+    let shown = ap(&doc, &w);
+    assert!(!shown.contains('?') && shown.contains("(Vlo") && shown.contains("lohu) Tj"), "Helvetica draws what WinAnsi holds: {shown}");
+    let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let fonts = s.dict.get(b"Resources").and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict()).unwrap().clone();
+    let (key, font) = fonts.iter().find(|(k, _)| k.starts_with(b"PCLa")).expect("ř comes from the bundled face");
+    assert!(shown.contains(&format!("/{} ", String::from_utf8_lossy(key))), "{shown}");
+    let font = doc.resolve(font);
+    assert_eq!(font.as_dict().unwrap().name(b"Subtype"), Some(&b"Type3"[..]));
+    // Centred as drawn: the caption starts as far from the left edge as it ends from the right.
+    let start: f64 = shown.split(" Tm").next().and_then(|s| s.split_whitespace().rev().nth(1)).and_then(|x| x.parse().ok()).unwrap();
+    let drawn = pdfcraft_fonts::shaped_text::fallback_width("Vložit přílohu", 10.0, false, true, pdfcraft_fonts::helvetica_width);
+    assert!((start - (120.0 - drawn - start)).abs() < 0.01, "start {start}, width {drawn}: {shown}");
+
+    // A character no bundled face has is still drawn as `?` and reported.
+    set_props(&mut doc, "attach", &FieldProps { caption: Some((0, "Vložit přílohu 北".into())), ..Default::default() }).unwrap();
+    assert_eq!(undrawn_fields(&doc), [("attach".to_string(), '北')]);
+}
+
 /// A field-wide script caption must reach every widget, including shared dictionaries.
 #[test]
 fn script_caption_updates_every_widget_and_survives_save() {
