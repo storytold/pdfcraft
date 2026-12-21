@@ -36,8 +36,9 @@ impl Automation {
     pub(crate) fn pdfa_verify(&self, a: &Args) -> Result<Value> {
         let level = self.pdfa_level(a)?;
         let doc = self.doc(a)?;
+        // A document that could not be read was not checked: an error, never `compliant`.
         let issues: Vec<Value> = doc
-            .pdfa_verify(level)
+            .pdfa_verify(level)?
             .iter()
             .map(|i| json!({ "clause": i.clause, "message": i.message, "page": i.page.map(|p| p + 1), "fixable": i.fixable }))
             .collect();
@@ -51,7 +52,8 @@ impl Automation {
     }
 
     pub(crate) fn print_readiness(&self, a: &Args) -> Result<Value> {
-        let report = self.doc(a)?.print_readiness();
+        // A document that could not be read was not checked: an error, never a clean report.
+        let report = self.doc(a)?.print_readiness()?;
         let findings: Vec<Value> =
             report.findings.iter().map(|f| json!({ "id": f.id, "severity": f.severity, "message": f.message, "page": f.page })).collect();
         let pages: Vec<Value> = report

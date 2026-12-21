@@ -580,6 +580,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             app.watch.known_now(doc_id, &path);
             app.session.mark_signed(doc_id, signed, Some(path.to_string_lossy().into_owned())).map_err(|e| e.to_string())?;
+            // The signed file holds the applied redactions: the next Save writes in place.
+            app.clear_redaction_counts(doc_id);
             // Then its postSign scripts; what they change is a change after signing, to save.
             // What they say shows once signing is done, after the notice that it was saved.
             // The file is signed and saved by now: a postSign step that fails is said, not a failure.
@@ -1192,6 +1194,54 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn signing_after_apply_redactions_clears_the_redaction_counts() {
+        use craft::host::{AppInfo, Host, Picked, ScriptedFiles, Wake};
+        use craft::platform::clipboard::{Clipboard, EventClipboard};
+        use craft::platform::open::FileIntake;
+        use craft::platform::watch::FileWatch;
+        use std::sync::Arc;
+
+        // The signed file holds the applied redactions, so the next Save writes in place (#10309).
+        let dir = scratch();
+        let id_file = create_in(&dir).unwrap();
+        let out_pdf = dir.join("signed.pdf");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out_pdf.clone()])]));
+        let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
+        let (intake, _) = FileIntake::new(Wake::none());
+        let clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
+        let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
+        let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        let mut import_draft = SignDraft::new(0, None, None, None, &[]);
+        import_draft.new_id.create = false;
+        import_draft.new_id.file = id_file.to_string_lossy().into_owned();
+        import_draft.new_id.file_password = "secret12".into();
+        app.sign_draft = Some(import_draft);
+        assert_eq!(app.import_digital_id(), Ok(0));
+
+        let bytes = pdfcraft_engine::Session::new().create_blank(200.0, 200.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "contract.pdf", None, bytes.as_ref().clone()).unwrap();
+        for view in &mut app.views {
+            view.redactions_applied = 1;
+            view.redactions_undone_after_save = 1;
+            view.saved_redactions_cut_off = true;
+        }
+        let mut sign_draft = SignDraft::new(0, None, None, None, &app.digital_ids);
+        sign_draft.step = SignStep::SignAs;
+        sign_draft.password = "secret12".into();
+        app.sign_draft = Some(sign_draft);
+        assert_eq!(app.finish_signing(&egui::Context::default()), Ok(()));
+        app.process_picks(&egui::Context::default());
+        assert!(out_pdf.exists());
+        assert!(!app.views.is_empty());
+        for view in &app.views {
+            assert_eq!(view.redactions_applied, 0);
+            assert_eq!(view.redactions_undone_after_save, 0);
+            assert!(!view.saved_redactions_cut_off);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A self-signed certificate that says `cn` and, when given, `organization`.
     fn one_cert(cn: &str, organization: &str) -> Certificate {
         let key = PrivateKey::generate_p256().unwrap();
@@ -1274,8 +1324,12 @@ mod tests {
         // Well past egui's tooltip delay (0.6 s; a kittest step simulates 0.25 s), as the other
         // tooltip tests rest the pointer.
         h.run_steps(30);
-        let whole = format!("{long}\n");
-        assert!(h.query_by_label_contains(whole.as_str()).is_some(), "the whole name in the tooltip");
+        // The tooltip is its own node: its label is the whole name, then the detail line (its line break reads as a space).
+        let tooltip_says_it_whole = h
+            .query_all_by(|n| n.role() == egui::accesskit::Role::Tooltip && n.label().is_some_and(|text| text.starts_with(long.as_str())))
+            .next()
+            .is_some();
+        assert!(tooltip_says_it_whole, "the whole name in the tooltip");
     }
 
     /// Sign as shows the name the saved signature stamps — the certificate's display name —
