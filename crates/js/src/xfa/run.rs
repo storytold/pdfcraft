@@ -171,7 +171,8 @@ pub(crate) fn run_here(
         out.error = Some(e.to_string());
     }
     if let Some(h) = ctx.remove_data::<Shared>() {
-        let h = h.into_inner();
+        let mut h = h.into_inner();
+        h.report_beep();
         out.notes = h.notes();
         out.effects = h.effects;
         out.console = h.console;
