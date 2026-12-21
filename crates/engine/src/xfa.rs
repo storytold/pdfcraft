@@ -285,6 +285,39 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         children: if depth > 256 { Vec::new() } else { n.children.iter().map(|c| to_js_with(c, copies, depth + 1)).collect() },
         props: copies.get(&(Arc::as_ptr(&n.props) as usize)).cloned().unwrap_or_else(|| Arc::new(convert_props(&n.props))),
         formatted: n.display_picture.as_deref().and_then(|p| pdfcraft_xfa::formatted_value(p, &n.value)),
+        layout_pages: None,
+    }
+}
+
+type FieldPages = HashMap<String, (usize, usize)>;
+
+/// Find the page range of each field from its generated widget locations. Split fields and
+/// exclusion groups can have several widgets, including widgets on distinct pages.
+fn field_pages(doc: &pdfcraft_cos::Document) -> FieldPages {
+    let som_of = |obj| {
+        let object = doc.get(obj);
+        object.as_dict()?.get(pdfcraft_xfa::SOM_KEY).map(|s| doc.resolve(s))?.as_string().map(|s| s.to_text())
+    };
+    let mut pages = FieldPages::new();
+    for field in pdfcraft_forms::fields(doc) {
+        let field_som = som_of(field.obj);
+        for widget in field.widgets {
+            let Some(page) = widget.page else { continue };
+            let widget_som = som_of(widget.obj);
+            for som in field_som.iter().chain(widget_som.iter().filter(|s| Some(*s) != field_som.as_ref())) {
+                let range = pages.entry(som.clone()).or_insert((page, page));
+                range.0 = range.0.min(page);
+                range.1 = range.1.max(page);
+            }
+        }
+    }
+    pages
+}
+
+fn stamp_field_pages(node: &mut XfaNode, pages: &FieldPages) {
+    node.layout_pages = pages.get(&node.som).copied();
+    for child in &mut node.children {
+        stamp_field_pages(child, pages);
     }
 }
 
@@ -617,6 +650,8 @@ struct Runner<'a, 'b> {
     /// `cached` as the scripts get it, made once and sent to each script until the live form
     /// changes in any way (a value too): the script engine reuses what it built from it.
     js_root: Option<Arc<XfaNode>>,
+    /// Generated widget placement, cached until the next layout.
+    field_pages: Option<FieldPages>,
     /// The script engine for this event: one thread for all its scripts, each run in a fresh
     /// context on the form as it is then (`cached`, kept up to date in place for values and
     /// rebuilt when the structure changed).
@@ -665,6 +700,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             fields: None,
             cached: None,
             js_root: None,
+            field_pages: None,
             session: None,
             changes: Changes::default(),
             numbered: HashSet::new(),
@@ -681,7 +717,8 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
+        let doc_info =
+            XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, layout_known: true, highlight: self.run.highlight };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
@@ -933,6 +970,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.by_som = None;
         self.by_path = None;
         self.fields = None;
+        self.field_pages = None;
         self.invalidate();
         Ok(())
     }
@@ -1175,7 +1213,14 @@ impl<'a, 'b> Runner<'a, 'b> {
         let root = match &self.js_root {
             Some(r) => Arc::clone(r),
             None => {
-                let r = Arc::new(to_js(&self.live().root, tpl));
+                let mut snapshot = to_js(&self.live().root, tpl);
+                // A deferred structure change can make the old widget SOMs refer to different
+                // instances. Until the layout runs again leave their placement unknown.
+                if !self.relayout_owed && !self.relayouts_skipped {
+                    let pages = self.field_pages.get_or_insert_with(|| field_pages(self.doc));
+                    stamp_field_pages(&mut snapshot, pages);
+                }
+                let r = Arc::new(snapshot);
                 self.js_root = Some(Arc::clone(&r));
                 r
             }

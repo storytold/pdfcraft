@@ -315,14 +315,22 @@ impl Interp<'_> {
                 _ => Ok(Val::Null),
             },
             Val::Layout => {
-                // No layout method reads its arguments, but each is evaluated once, for what it
-                // does (a message box in an argument still shows), as the other objects' are.
-                for i in 0..args.len() {
-                    self.arg(args, i)?;
+                // Page queries take a node object itself, not its raw value. Every argument is
+                // still evaluated exactly once, including extra arguments with effects.
+                let page_query = matches!(m.as_str(), "page" | "abspage" | "sheet" | "pagespan");
+                let mut node = None;
+                for (i, arg) in args.iter().enumerate() {
+                    if i == 0 && page_query {
+                        if let Val::Node(index) = self.eval(arg)? {
+                            node = Some(index);
+                        }
+                    } else {
+                        self.arg(args, i)?;
+                    }
                 }
                 match m.as_str() {
-                    // On screen every page is a sheet of its own (see the JavaScript `sheet`).
-                    "page" | "abspage" | "sheet" => Ok(Val::Num(self.h.doc.page as f64 + if m == "page" { 1.0 } else { 0.0 })),
+                    "page" | "abspage" | "sheet" => Ok(Val::Num(self.h.layout_page(node, !args.is_empty(), m == "page"))),
+                    "pagespan" => Ok(Val::Num(self.h.layout_span(node))),
                     "pagecount" | "abspagecount" | "sheetcount" => Ok(Val::Num(self.h.doc.page_count as f64)),
                     "relayout" | "relayoutpagearea" => {
                         self.h.push(XfaEffect::Relayout);

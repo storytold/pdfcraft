@@ -1287,6 +1287,24 @@ mod xfa_model {
     }
 
     #[test]
+    fn page_queries_do_not_give_a_new_or_removed_instance_its_old_layout() {
+        let mut f = form();
+        let table = f.children[0].children.iter_mut().find(|n| n.name == "table").unwrap();
+        table.children[0].children[0].layout_pages = Some((1, 2));
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let doc = XfaDoc { page_count: 3, layout_known: true, ..Default::default() };
+        let out = run_xfa(
+            "var old = table.resolveNode('row[0].what'); var added = table._row.addInstance(1); var before = [xfa.layout.page(old),xfa.layout.pageSpan(old),xfa.layout.page(added.what)]; table._row.removeInstance(0); before.concat(xfa.layout.page(old),xfa.layout.pageSpan(old)).join('|');",
+            &ev,
+            &doc,
+            &f,
+            Limits::default(),
+        );
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("2|2|-1|-1|0"));
+    }
+
+    #[test]
     fn field_names_never_shadow_javascript_builtins() {
         let mut f = form();
         f.children[0].children.push(field("Date", "form1[0].page1[0].Date[0]", "x", false));

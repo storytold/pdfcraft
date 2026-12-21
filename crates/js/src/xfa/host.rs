@@ -28,6 +28,7 @@ pub(crate) struct HNode {
     pub(crate) gone: bool,
     /// See [`XfaNode::formatted`]; dropped when a script sets the value, which it no longer shows.
     pub(crate) formatted: Option<Arc<str>>,
+    pub(crate) layout_pages: Option<(usize, usize)>,
     /// See [`XfaNode::props`]; instances a script adds share their first instance's.
     pub(crate) props: std::sync::Arc<super::XfaProps>,
     /// A choice list's entries as a script's list methods leave them, one list per `<items>`;
@@ -68,6 +69,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         children: Arc::from([]),
         gone: false,
         formatted: None,
+        layout_pages: None,
         props: Arc::default(),
         items: None,
     }];
@@ -304,6 +306,38 @@ impl XHost {
         }
     }
 
+    fn layout_range(&self, node: Option<usize>) -> Option<(usize, usize)> {
+        let range = self.nodes.get(node?)?.layout_pages?;
+        let mut current = node;
+        // Removing a subform retires its whole subtree, even though its descendant
+        // objects can still be held by the running script.
+        while let Some(index) = current {
+            let n = self.nodes.get(index)?;
+            if n.gone {
+                return None;
+            }
+            current = n.parent;
+        }
+        Some(range)
+    }
+
+    /// The explicit node's first page, or the current page when no node was requested.
+    /// Legacy synthetic callers without layout information still supply just a current page.
+    pub(crate) fn layout_page(&self, node: Option<usize>, requested: bool, one_based: bool) -> f64 {
+        let offset = if one_based { 1.0 } else { 0.0 };
+        if let Some((first, _)) = self.layout_range(node) {
+            return first as f64 + offset;
+        }
+        if !requested || !self.doc.layout_known {
+            return self.doc.page as f64 + offset;
+        }
+        -1.0
+    }
+
+    pub(crate) fn layout_span(&self, node: Option<usize>) -> f64 {
+        self.layout_range(node).map_or(0.0, |(first, last)| last.saturating_sub(first).saturating_add(1) as f64)
+    }
+
     /// What the limits left out.
     pub(crate) fn notes(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -392,6 +426,7 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         children: Arc::from([]),
         gone: false,
         formatted: n.formatted.as_deref().map(Arc::from),
+        layout_pages: n.layout_pages,
         props: Arc::clone(&n.props),
         items: None,
     });
