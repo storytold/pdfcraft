@@ -33,7 +33,6 @@ use egui::{Color32, CornerRadius, Pos2, Rect};
 use pdfcraft_engine::{Added, AddedContent, AddedText, Document, Edit};
 use pdfcraft_render::DocInfo;
 
-use crate::PageAppearance;
 use crate::canvas::PageSession;
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use crate::edit_text_ui::{Typed, TypingHistory};
@@ -194,7 +193,7 @@ struct DraftPaint {
     cover: Option<Rect>,
     /// Whether the paper is filled: not once the page without the item is shown behind it.
     fill: bool,
-    appearance: PageAppearance,
+    appearance: crate::PageAppearance,
     galley: Arc<egui::Galley>,
     origin: Pos2,
 }
@@ -270,7 +269,7 @@ impl ContentView {
 #[derive(Default)]
 pub(crate) struct MoveBackground {
     key: Option<(u64, usize, usize)>,
-    appearance: PageAppearance,
+    appearance: crate::PageAppearance,
     renderer: Option<pdfcraft_render::RenderPool>,
     /// The two rasters live in this store, which keeps what the painter shows from being evicted.
     store: Option<TextureStore<Raster>>,
@@ -299,7 +298,7 @@ impl MoveBackground {
         self.texture.is_some() && self.item.is_some()
     }
 
-    pub fn prepare(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, cv: &ContentView, scale: f32, appearance: PageAppearance) {
+    pub fn prepare(&mut self, ctx: &egui::Context, doc: &pdfcraft_engine::Document, cv: &ContentView, scale: f32, appearance: crate::PageAppearance) {
         let picture = |page, index| on_page(doc.added(), page).into_iter().any(|(i, a)| i == index && matches!(a.content, AddedContent::Image(_)));
         // Text resized by a corner rewraps, so only a picture's pixels can follow the corner.
         let key = cv.preview.filter(|p| !p.resizing || picture(p.page, p.index)).map(|p| (doc.edit_generation(), p.page, p.index));
@@ -1883,7 +1882,7 @@ mod tests {
         let cv = ContentView { preview: Some(Preview { page: 0, index: 0, rect, resizing: false }), ..Default::default() };
         let ctx = egui::Context::default();
         let mut moving = MoveBackground::default();
-        for appearance in [PageAppearance::WarmPaper, PageAppearance::NightContrast] {
+        for appearance in [crate::PageAppearance::WarmPaper, crate::PageAppearance::NightContrast] {
             ctx.begin_pass(egui::RawInput::default());
             for _ in 0..100 {
                 moving.prepare(&ctx, doc, &cv, 1.0, appearance);
