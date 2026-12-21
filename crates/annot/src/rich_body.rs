@@ -13,6 +13,7 @@ use super::modify::touch;
 use super::types::{Meta, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString};
 use parse::parse_rich;
+use std::collections::HashMap;
 
 /// The most runs one body takes.
 pub const MAX_RUNS: usize = 2_000;
@@ -113,17 +114,18 @@ pub enum Body {
 /// whose comments all point at one large `/RC` stream, or many large ones, cannot multiply the
 /// work of listing them.
 ///
-/// A reader reads one unchanged document: it keeps the page list and the last page's `/Annots`,
-/// so listing a page's comments one after another walks the page tree and copies that list once.
+/// A reader reads one unchanged document: it keeps the page list and each page's `/Annots` it has
+/// read, so listing comments walks the page tree once and copies each page's list once, however
+/// replies and their comments are spread over pages.
 pub struct BodyReader {
     left: usize,
     pages: Option<Vec<ObjRef>>,
-    page_annots: Option<(usize, Vec<Object>)>,
+    page_annots: HashMap<usize, Vec<Object>>,
 }
 
 impl BodyReader {
     pub fn new(bytes: usize) -> BodyReader {
-        BodyReader { left: bytes, pages: None, page_annots: None }
+        BodyReader { left: bytes, pages: None, page_annots: HashMap::new() }
     }
 
     /// The body of the comment at `(page, index)`, as [`rich_contents`] reads it.
@@ -140,17 +142,17 @@ impl BodyReader {
         })
     }
 
-    /// The `/Annots` entry at `(page, index)`, from the kept page list and annotation list.
+    /// The `/Annots` entry at `(page, index)`, from the kept page list and annotation lists.
     fn entry(&mut self, doc: &Document, page: usize, index: usize) -> Result<Object, AnnotError> {
-        if self.page_annots.as_ref().is_none_or(|(kept, _)| *kept != page) {
+        if !self.page_annots.contains_key(&page) {
             let pages = match &self.pages {
                 Some(pages) => pages,
                 None => self.pages.insert(page_refs(doc)?),
             };
             let p = *pages.get(page).ok_or(AnnotError::NoSuchPage(page))?;
-            self.page_annots = Some((page, annots(doc, p)));
+            self.page_annots.insert(page, annots(doc, p));
         }
-        self.page_annots.as_ref().and_then(|(_, list)| list.get(index)).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })
+        self.page_annots.get(&page).and_then(|list| list.get(index)).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })
     }
 
     /// The text of `/RC`, a text string or a text stream (ISO 32000-2 §12.7.4.3), or `None` when it

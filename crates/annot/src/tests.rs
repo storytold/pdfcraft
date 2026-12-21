@@ -6627,6 +6627,8 @@ fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_bre
         ("<body><p><b>a<br></br>b</b></p></body>", "a\nb"),
         // A comment or processing instruction ends at its own terminator, not at a `>` inside it.
         ("<?xml version=\"1.0\"?><body><!-- x > y \" --><p><?pi a > b ' ?><b>x</b></p></body>", "x"),
+        // A CDATA section is text as written, `>` and `&` included.
+        ("<body><p><b>a<![CDATA[>&amp;<]]>b</b></p></body>", "a>&amp;<b"),
     ] {
         doc.update_dict(r, |d| {
             d.set(b"Contents".to_vec(), PdfString::text(contents));
@@ -6644,12 +6646,21 @@ fn a_body_reader_copies_a_page_annotation_list_once() {
     let notes: Vec<usize> = (0..200)
         .map(|i| add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, f64::from(i)], icon: NoteIcon::Comment }), &meta("n")).unwrap())
         .collect();
-    let listed = annots(&doc, page_refs(&doc).unwrap()[0]).len();
+    let elsewhere = add_annotation(&mut doc, &new(1, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let pages = page_refs(&doc).unwrap();
+    let on_first = annots(&doc, pages[0]).len();
+    let listed = on_first + annots(&doc, pages[1]).len();
     let mut reader = BodyReader::new(1 << 20);
     ANNOTS_ENTRIES_COPIED.with(|c| c.set(0));
-    assert!(notes.iter().all(|&note| reader.read(&doc, 0, note).unwrap() == Body::Plain));
+    // A reply on another page between the comments of the first, as a listing can meet one.
+    for (i, &note) in notes.iter().enumerate() {
+        assert_eq!(reader.read(&doc, 0, note).unwrap(), Body::Plain);
+        if i % 50 == 0 {
+            assert_eq!(reader.read(&doc, 1, elsewhere).unwrap(), Body::Plain);
+        }
+    }
     assert_eq!(ANNOTS_ENTRIES_COPIED.with(std::cell::Cell::get), listed);
-    assert!(matches!(reader.read(&doc, 0, listed), Err(AnnotError::NoSuchAnnotation { .. })));
+    assert!(matches!(reader.read(&doc, 0, on_first), Err(AnnotError::NoSuchAnnotation { .. })));
     assert!(matches!(reader.read(&doc, 99, 0), Err(AnnotError::NoSuchPage(99))));
 }
 
