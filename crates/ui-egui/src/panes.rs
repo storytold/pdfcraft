@@ -297,7 +297,11 @@ impl PdfCraftApp {
         let Some((key, id)) = self.views.get(index).map(|v| (v.pane.key, v.id)) else { return };
         let active = self.active_key();
         self.views.remove(index);
-        self.active = if active == Some(key) { self.views.iter().position(|v| v.id == id) } else { active.and_then(|k| self.tab_with_key(k)) };
+        self.active = if active == Some(key) {
+            self.views.iter().position(|v| v.id == id && v.pane.window == self.windows.live).or_else(|| self.views.iter().position(|v| v.id == id))
+        } else {
+            active.and_then(|k| self.tab_with_key(k))
+        };
     }
 
     /// Tab `index`'s right-click Split right (or Split down). The tab the main pane shows gets a

@@ -277,6 +277,21 @@ mod tests {
     }
 
     #[test]
+    fn ending_a_split_stays_in_the_window_with_the_duplicate() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "one.pdf", None, FORM.to_vec()).unwrap();
+        app.duplicate_tab(0);
+        let duplicate = app.views[1].pane.key;
+        app.detach_tab(duplicate);
+        app.select_window(app.views[1].pane.window);
+        app.toggle_split(&ctx);
+        assert_ne!(app.active_key(), Some(duplicate));
+        app.toggle_split(&ctx);
+        assert_eq!(app.active_key(), Some(duplicate));
+    }
+
+    #[test]
     fn opening_separately_is_opt_in_and_the_first_file_uses_the_empty_window() {
         let ctx = egui::Context::default();
         let mut app = PdfCraftApp::for_unit_tests();
