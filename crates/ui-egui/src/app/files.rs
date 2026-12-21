@@ -441,7 +441,7 @@ impl PdfCraftApp {
         if opens_with.is_some() {
             self.set_right(opens_with);
         }
-        self.views.push(view);
+        self.add_document_view(view);
         if activate {
             self.active = Some(self.views.len() - 1);
         }

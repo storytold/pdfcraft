@@ -1,0 +1,283 @@
+//! Each macOS document window shows a subset of the session's tabs. Moving a tab keeps its view and document alive.
+use crate::{
+    PdfCraftApp,
+    panes::{Panes, Place},
+};
+use craft::ui::contract::{Props as _, ShowContainer as _, SizeLimits};
+use craft::ui::runtime::windows::WindowHost;
+use craft::ui::shell::{DocumentWindow, ScreenMode};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(crate) struct Windows {
+    pub live: u64,
+    pub enabled: bool,
+    pub open_separately: bool,
+    pub drag: Option<u64>,
+    next: u64,
+    parked: BTreeMap<u64, State>,
+    raise: Option<u64>,
+    placed: Option<egui::Rect>,
+}
+
+struct State {
+    active: Option<u64>,
+    panes: Panes,
+    dock: std::sync::Arc<craft::behavior::dock::Workspace<crate::side_panels::PanelId>>,
+    mode: crate::Mode,
+    screen: ScreenMode,
+    title: String,
+    placed: Option<egui::Rect>,
+    combine: crate::combine_ui::CombineTab,
+}
+
+impl Windows {
+    pub fn allocate(&mut self) -> u64 {
+        self.next += 1;
+        self.next
+    }
+}
+
+impl PdfCraftApp {
+    pub(crate) fn add_document_view(&mut self, mut view: crate::DocView) {
+        view.pane.window =
+            if self.windows.enabled && self.windows.open_separately && !self.views.is_empty() { self.windows.allocate() } else { self.windows.live };
+        self.views.push(view);
+    }
+
+    fn select_window(&mut self, id: u64) {
+        if self.windows.live == id {
+            return;
+        }
+        let state = self.windows.parked.remove(&id);
+        let key = state.as_ref().map(|s| s.active);
+        let State { active: _, panes, dock, mode, screen, title, placed, combine } = state.unwrap_or_else(|| State {
+            active: None,
+            panes: Panes::default(),
+            dock: self.dock.clone(),
+            mode: self.default_mode,
+            screen: ScreenMode::default(),
+            title: String::new(),
+            placed: None,
+            combine: Default::default(),
+        });
+        let old = State {
+            active: self.active.and_then(|i| self.views.get(i)).filter(|v| v.pane.window == self.windows.live).map(|v| v.pane.key),
+            panes: std::mem::replace(&mut self.panes, panes),
+            dock: std::mem::replace(&mut self.dock, dock),
+            mode: std::mem::replace(&mut self.mode, mode),
+            screen: std::mem::replace(&mut self.screen_mode, screen),
+            title: std::mem::replace(&mut self.window_title, title),
+            placed: std::mem::replace(&mut self.windows.placed, placed),
+            combine: std::mem::replace(&mut self.combine_tab, combine),
+        };
+        self.windows.parked.insert(self.windows.live, old);
+        self.windows.live = id;
+        self.active = match key {
+            Some(None) => None,
+            _ => key.flatten().and_then(|k| self.tab_with_key(k)).filter(|&i| self.views[i].pane.window == id).or_else(|| self.latest_window_tab(id)),
+        };
+    }
+
+    fn latest_window_tab(&self, id: u64) -> Option<usize> {
+        self.views.iter().enumerate().filter(|(_, v)| v.pane.window == id).max_by_key(|(_, v)| v.pane.shown_seq).map(|(i, _)| i)
+    }
+
+    pub(crate) fn detach_tab(&mut self, key: u64) {
+        let Some(i) = self.tab_with_key(key) else { return };
+        let id = self.windows.allocate();
+        self.rehome(i, id, Place::Main);
+        self.windows.raise = Some(id);
+        if self.active == Some(i) {
+            self.active = self.latest_window_tab(self.windows.live);
+        }
+    }
+
+    fn rehome(&mut self, i: usize, id: u64, place: Place) {
+        let view = &mut self.views[i];
+        let group = view.group.take();
+        view.pane.window = id;
+        view.pane.place = place;
+        view.pane.placed = true;
+        if let Some(g) = group {
+            self.cleanup_empty_group(g);
+        }
+        self.windows.drag = None;
+    }
+
+    pub(crate) fn receive_tab(&mut self, key: u64, place: Place, before: Option<u64>) {
+        let Some(i) = self.tab_with_key(key) else { return };
+        let tabs = self.tabs_in(place);
+        let to = before.and_then(|k| tabs.iter().position(|&n| self.views[n].pane.key == k)).unwrap_or(tabs.len());
+        self.rehome(i, self.windows.live, place);
+        self.active = Some(i);
+        self.combine_tab.focused = false;
+        self.move_tab_in_strip(i, &tabs, to);
+        self.windows.raise = Some(self.windows.live);
+    }
+
+    pub(crate) fn show_document_windows(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let host = WindowHost::of(&ctx);
+        if let Some(i) = self.active
+            && let Some(view) = self.views.get(i)
+            && view.pane.window != self.windows.live
+        {
+            let id = view.pane.window;
+            self.active = self.latest_window_tab(self.windows.live);
+            self.select_window(id);
+            self.active = Some(i);
+            self.windows.raise = Some(id);
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        ids.extend(self.views.iter().map(|v| v.pane.window));
+        ids.extend(self.windows.parked.iter().filter(|(_, s)| s.combine.open).map(|(&id, _)| id));
+        if ids.is_empty() || self.combine_tab.open {
+            ids.insert(self.windows.live);
+        }
+        let requested = self.windows.raise.take().filter(|id| ids.contains(id));
+        let mut front = requested.unwrap_or(self.windows.live);
+        let raise = requested.is_some();
+        if !ids.contains(&front) {
+            front = ids.first().copied().unwrap_or(front);
+        }
+        let showing = front;
+        let mut closed = None;
+        let mut released = false;
+        let mut previous = None;
+        for &id in &ids {
+            self.select_window(id);
+            let title = self.window_title.clone();
+            let mut window = DocumentWindow::new(if title.is_empty() { "PdfCraft".to_owned() } else { title })
+                .id_salt(("pdfcraft.document", id))
+                .overlay(|overlay| overlay.size_limits(SizeLimits::at_least(egui::Vec2::from(crate::MIN_WINDOW_SIZE))));
+            if let Some(rect) = self.windows.placed.or_else(|| previous.map(|r: egui::Rect| DocumentWindow::cascaded(ui, r, r.size(), 24.0))) {
+                window = window.first_placed(rect);
+            } else {
+                window = window.first_placed(egui::Rect::from_min_size(egui::pos2(60.0, 60.0), egui::vec2(1440.0, 920.0)));
+            }
+            if raise && id == front {
+                window = window.raise();
+            }
+            let out = window
+                .show(ui, |ui, _| {
+                    let down = ui.input(|i| i.pointer.primary_released());
+                    released |= down;
+                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        self.windows.drag = None;
+                    }
+                    self.window_ui(ui, id == showing);
+                })
+                .output;
+            // The Window menu can select a tab in a different window during the shell pass.
+            if let Some(view) = self.active.and_then(|i| self.views.get(i))
+                && view.pane.window != id
+            {
+                let target = view.pane.window;
+                let key = view.pane.key;
+                if let Some(state) = self.windows.parked.get_mut(&target) {
+                    state.active = Some(key);
+                }
+                self.windows.raise = Some(target);
+                self.active = self.latest_window_tab(id);
+            }
+            if out.placed.is_some() {
+                self.windows.placed = out.placed;
+            }
+            previous = self.windows.placed.or(previous);
+            if out.focus_gained && !raise && !self.modal_open() {
+                front = id;
+            }
+            if out.close_requested.is_some() && !self.modal_open() {
+                closed = Some(id);
+            }
+        }
+        self.select_window(front);
+        self.windows.parked.retain(|id, _| ids.contains(id));
+        if released
+            && let Some(key) = self.windows.drag.take()
+            && host.desktop_pointer().is_some_and(|at| host.viewport_at(at).is_none())
+            && !self.modal_open()
+        {
+            self.detach_tab(key);
+        }
+        if let Some(id) = closed {
+            if ids.len() == 1 {
+                self.request_quit(&ctx);
+            } else {
+                self.select_window(id);
+                let keys = self.views.iter().filter(|v| v.pane.window == id).map(|v| v.pane.key).collect();
+                self.close_tab_keys(&ctx, keys);
+                if self.combine_tab.open && !self.modal_open() {
+                    self.close_combine_tab(&ctx);
+                }
+            }
+        }
+        if self.windows.drag.is_some()
+            && !released
+            && craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<crate::chrome::doc_tabs::StripTab>>(&ctx).is_none()
+        {
+            self.windows.drag = None;
+        }
+        if front != showing || self.windows.raise.is_some() || closed.is_some() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const FORM: &[u8] = include_bytes!("../tests/data/form.pdf");
+
+    #[test]
+    fn moving_a_tab_preserves_its_document_and_leaves_the_other_window_alone() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        for name in ["one.pdf", "two.pdf", "three.pdf"] {
+            app.open_bytes(&ctx, name, None, FORM.to_vec()).unwrap();
+        }
+        let second = app.views[1].pane.key;
+        let third = app.views[2].pane.key;
+        let original = app.views[2].id;
+        app.detach_tab(third);
+        let dest = app.views[2].pane.window;
+        assert_ne!(dest, 0);
+        assert_eq!(app.tabs_in(Place::Main), [0, 1]);
+        app.select_window(dest);
+        assert_eq!(app.active_key(), Some(third));
+        app.receive_tab(second, Place::Main, Some(third));
+        assert_eq!(app.active_key(), Some(second));
+        assert_eq!(app.tabs_in(Place::Main), [1, 2]);
+        app.select_window(0);
+        assert_eq!(app.active, Some(0));
+        app.close_other_tabs(&ctx, 0);
+        assert_eq!(app.views.len(), 3);
+        app.receive_tab(third, Place::Main, None);
+        assert_eq!(app.views[1].id, original);
+        assert_eq!(app.active_key(), Some(third));
+        app.select_window(dest);
+        assert_eq!(app.active_key(), Some(second));
+        assert_eq!(app.tabs_in(Place::Main), [2]);
+    }
+
+    #[test]
+    fn opening_separately_is_opt_in_and_the_first_file_uses_the_empty_window() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        assert!(!app.windows.open_separately);
+        app.windows.open_separately = true;
+        let saved = app.settings_snapshot();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.apply_settings(&saved);
+        app.windows.enabled = true;
+        for name in ["first.pdf", "second.pdf"] {
+            app.open_bytes(&ctx, name, None, FORM.to_vec()).unwrap();
+        }
+        assert_eq!(app.views[0].pane.window, 0);
+        assert_ne!(app.views[1].pane.window, 0);
+        app.windows.enabled = false;
+        app.open_bytes(&ctx, "third.pdf", None, FORM.to_vec()).unwrap();
+        assert_eq!(app.views[2].pane.window, 0);
+    }
+}

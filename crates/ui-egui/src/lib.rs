@@ -53,6 +53,7 @@ pub use sign_ui::{DigitalIdEntry, SignDraft, SignGraphic, SignStep};
 mod dialogs;
 mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
+mod document_windows;
 mod editing;
 mod home;
 mod hotbar;
@@ -256,6 +257,7 @@ pub struct PdfCraftApp {
     pub(crate) shortcuts: Option<dialogs::shortcuts::ShortcutsSession>,
     /// Split view (`panes`); which pane shows each tab is its view's.
     pub panes: panes::Panes,
+    pub(crate) windows: document_windows::Windows,
     /// Where the side panels are docked, their sizes and which are open. One `Arc` across frames: the dock area keys
     /// what it derives on the workspace's revision, so edits go through `Arc::make_mut`.
     pub dock: std::sync::Arc<craft::behavior::dock::Workspace<side_panels::PanelId>>,

@@ -616,6 +616,11 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
     // PdfCraft installs its own last-resort system face (`PDFCRAFT_SYSTEM_FONTS`); eframe's
     // provider would read every installed face, including proprietary ones, into every UI pass.
     native.system_font_fallback = false;
+    #[cfg(target_os = "macos")]
+    {
+        native.root_viewport_mode = eframe::RootViewportMode::Windowless;
+        native.viewport = native.viewport.with_visible(false);
+    }
     if renderer == eframe::Renderer::Wgpu {
         configure_gpu(&mut native);
     }
@@ -675,6 +680,8 @@ fn install_runtime(
     #[cfg(not(target_os = "windows"))]
     let windows = std::sync::Arc::new(craft::window::system::SystemWindows);
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), windows).system(system).app_id(app_id()).frame(frame);
+    #[cfg(target_os = "macos")]
+    let spec = spec.windowless_root();
     craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(lang))
         .map(drop)
         .map_err(|error| format!("the runtime could not be installed: {error}"))

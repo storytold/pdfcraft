@@ -128,7 +128,7 @@ impl PdfCraftApp {
             .views
             .iter()
             .enumerate()
-            .filter(|(i, v)| *i != tab_index && v.pane.place == place && v.group == Some(group_id))
+            .filter(|(i, v)| *i != tab_index && v.pane.window == self.windows.live && v.pane.place == place && v.group == Some(group_id))
             .map(|(i, _)| i)
             .collect();
 
@@ -148,7 +148,7 @@ impl PdfCraftApp {
                 .views
                 .iter()
                 .enumerate()
-                .filter(|(i, v)| *i != tab_index && v.pane.place == place && v.pinned)
+                .filter(|(i, v)| *i != tab_index && v.pane.window == self.windows.live && v.pane.place == place && v.pinned)
                 .map(|(i, _)| if i > tab_index { i } else { i + 1 })
                 .max()
                 .unwrap_or(0);
@@ -191,7 +191,7 @@ impl PdfCraftApp {
 
     /// Close tabs identified by `keys`: clean tabs go through `request_close_tab`, and
     /// dirty tabs are queued in strip order for `begin_close`.
-    fn close_tab_keys(&mut self, ctx: &egui::Context, keys: Vec<u64>) {
+    pub(crate) fn close_tab_keys(&mut self, ctx: &egui::Context, keys: Vec<u64>) {
         for &key in keys.iter().rev() {
             let Some(i) = self.tab_with_key(key) else { continue };
             if !self.asks_before_closing(i) {
@@ -249,7 +249,7 @@ impl PdfCraftApp {
                 .views
                 .iter()
                 .enumerate()
-                .filter(|(i, v)| *i < tab_index && v.pane.place == place && v.pinned)
+                .filter(|(i, v)| *i < tab_index && v.pane.window == self.windows.live && v.pane.place == place && v.pinned)
                 .map(|(i, _)| i + 1)
                 .max()
                 .or_else(|| self.tabs_in(place).first().copied())
@@ -264,7 +264,7 @@ impl PdfCraftApp {
                 .views
                 .iter()
                 .enumerate()
-                .filter(|(i, v)| *i != tab_index && v.pane.place == place && v.pinned)
+                .filter(|(i, v)| *i != tab_index && v.pane.window == self.windows.live && v.pane.place == place && v.pinned)
                 .map(|(i, _)| if i > tab_index { i } else { i + 1 })
                 .max()
                 .unwrap_or(0);
@@ -291,7 +291,13 @@ impl PdfCraftApp {
         twin.pinned = false;
         let at = if is_pinned {
             // Unpinned duplicate sits at the start of the unpinned section in this pane, preserving the pinned section
-            self.views.iter().enumerate().filter(|(_, v)| v.pane.place == place && v.pinned).map(|(i, _)| i + 1).max().unwrap_or(0)
+            self.views
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.pane.window == self.windows.live && v.pane.place == place && v.pinned)
+                .map(|(i, _)| i + 1)
+                .max()
+                .unwrap_or(0)
         } else {
             (tab_index + 1).min(self.views.len())
         };
