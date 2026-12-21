@@ -228,6 +228,9 @@ fn malformed_wkt_is_refused_without_panicking() {
         "PROJCS(\"x\"]",
         "VERT_CS[\"h\"]",
         "GEOGCS",
+        "GEOGCS[]",
+        "PROJCS()",
+        "COMPD_CS[\"x\",GEOGCS[]]",
     ] {
         assert!(from_wkt(bad).is_err(), "{bad:?} was accepted");
     }
@@ -237,6 +240,8 @@ fn malformed_wkt_is_refused_without_panicking() {
     assert!(from_wkt(&long).unwrap_err().contains("too long"));
     let many = format!("GEOGCS[\"x\"{}]", ",A[1]".repeat(MAX_WKT_NODES));
     assert!(from_wkt(&many).unwrap_err().contains("too long"));
+    // A system that is only named is still one.
+    assert_eq!(from_wkt("GEOGCS[\"x\"]").unwrap().0.name, "x");
     // Non-ASCII text and odd spacing parse.
     assert_eq!(from_wkt(" GEOGCS ( \"Système \"\"géodésique\"\"\" , UNIT[\"degree\", 0.0174] ) ").unwrap().0.name, "Système \"géodésique\"");
 }
@@ -304,6 +309,11 @@ fn the_last_viewport_containing_a_point_decides_and_bounds_limit_the_area() {
     near(located(&page, [150.0, 200.0]).lat, 34.0 + 100.0 / 600.0, 1e-9);
     assert!(page.locate([450.0, 650.0]).is_none());
     assert!(page.find(34.9, -117.1).is_none());
+    // A tiny outline still has an area: it is the map, and nothing outside it is.
+    let tiny = "/Bounds [0.5 0.5 0.5 0.50001 0.50001 0.50001 0.50001 0.5] /LPTS [0 0 0 1 1 1 1 0]";
+    let page = GeoPage::read(&page_with(&geo_viewport(&format!("{CORNERS} {tiny} /GCS << /EPSG 4326 >>"))), 0).unwrap();
+    assert!(page.locate([300.002, 400.003]).is_some());
+    assert!(page.locate([300.1, 400.1]).is_none());
     // A page without viewports, or with an invalid /VP, is simply not georeferenced (or an error).
     assert!(!GeoPage::read(&page_with(""), 0).unwrap().georeferenced());
     assert!(GeoPage::read(&page_with(""), 3).is_err());

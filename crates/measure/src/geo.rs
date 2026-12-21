@@ -536,6 +536,9 @@ fn from_wkt(text: &str) -> std::result::Result<(Known, std::result::Result<(), S
         });
         root = horizontal.ok_or("its compound coordinate system has no horizontal part")?;
     }
+    if root.strings.is_empty() && root.numbers.is_empty() && root.children.is_empty() {
+        return Err("its WKT has an empty coordinate system definition".into());
+    }
     let name = root.label().unwrap_or("").chars().filter(|c| !c.is_control()).take(128).collect::<String>();
     let ellipsoid = root.find(&["SPHEROID", "ELLIPSOID"]).and_then(|n| match n.numbers.as_slice() {
         [a, inverse_flattening, ..] => Ellipsoid::new(*a, *inverse_flattening),
@@ -769,9 +772,13 @@ impl Registration {
         let geo = pairs(doc, d, "GPTS")?.ok_or_else(|| invalid("it has no /GPTS (latitudes and longitudes)"))?;
         let square = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]].to_vec();
         let bounds = pairs(doc, d, "Bounds")?.unwrap_or(square);
-        // Shoelace area in unit-square units: a collapsed ring covers nothing.
-        let area = bounds.iter().zip(bounds.iter().cycle().skip(1)).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>() / 2.0;
-        if area.abs() <= 1e-9 {
+        // A collapsed ring covers nothing: its shoelace area is nothing beside its own size, however
+        // small a ring with an area is.
+        let origin = bounds.first().copied().unwrap_or_default();
+        let ring = bounds.iter().map(|p| [p[0] - origin[0], p[1] - origin[1]]).collect::<Vec<Point>>();
+        let area = ring.iter().zip(ring.iter().cycle().skip(1)).map(|(p, q)| p[0] * q[1] - q[0] * p[1]).sum::<f64>() / 2.0;
+        let reach = ring.iter().map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
+        if area.abs() <= 1e-9 * reach * reach {
             return Err(invalid("its /Bounds has no area"));
         }
         let local = pairs(doc, d, "LPTS")?.unwrap_or_else(|| bounds.clone());
