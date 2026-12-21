@@ -270,6 +270,9 @@ fn preferences_theme_cards_and_use_system_setting_stay_in_sync() {
 
 #[test]
 fn page_appearance_menu_commands_and_persistence_are_independent_of_theme() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+
     let (mut h, c) = harness();
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["page_appearance"], "original");
 
@@ -280,11 +283,20 @@ fn page_appearance_menu_commands_and_persistence_are_independent_of_theme() {
     assert!(appearance_row.top() > theme_row.top(), "Page appearance should sit below Display theme");
     crate::support::menu_row(&h, "Page appearance").hover();
     h.run_steps(3);
-    h.get_by_label("Original");
-    h.get_by_label("Warm Paper").click();
+    let checked = |h: &Harness<'static, PdfCraftApp>, label: &str| h.get_by_role_and_label(Role::MenuItemRadio, label).accesskit_node().toggled();
+    assert_eq!(checked(&h, "Original"), Some(Toggled::True));
+    assert_eq!(checked(&h, "Warm Paper"), Some(Toggled::False));
+    h.get_by_role_and_label(Role::MenuItemRadio, "Warm Paper").click();
     h.run_steps(3);
 
     assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["page_appearance"], "warm-paper");
+    crate::support::open_menu(&mut h, "View");
+    crate::support::menu_row(&h, "Page appearance").hover();
+    h.run_steps(3);
+    assert_eq!(checked(&h, "Original"), Some(Toggled::False));
+    assert_eq!(checked(&h, "Warm Paper"), Some(Toggled::True));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
     // Independent of the application theme.
     assert_theme(&mut h, &c, "System", "Dark");
     ok(&mut h, &c, "ui.command", json!({"id": "view.theme.light"}));

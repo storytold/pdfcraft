@@ -210,7 +210,14 @@ impl<'a> DocPages<'a> {
         });
         let (bytes, rotation, appearance) = (self.bytes.clone(), self.rotation, self.page_appearance);
         // Installed faces draw on screen only: a print preview must match the printout.
-        let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        let mut config = self.config.clone();
+        if print.is_none() {
+            config = config.on_screen();
+            // A preset maps the original luminance. Applying Reading colours first can invert it.
+            if appearance != PageAppearance::Original {
+                config.reading_colors = Default::default();
+            }
+        }
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
@@ -360,6 +367,25 @@ mod tests {
             }
         }
         panic!("the pictures never settled");
+    }
+
+    #[test]
+    fn page_appearance_overrides_reading_colors_only_on_screen() {
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 300.0, 1).unwrap();
+        let doc = session.open_new("page.pdf", blank).unwrap();
+        session.set_reading_colors(doc, pdfcraft_render::ReadingColors::WHITE_ON_BLACK);
+        let paper = |appearance, print| {
+            let pages = DocPages::new(&session, doc).page_appearance(appearance);
+            let request = ThumbRequest::for_cell(96.0, 1.0);
+            let ThumbRender::Later(job) = pages.render_page(0, &request, print) else { panic!("expected page render") };
+            let LoadedPicture::Image(image) = job(&Default::default()).unwrap() else { panic!("expected page image") };
+            image.pixels[0]
+        };
+        let warm = PageAppearance::WarmPaper;
+        assert_eq!(paper(warm, None), warm.paper_color().unwrap());
+        assert_eq!(paper(PageAppearance::Original, None), Color32::BLACK);
+        assert_eq!(paper(warm, Some(false)), Color32::WHITE);
     }
 
     #[test]

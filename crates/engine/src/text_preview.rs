@@ -14,6 +14,13 @@ pub struct TextEditPreview {
 }
 
 impl TextEditPreview {
+    /// Render the original paints when the caller applies its own palette to the resulting pixels.
+    #[must_use]
+    pub fn without_reading_colors(mut self) -> Self {
+        self.config.reading_colors = Default::default();
+        self
+    }
+
     pub fn renderer(&self) -> RenderPool {
         RenderPool::new(self.bytes.clone(), 1, self.config.clone())
     }

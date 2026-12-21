@@ -471,7 +471,9 @@ impl PdfCraftApp {
         if let Some(c) = shortcut.and_then(chord) {
             item = item.shortcut(c);
         }
-        if matches!(id, "view.layout.single" | "view.layout.two_up") || THEMES.contains(&id) {
+        if PAGE_APPEARANCES.contains(&id) {
+            item = item.radio(self.page_appearance.command_id() == id);
+        } else if matches!(id, "view.layout.single" | "view.layout.two_up") || THEMES.contains(&id) {
             item = item.radio(false);
         }
         item.into()

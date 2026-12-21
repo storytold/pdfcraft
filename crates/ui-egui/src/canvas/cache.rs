@@ -230,42 +230,24 @@ pub(super) fn grayscale(mut img: egui::ColorImage) -> egui::ColorImage {
 /// Page appearance preset applied to rendered document pages on screen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageAppearance {
-    /// Original.
     #[default]
     Original,
-    /// Warm Paper.
     WarmPaper,
-    /// Warm Paper Contrast.
     WarmPaperContrast,
-    /// Warm Paper Dark.
     WarmPaperDark,
-    /// E-Ink.
     EInk,
-    /// E-Ink Dark.
     EInkDark,
-    /// Twilight.
     Twilight,
-    /// Night Contrast.
     NightContrast,
-    /// Console.
     Console,
-    /// Sepia.
     Sepia,
-    /// Rose Pine.
     RosePine,
-    /// Rose Dawn.
     RoseDawn,
-    /// Amber CRT.
     AmberCrt,
-    /// Solarized Dark.
     SolarizedDark,
-    /// Gruvbox.
     Gruvbox,
-    /// Nord.
     Nord,
-    /// Sage Paper.
     SagePaper,
-    /// Blueprint.
     Blueprint,
 }
 
@@ -412,41 +394,33 @@ impl PageAppearance {
     pub fn paper_color(self) -> Option<Color32> {
         self.palette().map(|(_, [r, g, b])| Color32::from_rgb(r, g, b))
     }
-}
 
-/// Applies `appearance` to a rendered page `ColorImage`.
-pub(super) fn apply_appearance(img: egui::ColorImage, appearance: PageAppearance) -> egui::ColorImage {
-    match appearance.palette() {
-        Some((fg, bg)) => map_luminance(img, fg, bg),
-        None => img,
+    pub(crate) fn edit_renderer(self, preview: pdfcraft_engine::TextEditPreview) -> pdfcraft_render::RenderPool {
+        let preview = if self == Self::Original { preview } else { preview.without_reading_colors() };
+        preview.renderer()
+    }
+
+    pub(crate) fn color(self, color: Color32) -> Color32 {
+        self.palette().map_or(color, |(fg, bg)| map_luminance(color, fg, bg))
     }
 }
 
-/// Remaps pixel luminance linearly from `fg` (black) to `bg` (white), preserving alpha and detail.
-pub(super) fn map_luminance(mut img: egui::ColorImage, fg: [u8; 3], bg: [u8; 3]) -> egui::ColorImage {
-    let fg = [f32::from(fg[0]), f32::from(fg[1]), f32::from(fg[2])];
-    let bg = [f32::from(bg[0]), f32::from(bg[1]), f32::from(bg[2])];
-    for c in img.pixels.iter_mut() {
-        let a = c.a();
-        if a == 0 {
-            continue;
+pub(crate) fn apply_appearance(mut img: egui::ColorImage, appearance: PageAppearance) -> egui::ColorImage {
+    if let Some((fg, bg)) = appearance.palette() {
+        for pixel in &mut img.pixels {
+            *pixel = map_luminance(*pixel, fg, bg);
         }
-        let t = if a == 255 {
-            (f32::from(c.r()) * 0.299_f32 + f32::from(c.g()) * 0.587_f32 + f32::from(c.b()) * 0.114_f32) / 255.0
-        } else {
-            // Unmultiply first, so translucent content keeps its paper-relative luminance.
-            let f = f32::from(a) / 255.0;
-            let un = [f32::from(c.r()) / f, f32::from(c.g()) / f, f32::from(c.b()) / f];
-            ((un[0] * 0.299_f32 + un[1] * 0.587_f32 + un[2] * 0.114_f32) / 255.0).clamp(0.0, 1.0)
-        };
-        let mapped = [fg[0] + t * (bg[0] - fg[0]), fg[1] + t * (bg[1] - fg[1]), fg[2] + t * (bg[2] - fg[2])];
-        let (r, g, b) = if a == 255 {
-            (mapped[0].round() as u8, mapped[1].round() as u8, mapped[2].round() as u8)
-        } else {
-            let f = f32::from(a) / 255.0;
-            ((mapped[0] * f).round() as u8, (mapped[1] * f).round() as u8, (mapped[2] * f).round() as u8)
-        };
-        *c = Color32::from_rgba_premultiplied(r, g, b, a);
     }
     img
+}
+
+/// Interpolate premultiplied RGB directly: the foreground and paper weights sum to alpha.
+fn map_luminance(c: Color32, fg: [u8; 3], bg: [u8; 3]) -> Color32 {
+    if c.a() == 0 {
+        return c;
+    }
+    let alpha = f32::from(c.a());
+    let light = (f32::from(c.r()) * 0.299 + f32::from(c.g()) * 0.587 + f32::from(c.b()) * 0.114).min(alpha);
+    let channel = |i: usize| (((alpha - light) * f32::from(fg[i]) + light * f32::from(bg[i])) / 255.0).round() as u8;
+    Color32::from_rgba_premultiplied(channel(0), channel(1), channel(2), c.a())
 }

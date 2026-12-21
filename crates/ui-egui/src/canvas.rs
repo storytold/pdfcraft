@@ -58,7 +58,7 @@ pub(crate) use area::signature_states_changed;
 use area::{run_button, set_layers};
 use bars::{Notice, notices, page_size_hint};
 pub use cache::PageAppearance;
-pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image};
+pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, apply_appearance, texture_image};
 pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_token, parse_display_token};
 pub use find::Find;
 use find::find_bar;
@@ -1766,14 +1766,14 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.session.objects.prepare(doc, tool == QuickTool::EditText && can_modify);
     let scale = view.render_scale(ui.ctx().pixels_per_point());
     let session = &mut view.session;
-    session.text_background.prepare(ui.ctx(), doc, session.line_editor.as_ref(), session.content.draft.as_ref(), scale);
+    session.text_background.prepare(ui.ctx(), doc, session.line_editor.as_ref(), session.content.draft.as_ref(), scale, app.page_appearance);
     let added = if editing_content { doc.added().to_vec() } else { Vec::new() };
     if editing_content {
         crate::content_ui::after_refresh(&mut view.session, &added);
     } else {
         view.session.content.selected = None;
     }
-    view.session.move_background.prepare(ui.ctx(), doc, &view.session.content, scale);
+    view.session.move_background.prepare(ui.ctx(), doc, &view.session.content, scale, app.page_appearance);
 
     let find_marks: Vec<TextMark> = view.find.as_ref().map(Find::marks).unwrap_or_default();
     let present_at = presenting.then_some(presenter::PresentAt {
