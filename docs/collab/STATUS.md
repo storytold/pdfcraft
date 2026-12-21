@@ -8277,3 +8277,27 @@ branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `4b9a1dbd4` merged (2026-12-21)
+
+`origin/main` moved two commits past `4fff174a7` to `4b9a1dbd4` (merge #10695 / `5f9a1fedb`:
+M12 keep FormCalc descendant indices within the first matching sibling set, #8333; 8 files
++24/−32: `ROADMAP.md`, `crates/js/src/formcalc*.rs`/`tests.rs`/`xfa*.rs`,
+`parity/acrobat-features.toml`). `merge-tree` rc 0 for both branches; merged `--no-ff` as
+`02fb19e2e` (`feat/collab-adapter-projection`) and `2548cc919` (`collab/integration`). Both
+heads are 0 behind `origin/main` and their trees match (`77f28aafd3`); `.github` (fork base),
+`Cargo.toml`/`Cargo.lock` and pins (upstream `3d597d24`, `craft-live` `83724dbd`,
+`craft-crdt` `c87184c6`) are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `2548cc919`: `cargo xtask ci` 9/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check, deny and
+parity green; nextest 11144 run, 11143 passed (13 slow), 1 failed, 33 skipped — the one
+failure is the known load-bounded sign case
+`shared_annotation_arrays_are_judged_in_bounded_time` (20.4 s), and it passes isolated on
+the same tree (11.36 s). The other red is the known host-env upstream `crates/render`
+`src/text/layout.rs:291` clippy under stable 1.99.x (identical in `origin/main`). Both
+branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
