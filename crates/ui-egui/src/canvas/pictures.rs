@@ -749,6 +749,90 @@ mod tests {
         assert_eq!(pages.revision(&0usize, &request), mixed, "and nothing is asked for again");
     }
 
+    /// A page of cyan with a magenta square overprinted on it (`/OP /op /OPM 1`): drawn the usual way the
+    /// magenta knocks the cyan out, ink by ink the two inks mix where they overlap.
+    fn overprint_pdf() -> Arc<Vec<u8>> {
+        let content = "1 0 0 0 k 0 0 200 200 re f /GS1 gs 0 1 0 0 k 50 50 100 100 re f";
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /ExtGState << /GS1 << /OP true /op true /OPM 1 >> >> >> /Contents 4 0 R >> endobj\n\
+             4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF",
+            content.len()
+        );
+        Arc::new(pdf.into_bytes())
+    }
+
+    /// One viewport of four tiles, as the canvas draws them: a tile is drawn again when its revision is not the one
+    /// it was drawn at. The tiles first fall back (the separation pool is gone), then two draw ink by ink while two
+    /// still fall back, then all do. At no moment may a tile left in the ordinary look sit among separated ones as
+    /// though it were current, and when the plate is ready every tile ends up separated.
+    #[test]
+    fn a_viewport_of_tiles_never_keeps_the_ordinary_look_beside_the_separated_one() {
+        use pdfcraft_render::RenderPool;
+        let mut session = Session::new();
+        let id = session.open_new("op.pdf", overprint_pdf()).expect("opens");
+        let reports = RenderReports::default();
+        let live = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let mut dead = DocPages::new(&session, id).reports(&reports).overprint_preview(true);
+        let gone = RenderPool::new(live.bytes.clone(), 1, RenderConfig::default());
+        dead.inks = Some(gone.ink_memo());
+        drop(gone); // its memo is closed: every render through it falls back as Busy
+        let quarter = |x: f32, y: f32| {
+            let mut request = ThumbRequest::for_cell(256.0, 1.0);
+            request.region = Some(Rect::from_min_max(egui::pos2(x, y), egui::pos2(x + 0.5, y + 0.5)));
+            request
+        };
+        let tiles = [quarter(0.0, 0.0), quarter(0.5, 0.0), quarter(0.0, 0.5), quarter(0.5, 0.5)];
+        // Where each tile meets the page's centre, inside the overprinted square.
+        let probe = |tile: usize, image: &ColorImage| {
+            let [w, h] = image.size;
+            let (x, y) = (if tile.is_multiple_of(2) { w - 8 } else { 8 }, if tile < 2 { h - 8 } else { 8 });
+            image.pixels[y * w + x]
+        };
+        let separated = |c: Color32| c.r() < 120 && c.g() < 120 && c.b() > 100;
+        let mut shown: Vec<Option<(Revision, ColorImage)>> = vec![None; 4];
+        let draw = |shown: &mut Vec<Option<(Revision, ColorImage)>>, sources: [&DocPages; 4]| {
+            let mut drawn = 0;
+            for (i, source) in sources.into_iter().enumerate() {
+                let current = source.revision(&0usize, &tiles[i]);
+                if shown[i].as_ref().is_some_and(|(at, _)| *at == current) {
+                    continue;
+                }
+                let ThumbRender::Later(job) = source.render(&0usize, &tiles[i]) else { panic!("a tile renders later") };
+                let Ok(LoadedPicture::Image(image)) = job(&craft::host::queue::Cancel::new()) else { panic!("the tile draws") };
+                shown[i] = Some((current, image));
+                drawn += 1;
+            }
+            drawn
+        };
+        let no_mix = |shown: &[Option<(Revision, ColorImage)>], what: &str| {
+            let looks: Vec<bool> = shown.iter().enumerate().map(|(i, s)| separated(probe(i, &s.as_ref().expect("drawn").1))).collect();
+            if looks.iter().any(|s| *s) && looks.iter().any(|s| !*s) {
+                for (i, s) in shown.iter().enumerate().filter(|(i, _)| !looks[*i]) {
+                    let current = live.revision(&0usize, &tiles[i]);
+                    assert_ne!(s.as_ref().map(|(at, _)| *at), Some(current), "{what}: ordinary tile {i} sits among separated ones as current");
+                }
+            }
+        };
+        assert_eq!(draw(&mut shown, [&dead; 4]), 4);
+        assert!(shown.iter().enumerate().all(|(i, s)| !separated(probe(i, &s.as_ref().expect("drawn").1))), "no plate: all ordinary");
+        no_mix(&shown, "all busy");
+        // The separation waits a moment, then is asked for again.
+        assert_eq!(reports.retry_due(Instant::now() + RETRY_AFTER * 2), Some(Duration::ZERO));
+        // Two tiles now find the plate, two still do not.
+        assert_eq!(draw(&mut shown, [&live, &live, &dead, &dead]), 4, "the retry draws the page's tiles again");
+        assert!(separated(probe(0, &shown[0].as_ref().expect("drawn").1)) && separated(probe(1, &shown[1].as_ref().expect("drawn").1)));
+        no_mix(&shown, "two ready, two busy");
+        // The plate is ready for all.
+        assert!(draw(&mut shown, [&live; 4]) >= 2, "the tiles still ordinary are drawn again");
+        no_mix(&shown, "all ready");
+        assert!((0..4).all(|i| separated(probe(i, &shown[i].as_ref().expect("drawn").1))), "every tile ends separated");
+        assert!(reports.warned_pages().is_empty(), "and no fallback is left standing");
+        assert_eq!(draw(&mut shown, [&live; 4]), 0, "nothing is drawn again");
+    }
+
     /// A tile that drew the preview speaks for its own region: another tile's fallback note stays.
     #[test]
     fn a_tile_that_draws_does_not_erase_another_tiles_fallback_note() {
