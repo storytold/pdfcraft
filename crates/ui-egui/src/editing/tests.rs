@@ -296,6 +296,55 @@ fn save_as_remembers_the_destination_across_documents() {
     std::fs::remove_dir_all(source).unwrap();
 }
 
+/// A plain Save that has to ask where (a recovered document, a redaction not yet saved to a file)
+/// opens the picker in the document's own folder, not where the last Save As went (#9995).
+#[test]
+fn a_save_that_asks_where_starts_in_the_documents_folder() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-asks-folder");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let copy = output.join("copy.pdf");
+    let fallback = || Answer::Unavailable("show the in-app chooser".into());
+    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: copy.clone(), filter: None }, fallback(), fallback()]);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    // A Save As into `output` makes it the folder the next Save As starts in.
+    for name in ["first.pdf", "second.pdf"] {
+        let bytes = one_page_pdf();
+        std::fs::write(source.join(name), &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(source.join(name).to_string_lossy().into_owned()), bytes).unwrap();
+    }
+    app.active = Some(0);
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert!(copy.is_file());
+
+    app.active = Some(1);
+    let id = app.views[1].id;
+    app.recovered_paths.insert(id);
+    app.save_active(&ctx, SaveTarget::InPlace);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "a recovered document's Save asks in its own folder");
+
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    app.recovered_paths.remove(&id);
+    app.views[1].redactions_applied = 1;
+    app.save_active(&ctx, SaveTarget::InPlace);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "so does the Save after Apply redactions");
+    std::fs::remove_dir_all(source).unwrap();
+}
+
 #[test]
 fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alone() {
     let dir = staging_dir("mail-temp");

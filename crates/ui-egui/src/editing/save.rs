@@ -87,6 +87,10 @@ pub struct PendingSave {
     // The web asks nothing between the name and the write: its bytes go with the picker.
     #[cfg(not(target_arch = "wasm32"))]
     redactions: (bool, bool),
+    /// The picker's purpose, from the save the person chose: a plain Save that has to ask where
+    /// starts in the document's folder, not where the last Save As went (#9995).
+    #[cfg(not(target_arch = "wasm32"))]
+    purpose: &'static str,
     /// The changed-on-disk question on screen, answered in [`PdfCraftApp::save_flow_pass`].
     #[cfg(not(target_arch = "wasm32"))]
     prompt: Option<DialogId>,
@@ -179,6 +183,8 @@ impl PdfCraftApp {
         // anyone who can write the recovery folder can name any file there (#3923). An email
         // attachment's temporary copy asks too: that is the flow's own rule, and
         // `start_save` says why (#10241).
+        #[cfg(not(target_arch = "wasm32"))]
+        let purpose = if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" };
         let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
         let pending = PendingSave {
             key: id,
@@ -186,6 +192,8 @@ impl PdfCraftApp {
             failed: Some(Box::new(failed)),
             #[cfg(not(target_arch = "wasm32"))]
             redactions: (redacted, unredacted),
+            #[cfg(not(target_arch = "wasm32"))]
+            purpose,
             #[cfg(not(target_arch = "wasm32"))]
             prompt: None,
             #[cfg(target_arch = "wasm32")]
@@ -215,7 +223,7 @@ impl PdfCraftApp {
             path,
             extension: "pdf".into(),
             filters: vec![FileFilter::new("PDF", &["pdf"])],
-            purpose: if target == SaveTarget::As { crate::confined_files::SAVE_AS_PURPOSE } else { "document" }.into(),
+            purpose: pending.purpose.into(),
             saved: Some(saved),
             // The picker starts where the save flow's rule puts it, as before.
             directory: None,
