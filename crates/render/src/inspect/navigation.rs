@@ -76,7 +76,9 @@ impl<'a> Inspector<'a> {
     /// a name tree key, then a key of the PDF 1.1 `/Dests` dictionary, whose names older files
     /// write in PDFDocEncoding rather than UTF-8.
     fn named_dest_by_text(&self, name: &str) -> Option<&'a Object> {
-        if let Some((_, dest)) = self.named.iter().find(|(key, _)| text_string(key) == name) {
+        // Of tree keys that read as the same text (`<FEFF0078>` and `<EFBBBF78>` both read `x`), the one with the
+        // lowest bytes, whatever order the map holds them in (CodeRabbit on #9355).
+        if let Some((_, dest)) = self.named.iter().filter(|(key, _)| text_string(key) == name).min_by(|a, b| a.0.cmp(b.0)) {
             return Some(dest);
         }
         let dests = self.doc.catalog().ok()?.get(b"Dests").ok().and_then(|o| self.dict(o))?;
@@ -549,10 +551,12 @@ pub fn named_destinations(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Option
     let list = |doc: &dyn Structure| {
         let insp = Inspector::new(doc);
         let dests = doc.catalog().ok().and_then(|c| c.get(b"Dests").ok()).and_then(|o| insp.dict(o));
-        // What `named_dest_by_text` finds, indexed once: the first tree key (in the order it searches) that reads as a
-        // text, then the first catalog key. Scanning every key for each name was O(names²).
+        // What `named_dest_by_text` finds, indexed once: the tree key with the lowest bytes that reads as a text,
+        // then the first catalog key. Scanning every key for each name was O(names²).
         let mut tree_text: HashMap<String, &Object> = HashMap::new();
-        for (key, dest) in &insp.named {
+        let mut keys: Vec<_> = insp.named.iter().collect();
+        keys.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        for (key, dest) in keys {
             tree_text.entry(text_string(key)).or_insert(*dest);
         }
         let mut dests_text: HashMap<String, &Object> = HashMap::new();
@@ -718,6 +722,17 @@ mod open_dest_tests {
         assert_eq!(listed("/Dests << /th#E9 [4 0 R /Fit] >>", &[]), [("thé".to_string(), Some((1, DestView::Fit)))]);
         assert_eq!(listed("", &[]), []);
         assert_eq!(super::named_destinations(Arc::new(b"not a pdf".to_vec()), None), None);
+    }
+
+    /// Two tree keys that read as the same text lead to one target, the same for the list and an open by that name,
+    /// however often they are read (CodeRabbit on #9355): the key with the lowest bytes.
+    #[test]
+    fn keys_reading_as_one_name_pick_one_target() {
+        let tree = "/Names << /Dests << /Names [<FEFF0078> [3 0 R /Fit] <EFBBBF78> [5 0 R /Fit]] >> >>";
+        for _ in 0..32 {
+            assert_eq!(listed(tree, &[]), [("x".to_string(), Some((2, DestView::Fit)))]);
+            assert_eq!(named(tree, &[], "x"), Some((2, DestView::Fit)));
+        }
     }
 
     /// A name tree whose keys pass the key allowance is listed as far as it was read, and said to be incomplete.
