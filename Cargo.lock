@@ -1359,6 +1359,7 @@ name = "craft"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
 dependencies = [
+ "craft-ai-core",
  "craft-atomic",
  "craft-audio",
  "craft-automation",
@@ -1402,6 +1403,16 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-ai-integrations?rev=d94a3593adcff504eaaad9e5aee4c84fd2f07a72#d94a3593adcff504eaaad9e5aee4c84fd2f07a72"
 dependencies = [
  "dirs",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-ai-core"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=3d597d241e1480be136940bfa5b5ec39f19d73ee#3d597d241e1480be136940bfa5b5ec39f19d73ee"
+dependencies = [
+ "chrono",
  "serde",
  "serde_json",
 ]
@@ -6724,15 +6735,20 @@ dependencies = [
 name = "pdfcraft-ocr"
 version = "0.23.1"
 dependencies = [
+ "base64 0.23.1",
+ "craft",
  "craft-image-codecs",
+ "craft-zip",
  "ocrs",
  "pdfcraft-fonts",
  "rten",
  "rten-imageproc",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
+ "ureq",
 ]
 
 [[package]]
