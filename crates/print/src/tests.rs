@@ -1354,6 +1354,17 @@ mod cups_options {
         assert_eq!(spool::ppd_from_response(&cut), None, "a body shorter than its length");
         let cut_chunks = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ppd}\r\n", ppd.len());
         assert_eq!(spool::ppd_from_response(cut_chunks.as_bytes()), None, "no last chunk");
+        // The last chunk without the empty line after it is cut short too; trailers are fine.
+        let no_end = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ppd}\r\n0\r\n", ppd.len());
+        assert_eq!(spool::ppd_from_response(no_end.as_bytes()), None, "no end of the trailers");
+        let trailers = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{ppd}\r\n0\r\nX-Note: 1\r\n\r\n", ppd.len());
+        assert_eq!(spool::ppd_from_response(trailers.as_bytes()).unwrap(), ppd.as_bytes());
+        // A PPD past 16 MiB is refused however it is framed, as from the PPD folder.
+        let big = format!("*PPD-Adobe: \"4.3\"\n{}", "*".repeat(16 << 20));
+        assert_eq!(spool::ppd_from_response(&http_answer(&big)), None, "too large");
+        let mut most = String::from("*PPD-Adobe: \"4.3\"\n");
+        most.push_str(&"*".repeat((16 << 20) - most.len()));
+        assert!(spool::ppd_from_response(&http_answer(&most)).is_some(), "16 MiB exactly");
         assert_eq!(spool::ppd_from_response(&http_answer("<html>Forbidden</html>")), None, "not a PPD");
         let gzip = format!("HTTP/1.0 200 OK\r\nContent-Encoding: gzip\r\n\r\n{ppd}");
         assert_eq!(spool::ppd_from_response(gzip.as_bytes()), None, "compressed");
@@ -1415,6 +1426,11 @@ mod cups_options {
         assert_eq!(names(Some("[::1]")), ["[::1]:631"]);
         assert_eq!(names(None).last().map(String::as_str), Some("localhost:631"), "localhost after any local socket");
         assert_eq!(names(Some("  ")).last().map(String::as_str), Some("localhost:631"));
+        // A socket path that isn't UTF-8 is still the server asked (CodeRabbit on #9374).
+        use std::os::unix::ffi::OsStrExt as _;
+        let raw = std::ffi::OsStr::from_bytes(b"/tmp/cups-\xff.sock");
+        let servers = spool::cups_servers(Some(raw));
+        assert!(matches!(&servers[..], [CupsServer::Socket(p)] if p.as_os_str() == raw), "{servers:?}");
     }
 }
 

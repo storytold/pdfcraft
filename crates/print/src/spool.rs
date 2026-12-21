@@ -266,6 +266,11 @@ pub(crate) enum CupsServer {
 /// suffix) when set; otherwise the local socket where it exists, then `localhost:631`.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 pub(crate) fn cups_servers(cups_server: Option<&std::ffi::OsStr>) -> Vec<CupsServer> {
+    // A socket path is any bytes, UTF-8 or not: it is taken as it is (CodeRabbit on #9374).
+    use std::os::unix::ffi::OsStrExt as _;
+    if let Some(path) = cups_server.map(|s| s.as_bytes().trim_ascii()).filter(|b| b.starts_with(b"/")) {
+        return vec![CupsServer::Socket(std::ffi::OsStr::from_bytes(path).into())];
+    }
     if let Some(named) = cups_server.and_then(|s| s.to_str()).map(str::trim).filter(|s| !s.is_empty()) {
         if named.starts_with('/') {
             return vec![CupsServer::Socket(named.into())];
@@ -288,7 +293,11 @@ pub(crate) fn cups_servers(cups_server: Option<&std::ffi::OsStr>) -> Vec<CupsSer
 
 /// The largest PPD kept, as for one read from the PPD directory, plus room for the HTTP header.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-const PPD_RESPONSE_CAP: usize = (16 << 20) + (64 << 10);
+const PPD_RESPONSE_CAP: usize = PPD_MAX + (64 << 10);
+
+/// The largest PPD taken from cupsd, as from the PPD folder.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const PPD_MAX: usize = 16 << 20;
 
 /// The queue's PPD as cupsd serves it at `/printers/<queue>.ppd`, which is how `lpoptions` and
 /// the CUPS web interface read it when the file under `/etc/cups/ppd` is not readable by the user
@@ -490,10 +499,13 @@ pub(crate) fn ppd_from_response(response: &[u8]) -> Option<Vec<u8>> {
     } else {
         body.to_vec()
     };
-    ppd.starts_with(b"*PPD-Adobe").then_some(ppd)
+    // At most as large as a PPD from the folder, however the body is framed (CodeRabbit on #9374):
+    // the response's cap leaves room for the headers.
+    (ppd.len() <= PPD_MAX && ppd.starts_with(b"*PPD-Adobe")).then_some(ppd)
 }
 
-/// A chunked body joined up; `None` when it stops before its last chunk.
+/// A chunked body joined up; `None` when it stops before its last chunk and the empty line that
+/// ends the trailers after it (RFC 9112 §7.1, CodeRabbit on #9374).
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 fn unchunked(mut body: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
@@ -503,7 +515,8 @@ fn unchunked(mut body: &[u8]) -> Option<Vec<u8>> {
         let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
         body = &body[line_end + 2..];
         if size == 0 {
-            return Some(out);
+            let ended = body.starts_with(b"\r\n") || body.windows(4).any(|w| w == b"\r\n\r\n");
+            return ended.then_some(out);
         }
         out.extend_from_slice(body.get(..size)?);
         body = body.get(size..)?.strip_prefix(b"\r\n")?;
