@@ -11,6 +11,157 @@ use craft::host::{FileFilter, PickRequest, Picked};
 use craft::platform::watch::FileStamp;
 use craft::ui::patterns::form_dialogs::{PasswordDialog, PasswordPurpose};
 
+/// Why a copy a document wrote may not carry the document's Mark-of-the-Web (#7887).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ZoneLoss {
+    /// The zone is known, but writing it onto the copy failed (a volume that keeps no alternate
+    /// data streams, say): the copy has none.
+    NotWritten(String),
+    /// The document's file had a zone that couldn't be read when it opened, nor when the copy was
+    /// made: the copy has the Internet zone in its place, which may say less than the file's did
+    /// (where it came from, or a stricter zone).
+    Unknown(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ZoneLoss {
+    /// What the notice after saving `name` says.
+    pub(crate) fn saved_message(&self, name: &str) -> String {
+        match self {
+            ZoneLoss::NotWritten(e) => i18n::fmt(
+                tl!("Saved {name}, but without its mark as a file from the internet, so Windows treats it as a local file: {e}"),
+                &[("name", name), ("e", e)],
+            ),
+            ZoneLoss::Unknown(e) => i18n::fmt(
+                tl!("Saved {name} and marked it as a file from the internet, but the original's own mark could not be copied: {e}"),
+                &[("name", name), ("e", e)],
+            ),
+        }
+    }
+
+    /// What the notice after signing and saving to `path` says.
+    pub(crate) fn signed_message(&self, path: &str) -> String {
+        match self {
+            ZoneLoss::NotWritten(e) => i18n::fmt(
+                tl!("Signed and saved to {path}, but without its mark as a file from the internet, so Windows treats it as a local file: {e}"),
+                &[("path", path), ("e", e)],
+            ),
+            ZoneLoss::Unknown(e) => i18n::fmt(
+                tl!("Signed and saved to {path} and marked it as a file from the internet, but the original's own mark could not be copied: {e}"),
+                &[("path", path), ("e", e)],
+            ),
+        }
+    }
+}
+
+/// A file's Mark-of-the-Web as read with its bytes (#7887): its zone, `None` for a local file, or
+/// why a zone it has couldn't be read. Read where the bytes are, so a file moved or deleted while
+/// its password is asked for still gives the document the zone it had.
+pub(crate) type ReadZone = Result<Option<Vec<u8>>, String>;
+
+/// [`ReadZone`] of the file at `path` now.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_zone_at(path: &std::path::Path) -> ReadZone {
+    pdfcraft_platform::zone::zone_of(path).map_err(|e| e.to_string())
+}
+
+/// What [`PdfCraftApp::opened_zone`] keeps of a document's file: its zone, or why a zone it has
+/// couldn't be read. Never recorded on the web.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type OpenedZone = Result<Vec<u8>, UnreadZone>;
+#[cfg(target_arch = "wasm32")]
+pub(crate) type OpenedZone = Result<Vec<u8>, String>;
+
+/// A zone a document's file has but that couldn't be read when the document opened (#7887): why,
+/// and the file it opened from, to read it from again for each copy. Not the document's path at
+/// that time: once saved to a copy, that is the copy, whose zone may be the Internet zone put in
+/// place of this one.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub(crate) struct UnreadZone {
+    why: String,
+    file: std::path::PathBuf,
+    /// Whether what `file` has later is still this version's zone.
+    reread: ReRead,
+}
+
+/// When an [`UnreadZone`]'s file may be read again for the zone it couldn't give.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ReRead {
+    /// Any time: the document opened from that file, which still has its zone, and is still the
+    /// version it opened as (a reload narrows it to the version reloaded).
+    Always,
+    /// While the file still has this stamp: a reloaded version whose file changed again before
+    /// its zone was read. Once replaced, the file's zone is a later version's.
+    WhileStamped(craft::platform::watch::FileStamp),
+    /// Never: a reloaded version whose stamp wasn't taken, so the file can't be told to be it.
+    Never,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl UnreadZone {
+    /// The zone read again from the file, when the file is still the version the document holds
+    /// (checked before and after the read). `None` when it isn't, can't be told to be, or has
+    /// no zone that reads.
+    fn reread(&self) -> Option<Vec<u8>> {
+        let still = || match self.reread {
+            ReRead::Always => true,
+            ReRead::WhileStamped(stamp) => craft::platform::watch::FileStamp::at(&self.file) == Some(stamp),
+            ReRead::Never => false,
+        };
+        if !still() {
+            return None;
+        }
+        let zone = pdfcraft_platform::zone::zone_of(&self.file).ok().flatten()?;
+        still().then_some(zone)
+    }
+}
+
+/// The Mark-of-the-Web the files a document writes carry, taken when the write is asked for, so a
+/// tab closed or a file saved elsewhere before a picker answers doesn't change it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+pub(crate) enum CopyMark {
+    /// An attachment's tab: every file it writes gets the zone it recorded (#7888).
+    Attachment(Vec<u8>),
+    /// A document opened from a file of its own: its copies get the zone that file had (#7887).
+    Opened(Result<Vec<u8>, UnreadZone>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl CopyMark {
+    /// Give `dest`, just written, the zone: an attachment tab's always, a document's own only on a
+    /// `copy` (a file other than its own, which the atomic writer replaces in place,
+    /// storytold/craft-libs#4854). A zone that couldn't be read at open is read again from the
+    /// file it opened from, while that file is still the version the document holds
+    /// ([`UnreadZone::reread`]), else `dest` gets the Internet zone. Best effort: `Some` says `dest`
+    /// may not carry the zone, and why.
+    pub(crate) fn mark(&self, dest: &std::path::Path, copy: bool) -> Option<ZoneLoss> {
+        let not_written = |e: std::io::Error| ZoneLoss::NotWritten(e.to_string());
+        match self {
+            CopyMark::Attachment(zone) => pdfcraft_platform::zone::mark_with(dest, zone).err().map(not_written),
+            CopyMark::Opened(_) if !copy => None,
+            CopyMark::Opened(Ok(zone)) => pdfcraft_platform::zone::mark_with(dest, zone).err().map(not_written),
+            CopyMark::Opened(Err(unread)) => match unread.reread() {
+                Some(zone) => pdfcraft_platform::zone::mark_with(dest, &zone).err().map(not_written),
+                None => match pdfcraft_platform::zone::mark_with(dest, pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()) {
+                    Ok(()) => Some(ZoneLoss::Unknown(unread.why.clone())),
+                    Err(e) => Some(not_written(e)),
+                },
+            },
+        }
+    }
+}
+
+/// The file a document being opened was read from, and that file's Mark-of-the-Web as read with
+/// its bytes (`None`: read when the document is added).
+struct OpenedFrom {
+    path: Option<String>,
+    zone: Option<ReadZone>,
+}
+
 /// Whether an open's reply asks for a password: the file is encrypted and none, or a wrong one,
 /// was given.
 #[cfg(not(target_arch = "wasm32"))]
@@ -150,6 +301,7 @@ impl PdfCraftApp {
             path: request.path.clone(),
             password: request.password,
             input: request.input,
+            zone: request.zone,
             // A named destination is looked up with the document, so the tab opens at it.
             named: match &request.after_open {
                 Some(pdfcraft_render::RemoteDestination::Named(name)) => Some(name.clone()),
@@ -170,6 +322,7 @@ impl PdfCraftApp {
             ready: None,
             reopen: false,
             target_group: request.target_group,
+            attachment_zone: request.attachment_zone,
         });
         self.refresh_opening_notice();
         token
@@ -286,9 +439,19 @@ impl PdfCraftApp {
                 }
                 Err(error) => self.notify_fmt("Couldn't open {name}: {e}", &[("name", &pending.name), ("e", &error)]),
             },
-            open_worker::ResultKind::Prepared { bytes, result, named } => match *result {
-                Ok(prepared) => match self.finish_open(ctx, &pending.name, pending.path.clone(), bytes.len(), prepared, pending.activate) {
+            open_worker::ResultKind::Prepared { bytes, result, named, zone } => match *result {
+                Ok(prepared) => match self.finish_open(
+                    ctx,
+                    &pending.name,
+                    OpenedFrom { path: pending.path.clone(), zone },
+                    bytes.len(),
+                    prepared,
+                    pending.activate,
+                ) {
                     Ok(id) => {
+                        if let Some(zone) = pending.attachment_zone {
+                            self.attachment_zones.insert(id, zone);
+                        }
                         if let Some(idx) = self.views.iter().position(|v| v.id == id) {
                             self.attach_tab_to_target_group(idx, pending.target_group);
                         }
@@ -330,6 +493,8 @@ impl PdfCraftApp {
                         path: pending.path,
                         bytes,
                         stamp: pending.stamp,
+                        zone,
+                        attachment_zone: pending.attachment_zone,
                         error: password_error,
                         activate: pending.activate,
                         recovered: pending.recovered,
@@ -365,12 +530,18 @@ impl PdfCraftApp {
                 let error = matches!(e, OpenError::WrongPassword).then(|| "Incorrect password. Try again.".to_string());
                 #[cfg(not(target_arch = "wasm32"))]
                 let stamp = path.as_deref().and_then(|path| FileStamp::at(std::path::Path::new(path)));
+                #[cfg(not(target_arch = "wasm32"))]
+                let zone = path.as_deref().map(|path| read_zone_at(std::path::Path::new(path)));
                 self.password_prompt = Some(PasswordPrompt {
                     name: name.to_string(),
                     path,
                     bytes,
                     #[cfg(not(target_arch = "wasm32"))]
                     stamp,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    zone,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    attachment_zone: None,
                     error,
                     activate,
                     recovered: None,
@@ -383,7 +554,7 @@ impl PdfCraftApp {
             }
             Err(e) => return Err(e.to_string()),
         };
-        self.finish_open(ctx, name, path, bytes.len(), prepared, activate).map(|_| ())
+        self.finish_open(ctx, name, OpenedFrom { path, zone: None }, bytes.len(), prepared, activate).map(|_| ())
     }
 
     /// Add a prepared document as a tab: its view, the panels it opens with, a portfolio's file list
@@ -393,13 +564,23 @@ impl PdfCraftApp {
         &mut self,
         ctx: &egui::Context,
         name: &str,
-        path: Option<String>,
+        from: OpenedFrom,
         size: usize,
         prepared: pdfcraft_engine::PreparedDocument,
         activate: bool,
     ) -> Result<DocId, String> {
+        let OpenedFrom { path, zone } = from;
         let id = self.session.commit_open(prepared);
         self.password_prompt = None;
+        // The file's Mark-of-the-Web (#7887): `zone`, read with the bytes, else read now, while the
+        // file is where it opened from.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(p) = path.as_deref() {
+            let p = std::path::Path::new(p);
+            self.record_zone(id, p, zone.unwrap_or_else(|| read_zone_at(p)));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = zone;
         // A tab opening in front leaves a portfolio's tab, whose file list gives the panel back:
         // the document a portfolio presents opens with the panels any other would.
         if activate {
@@ -558,7 +739,7 @@ impl PdfCraftApp {
         let Some(att) = d.info.attachments.get(index).cloned() else { return };
         let data = pdfcraft_render::attachment_data(&d.bytes, d.password.as_deref(), &att);
         #[cfg(not(target_arch = "wasm32"))]
-        let source = d.path.clone();
+        let zone = self.attachment_file_zone(doc, d.path.as_deref());
         match (data, open) {
             (Err(e), _) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]),
             (Ok(bytes), true) if looks_like_pdf(&bytes) => {
@@ -587,10 +768,10 @@ impl PdfCraftApp {
                 self.pick_first(PickRequest::save("attachment").file_name(safe_file_name(&att.name, "attachment")), None, move |app, _, path| {
                     match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
                         Ok(taken_by_host) => {
-                            // Windows: the file keeps the document's Mark-of-the-Web (#3990). Best
-                            // effort: a volume without alternate data streams can't carry it.
-                            if !taken_by_host {
-                                let _ = pdfcraft_platform::zone::mark_from(&path, source.as_deref().map(std::path::Path::new));
+                            // Windows: the file keeps the document's Mark-of-the-Web (#3990, #7887).
+                            // Best effort: a volume without alternate data streams can't carry it.
+                            if !taken_by_host && let Some(zone) = &zone {
+                                let _ = pdfcraft_platform::zone::mark_with(&path, zone);
                             }
                             app.notify_fmt("Saved {name}", &[("name", &path.display().to_string())])
                         }
@@ -604,30 +785,31 @@ impl PdfCraftApp {
     }
 
     /// Open `bytes`, a PDF attachment of document `doc`, in a tab of its own named `name`: from
-    /// the Attachments panel, an attachment comment or a form, or as the document a portfolio
-    /// presents first. Returns the tab's document, or `None` when no tab was added at once (a
-    /// password is asked for first).
+    /// the Attachments panel, an attachment comment, a form or an embedded Go-To link, or as the
+    /// document a portfolio presents first. Returns the tab's document, or `None` when no tab was
+    /// added at once (a password is asked for first).
     ///
     /// Windows: the tab has no file to carry a Mark-of-the-Web, so it records the parent's
-    /// (#7888): the zone of the parent's file, the one the parent recorded when it has no file (an
-    /// attachment of an attachment), or else the Internet zone, as a saved attachment gets
-    /// (#3990). What the tab writes then carries it.
-    fn open_attachment_tab(&mut self, ctx: &egui::Context, doc: DocId, name: &str, bytes: Vec<u8>) -> Result<Option<DocId>, String> {
+    /// (#7888): the zone of the parent's file ([`Self::attachment_file_zone`]), the one the parent
+    /// recorded when it has no file (an attachment of an attachment), or else the Internet zone,
+    /// as a saved attachment gets (#3990). What the tab writes then carries it.
+    pub(super) fn open_attachment_tab(&mut self, ctx: &egui::Context, doc: DocId, name: &str, bytes: Vec<u8>) -> Result<Option<DocId>, String> {
         #[cfg(not(target_arch = "wasm32"))]
         let zone = {
             let source = self.session.get(doc).and_then(|d| d.path.clone());
-            source
-                .is_none()
-                .then(|| self.attachment_zones.get(&doc).cloned())
-                .flatten()
-                .or_else(|| pdfcraft_platform::zone::zone_from(source.as_deref().map(std::path::Path::new)))
+            source.is_none().then(|| self.attachment_zones.get(&doc).cloned()).flatten().or_else(|| self.attachment_file_zone(doc, source.as_deref()))
         };
         #[cfg(target_arch = "wasm32")]
         let _ = doc;
         let before = self.views.len();
         self.open_bytes(ctx, name, None, bytes)?;
-        // Opening bytes adds their tab at once (unless a password is asked for first).
+        // Opening bytes adds their tab at once, unless a password is asked for first: then the
+        // prompt holds the zone, and the tab records it once unlocked.
         if self.views.len() <= before {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.is_none() && p.name == name) {
+                prompt.attachment_zone = zone;
+            }
             return Ok(None);
         }
         let Some(id) = self.views.last().map(|v| v.id) else { return Ok(None) };
@@ -638,19 +820,25 @@ impl PdfCraftApp {
         Ok(Some(id))
     }
 
+    /// The zone a file taken out of document `doc`, whose file is at `source`, gets (#3990): the
+    /// zone that file had when the document opened, when it was read then (#7887), so a parent
+    /// saved in place, moved or deleted since still passes on its own zone. Else the zone of the
+    /// file at `source` now, or the Internet zone ([`pdfcraft_platform::zone::zone_from`]).
+    /// `None` off Windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn attachment_file_zone(&self, doc: DocId, source: Option<&str>) -> Option<Vec<u8>> {
+        match self.opened_zones.get(&doc) {
+            Some(Ok(zone)) => Some(zone.clone()),
+            // Read again from the file it opened from, not the document's path now (a copy).
+            Some(Err(unread)) => unread.reread().or_else(|| pdfcraft_platform::zone::zone_from(None)),
+            None => pdfcraft_platform::zone::zone_from(source.map(std::path::Path::new)),
+        }
+    }
+
     /// The Mark-of-the-Web document `id` recorded when it opened from an attachment (#7888), while
     /// it is open. `None` off Windows.
     pub fn attachment_zone(&self, id: DocId) -> Option<&[u8]> {
         self.attachment_zones.get(&id).map(Vec::as_slice)
-    }
-
-    /// Windows: give `path`, just written from document `id`, the zone `id` recorded when it
-    /// opened from an attachment (#7888), while `id` is open; see [`Self::mark_written`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn mark_written_from(&self, id: DocId, path: &std::path::Path) {
-        if let Some(zone) = self.attachment_zones.get(&id) {
-            Self::mark_written(path, zone);
-        }
     }
 
     /// Windows: give `path`, just written from an attachment's tab, the zone that tab recorded
@@ -661,6 +849,98 @@ impl PdfCraftApp {
         if let Err(e) = pdfcraft_platform::zone::mark_with(path, zone) {
             log::warn!("a file written from an attachment's tab was not given its zone: {e}");
         }
+    }
+
+    /// Record the Mark-of-the-Web of document `id`, opened from its file at `path` (#7887): `zone`,
+    /// read with the file's bytes ([`read_zone_at`]), so a later Save As or Sign as… carries it
+    /// whatever happens to the file meanwhile.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn record_zone(&mut self, id: DocId, path: &std::path::Path, zone: ReadZone) {
+        match zone {
+            Ok(Some(zone)) => {
+                self.opened_zones.insert(id, Ok(zone));
+            }
+            Ok(None) => {
+                self.opened_zones.remove(&id);
+            }
+            Err(why) => {
+                self.opened_zones.insert(id, Err(UnreadZone { why, file: path.to_path_buf(), reread: ReRead::Always }));
+            }
+        }
+    }
+
+    /// Document `id` was reloaded from its file, the version `stamp` names: record the zone the new
+    /// version has, as opening it would (#7887). A version with no zone leaves the zone recorded
+    /// before: a rewrite that drops the mark (a save in place, until storytold/craft-libs#4854; a
+    /// tool's output) doesn't make a document from the internet local.
+    ///
+    /// The zone is read after the bytes, so a later version may be there by then (or the version
+    /// can't be told, with no `stamp`): what is read isn't this version's zone. A zone recorded
+    /// before stays, as for a version with none; a document that had none takes its zone as
+    /// unknown, so its copies get the Internet zone and a notice rather than pass for local files.
+    /// The file is read again for a copy only while it still has this version's stamp: a newer
+    /// file's zone isn't this version's. That holds too for a zone left unread from before, such
+    /// as one that couldn't be read at open. The later version's own reload records its zone by
+    /// the same rules.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reload_zone(&mut self, id: DocId, stamp: Option<craft::platform::watch::FileStamp>) {
+        if self.attachment_zones.contains_key(&id) {
+            return;
+        }
+        let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) else { return };
+        let path = std::path::Path::new(&path);
+        let zone = read_zone_at(path);
+        // The file may be read again for this version's zone only while it is still this version;
+        // with no stamp it can't be told to be.
+        let reread = stamp.map_or(ReRead::Never, ReRead::WhileStamped);
+        if stamp.is_none() || craft::platform::watch::FileStamp::at(path) != stamp {
+            let file = path.to_path_buf();
+            self.opened_zones
+                .entry(id)
+                .or_insert_with(|| Err(UnreadZone { why: tl!("the file changed again while it was reloaded").to_string(), file, reread }));
+        } else if !matches!(zone, Ok(None)) {
+            self.record_zone(id, path, zone);
+        }
+        // The document is no longer the version it opened as: a zone left unread, whether this
+        // version's or one kept from before, is read again only while the file is this version.
+        if let Some(Err(unread)) = self.opened_zones.get_mut(&id) {
+            unread.reread = reread;
+        }
+    }
+
+    /// The Mark-of-the-Web the files document `id` writes carry ([`CopyMark`]): an attachment
+    /// tab's (#7888), or the zone its file had when it opened (#7887). `None` for a local file, a
+    /// document with no file, or off Windows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn copy_mark(&self, id: DocId) -> Option<CopyMark> {
+        if let Some(zone) = self.attachment_zones.get(&id) {
+            return Some(CopyMark::Attachment(zone.clone()));
+        }
+        self.opened_zones.get(&id).cloned().map(CopyMark::Opened)
+    }
+
+    /// Windows: give `dest`, which document `id` just wrote, the zone the document carries. An
+    /// attachment's tab gives every file it writes its recorded zone (#7888). A document opened
+    /// from a file gives a `copy` (a file other than its own: Save As, Sign as…, Reduce File Size,
+    /// Optimize PDF) the zone that file had when it opened (#7887); its own file, replaced in
+    /// place, is the atomic writer's to keep (storytold/craft-libs#4854). See [`CopyMark::mark`]:
+    /// best effort, and `Some` says the file may not carry the zone, and why.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_copy(&self, id: DocId, dest: &std::path::Path, copy: bool) -> Option<ZoneLoss> {
+        self.copy_mark(id)?.mark(dest, copy)
+    }
+
+    /// The Mark-of-the-Web document `id` recorded when it opened from its file (#7887): the zone,
+    /// or why a zone the file has couldn't be read. `None` for a local file, a document with no
+    /// file, or off Windows.
+    pub fn opened_zone(&self, id: DocId) -> Option<Result<&[u8], &str>> {
+        Some(match self.opened_zones.get(&id)? {
+            Ok(zone) => Ok(zone.as_slice()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Err(unread) => Err(unread.why.as_str()),
+            #[cfg(target_arch = "wasm32")]
+            Err(why) => Err(why.as_str()),
+        })
     }
 
     /// A PDF portfolio (ISO 32000-2 §7.11.6) shows its documents, not the cover sheet that its
@@ -821,6 +1101,8 @@ impl PdfCraftApp {
                 path: p.path.clone(),
                 stamp: p.stamp,
                 input: open_worker::Input::Bytes(p.bytes.clone()),
+                zone: p.zone.clone(),
+                attachment_zone: p.attachment_zone.clone(),
                 password: Some(pw),
                 activate: p.activate,
                 after_open: p.after_open.clone(),
@@ -1054,6 +1336,8 @@ impl PdfCraftApp {
             path: Some(path.to_string()),
             stamp,
             input: open_worker::Input::Path(std::path::PathBuf::from(path)),
+            zone: None,
+            attachment_zone: None,
             password: None,
             activate: true,
             after_open,
@@ -1238,6 +1522,7 @@ impl PdfCraftApp {
             }
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
+            self.opened_zones.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }

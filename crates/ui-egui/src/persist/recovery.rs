@@ -234,6 +234,8 @@ impl PdfCraftApp {
                 path: None,
                 stamp: None,
                 input: crate::open_worker::Input::Recovery(entry.path.clone()),
+                zone: None,
+                attachment_zone: None,
                 password: None,
                 activate: true,
                 after_open: None,
@@ -255,6 +257,18 @@ impl PdfCraftApp {
         let Some(id) = self.views.last().map(|v| v.id) else { return };
         let path = entry.meta.original.as_ref().map(|p| p.to_string_lossy().into_owned());
         self.session.mark_recovered(id, path.clone());
+        // The original's Mark-of-the-Web, as opening that file records it (#7887): a recovered
+        // document is saved with Save As, and that copy carries it. Only read: the sidecar names
+        // the path, so nothing is written through it here (#3923).
+        // On Windows, an original that is gone may have had a zone that went with it: the copies
+        // get the Internet zone, and say so, rather than pass for local files.
+        if let Some(original) = &entry.meta.original {
+            let zone = match crate::app::read_zone_at(original) {
+                Ok(None) if cfg!(windows) && !original.is_file() => Err("the original file is no longer there to read its zone from".to_string()),
+                zone => zone,
+            };
+            self.record_zone(id, original, zone);
+        }
         if path.is_some() {
             self.recovered_paths.insert(id);
         }

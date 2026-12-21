@@ -43,6 +43,8 @@ impl PdfCraftApp {
             path: Some(path.clone()),
             stamp,
             input: open_worker::Input::RemotePath(std::path::PathBuf::from(path)),
+            zone: None,
+            attachment_zone: None,
             password: None,
             activate: true,
             after_open: Some(destination),
@@ -65,7 +67,8 @@ impl PdfCraftApp {
 
     /// Follow a link's embedded Go-To action (ISO 32000-2 §12.6.4.4): open the PDF attached to
     /// document `doc` at `source` in a new tab, as the Attachments panel's Open does (from the
-    /// document's own bytes: no file is read or written), then go to `destination` in it. A
+    /// document's own bytes: no file is read or written, and the tab records the document's zone),
+    /// then go to `destination` in it. A
     /// file that isn't attached there, or isn't a PDF, opens nothing.
     pub(crate) fn open_embedded_link(
         &mut self,
@@ -92,7 +95,8 @@ impl PdfCraftApp {
             self.notify_fmt("{name} isn't a PDF, so the link can't open it.", &[("name", &att.name)]);
             return;
         }
-        if let Err(e) = self.open_bytes(ctx, &craft::docpath::names::safe_file_name(&att.name, "attachment"), None, bytes) {
+        // As an attachment's tab, so it carries the document's Mark-of-the-Web (#7887, #7888).
+        if let Err(e) = self.open_attachment_tab(ctx, doc, &craft::docpath::names::safe_file_name(&att.name, "attachment"), bytes) {
             self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
             return;
         }

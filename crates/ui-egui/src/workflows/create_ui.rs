@@ -279,7 +279,7 @@ impl PdfCraftApp {
             return;
         }
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
-            return self.save_optimized(id, Reduce, Err(e), None);
+            return self.save_optimized(id, Reduce, Err(e), None, None);
         }
         let Some(doc) = self.session.get(id) else { return };
         let name = optimized_name(&doc.name, Reduce);
@@ -299,14 +299,19 @@ impl PdfCraftApp {
 
     /// Save an optimized copy (Reduce File Size, Optimize PDF) to `destination`, or where the user
     /// now chooses, reporting the saving. A Reduce File Size copy that isn't smaller is not saved
-    /// (#490).
+    /// (#490). `target` is the document as the job that made the copy found it; `None` takes it now.
     pub(crate) fn save_optimized(
         &mut self,
         id: pdfcraft_engine::DocId,
         kind: crate::optimize_ui::OptimizeKind,
         result: Result<(Arc<Vec<u8>>, String), pdfcraft_engine::EditError>,
         destination: Option<String>,
+        target: Option<CopyTarget>,
     ) {
+        // The zone the copy gets and the file it is a copy of (#7887), as the job found them: the
+        // document may be reloaded with another version while the job runs, and the tab may close,
+        // or the document be saved elsewhere, while the picker is open.
+        let target = target.unwrap_or_else(|| CopyTarget::of(self, id));
         let Some(doc) = self.session.get(id) else { return };
         let (before, name) = (doc.bytes.len(), optimized_name(&doc.name, kind));
         let folder = doc.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
@@ -339,8 +344,8 @@ impl PdfCraftApp {
             }
         };
         match destination {
-            Some(path) => self.write_optimized(path, name, folder, bytes, saved),
-            None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
+            Some(path) => self.write_optimized(target, path, name, folder, bytes, saved),
+            None => self.ask_where_to_save_optimized(target, name, folder, bytes, saved),
         }
     }
 
@@ -352,10 +357,13 @@ impl PdfCraftApp {
         );
     }
 
-    /// Write an optimized copy to `path`. The copy can have taken minutes: a place that has gone bad since doesn't
-    /// lose it, so a failed write asks again.
+    /// Write an optimized copy of a document to `path`. The copy can have taken minutes: a place that has gone
+    /// bad since doesn't lose it, so a failed write asks again. The copy carries the document's Mark-of-the-Web, as a
+    /// Save As copy does (#7887), as `target` took it when the copy was asked for; when it may not, the notice says so
+    /// in place of the saving.
     fn write_optimized(
         &mut self,
+        target: CopyTarget,
         path: String,
         name: String,
         folder: Option<PathBuf>,
@@ -363,18 +371,35 @@ impl PdfCraftApp {
         saved: impl FnOnce(&mut Self, String) + 'static,
     ) {
         match self.host.files().write(Path::new(&path), &bytes, WriteIntent::SaveAs) {
-            Ok(_) => saved(self, path),
+            Ok(taken_by_host) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let zone_lost = (!taken_by_host)
+                    .then(|| {
+                        let copy = target.own.as_deref().is_none_or(|p| !crate::same_file(p, &path));
+                        target.mark.as_ref()?.mark(Path::new(&path), copy)
+                    })
+                    .flatten();
+                #[cfg(target_arch = "wasm32")]
+                let _ = taken_by_host;
+                saved(self, path.clone());
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(lost) = zone_lost {
+                    log::warn!("{path}: the optimized copy may not carry the document's internet zone: {lost:?}");
+                    self.notify(lost.saved_message(&path));
+                }
+            }
             Err(e) => {
                 self.notify_fmt("Couldn't write {path}: {e}", &[("path", &path), ("e", &e.to_string())]);
-                self.ask_where_to_save_optimized(name, folder, bytes, saved);
+                self.ask_where_to_save_optimized(target, name, folder, bytes, saved);
             }
         }
     }
 
-    /// Ask where an optimized copy goes and write it there, asking again until it is written or
-    /// the question is cancelled.
+    /// Ask where an optimized copy of a document goes and write it there, asking again until it
+    /// is written or the question is cancelled.
     fn ask_where_to_save_optimized(
         &mut self,
+        target: CopyTarget,
         name: String,
         folder: Option<PathBuf>,
         bytes: Arc<Vec<u8>>,
@@ -386,9 +411,34 @@ impl PdfCraftApp {
         }
         self.pick_file(request, None, move |app, _, picked| {
             if let Some(path) = picked.paths().into_iter().next() {
-                app.write_optimized(path.to_string_lossy().into_owned(), name, folder, bytes, saved);
+                app.write_optimized(target, path.to_string_lossy().into_owned(), name, folder, bytes, saved);
             }
         });
+    }
+}
+
+/// The document an optimized copy is written from, as it was when the job that makes the copy
+/// started: its own file, which a copy written over is not marked as one, and the zone its copies
+/// carry (#7887).
+#[derive(Default)]
+pub(crate) struct CopyTarget {
+    #[cfg(not(target_arch = "wasm32"))]
+    own: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    mark: Option<crate::app::CopyMark>,
+}
+
+impl CopyTarget {
+    /// Document `id` as it is now.
+    pub(crate) fn of(app: &PdfCraftApp, id: pdfcraft_engine::DocId) -> CopyTarget {
+        #[cfg(target_arch = "wasm32")]
+        let _ = (app, id);
+        CopyTarget {
+            #[cfg(not(target_arch = "wasm32"))]
+            own: app.session.get(id).and_then(|d| d.path.clone()),
+            #[cfg(not(target_arch = "wasm32"))]
+            mark: app.copy_mark(id),
+        }
     }
 }
 

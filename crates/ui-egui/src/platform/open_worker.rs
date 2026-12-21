@@ -27,6 +27,8 @@ pub(crate) enum ResultKind {
         /// The named destination the open was asked to show and what the document's name tree says of it, looked
         /// up here with the document so the tab opens at it (#3425).
         named: Option<(String, Option<(usize, pdfcraft_render::DestView)>)>,
+        /// The file's Mark-of-the-Web, read with its bytes; `None` for bytes read elsewhere.
+        zone: Option<crate::app::ReadZone>,
     },
     ReadFailed(String),
     RemoteFailed(String),
@@ -41,6 +43,9 @@ pub(crate) struct Job {
     pub path: Option<String>,
     pub password: Option<zeroize::Zeroizing<String>>,
     pub input: Input,
+    /// The file's Mark-of-the-Web, read with bytes the open already holds (`Input::Bytes`, a
+    /// password retry).
+    pub zone: Option<crate::app::ReadZone>,
     /// The named destination to look up once the document is prepared.
     pub named: Option<String>,
 }
@@ -67,13 +72,22 @@ pub(crate) fn read_recovery_copy(path: &std::path::Path) -> std::io::Result<Vec<
 }
 
 fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
+    // A file's Mark-of-the-Web is read with its bytes (#7887): a password asked for afterwards
+    // can take as long as the user likes, and the file may be gone by then.
+    let mut zone = job.zone;
     let bytes = match &job.input {
         Input::Path(path) => match std::fs::read(path) {
-            Ok(bytes) => Arc::new(bytes),
+            Ok(bytes) => {
+                zone = Some(crate::app::read_zone_at(path));
+                Arc::new(bytes)
+            }
             Err(error) => return ResultKind::ReadFailed(error.to_string()),
         },
         Input::RemotePath(path) => match pdfcraft_engine::read_remote_document(path) {
-            Ok(bytes) => Arc::new(bytes),
+            Ok(bytes) => {
+                zone = Some(crate::app::read_zone_at(path));
+                Arc::new(bytes)
+            }
             Err(error) => return ResultKind::RemoteFailed(error.to_string()),
         },
         Input::Recovery(path) => match read_recovery_copy(path) {
@@ -97,7 +111,7 @@ fn prepare(job: Job, cancel: &Cancel) -> ResultKind {
         .named
         .filter(|_| result.is_ok() && !cancel.is_cancelled())
         .map(|name| (name.clone(), pdfcraft_render::named_destination(bytes.clone(), password, &name)));
-    ResultKind::Prepared { bytes, result: Box::new(result), named }
+    ResultKind::Prepared { bytes, result: Box::new(result), named, zone }
 }
 
 #[cfg(test)]

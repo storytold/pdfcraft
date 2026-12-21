@@ -316,6 +316,10 @@ impl Automation {
             }
             return Err(e);
         }
+        // A signed copy of a document from the internet keeps its Mark-of-the-Web, as a saved copy
+        // does (#7887): the zone the document's file had when it opened. Not its own file, which
+        // the atomic writer replaces in place.
+        let zone_lost = self.mark_copy(doc_id, &out);
         let path = out.to_string_lossy().into_owned();
         self.session.mark_signed(doc_id, signed.clone(), Some(path.clone())).map_err(failed)?;
         // Then its postSign scripts; what they change is a change after signing, not saved yet.
@@ -332,6 +336,9 @@ impl Automation {
         let doc = self.doc(a)?;
         let newest = doc.signatures.iter().filter(|s| s.signed).max_by_key(|s| s.revision).cloned();
         let mut result = json!({ "path": path, "bytes": signed.len(), "signature": newest.map(|s| self.sig_json(a, &s)).transpose()? });
+        if let Some(warning) = zone_lost {
+            result["warnings"] = json!([warning]);
+        }
         if before || after {
             result["form_scripts"] = json!({
                 "before_signing": before,

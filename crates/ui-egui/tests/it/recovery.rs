@@ -151,6 +151,49 @@ fn a_crashed_session_is_offered_and_recovered_unsaved() {
     assert_eq!(files_in(&dir), 2, "the entry stays until the document is saved or closed");
 }
 
+/// Windows: a recovered document records the Mark-of-the-Web of its original file, as opening
+/// that file does (#7887), so the Save As it is saved with gives the copy that zone.
+#[cfg(windows)]
+#[test]
+fn a_recovered_document_keeps_its_originals_zone() {
+    let dir = folder("zone");
+    let original = std::env::temp_dir().join(format!("pdfcraft-recovery-zone-{}.pdf", std::process::id()));
+    std::fs::write(&original, fixture(2)).unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/work.pdf\r\n";
+    std::fs::write(format!("{}:Zone.Identifier", original.display()), zone).unwrap();
+    crashed_session(&dir, fixture(2), None, Some(&original.to_string_lossy()));
+    let (app, rig) = new_app(&dir);
+    let mut h = harness_of(app);
+    h.get_by_label("Recover").click();
+    settle(&mut h, &rig, "recovered document", |app| app.views.len() == 1);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().opened_zone(id), Some(Ok(zone.as_bytes())), "the recovered document has its original's zone");
+    // The app closes its recovery files before they are removed.
+    drop((h, rig));
+    let _ = std::fs::remove_file(original);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Windows: a recovered document whose original is gone may have lost a zone with it, which the
+/// recovery copy doesn't keep (#7887): it is not taken for a local file, so its copies get the
+/// Internet zone and say so.
+#[cfg(windows)]
+#[test]
+fn a_recovered_document_whose_original_is_gone_is_not_taken_for_local() {
+    let dir = folder("zone-gone");
+    let original = std::env::temp_dir().join(format!("pdfcraft-recovery-gone-{}.pdf", std::process::id()));
+    let _ = std::fs::remove_file(&original);
+    crashed_session(&dir, fixture(2), None, Some(&original.to_string_lossy()));
+    let (app, rig) = new_app(&dir);
+    let mut h = harness_of(app);
+    h.get_by_label("Recover").click();
+    settle(&mut h, &rig, "recovered document", |app| app.views.len() == 1);
+    let id = h.state().views[0].id;
+    assert!(matches!(h.state().opened_zone(id), Some(Err(_))), "the zone is unknown, not none: {:?}", h.state().opened_zone(id));
+    drop((h, rig));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn discarding_removes_the_autosaves() {
     let dir = folder("discard");
