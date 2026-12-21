@@ -329,6 +329,31 @@ fn int_entry(doc: &Document, dict: &Dict, key: &[u8]) -> Option<i64> {
     crate::globals::followed(doc, dict.get(key)?).as_int()
 }
 
+/// The bit an image mask's covered samples are set to, so they paint nothing: 1, or 0 under
+/// `/Decode [1 0]`.
+fn image_mask_clear_bit(doc: &Document, s: &Stream) -> bool {
+    // The array, and its first number, given by reference too, through any references.
+    let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
+    let first = decode.as_deref().and_then(Object::as_array).and_then(|d| d.first()).map(|v| crate::globals::followed(doc, v));
+    let inverted = first.as_deref().and_then(Object::as_f64) == Some(1.0);
+    !inverted
+}
+
+/// The bit a soft mask's covered samples are set to, so they are transparent: `/Decode` maps the
+/// lowest sample to its first number and the highest to its second (`[0 1]` when absent), given
+/// by reference too. `None` when neither end is transparent (`[0.5 0.5]`): no value clears such a
+/// mask, so the image is removed whole.
+fn soft_mask_clear_bit(doc: &Document, s: &Stream) -> Option<bool> {
+    let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
+    let Some(ends) = decode.as_deref().and_then(Object::as_array) else { return Some(false) };
+    let end = |i: usize| ends.get(i).and_then(|v| crate::globals::followed(doc, v).as_f64());
+    match (end(0), end(1)) {
+        (Some(0.0), _) => Some(false),
+        (_, Some(0.0)) => Some(true),
+        _ => None,
+    }
+}
+
 fn decode_and_clear(
     doc: &Document,
     s: &Stream,
@@ -392,16 +417,7 @@ fn decode_and_clear(
     }
     data.truncate(bytes);
     // Image masks: a sample of 0 paints unless /Decode is [1 0]; cleared samples must not paint.
-    // A soft mask is the other way round: a sample of 0 is transparent unless /Decode is [1 0].
-    let clear_bit = if mask || soft_mask {
-        // The array, and its first number, given by reference too, through any references.
-        let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
-        let first = decode.as_deref().and_then(Object::as_array).and_then(|d| d.first()).map(|v| crate::globals::followed(doc, v));
-        let inverted = first.as_deref().and_then(Object::as_f64) == Some(1.0);
-        inverted != mask
-    } else {
-        false
-    };
+    let clear_bit = if soft_mask { soft_mask_clear_bit(doc, s)? } else { mask && image_mask_clear_bit(doc, s) };
     let mut cleared = 0usize;
     for j in 0..h {
         // Image space has its origin at the bottom left; row 0 is at the top.

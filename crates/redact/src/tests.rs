@@ -7142,6 +7142,8 @@ fn an_image_whose_mask_cant_be_cleared_is_removed_whole() {
         ("/SMask 8 0 R", stream(&format!("{gray} /Filter /JPXDecode"), b"LEAK_JPX")),
         ("/SMask 8 0 R", stream(&format!("{gray} /SMask 9 0 R"), b"LEAK_MM")),
         ("/SMask 8 0 R", b"(LEAK_STR)".to_vec()),
+        // No sample of this mask is transparent, so none clears it.
+        ("/SMask 8 0 R", stream(&format!("{gray} /Decode [0.5 0.5]"), b"LEAK_HALF")),
         ("/SMask 8 0 R", stream(&format!("{gray} /F (other.bin)"), b"LEAK_EXT")),
         ("/SMask 8 0 R /F (other.bin)", stream(gray, b"LEAK_PARENT")),
         // A null mask is no mask, but the entry still keeps the image off data in another file.
