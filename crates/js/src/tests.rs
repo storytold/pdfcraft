@@ -2878,6 +2878,21 @@ mod data_objects {
     use super::*;
     use crate::xfa::{XfaDoc, XfaEffect, XfaEvent, run_xfa};
 
+    #[test]
+    fn export_data_object_reports_ignored_options() {
+        let script = "event.target.exportDataObject({cName:'a', get cDIPath(){throw 1}, nLaunch:2}); event.target.exportDataObject('b', null, false); event.target.exportDataObject('c')";
+        let o = go(&script.replace("event.target", "this"), &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 3);
+        assert_eq!(o.console.len(), 2);
+        assert!(o.console.iter().all(|line| line.contains("exportDataObject")));
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let x = run_xfa(script, &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!(x.error, None);
+        assert_eq!(x.console, o.console);
+        assert!(x.effects.contains(&XfaEffect::OpenAttachment { name: "a".into(), open: true }));
+    }
+
     /// `exportDataObject`, as a document method or a bare global, asks to open the named attached
     /// file when `nLaunch` is 1 or 2 and to save it otherwise; without `cName` it is an error.
     #[test]
