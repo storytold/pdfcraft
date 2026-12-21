@@ -58,8 +58,13 @@ pub(super) fn lex(src: &str) -> Result<Vec<Token>, String> {
                 out.push(Token { tok: Tok::Num(n), line });
             }
             '!' => {
-                out.push(Token { tok: Tok::Ident("!".into()), line });
-                i += 1;
+                // XFA 3.3 p. 92: !data names the data root. Retain unary ! for other
+                // expressions, including identifiers that only start with data.
+                let rest = chars.get(i + 1..).unwrap_or_default();
+                let data = rest.starts_with(&['d', 'a', 't', 'a']) && !rest.get(4).is_some_and(|&c| is_ident_start(c) || c.is_alphanumeric());
+                let name = if data { "!data" } else { "!" };
+                out.push(Token { tok: Tok::Ident(name.into()), line });
+                i += name.len();
             }
             c if c.is_alphabetic() || c == '_' || c == '$' => {
                 let start = i;
