@@ -14,19 +14,23 @@ const SUGGESTION_BUDGET: usize = 2_000_000;
 /// larger file is refused before it is read rather than held and scanned in the request loop.
 const MAX_DICTIONARY_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Read a resolved word list of at most [`MAX_DICTIONARY_BYTES`]. Its size (from the file system) is
-/// checked first, and the read stops one byte past the cap, so a list that grows meanwhile, or a
-/// pipe, is never buffered beyond it.
+/// Read a resolved word list of at most [`MAX_DICTIONARY_BYTES`]. Only a regular file is opened:
+/// opening a pipe waits until something writes to it. Its size (from the file system) is checked
+/// first, and the read stops one byte past the cap, so a list that grows meanwhile is never
+/// buffered beyond it.
 fn read_word_list(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read as _;
     let io = |e: std::io::Error| failed(format!("{}: {e}", path.display()));
     let too_large = || failed(format!("the dictionary is larger than {} MiB", MAX_DICTIONARY_BYTES >> 20));
-    let file = std::fs::File::open(path).map_err(io)?;
-    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_DICTIONARY_BYTES) {
+    let meta = std::fs::metadata(path).map_err(io)?;
+    if !meta.is_file() {
+        return Err(failed(format!("{}: not a regular file", path.display())));
+    }
+    if meta.len() > MAX_DICTIONARY_BYTES {
         return Err(too_large());
     }
     let mut bytes = Vec::new();
-    file.take(MAX_DICTIONARY_BYTES + 1).read_to_end(&mut bytes).map_err(io)?;
+    std::fs::File::open(path).map_err(io)?.take(MAX_DICTIONARY_BYTES + 1).read_to_end(&mut bytes).map_err(io)?;
     if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
         return Err(too_large());
     }
@@ -101,7 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_word_list_past_the_cap_is_refused_and_one_at_it_is_read() {
+    fn a_word_list_is_read_unless_it_is_past_the_cap_or_not_a_regular_file() {
         let dir = tempfile::tempdir().unwrap();
         let big = dir.path().join("big.txt");
         std::fs::File::create(&big).unwrap().set_len(MAX_DICTIONARY_BYTES + 1).unwrap();
@@ -110,5 +114,17 @@ mod tests {
         let small = dir.path().join("small.txt");
         std::fs::write(&small, "word\n").unwrap();
         assert_eq!(read_word_list(&small).unwrap(), b"word\n");
+        let mut others = vec![dir.path().to_path_buf()];
+        #[cfg(unix)]
+        {
+            let pipe = dir.path().join("pipe.txt");
+            if std::process::Command::new("mkfifo").arg(&pipe).status().is_ok_and(|s| s.success()) {
+                others.push(pipe);
+            }
+        }
+        for path in others {
+            let err = read_word_list(&path).unwrap_err().to_string();
+            assert!(err.contains("not a regular file"), "{err}");
+        }
     }
 }
