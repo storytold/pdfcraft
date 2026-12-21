@@ -201,24 +201,29 @@ impl<'a> PrepareTool<'a> {
         self.prepare.selected.iter().chain(self.prepare.also.iter()).cloned().collect()
     }
 
+    /// A transform for `page`, which isn't shown this pass: the zoom and view rotation of the pages that are, the
+    /// page's own size, placed anywhere. Only offsets and sizes read from it are meaningful. `None` when no page is
+    /// shown or the page is unknown.
+    fn unplaced_transform(&self, page: usize) -> Option<PageXform> {
+        let reference = self.xforms.first().map(|(_, xf)| *xf)?;
+        let p = self.info.pages.get(page)?;
+        let (pw, ph) = (p.width.max(1.0), p.height.max(1.0));
+        let zoom = reference.zoom();
+        let size = if reference.rot % 180 == 90 { vec2(ph * zoom, pw * zoom) } else { vec2(pw * zoom, ph * zoom) };
+        Some(PageXform { rect: Rect::from_min_size(Pos2::ZERO, size), rot: reference.rot, pw, ph })
+    }
+
     /// The edit that moves each of `keys` by `by` screen points: a widget on a page shown this pass by its own
-    /// transform, one on a page that isn't by the user-space offset `user_by` the first one moved. Several fields
-    /// are one undo step (#10690).
+    /// transform, one on a page that isn't by a transform of its own made from its page's size and turn, at the zoom
+    /// and view rotation of the pages shown, so the same screen offset points the same way on screen whatever the
+    /// page's `/Rotate`. Several fields are one undo step (#10690).
     fn move_edit(&self, keys: &[(String, usize)], by: Vec2) -> Option<Edit> {
-        let mut user_by: Option<[f64; 2]> = None;
         let mut moved = Vec::with_capacity(keys.len());
         for key in keys {
             let Some((page, w)) = widget_of(self.form, key) else { continue };
-            let rect = match (transform_of(self.xforms, page), user_by) {
-                (Some(xf), _) => {
-                    let user = user_rect(&xf, self.info, page, screen_rect(&xf, self.info, page, w.rect).translate(by));
-                    user_by.get_or_insert([user[0] - w.rect[0], user[1] - w.rect[1]]);
-                    user
-                }
-                (None, Some([dx, dy])) => [w.rect[0] + dx, w.rect[1] + dy, w.rect[2] + dx, w.rect[3] + dy],
-                (None, None) => continue,
-            };
-            moved.push((key.clone(), rect));
+            let Some(xf) = transform_of(self.xforms, page).or_else(|| self.unplaced_transform(page)) else { continue };
+            let user = user_rect(&xf, self.info, page, screen_rect(&xf, self.info, page, w.rect).translate(by));
+            moved.push((key.clone(), user));
         }
         let mut edits: Vec<Edit> = moved
             .into_iter()
