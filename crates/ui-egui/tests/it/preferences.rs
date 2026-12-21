@@ -214,7 +214,9 @@ fn mac_preferences_opens_in_its_own_window() {
             seen.set(true);
         }
         let mut input = egui::RawInput { viewport_id: viewport.ids.this, ..Default::default() };
-        input.viewports.insert(viewport.ids.this, egui::ViewportInfo { parent: Some(viewport.ids.parent), focused: Some(true), ..Default::default() });
+        input
+            .viewports
+            .insert(viewport.ids.this, egui::ViewportInfo { parent: Some(viewport.ids.parent), focused: Some(true), ..Default::default() });
         let mut output = ctx.run_ui(input, viewport.viewport_ui_cb);
         output.textures_delta.clear();
     });
