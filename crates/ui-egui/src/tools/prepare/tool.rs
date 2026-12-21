@@ -253,8 +253,10 @@ impl<'a> PrepareTool<'a> {
     /// the zoom; one press is one edit. Whether there was a field to move.
     fn nudge(&mut self, direction: Vec2, shift: bool) -> bool {
         let Some(key) = self.prepare.selected.clone() else { return false };
-        let Some((page, _)) = widget_rect(self.xforms, self.info, self.form, &key) else { return false };
-        let Some(xf) = transform_of(self.xforms, page) else { return false };
+        // The selection moves even when the anchor's page is scrolled out of view: its unplaced transform has the zoom
+        // of the pages shown.
+        let Some((page, _)) = widget_of(self.form, &key) else { return false };
+        let Some(xf) = transform_of(self.xforms, page).or_else(|| self.unplaced_transform(page)) else { return false };
         // Screen points per page point: the page's width on screen over its width as turned.
         let across = if xf.rot % 180 == 90 { xf.ph } else { xf.pw };
         let zoom = xf.rect.width() / across.max(1.0);

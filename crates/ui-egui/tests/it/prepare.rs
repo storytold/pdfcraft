@@ -2413,6 +2413,63 @@ fn an_arrow_nudges_every_selected_field() {
     assert_eq!(h.state().views[0].session.prepare.names().len(), 2);
 }
 
+/// #10690: an arrow nudges the selection even when the field selected first is on a page scrolled out
+/// of view; the fields on both pages move by one point.
+#[test]
+fn an_arrow_nudges_the_selection_when_the_first_fields_page_is_out_of_view() {
+    use egui::{Event, Modifiers, PointerButton};
+    use pdfcraft_engine::{Edit, NewField, Session};
+
+    let mut session = Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 2).unwrap();
+    let id = session.open("move.pdf", None, bytes, None).unwrap();
+    for (name, page) in [("first", 0), ("second", 1)] {
+        let rect = [40.0, 290.0, 54.0, 304.0];
+        session.apply(id, Edit::AddField { name: Some(name.into()), page, rect, kind: NewField::CheckBox }).unwrap();
+    }
+    let mut h = harness_with("move.pdf", session.save_bytes(id).unwrap().as_ref().clone());
+    assert!(h.execute("form.prepare"));
+    h.run_steps(3);
+    let click = |h: &mut Harness<'static, PdfCraftApp>, page: usize, modifiers: Modifiers| {
+        let r = h.state().views[0].page_screen_rect(page).expect("page on screen");
+        let pos = r.min + egui::vec2(47.0, 103.0) * (r.width() / 300.0);
+        h.event(Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+    };
+    click(&mut h, 0, Modifiers::NONE);
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    click(&mut h, 1, Modifiers::SHIFT);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "both fields selected");
+    let (first, second) = (x_of(&h, "first"), x_of(&h, "second"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 1.0).abs() < 0.01, "the field out of view moved");
+    assert!((x_of(&h, "second") - second - 1.0).abs() < 0.01, "the field in view moved");
+}
+
 /// A click (no drag) on one of several selected fields still selects only that one.
 #[test]
 fn a_click_on_one_of_several_selected_fields_selects_it_alone() {
