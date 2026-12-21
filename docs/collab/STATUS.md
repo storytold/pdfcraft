@@ -8226,3 +8226,29 @@ identical in `origin/main`). Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Acceptance refreshed against truth `acbace916` (2026-12-21)
+
+`docs/collab/acceptance.md` now maps `TASK.md` §1–8, the eleven acceptance criteria and the §9
+matrix against the truth tree of `acbace916` / `collab/integration` `5d712ef3e` (increment 1.43,
+drifts through `origin/main` `ca3ef72a8`): adapter 140/140, ui-egui `it` 1805/1805 (9 ignored,
+`--features collab`). New evidence: increment 1.42 peer row — `presence::tests::
+a_peer_row_jumps_to_that_peers_page_by_click_and_keyboard` (566) and
+`tests/it/presence.rs::a_peer_row_jumps_to_that_peers_page` (125); increment 1.43 page-room limits
+— `a_reader_catches_up_across_compactions_from_the_store` (3680),
+`a_duplicated_tab_does_not_share_the_owners_lease` (3648) and
+`tests/it/hosted.rs::a_reader_tab_catches_up_across_compactions_without_reopening` (781); the
+daemon count is 26/26. The old 1.41 counts (adapter 138/138, ui-egui `it` 1750/1750) are replaced
+in both `acceptance.md` and the root `TASK.md` acceptance block.
+
+Fresh host gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) on the truth tree: `cargo xtask ci` 10/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check, deny and parity
+green; nextest 11142 run, 11142 passed (7 slow), 33 skipped, 0 failed; the one red is the known
+host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x (identical
+in `origin/main`). The known load-bounded timing cases did not fail on this run. `.github` (fork
+base), `Cargo.toml`/`Cargo.lock` and pins (`3d597d24`, `83724dbd`, `c87184c6`) are untouched;
+`origin/main` `behind=0`, both branches pushed to the fork, `#9753`/`#9770` MERGEABLE.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
+local page-room slice 1.37–1.43 is closed.
