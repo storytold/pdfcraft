@@ -1515,7 +1515,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         let target = movable.then(|| session.comments.primary()).flatten();
         let loading = |page: usize| body.pages.iter().any(|p| p.page == page && matches!(p.picture, TextureState::Loading { .. }));
         let drag = &mut session.signature_drag;
-        drag.prepare(&ctx, cx.doc, target, cx.render_scale, cx.page_appearance);
+        drag.prepare(&ctx, cx.doc, target, cx.render_scale, cx.page_appearance, cx.view_key);
         if session.pending_edit.is_none() {
             for placed in body.pages.iter().filter(|p| !loading(p.page)) {
                 drag.page_received(placed.page);
