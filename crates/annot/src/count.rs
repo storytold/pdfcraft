@@ -152,6 +152,9 @@ pub fn list(doc: &Document) -> Vec<Marker> {
         }
         let [left, bottom, right, top] = p.crop(doc);
         let unit = p.user_unit(doc);
+        // Placing a marker on the crop's edge rounds, so its centre may be a hair outside.
+        let hair = 0.01 / unit;
+        let inside = |v: f64, from: f64, to: f64| (from - hair..=to + hair).contains(&v);
         for (index, entry) in annots(doc, p.obj).iter().enumerate() {
             let obj = doc.resolve(entry);
             let Some(d) = obj.as_dict() else { continue };
@@ -174,7 +177,7 @@ pub fn list(doc: &Document) -> Vec<Marker> {
                 size,
                 centre,
                 hidden,
-                outside_page: !hidden && (!(left..=right).contains(&centre[0]) || !(bottom..=top).contains(&centre[1])),
+                outside_page: !hidden && !(inside(centre[0], left, right) && inside(centre[1], bottom, top)),
                 locked: annotation_flags(doc, d) & FLAG_LOCKED != 0,
                 page_obj: p.obj,
                 unit,

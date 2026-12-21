@@ -435,6 +435,50 @@ fn count_cropped_out_centres_are_reported_but_excluded_from_totals() {
 }
 
 #[test]
+fn count_markers_on_every_crop_corner_are_inside_and_stay_inside_after_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    // Single precision can't hold the first crop's edges, and placement rounds past an edge at 0.
+    let pages: Vec<_> = ["0.7 10.2 100.7 90.2", "0 0 200 180"]
+        .into_iter()
+        .flat_map(|crop| [0, 90, 180, 270].map(|turn| format!("<< /Type /Page /Parent 2 0 R /CropBox [{crop}] /Rotate {turn} >>")))
+        .collect();
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] /Count 8 /MediaBox [0 0 200 180] >>",
+    ];
+    objects.extend(pages.iter().map(String::as_str));
+    let doc = open_plan(&mut a, dir.path(), &objects);
+    for page in 1..=8 {
+        let (w, h) = if page <= 4 { (100, 80) } else { (200, 180) };
+        let (w, h) = if page % 2 == 1 { (w, h) } else { (h, w) };
+        let added = add(&mut a, &doc, page, "Door", &[[0, 0], [w, 0], [0, h], [w, h]]);
+        assert_eq!((added["total"].as_u64(), &added["outside_page"]), (Some(page * 4), &json!(0)), "page {page}");
+    }
+    call(&mut a, "doc_save", json!({"doc":doc,"path":"corners.pdf"}));
+    let saved = call(&mut a, "doc_open", json!({"path":"corners.pdf"}))["doc"].clone();
+    assert_eq!(list(&mut a, &saved)[0]["count"], 32);
+}
+
+#[test]
+fn count_marker_off_the_edge_of_a_scaled_page_is_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    // Centred 0.005 units left of the page: 5 displayed points at this scale.
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 2 2] >>",
+            "<< /Type /Page /Parent 2 0 R /UserUnit 1000 /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [-0.012 1 0.002 1.014] /Name /PCCountCircle /Subj (Door) >>",
+        ],
+    );
+    assert_eq!(list(&mut a, &doc)[0]["outside_page"], 1);
+}
+
+#[test]
 fn count_restyle_leaves_other_stamps_and_fill_sign_marks_alone() {
     let mut a = Automation::default();
     let doc = plan(&mut a, 1);
