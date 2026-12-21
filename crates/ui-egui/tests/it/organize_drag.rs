@@ -87,8 +87,8 @@ fn page_texts(app: &PdfCraftApp) -> Vec<String> {
 }
 
 /// Organize copies pages as a file manager copies files: Option on macOS, Ctrl elsewhere.
-fn copy_modifier(_h: &Harness<'static, PdfCraftApp>, copying: bool) -> Modifiers {
-    match (copying, cfg!(target_os = "macos")) {
+fn copy_modifier(h: &Harness<'static, PdfCraftApp>, copying: bool) -> Modifiers {
+    match (copying, h.ctx.os() == egui::os::OperatingSystem::Mac) {
         (false, _) => Modifiers::NONE,
         (true, true) => Modifiers::ALT,
         // Ctrl as a keyboard sends it off macOS: the command key too.

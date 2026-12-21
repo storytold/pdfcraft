@@ -21,6 +21,7 @@ use crate::model::{
 };
 use crate::text::{self, Block, Face, Span};
 
+mod breaks;
 mod common;
 mod draw;
 mod field;
@@ -276,6 +277,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
             width: 612.0,
             height: 792.0,
             content: vec![Rect::new(36.0, 36.0, 540.0, 720.0)],
+            content_names: Vec::new(),
             items: Vec::new(),
             occur_max: None,
             occur_min: 0,
