@@ -11,10 +11,13 @@
   <key>CFBundleLocalizations</key>
   <array>
     <string>en</string>
+    <string>he</string>
     <string>ja</string>
     <string>zh-Hans</string>
     <string>zh-Hant</string>
     <string>cs</string>
+    <!-- Include the base language so pt-PT can use the Brazilian catalog in AppKit. -->
+    <string>pt</string>
     <string>pt-BR</string>
     <string>de</string>
     <string>es</string>

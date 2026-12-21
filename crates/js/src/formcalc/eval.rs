@@ -208,26 +208,41 @@ impl Interp<'_> {
         Ok(self.to_num(&v))
     }
 
+    /// Argument `i` as a number, or `None` when it is null (`null`, an empty field, an argument
+    /// left out): a numeric built-in returns null for a null mandatory argument (XFA 3.3, the
+    /// Returns of Abs, Ceil, Floor, Mod and Round), where the operators read it as 0.
+    pub(super) fn arg_num_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<f64>> {
+        let v = self.arg(args, i)?;
+        Ok(if self.is_null(&v) { None } else { Some(self.to_num(&v)) })
+    }
+
     pub(super) fn arg_str(&mut self, args: &[Expr], i: usize) -> R<String> {
         let v = self.arg(args, i)?;
         Ok(self.to_str(&v))
     }
 
-    /// Every value the arguments hold, lists flattened, nulls left out.
-    pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
-        self.arg_values_keeping(args, false)
+    /// String argument with null kept distinct from a literal empty string.
+    pub(super) fn arg_str_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<String>> {
+        let v = self.arg(args, i)?;
+        Ok(if self.is_null(&v) { None } else { Some(self.to_str(&v)) })
     }
 
-    /// [`Self::arg_values`]; `objects` keeps form objects (fields, subforms) as themselves, so
-    /// `Count(row[*])` counts rows rather than filled-in values.
-    pub(super) fn arg_values_keeping(&mut self, args: &[Expr], objects: bool) -> R<Vec<Val>> {
+    /// Every value the arguments hold, lists flattened, nulls left out.
+    pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
+        self.arg_values_keeping(args, false, false)
+    }
+
+    /// [`Self::arg_values`]; `objects` keeps form objects themselves (for Count), and `nulls`
+    /// preserves missing values and their positions (for NPV).
+    pub(super) fn arg_values_keeping(&mut self, args: &[Expr], objects: bool, nulls: bool) -> R<Vec<Val>> {
         let mut out = Vec::new();
         for a in args {
             let v = self.eval(a)?;
             let v = if objects { v } else { self.take(v)? };
             match v {
-                Val::List(items) => out.extend(items.into_iter().filter(|x| !matches!(x, Val::Null))),
-                Val::Null => {}
+                Val::List(items) if nulls && items.is_empty() => out.push(Val::Null),
+                Val::List(items) => out.extend(items.into_iter().filter(|x| nulls || !matches!(x, Val::Null))),
+                Val::Null if !nulls => {}
                 other => out.push(other),
             }
             if out.len() > MAX_LIST {
@@ -249,10 +264,17 @@ impl Interp<'_> {
                     let title = Some(self.arg_str(args, 1)?).filter(|t| !t.is_empty());
                     let icon = MessageIcon::from_code(Some(self.arg_num(args, 2)?));
                     let buttons = MessageButtons::from_code(Some(self.arg_num(args, 3)?));
-                    self.h.push(XfaEffect::MessageBox(Message { text, title, icon, buttons }));
-                    // Always OK for now: the viewer can't ask the user and run the script on
-                    // with the answer yet (#4291).
-                    Ok(Val::Num(1.0))
+                    // The button picked: 1 OK, 2 Cancel, 3 No, 4 Yes. Time spent waiting for the
+                    // user isn't the script's: its deadline moves on by it.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let asked = std::time::Instant::now();
+                    let reply = self.h.message_box(Message { text, title, icon, buttons })?;
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if crate::interaction::has_host() {
+                        let waited = asked.elapsed();
+                        self.deadline = self.deadline.and_then(|d| d.checked_add(waited));
+                    }
+                    Ok(Val::Num(f64::from(reply)))
                 }
                 "resetdata" => {
                     let list = self.arg_str(args, 0)?;
@@ -586,7 +608,7 @@ impl Interp<'_> {
                 Ok((Flow::Next, None))
             }
             Stmt::Foreach { var, list, body } => {
-                let items = self.arg_values_keeping(list, true)?;
+                let items = self.arg_values_keeping(list, true, false)?;
                 self.declare(var, Val::Null);
                 for it in items {
                     self.iterate()?;

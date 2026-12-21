@@ -547,6 +547,22 @@ pub struct Subform {
     pub column_widths: Vec<f64>,
     /// `<overflow leader="…">`: the named child (a header row) is repeated after a page break.
     pub overflow_leader: Option<String>,
+    /// How `breakBefore` moves on, when [`Self::break_before_page`] is set.
+    pub break_before_mode: BreakMode,
+    /// How `breakAfter` moves on, when [`Self::break_after_page`] is set.
+    pub break_after_mode: BreakMode,
+}
+
+/// How a `breakBefore` or `breakAfter` moves on (XFA 3.3, "Break to Empty pageArea or
+/// contentArea", pp. 361-362).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BreakMode {
+    /// `targetType="contentArea"`: to the next (or the named) content area, which on a page with
+    /// several is the next column, rather than to a new page.
+    pub content_area: bool,
+    /// `startNew="1"`: a new page or content area even when the current one is empty or already
+    /// the target.
+    pub start_new: bool,
 }
 
 /// A positioned group without a box of its own.
@@ -655,6 +671,8 @@ pub struct Field {
     pub validate_message: Option<String>,
     /// Numeric fields (numericEdit, or a decimal/integer/float value) give scripts numbers.
     pub numeric: bool,
+    /// Its value is a time of day (`<value><time/>`), held in the data as `HH:MM:SS`.
+    pub time: bool,
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value
     /// shows when not being edited, and what scripts read as `formattedValue`.
     pub display_picture: Option<String>,
@@ -662,12 +680,31 @@ pub struct Field {
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
     /// page made from it (XFA 3.3, "Page Background").
     pub data_shared: bool,
+    /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
+    /// (XFA 3.3 p. 194).
+    pub data_unbound: bool,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
 }
 
 impl Field {
+    /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
+    /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
+    pub(crate) fn binds_data(&self) -> bool {
+        self.common.name.is_some() && !self.data_unbound
+    }
+
+    /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
+    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
+    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
+    /// in the clear.
+    pub(crate) fn draws_data_as_text(&self) -> bool {
+        self.access == Access::NonInteractive
+            && self.binds_data()
+            && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
@@ -859,6 +896,9 @@ pub struct PageArea {
     pub height: f64,
     /// Where flowed content goes, in order.
     pub content: Vec<Rect>,
+    /// The `name` and `id` of each content area, in step with [`Self::content`], for breaks that
+    /// target one.
+    pub content_names: Vec<(Option<String>, Option<String>)>,
     /// Draws and fields printed on every page that uses this master.
     pub items: Vec<Node>,
     /// How many pages may use this master (`None`: unbounded).
@@ -880,6 +920,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The data paths of fields whose data the page draws as text, not in a widget
+    /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
+    pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }
