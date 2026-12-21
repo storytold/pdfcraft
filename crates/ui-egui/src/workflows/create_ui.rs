@@ -142,11 +142,12 @@ impl PdfCraftApp {
     /// size) or the text on the clipboard, as Acrobat does.
     pub(crate) fn create_from_clipboard(&mut self) {
         let sys_clip = self.read_clipboard();
-        if let Some(clip) = self.page_clipboard.clone()
+        if let Some(clip) = self.page_clipboard.as_ref()
             && clip.superseded_by_clip.is_none()
             && clip.matches_system_clip(&sys_clip)
         {
-            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, clip.password.as_deref(), &clip.pages).map_err(|e| e.to_string());
+            let password = clip.password.as_deref().map(String::as_str);
+            let created = self.session.extract_from_bytes(&clip.name, &clip.bytes, password, &clip.pages).map_err(|e| e.to_string());
             if let Err(e) = created.and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes)) {
                 self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
             }
@@ -210,8 +211,8 @@ impl PdfCraftApp {
                     }
                     images
                 }
-                // Save answers (a failed write, a download) never come to an open pick.
-                Picked::Cancelled | Picked::Unavailable(_) | Picked::Failed(_) | Picked::Downloaded(_) => return,
+                // Save answers (a saved file, a failed write, a download) never come to an open pick.
+                Picked::Cancelled | Picked::Unavailable(_) | Picked::Saved { .. } | Picked::Failed(_) | Picked::Downloaded(_) => return,
             };
             app.begin_image_import(ctx, images);
         });
@@ -318,10 +319,7 @@ impl PdfCraftApp {
         };
         let after = bytes.len();
         if kind == crate::optimize_ui::OptimizeKind::Reduce && after >= before {
-            self.notify_fmt(
-                "This file is already as small as it can be made ({size}). No copy was saved.",
-                &[("size", &crate::panels::human_size(before))],
-            );
+            self.notify_not_smaller(before);
             return;
         }
         let saved = move |app: &mut PdfCraftApp, place: String| {
@@ -344,6 +342,14 @@ impl PdfCraftApp {
             Some(path) => self.write_optimized(path, name, folder, bytes, saved),
             None => self.ask_where_to_save_optimized(name, folder, bytes, saved),
         }
+    }
+
+    /// Say that Reduce File Size saved no copy of a file of `before` bytes: it can't be made smaller.
+    pub(crate) fn notify_not_smaller(&mut self, before: usize) {
+        self.notify_fmt(
+            "This file is already as small as it can be made ({size}). No copy was saved.",
+            &[("size", &crate::panels::human_size(before))],
+        );
     }
 
     /// Write an optimized copy to `path`. The copy can have taken minutes: a place that has gone bad since doesn't
@@ -396,7 +402,7 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
+    use craft::host::{AppInfo, FileError, Files, Host, ManualJobs, PendingPick, PickId, PickRequest, Picked, ScriptedFiles, WriteIntent};
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
@@ -467,8 +473,8 @@ mod tests {
         fn forget(&self, id: PickId) {
             self.inner.forget(id);
         }
-        fn pick_pending(&self) -> bool {
-            self.inner.pick_pending()
+        fn pending_pick(&self) -> Option<PendingPick> {
+            self.inner.pending_pick()
         }
         fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
             self.inner.read(path)
