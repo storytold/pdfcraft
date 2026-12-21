@@ -435,17 +435,18 @@ fn simple_glyph(
     let cmap = cmap?;
     let offsets = [0, 0xF000, 0xF100, 0xF200];
     if remap_mac && let Some(c) = character {
-        return mac_roman_glyph(cmap, c).or_else(|| offsets.into_iter().find_map(|o| raw_glyph_without_mac_roman(cmap, code + o)));
+        return mac_roman_glyph(cmap, c).or_else(|| offsets.into_iter().find_map(|o| raw_glyph_in_symbol_table(cmap, code + o)));
     }
     offsets.into_iter().find_map(|o| found(cmap.map_codepoint(code + o)))
 }
 
-/// `code` mapped through the cmap's encoding records except the Macintosh Roman (1, 0) table,
-/// whose codes are Mac Roman bytes rather than the PDF font's raw codes.
-fn raw_glyph_without_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap, code: u32) -> Option<skrifa::GlyphId> {
+/// `code` in the cmap's Windows Symbol (3, 0) table. ISO 32000-1 9.6.6.4 looks a string's bytes up
+/// only there and in the (1, 0) table, whose codes are Mac Roman in a non-symbolic font. The other
+/// tables hold Unicode values or other character sets, where 0x41 is A whatever the encoding says.
+fn raw_glyph_in_symbol_table(cmap: &skrifa::raw::tables::cmap::Cmap, code: u32) -> Option<skrifa::GlyphId> {
     use skrifa::raw::tables::cmap::PlatformId;
     cmap.encoding_records().iter().find_map(|record| {
-        if record.platform_id() == PlatformId::Macintosh && record.encoding_id() == 0 {
+        if record.platform_id() != PlatformId::Windows || record.encoding_id() != 0 {
             return None;
         }
         record.subtable(cmap.offset_data()).ok()?.map_codepoint(code).filter(|g| *g != skrifa::GlyphId::NOTDEF)

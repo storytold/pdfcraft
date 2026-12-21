@@ -2523,6 +2523,23 @@ fn mac_roman_only_lookup_precedence_and_symbolic_fallback_at_glyph_level() {
     );
 }
 
+/// `/Differences` names code 0x41 `eacute`, and neither table maps é. In the Unicode table the
+/// byte is A, so that table gives it no glyph; a Windows symbol table is keyed by bytes and does.
+#[test]
+fn mac_roman_lookup_does_not_read_the_raw_byte_in_a_unicode_table() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let mac = mac_format6(&[(0x41, 1)]);
+    let encoding = HashMap::from([(0x41u32, "é".to_string())]);
+    let gid = |program: Vec<u8>| {
+        let face = skrifa::FontRef::new(&program).unwrap();
+        simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0x41, true).map(|g| g.to_u32())
+    };
+    let mixed = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, format4_cmap(&[(0x0041, 1)]))]);
+    assert_eq!(gid(mixed), None, "the Unicode table's A is not é");
+    let symbol = sfnt_with_cmaps(&[(1, 0, mac), (3, 0, format4_cmap(&[(0xF041, 7)]))]);
+    assert_eq!(gid(symbol), Some(7), "a Windows symbol table is still read at the byte, here 0xF041");
+}
+
 #[test]
 fn embedded_mac_roman_only_subset_adapts_to_the_characters_own_glyph() {
     use skrifa::MetadataProvider as _;
