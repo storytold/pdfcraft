@@ -8199,3 +8199,30 @@ MERGEABLE.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `ca3ef72a8` merged (2026-12-21)
+
+`origin/main` moved one commit past `760c0e2c3` to `ca3ef72a8` (M12: scroll the Accessibility
+Checker results in short windows, #9686; 4 files +52/−3: `ROADMAP.md`,
+`crates/ui-egui/src/workflows/a11y_ui.rs`, `crates/ui-egui/tests/it/accessibility.rs`,
+`parity/acrobat-features.toml`). `merge-tree` rc 0 for both branches; merged `--no-ff` as
+`c9664be50` (`feat/collab-adapter-projection`) and `5d712ef3e` (`collab/integration`). Both
+heads are 0 behind `origin/main` and their trees match (`8d0edd461`); `.github` (fork base),
+`Cargo.toml`/`Cargo.lock` and pins (upstream `3d597d24`, `craft-live` `83724dbd`,
+`craft-crdt` `c87184c6`) are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `5d712ef3e`: `cargo xtask ci` 9/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check, deny and
+parity green; nextest 11142 run, 11139 passed (15 slow), 3 failed, 33 skipped — the three
+failures are known load-bounded timing cases (forms
+`many_options_and_values_match_in_linear_time` 3.7 s, sign
+`shared_annotation_arrays_are_judged_in_bounded_time` 30.5 s, redact
+`a_form_that_fans_out_or_loops_is_bounded_by_the_page_budget` 149.0 s) and each passes
+isolated on the same tree (0.69 s / 9.19 s / 32.10 s); the new upstream
+`accessibility::checker_scrolls_to_the_last_rule_and_back` passed. The other red is the known
+host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x (line
+identical in `origin/main`). Both branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
