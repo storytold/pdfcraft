@@ -30,24 +30,36 @@ pub fn text_width_in(face: pdfcraft_fonts::Std14, text: &str, size: f64) -> f64 
     shaped_text::fallback_width(text, size, true, true, |s, size| face.text_width(s, size))
 }
 
+/// The width of `text` at `size` where an appearance writes it whole in Helvetica with WinAnsi encoding, `?` for what
+/// that lacks: line captions, measurement labels and stamps. [`text_width`] is for text boxes, which draw more.
+pub fn win_ansi_width(text: &str, size: f64) -> f64 {
+    pdfcraft_fonts::Std14::Helvetica.text_width(text, size)
+}
+
 /// `text` wrapped `width` wide as [`text_width`] measures it; a Thai mark stays on its letter.
 pub fn wrap(text: &str, size: f64, width: f64) -> Vec<String> {
     wrap_with(text, size, width, text_width)
 }
 
 /// How far a text box's `lines` reach, in em: above the first baseline (0.9 of the 1.2 em line)
-/// and below the last (0.3), or further where Thai stacked marks or descenders reach, so the box
-/// is sized to their ink and doesn't clip them.
+/// and below the last (0.3), or further where the glyphs of the fallback faces reach (Thai stacked
+/// marks and descenders, `Ắ`), so the box is sized to their ink and doesn't clip them.
 fn reach(lines: &[String]) -> [f64; 2] {
-    let ink = |line: Option<&String>| line.and_then(|l| shaped_text::thai_reach(l));
+    let ink = |line: Option<&String>| line.and_then(|l| shaped_text::fallback_reach(l, true, true));
     [ink(lines.first()).map_or(0.9, |r| r[1].max(0.9)), ink(lines.last()).map_or(0.3, |r| (-r[0]).max(0.3))]
 }
 
 /// The height a text box's `lines` take at `size`, inside its padding: 1.2 em a line, and more
-/// for Thai that reaches further ([`reach`]).
+/// for glyphs that reach further ([`reach`]).
 pub fn text_lines_height(lines: &[String], size: f64) -> f64 {
+    lines.len().max(1) as f64 * size * 1.2 + extra_reach(lines, size)
+}
+
+/// How much more than their 1.2 em each a text box's `lines` need at `size` for the glyphs that
+/// reach out of the first and the last one ([`reach`]).
+pub fn extra_reach(lines: &[String], size: f64) -> f64 {
     let [up, down] = reach(lines);
-    lines.len().max(1) as f64 * size * 1.2 + (up - 0.9 + down - 0.3) * size
+    (up - 0.9 + down - 0.3) * size
 }
 
 use crate::{Document, NOTE_SIZE, Rgb, n};
@@ -821,7 +833,7 @@ fn drawn_points(doc: &Document, d: &Dict) -> Option<(Vec<f64>, f64)> {
             // The caption's box: its width along the text matrix, from the descender to the
             // cap height and a little over (Helvetica, as `draw_line` sets it).
             if let Some((text, m)) = &layout.caption {
-                let width = text_width(text, CAPTION_SIZE);
+                let width = win_ansi_width(text, CAPTION_SIZE);
                 for (x, y) in [(0.0, -0.25), (width, -0.25), (0.0, 1.0), (width, 1.0)].map(|(x, y)| (x, y * CAPTION_SIZE)) {
                     points.extend([m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
                 }
@@ -905,7 +917,7 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
-            let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
+            let x = (context.rect[0] + context.rect[2] - win_ansi_width(&value, size)) * 0.5;
             let y = context.rect[3] - 12.0;
             let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
             out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
@@ -1326,11 +1338,11 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         if let Some(l) = &line {
             // Centred in the band, at its usual size unless the stamp was made narrower.
             let mut size = band * crate::CUSTOM_LINE_TEXT;
-            let tw = text_width(l, size);
+            let tw = win_ansi_width(l, size);
             if tw > w - 4.0 && tw > 0.0 {
                 size *= ((w - 4.0) / tw).max(0.0);
             }
-            let tw = text_width(l, size);
+            let tw = win_ansi_width(l, size);
             let ty = y0 + (band - size * 0.72) / 2.0;
             content.extend(format!("BT\n0.2 0.2 0.2 rg\n/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(size), n(x0 + (w - tw) / 2.0), n(ty)).bytes());
             content.extend(literal(&win_ansi(l)));

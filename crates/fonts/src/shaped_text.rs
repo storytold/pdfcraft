@@ -353,10 +353,16 @@ pub fn fallback_appearance_lines(lines: &[String], thai: bool, latin: bool, font
 /// How far the Thai glyphs of `line` reach below and above its baseline, in em units; `None`
 /// without Thai, or with Thai the face can't draw.
 pub fn thai_reach(line: &str) -> Option<[f64; 2]> {
-    if !line.chars().any(is_thai) {
+    fallback_reach(line, true, false)
+}
+
+/// How far the glyphs [`fallback_pieces`] shapes in `line` reach below and above its baseline, in
+/// em units; `None` when it shapes none, or can't.
+pub fn fallback_reach(line: &str, thai: bool, latin: bool) -> Option<[f64; 2]> {
+    if !line.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c))) {
         return None;
     }
-    let pieces = thai_pieces(line).ok()?;
+    let pieces = fallback_pieces(line, thai, latin).ok()?;
     let mut reach: Option<[f64; 2]> = None;
     for c in clusters([pieces.as_slice()]) {
         for (id, [_, dy]) in &c.glyphs {
