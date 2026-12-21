@@ -1298,14 +1298,19 @@ impl Session {
             let doc = self.get(id).ok_or(EditError::NoDocument)?;
             doc.allows_form_filling() && !doc.allows_modification()
         };
+        // Nor may it set a timer there: the timer's script would run later, unchecked, as the
+        // document's own (googlarz on #9847). Refused now, while the run that set it is checked,
+        // so the document's other timers stay as they are.
+        let sets_timers = console && fill_only && {
+            let known = self.known_timers(id);
+            o.timers.iter().any(|t| !known.contains(&t.id))
+        };
         let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(changes_properties) {
             Err(EditError::NotPermitted("changes to the document"))
+        } else if sets_timers && !o.execution_refused {
+            Err(EditError::NotPermitted("timers from input the caller supplies"))
         } else {
-            // Timers this run sets are held to the same rule when they fire (googlarz on #9847).
-            self.hold_new_timers(id, console);
-            let applied = self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields));
-            self.hold_new_timers(id, false);
-            applied
+            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
         };
         if discard || result.is_err() {
             self.invalidate_javascript(id);
