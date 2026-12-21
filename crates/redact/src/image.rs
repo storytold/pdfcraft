@@ -258,12 +258,6 @@ const MASKS: [&[u8]; 2] = [b"SMask", b"Mask"];
 /// removes it).
 #[allow(clippy::result_unit_err)]
 pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Cleared>, ()> {
-    // Data in another file (`/F`) stays named by the copy, and a reader that follows it draws
-    // that file's samples, not the cleared ones: no picture with a mask is kept on such data.
-    // A null mask entry counts here too: such an image was removed before masks were cleared.
-    if MASKS.iter().any(|k| s.dict.contains(k)) && data_elsewhere(doc, s) {
-        return Err(());
-    }
     let Some(image) = decode_and_clear(doc, s, ctm, rects, budget, false).ok_or(())? else { return Ok(None) };
     let mut masks = Vec::new();
     for key in MASKS {
@@ -443,15 +437,22 @@ fn decode_and_clear(
     if cleared == 0 {
         return Some(None);
     }
+    // A reader that follows `/F` draws the other file's samples, not these cleared ones (ISO
+    // 32000-2 §7.3.8.2), so a covered image whose data is elsewhere is removed whole, as the JPEG
+    // and JBIG2 paths do (#10616). One no mark covers was kept above.
+    if data_elsewhere(doc, s) {
+        return None;
+    }
     let mut dict = s.dict.clone();
-    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates"] {
+    // The image's own XMP packet describes the image as it was, and may carry a thumbnail of it
+    // (`xmp:Thumbnails`): the copy doesn't keep it, so a full save leaves it out with the
+    // original, as when the image is removed whole (#7981).
+    for key in [b"Length".as_slice(), b"DecodeParms", b"DP", b"Alternates", b"Metadata"] {
         dict.remove(key);
     }
-    if !data_elsewhere(doc, s) {
-        // Parameters for data in another file mean nothing without `/F`, but may name a dictionary.
-        dict.remove(b"FFilter");
-        dict.remove(b"FDecodeParms");
-    }
+    // Parameters for data in another file mean nothing without `/F`, but may name a dictionary.
+    dict.remove(b"FFilter");
+    dict.remove(b"FDecodeParms");
     Some(Some(smallest(dict, &data, w, h, ncomp == 1 && bpc == 1, is_jbig2)))
 }
 

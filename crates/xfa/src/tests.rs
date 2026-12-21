@@ -343,7 +343,7 @@ fn embedded_text_shows_each_instances_data() {
 </pageArea></pageSet>
 <subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
  <field name="amount" id="amount" presence="hidden" w="1in" h="0.2in"><ui><textEdit/></ui><value><text>none</text></value></field>
- <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/></ui><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
+ <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/><picture>date{{DD/MM/YYYY}}</picture></ui><value><date>20261109</date></value><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
 </subform>
@@ -364,10 +364,16 @@ fn embedded_text_shows_each_instances_data() {
     let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
     let all: Vec<String> = form.pages.iter().flat_map(texts).collect();
     let joined = all.join(" | ");
-    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Picks A"] {
+    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Due 11/09/2026", "Picks A"] {
         assert!(joined.contains(want), "{want} in {joined}");
     }
     assert!(joined.contains('B'), "both picks: {joined}");
+
+    // Without a datasets packet, every row shows the template's default through its display
+    // picture too.
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    let joined = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join(" | ");
+    assert_eq!(joined.matches("Due 11/09/2026").count(), 3, "{joined}");
 }
 
 #[test]
@@ -859,6 +865,54 @@ fn form_text_the_standard_fonts_cannot_draw_is_reported() {
     let latin = xdp.replace("申请表", "Application").replace("签名", "Signature");
     let mut doc = Document::open(Arc::new(shell(&latin))).unwrap();
     assert!(!render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("standard fonts")));
+}
+
+/// Thai in a dynamic form's own text is drawn from the Thai face, as PdfCraft's other text is:
+/// Type 3 glyphs with a ToUnicode map beside the standard font, with no `?` and no warning. A
+/// Thai sentence longer than its box breaks between letters, never before a vowel or tone mark.
+/// A build without a Thai face reports the text, as any text the standard fonts can't draw.
+#[test]
+fn thai_form_text_is_drawn_from_the_thai_face() {
+    let sentence = "กรุณากรอกข้อมูลให้ครบถ้วนก่อนยื่นคำร้อง";
+    let xdp = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<draw w="3in" h="0.3in"><value><text>ชื่อ Name น้ำ</text></value></draw><draw w="0.6in" h="2in"><value><text>{sentence}</text></value></draw>
+</subform></template></xdp:xdp>"##
+    );
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let warned = report.warnings.iter().any(|w| w.contains("standard fonts can't draw"));
+    if pdfcraft_fonts::document_thai_font().is_none() {
+        assert!(warned, "{:?}", report.warnings);
+        return;
+    }
+    assert!(!warned, "{:?}", report.warnings);
+    let root = doc.get(doc.root().unwrap());
+    let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
+    let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
+    let page = doc.resolve(&kid).as_dict().unwrap().clone();
+    let contents = doc.resolve(page.get(b"Contents").unwrap());
+    let Object::Stream(c) = &*contents else { panic!("a content stream") };
+    let ops = String::from_utf8_lossy(&c.decoded().unwrap()).into_owned();
+    assert!(ops.contains("/PCTh") && ops.contains("Name") && !ops.contains("(?"), "{ops}");
+    let res = doc.resolve(page.get(b"Resources").unwrap());
+    let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap()).as_dict().unwrap().clone();
+    let thai: Vec<Dict> = fonts.iter().filter(|(k, _)| k.starts_with(b"PCTh")).map(|(_, v)| doc.resolve(v).as_dict().unwrap().clone()).collect();
+    assert_eq!(thai.len(), 1, "one set of Thai fonts for the page");
+    assert_eq!(thai[0].name(b"Subtype"), Some(&b"Type3"[..]));
+    let Object::Stream(map) = &*doc.resolve(thai[0].get(b"ToUnicode").unwrap()) else { panic!("a ToUnicode stream") };
+    let mapped = String::from_utf8_lossy(&map.decoded().unwrap()).into_owned();
+    // น้ำ copies as typed.
+    assert!(mapped.contains("<0E190E490E33>"), "{mapped}");
+    // The sentence is laid out over several lines, each starting on a letter.
+    let form = layout_xml(&xdp).unwrap();
+    let lines: Vec<String> = texts(&form.pages[0]).into_iter().filter(|t| !t.contains("Name")).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(lines.concat(), sentence);
+    assert!(lines.iter().all(|l| !l.starts_with(pdfcraft_fonts::shaped_text::joins_previous)), "{lines:?}");
+    // Nor does one end on a leading vowel (เ แ โ ใ ไ), which is written before its consonant.
+    assert!(lines.iter().all(|l| !l.ends_with(|c: char| ('\u{0E40}'..='\u{0E44}').contains(&c))), "{lines:?}");
 }
 
 /// A template whose page shows objects only on screen (`relevant="-print"`), only in print
@@ -2393,14 +2447,18 @@ fn data_instances_are_added_and_removed_in_the_packet() {
     // Remove the second row: the third's value moves up.
     let mut second = parent.clone();
     second.push(("row".into(), 1));
-    assert!(remove_data_instance(&mut doc, &second).unwrap().written);
+    let removal = remove_data_instance(&mut doc, &second).unwrap();
+    assert!(removal.written);
+    assert_eq!(removal.removed, [second]);
     let data = crate::script::data_of(&doc).unwrap();
     assert_eq!(data.count(&parent, "row"), 3);
     assert_eq!(data.text_at(&p), None, "the row holding 42 is gone");
     // Removing what isn't there is nothing.
     let mut tenth = parent.clone();
     tenth.push(("row".into(), 9));
-    assert!(!remove_data_instance(&mut doc, &tenth).unwrap().written);
+    let skipped = remove_data_instance(&mut doc, &tenth).unwrap();
+    assert!(!skipped.written);
+    assert!(skipped.removed.is_empty());
     // The layout follows the data: three rows of fields.
     let (tpl, _) = parse(&scripted_template()).unwrap();
     rerender(&mut doc, &tpl).unwrap();
@@ -4954,6 +5012,48 @@ fn data_exports_as_datasets_xml_or_an_xdp_and_imports_from_any_of_them() {
     render_into(&mut doc).unwrap();
     import_data(&mut doc, "<form><page1><country>FR</country></page1></form>", Some("form"), None).unwrap();
     assert_eq!(crate::data_of(&doc).unwrap().text_at(&som_to_path("form[0].page1[0].country[0]")), Some("FR"));
+}
+
+#[test]
+fn bare_namespaced_data_imports_by_its_local_root_name() {
+    use crate::data::{export_data, import_data, parse_data_file};
+    const NS: &str = "urn:example:invoice";
+    for incoming in [
+        r#"<inv:form xmlns:inv="urn:example:invoice"><inv:page1><inv:country>CA</inv:country></inv:page1></inv:form>"#,
+        r#"<form xmlns="urn:example:invoice"><page1><country>CA</country></page1></form>"#,
+    ] {
+        let template = fields_template("<form><page1><country>JP</country></page1></form>");
+        let mut doc = Document::open(Arc::new(shell(&template))).unwrap();
+        render_into(&mut doc).unwrap();
+        import_data(&mut doc, incoming, Some("form"), None).unwrap();
+        let (tpl, _) = parse(&template).unwrap();
+        rerender(&mut doc, &tpl).unwrap();
+        let (_, country) = pdfcraft_forms_free_fields(&doc).into_iter().find(|(name, _)| name == "country").unwrap();
+        assert_eq!(country.get(b"V").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("CA"));
+        crate::write_data_value(&mut doc, &som_to_path("form[0].page1[0].country[0]"), "MX").unwrap();
+        // Namespace URI and local name survive import, an edit and export, regardless of prefix.
+        let exported = export_data(&doc, false, "invoice.pdf").unwrap();
+        let nodes = parse_data_file(&exported, Some("form")).unwrap();
+        let root = &nodes[0];
+        let page = &root.children[0];
+        let country = &page.children[0];
+        for (node, name) in [(root, "form"), (page, "page1"), (country, "country")] {
+            assert_eq!(node.ns.as_deref(), Some(NS));
+            assert_eq!(node.name, name);
+        }
+        assert_eq!(country.text, "MX");
+        assert!(parse_data_file(incoming, Some("another")).is_err());
+        assert!(parse_data_file(incoming, None).is_err());
+    }
+}
+
+#[test]
+fn a_foreign_xdp_local_name_is_bare_data_only_when_it_matches_the_form() {
+    let input = r#"<d:xdp xmlns:d="urn:example:data"><datasets><data><wrong/></data></datasets></d:xdp>"#;
+    let nodes = crate::parse_data_file(input, Some("xdp")).unwrap();
+    assert_eq!(nodes[0].name, "xdp");
+    assert_eq!(nodes[0].ns.as_deref(), Some("urn:example:data"));
+    assert!(crate::parse_data_file(input, Some("form")).is_err());
 }
 
 const XFA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";

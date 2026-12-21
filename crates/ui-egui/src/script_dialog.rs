@@ -13,7 +13,7 @@ use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use pdfcraft_engine::{
     DocId,
-    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, PendingScript, Prompt as ScriptPrompt},
+    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, Outcome, PendingScript, Prompt as ScriptPrompt},
 };
 use std::borrow::Cow;
 use std::sync::mpsc::{Sender, TryRecvError};
@@ -432,13 +432,7 @@ impl PdfCraftApp {
                             {
                                 self.views[i].document_changed(ctx, &info);
                             }
-                            let mut out = JsOutput {
-                                alerts: Vec::new(),
-                                console: out.console,
-                                requests: out.requests,
-                                errors: out.error.into_iter().chain(out.doc_errors).collect(),
-                                doc_errors: Vec::new(),
-                            };
+                            let mut out = click_output(out);
                             // What the click's changes set off (calculations, validations) is part of the same
                             // click, after it: one failure notice for both.
                             self.append_set_off_output(id, &mut out);
@@ -459,6 +453,39 @@ impl PdfCraftApp {
         // Input events wake egui immediately; idle prompts only need a coarse timeout check.
         frame::request_repaint_after(ctx, if pending.dialog.is_some() { 1.0 } else { 0.016 });
         self.script_pending = Some(pending);
+    }
+}
+
+/// The output of a finished click script. Document-script errors stay in `errors` (the console shows them) and are
+/// also named in `doc_errors`, so the failure notice leaves them to the document-script notice.
+fn click_output(out: Outcome) -> JsOutput {
+    JsOutput {
+        alerts: Vec::new(),
+        console: out.console,
+        requests: out.requests,
+        errors: out.error.into_iter().chain(out.doc_errors.iter().cloned()).collect(),
+        doc_errors: out.doc_errors,
+    }
+}
+
+#[cfg(test)]
+mod click_output_tests {
+    use super::*;
+
+    /// A click whose document script throws gets the document-script notice, not the click's failure notice, and the
+    /// console still shows the error.
+    #[test]
+    fn a_clicks_document_script_error_gets_the_document_script_notice() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.active_ids().unwrap().1;
+        let detail = "document script 1: TypeError: boom";
+        app.handle_js(&ctx, id, click_output(Outcome { doc_errors: vec![detail.into()], ..Default::default() }));
+        assert!(app.script_failure.is_none(), "a document script's error gets no failure notice");
+        assert!(app.script_messages.iter().any(|m| m.text.contains(detail)), "{:?}", app.script_messages);
+        assert!(app.js_console.log.iter().any(|l| l.contains(detail)), "{:?}", app.js_console.log);
     }
 }
 
@@ -566,7 +593,7 @@ mod review13_ui_tests {
         let ctx = &egui::Context::default();
         for request in ["", "app.execMenuItem('SaveAs');", "print();"] {
             let saved = PathBuf::from("/scripted/source.pdf");
-            let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![saved.clone()])]));
+            let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: saved.clone(), file_type: None }]));
             let (mut app, old) = app_over(ctx, files.clone());
             app.views.iter_mut().find(|v| v.id == old).unwrap().view.current = 1;
             let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
@@ -583,11 +610,16 @@ mod review13_ui_tests {
             app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT + 1);
             app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None);
             let ctx = egui::Context::default();
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while app.script_pending.is_some() && Instant::now() < deadline {
-                app.poll_script_dialog(&ctx);
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // Wait for the real worker, then deliver its event to a single UI pass. The test
+            // covers completion routing; worker scheduling must not trigger the UI's timeout.
+            let pending = app.script_pending.as_mut().expect("script started");
+            let event = pending.run.receiver.recv_timeout(Duration::from_secs(60)).expect("script worker completed");
+            assert!(matches!(event, InteractiveEvent::Complete(_)), "this script has no prompts");
+            let (send, receive) = std::sync::mpsc::channel();
+            send.send(event).expect("completion queued");
+            pending.run.receiver = receive;
+            pending.started = Instant::now();
+            app.poll_script_dialog(&ctx);
             assert!(app.script_pending.is_none());
             assert_eq!(
                 app.session.run_javascript(old, "comparisonKept", None).unwrap().result.as_deref(),

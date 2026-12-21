@@ -4176,6 +4176,67 @@ fn page_duplicate_at_inserts_the_copies_there() {
 }
 
 #[test]
+fn scaling_pages_to_a_size_through_tools() {
+    let dir = workdir("scale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let width = |a: &mut Automation, page: u64| {
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": format!("Page {page}") }));
+        let r = found["matches"][0]["rects"][0].as_array().unwrap().clone();
+        r[2].as_f64().unwrap() - r[0].as_f64().unwrap()
+    };
+    let before = width(&mut a, 1);
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [1], "width": 400, "height": 600 }));
+    assert_eq!(r["page_sizes"][0], json!([400.0, 600.0]), "the page takes the size asked for");
+    assert_eq!(r["page_sizes"][1], json!([200.0, 300.0]), "other pages are untouched");
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("escape the scaling") && notes.contains("Thumbnails"), "the limits are told: {notes}");
+    assert!(width(&mut a, 1) > before * 1.5, "the text grows with the page");
+    assert_eq!(page_text(&mut a, doc)[0], "Page 1");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert!((width(&mut a, 1) - before).abs() < 0.5, "undo puts it back");
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 600, "height": 400 }));
+    assert_eq!(r["page_sizes"][2], json!([400.0, 600.0]), "the size turns to the page's own orientation");
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [2], "width": 300, "height": 200, "orientation": "exact", "mode": "fill" }));
+    assert_eq!(r["page_sizes"][1], json!([300.0, 200.0]));
+    for bad in [
+        json!({ "doc": doc, "width": 0, "height": 100 }),
+        json!({ "doc": doc, "width": 100 }),
+        json!({ "doc": doc, "width": 100, "height": 100, "mode": "stretch" }),
+    ] {
+        assert!(matches!(a.call("page_scale", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+}
+
+/// A page with /UserUnit takes sizes past 14400 points, as the engine allows, and the result lists
+/// the repairs the scaling wrote (a geospatial measure left as it was).
+#[test]
+fn page_scale_takes_user_unit_sizes_and_returns_its_repairs() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-unit");
+    let mut d = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&d, 0).unwrap().obj;
+    let mut geo = pdfcraft_cos::Dict::default();
+    geo.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+    geo.set(b"Subtype".to_vec(), Object::Name(b"GEO".to_vec()));
+    let mut vp = pdfcraft_cos::Dict::default();
+    vp.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+    vp.set(b"Measure".to_vec(), Object::Dict(geo));
+    d.update_dict(page, |p| {
+        p.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        p.set(b"VP".to_vec(), Object::Array(vec![Object::Dict(vp)]));
+    })
+    .unwrap();
+    std::fs::write(dir.join("unit.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "unit.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 20000, "height": 20000, "orientation": "exact" }));
+    let repairs = r["repairs"].as_array().unwrap();
+    assert!(repairs.iter().any(|l| l.as_str().unwrap().contains("geospatial")), "{r}");
+}
+
+#[test]
 fn duplicate_before_runs_as_a_command_only_with_a_position() {
     let dir = workdir("duplicate-before-command");
     let mut a = auto(&dir);
@@ -5404,7 +5465,8 @@ fn superscript_and_subscript_through_tools() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     let paragraph =
         |a: &mut Automation| ok(a, "text_paragraphs", json!({ "doc": doc, "page": 2 }))["paragraphs"][0]["text"].as_str().unwrap().to_string();
-    let script = |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range });
+    let script =
+        |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range, "mode": "characters" });
     // "Page 2": the 2 is byte 5.
     let r = ok(&mut a, "text_script", script("superscript", json!([5, 6])));
     assert_eq!((r["script"].as_str(), r["paragraph"]["text"].as_str()), (Some("superscript"), Some("Page ²")), "{r}");
@@ -6548,6 +6610,50 @@ fn replacing_pages_through_tools() {
     );
 }
 
+/// Replacing a page of a form with a page from another file whose hidden fields reuse the form's
+/// names (one with a widget on no page, one with no widget at all) leaves the form as it was,
+/// in the document, after saving and in exported data (#7920).
+#[test]
+fn replacing_pages_adds_no_field_from_the_replacement_file_through_tools() {
+    let dir = workdir("replace-fields");
+    let form = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (42) /Rect [10 10 90 30] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Payee) /V (user-value) /Rect [10 40 90 60] /P 3 0 R >>",
+    ]);
+    let replacement = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] /Zzz 7 0 R >>",
+        "<< /FT /Tx /T (Payee) /V (replacement-value) /Kids [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 40 90 60] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 0 0] >>",
+        "<< /FT /Tx /T (Total) /V (999) >>",
+    ]);
+    std::fs::write(dir.join("form.pdf"), form).unwrap();
+    std::fs::write(dir.join("replacement.pdf"), replacement).unwrap();
+    let mut a = auto(&dir);
+    let fields = |a: &mut Automation, doc: u64| -> Vec<(String, Value, Value)> {
+        let list = ok(a, "form_fields", json!({ "doc": doc }));
+        list["fields"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap().to_owned(), f["value"].clone(), f["page"].clone())).collect()
+    };
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let before = fields(&mut a, doc);
+    assert_eq!(before.len(), 2, "{before:?}");
+    ok(&mut a, "page_replace", json!({ "doc": doc, "pages": [2], "path": "replacement.pdf" }));
+    assert_eq!(fields(&mut a, doc), before, "the form has the same fields, with the same values");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out.pdf" }));
+    let saved = ok(&mut a, "doc_open", json!({ "path": "out.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(fields(&mut a, saved), before, "and so does the saved file");
+    ok(&mut a, "doc_export_data", json!({ "doc": saved, "path": "data.txt", "what": "fields" }));
+    let data = std::fs::read_to_string(dir.join("data.txt")).unwrap();
+    assert!(data.contains("42") && data.contains("user-value"), "{data}");
+    assert!(!data.contains("999") && !data.contains("replacement-value"), "{data}");
+}
+
 #[test]
 fn preparing_a_form_through_tools() {
     let dir = workdir("prepare");
@@ -7300,6 +7406,27 @@ fn auditing_faux_redactions_through_tools() {
     // A clean document audits clean.
     let clean = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     assert_eq!(ok(&mut a, "doc_audit_redactions", json!({ "doc": clean }))["count"], 0);
+}
+
+/// #9975: covers whose finite edges exceed f32 or the f32 x100 rounding used for display still
+/// report four finite, ordered page-edge coordinates through the automation tool.
+#[test]
+fn auditing_huge_finite_cover_edges_reports_finite_rect() {
+    let dir = workdir("faux-redaction-huge-finite");
+    let cases =
+        [("huge.pdf", "q 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q"), ("rounding.pdf", "q 4e36 0 0 1 0 0 cm 0 690 1 30 re f Q")];
+    let mut a = auto(&dir);
+    for (name, cover) in cases {
+        let body = format!("BT /F1 24 Tf 100 700 Td (SAMPLE) Tj ET\n0 g\n{cover}");
+        std::fs::write(dir.join(name), helvetica_page(&body)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "doc_audit_redactions", json!({ "doc": doc }));
+        assert_eq!(r["count"], 1, "{name}: {r}");
+        let rect = r["findings"][0]["rect"].as_array().expect("rect array");
+        assert_eq!(rect.len(), 4, "{name}: {r}");
+        assert!(rect.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{name}: finite numbers: {r}");
+        assert_eq!(r["findings"][0]["rect"], json!([0.0, 72.0, 612.0, 102.0]), "{name}: {r}");
+    }
 }
 
 /// An applied redaction at the end of a line leaves the words before it, then a gap the text
@@ -13753,6 +13880,44 @@ fn table_pdf() -> Vec<u8> {
     ])
 }
 
+/// #7867: a stale widget appearance can differ from what the viewer draws.
+#[test]
+fn text_extract_reads_displayed_form_text() {
+    let dir = workdir("displayed-form-text");
+    let stored = "BT /Helv 12 Tf 2 10 Td (OLD MARK) Tj ET\n";
+    let appearance = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 180 30] /Resources << /Font << /Helv 6 0 R >> >> /Length {} >>\nstream\n{stored}endstream",
+        stored.len()
+    );
+    let mut a = auto(&dir);
+    for (flag, expected) in [("false", "OLD MARK"), ("true", "NEW LABEL")] {
+        let form = format!("<< /Fields [5 0 R] /NeedAppearances {flag} /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>");
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R] >>",
+            &form,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (label) /V (NEW LABEL) /Rect [20 200 200 230] /F 4 /P 3 0 R /AP << /N 7 0 R >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            &appearance,
+        ]);
+        let path = format!("form-{flag}.pdf");
+        std::fs::write(dir.join(&path), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        // Interleave the two tools: Find continues to read the stored glyphs, even with
+        // the display extraction cached for this same page.
+        for _ in 0..2 {
+            let found = ok(&mut a, "text_find", json!({ "doc": doc, "query": "OLD MARK" }));
+            assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+            assert_eq!(page_text(&mut a, doc), [expected], "NeedAppearances = {flag}");
+            let html = ok(&mut a, "text_extract", json!({ "doc": doc, "format": "html" }));
+            let page = &html["pages"][0];
+            assert_eq!(page["text"], expected);
+            assert!(page["html"].as_str().unwrap().contains(expected), "{page}");
+        }
+    }
+}
+
 /// Issue #740: `text_extract` with `rect` takes what Column select takes, in the displayed-page
 /// coordinates `text_find` reports, on upright and turned pages alike.
 #[test]
@@ -16690,7 +16855,7 @@ fn mixed_script_tools_normalize_but_undo_restores_the_exact_mixture() {
             |a: &mut Automation| ok(a, "text_paragraphs", json!({"doc":doc,"page":1}))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
         assert_eq!(paragraph(&mut a), mixed);
         let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
-        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script});
+        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script,"mode":"characters"});
         let once = ok(&mut a, "text_script", args.clone());
         assert_eq!(once["paragraph"]["text"], uniform);
         assert_eq!(paragraph(&mut a), uniform);
@@ -17576,4 +17741,69 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     let image_page = size(&mut a, doc_mixed, last);
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
+}
+
+/// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
+/// scale and the existing one that matches; reusing it points the scaled page there, a scale that
+/// doesn't match is refused, and one undo restores both pages.
+#[test]
+fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-shared");
+    let mut d = Document::open(Arc::new(fixture(2))).unwrap();
+    let measure = |d: &mut Document, c: f64| {
+        let format = |u: &str, c: f64| {
+            let mut f = Dict::default();
+            f.set(b"U".to_vec(), pdfcraft_cos::PdfString::text(u));
+            f.set(b"C".to_vec(), Object::Real(c));
+            Object::Array(vec![Object::Dict(f)])
+        };
+        let mut m = Dict::default();
+        m.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+        m.set(b"Subtype".to_vec(), Object::Name(b"RL".to_vec()));
+        m.set(b"X".to_vec(), format("ft", c));
+        m.set(b"D".to_vec(), format("ft", 1.0));
+        m.set(b"A".to_vec(), format("sq ft", 1.0));
+        d.add(Object::Dict(m))
+    };
+    let (shared, half, third) = (measure(&mut d, 1.0), measure(&mut d, 2.0), measure(&mut d, 3.0));
+    let vp = |m| {
+        let mut v = Dict::default();
+        v.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+        v.set(b"Measure".to_vec(), Object::Ref(m));
+        Object::Dict(v)
+    };
+    let (p1, p2) = (pdfcraft_model::page_at(&d, 0).unwrap().obj, pdfcraft_model::page_at(&d, 1).unwrap().obj);
+    d.update_dict(p1, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared)]))).unwrap();
+    d.update_dict(p2, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared), vp(half), vp(third)]))).unwrap();
+    std::fs::write(dir.join("shared.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "shared.pdf" }))["doc"].as_u64().unwrap();
+    // The fixture's pages are 200×300: halving the first.
+    let size = json!({ "doc": doc, "pages": [1], "width": 100, "height": 150 });
+    let listed = ok(&mut a, "page_scale_shared_measures", size.clone());
+    // Saving numbers the objects afresh, so the references are the ones the query gives.
+    assert_eq!(listed["count"], 1, "{listed}");
+    let found = &listed["shared"][0];
+    let (shared, half) = (found["measure"].clone(), found["matches"][0]["measure"].clone());
+    assert_eq!((&found["scaled_pages"], &found["kept_pages"], &found["scale"]), (&json!([1]), &json!([2]), &json!(0.5)));
+    assert_eq!(found["matches"].as_array().map(Vec::len), Some(1), "only the 1 pt = 2 ft scale matches: {listed}");
+    assert_eq!(found["matches"][0]["pages"], json!([2]));
+    let mut wrong = size.clone();
+    wrong["shared_measures"] = json!([{ "measure": shared, "use": shared }]);
+    assert!(a.call("page_scale", &wrong).is_err(), "a scale that doesn't match is refused");
+    for bad in [json!("copy"), json!([{ "measure": shared }]), json!([{ "measure": [1], "use": half }])] {
+        let mut call = size.clone();
+        call["shared_measures"] = bad.clone();
+        assert!(matches!(a.call("page_scale", &call), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    let mut reuse = size.clone();
+    reuse["shared_measures"] = json!([{ "measure": shared, "use": half }]);
+    ok(&mut a, "page_scale", reuse);
+    let after = ok(&mut a, "page_scale_shared_measures", json!({ "doc": doc, "pages": [1], "width": 50, "height": 75 }));
+    assert_eq!(after["shared"][0]["measure"], half, "the scaled page now uses the matching scale: {after}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    let undone = ok(&mut a, "page_scale_shared_measures", size);
+    assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }

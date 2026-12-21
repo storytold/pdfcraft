@@ -121,6 +121,18 @@ pub(crate) fn set_props_object(doc: &mut Document, name: &str, object: ObjRef, p
     set_props_target(doc, name, Some(object), props)
 }
 
+/// A kid widget's own `/Q` overrides its field's, and the drawing reads it first, so the widgets of `f` that have one
+/// take the field's new alignment `q`, when one is set, too (#10370).
+fn align_own_widgets(doc: &mut Document, f: &Field, q: Option<i64>) -> Result<(), FormError> {
+    let Some(q) = q else { return Ok(()) };
+    for w in &f.widgets {
+        if w.obj != f.obj && doc.get(w.obj).as_dict().is_some_and(|d| d.get(b"Q").is_some()) {
+            doc.update_dict(w.obj, |d| d.set(b"Q".to_vec(), Object::Int(q)))?;
+        }
+    }
+    Ok(())
+}
+
 fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
@@ -307,6 +319,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             d.set(b"DA".to_vec(), PdfString::literal(new_da.clone().into_bytes()));
         }
     })?;
+    align_own_widgets(doc, &f, props.quadding)?;
     if props.appearance.is_some() || (props.font_size.is_some() && props.look.is_none()) {
         let patch = &props.appearance.unwrap_or_default();
         for w in &f.widgets {
