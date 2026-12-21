@@ -376,9 +376,8 @@ fn composite_outlines_and_glyphless(
 
 /// A simple font with no `/Widths` is drawn (and found by text search) with its embedded
 /// program's own advances, so measure with them too; a standard-14 guess from the name can be
-/// wider and leave the end of a line outside a redaction mark (#2130). The glyph is looked up
-/// the way the renderer does: the encoding's character in the Unicode cmap, else the code itself
-/// (as in a symbolic cmap), else `.notdef`. Only sfnt programs are read; others keep the guess.
+/// wider and leave the end of a line outside a redaction mark (#2130). The glyph is the one
+/// [`simple_glyph`] finds, else `.notdef`. Only sfnt programs are read; others keep the guess.
 fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Reads<'_>) {
     use skrifa::instance::{LocationRef, Size};
     use skrifa::{GlyphId, MetadataProvider as _, raw::TableProvider as _};
@@ -420,6 +419,8 @@ fn has_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap) -> bool {
 /// Prefer the encoding's character in the Unicode cmap. In a non-symbolic font, the
 /// Macintosh Roman subtable takes the character's Mac Roman code, not the PDF byte:
 /// WinAnsi 0xE9 (é) is Mac Roman 0x8E, whereas Mac Roman 0xE9 is È.
+/// `code` itself, also at 0xF000, 0xF100 and 0xF200, is tried last: only in a Windows
+/// Symbol (3, 0) table after a Mac Roman lookup, else in any table.
 fn simple_glyph(
     charmap: &skrifa::charmap::Charmap,
     cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
