@@ -571,17 +571,22 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if had_action {
             report.actions_dropped.push(text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string()));
         }
-        // PdfCraft draws redaction marks and count markers itself (see `place`).
-        if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice()))
-            || pdfcraft_annot::count::symbol(&fdf, &src).is_some()
-        {
+        // PdfCraft draws redactions itself. Hold a count stamp's /AP until its copied dictionary
+        // shows whether PdfCraft may redraw it in the destination document.
+        if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
             src.remove(b"AP");
         }
+        let count_ap = pdfcraft_annot::count::symbol(&fdf, &src).and_then(|_| src.remove(b"AP"));
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();
         let mut target = DeepTarget { doc: &mut *doc, streams: std::mem::take(&mut copied_streams) };
-        let copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget);
+        let mut copy = deep(&fdf, &mut target, &Object::Dict(src), 0, &mut path, &mut budget)?;
+        if let Object::Dict(d) = &mut copy
+            && let Some(ap) = count_ap.filter(|_| !pdfcraft_annot::count::may_redraw_imported(target.doc, d))
+        {
+            d.set(b"AP".to_vec(), deep(&fdf, &mut target, &ap, 1, &mut path, &mut budget)?);
+        }
         copied_streams = target.streams;
-        let Object::Dict(mut d) = copy? else { continue };
+        let Object::Dict(mut d) = copy else { continue };
         let Some(page) = d.get(b"Page").and_then(Object::as_int).and_then(|p| usize::try_from(p).ok()).and_then(|p| pages.get(p).copied()) else {
             continue;
         };

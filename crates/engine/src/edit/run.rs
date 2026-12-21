@@ -401,6 +401,13 @@ pub(crate) struct EditCtx {
 }
 
 impl EditCtx {
+    fn redraw_counts_after_page_edit(&self, doc: &mut pdfcraft_cos::Document, pages: &[usize]) -> Result<(), EditError> {
+        if self.permissions.as_ref().is_none_or(|p| p.annotate()) {
+            pdfcraft_annot::count::redraw_on_pages(doc, Some(pages), |marker| !marker.locked)?;
+        }
+        Ok(())
+    }
+
     /// The field highlight (`app.runtimeHighlight`) the edit's next script reads: the field
     /// scripts' runner holds it while there is one (its scripts change it there), else the edit.
     pub(crate) fn highlight(&self) -> bool {
@@ -680,7 +687,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
     match edit {
         Edit::RotatePages { pages, degrees } => {
             pdfcraft_organize::rotate_pages(doc, pages, *degrees)?;
-            pdfcraft_annot::count::redraw_on_pages(doc, Some(pages), |_| true)?;
+            cx.redraw_counts_after_page_edit(doc, pages)?;
         }
         Edit::DeletePages { pages } => pdfcraft_organize::delete_pages(doc, pages)?,
         Edit::MovePages { pages, to } => pdfcraft_organize::move_pages(doc, pages, *to)?,
@@ -707,7 +714,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::ReplacePages { pages, name, bytes, src_pages } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
-            pdfcraft_annot::count::redraw_on_pages(doc, Some(pages), |_| true)?;
+            cx.redraw_counts_after_page_edit(doc, pages)?;
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
         Edit::ScalePages { pages, request } => {

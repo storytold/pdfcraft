@@ -49,6 +49,11 @@ fn stored_page_annots(a: &Automation, doc: &Value) -> (pdfcraft_cos::Document, V
     (stored, entries)
 }
 
+fn stored_appearance(a: &Automation, doc: &Value, index: usize) -> pdfcraft_cos::Object {
+    let (stored, entries) = stored_page_annots(a, doc);
+    stored.resolve(&entries[index]).as_dict().unwrap().get(b"AP").unwrap().clone()
+}
+
 fn ink(img: &(usize, Vec<u8>), x: usize, y: usize) -> bool {
     let i = (y * img.0 + x) * 4;
     img.1[i..i + 3].iter().any(|c| *c < 240)
@@ -661,6 +666,7 @@ fn count_markers_stay_upright_when_their_page_rotates() {
     let doc = plan(&mut a, 1);
     let added = call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[50,50],[110,80]],"symbol":"triangle","size":24}));
     call(&mut a, "comment_lock", json!({"doc":doc,"page":1,"index":added["markers"][1]["index"]}));
+    let locked_appearance = stored_appearance(&a, &doc, 1);
     let before = list(&mut a, &doc);
     for (degrees, centres) in [(90, [(130, 50), (100, 110)]), (270, [(50, 150), (80, 90)])] {
         call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":degrees}));
@@ -671,12 +677,99 @@ fn count_markers_stay_upright_when_their_page_rotates() {
             let at = &turned[0]["markers"][i]["at"];
             assert!((at[0].as_f64().unwrap() - x as f64).abs() < 0.01);
             assert!((at[1].as_f64().unwrap() - y as f64).abs() < 0.01);
-            assert_triangle_up(&mut a, &doc, 1, x, y);
         }
+        assert_eq!(stored_appearance(&a, &doc, 1), locked_appearance, "rotation rewrote a locked marker's appearance");
+        let (x, y) = centres[0];
+        assert_triangle_up(&mut a, &doc, 1, x, y);
         call(&mut a, "edit_undo", json!({"doc":doc}));
         assert_eq!(list(&mut a, &doc), before);
         assert_triangle_up(&mut a, &doc, 1, 50, 50);
         assert_triangle_up(&mut a, &doc, 1, 110, 80);
+    }
+}
+
+#[test]
+fn count_page_rotation_without_annotation_permission_keeps_the_marker_appearance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = plan(&mut a, 1);
+    call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[50,50]],"symbol":"triangle","size":24}));
+    call(&mut a, "doc_protect", json!({"doc":doc,"permissions_password":"boss","changes":"pages"}));
+    call(&mut a, "doc_save", json!({"doc":doc,"path":"restricted.pdf"}));
+
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = call(&mut a, "doc_open", json!({"path":"restricted.pdf"}))["doc"].clone();
+    let info = call(&mut a, "doc_info", json!({"doc":doc}));
+    assert_eq!(info["security"]["assemble"], true);
+    assert_eq!(info["security"]["annotate"], false);
+    let before = stored_appearance(&a, &doc, 0);
+
+    call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":90}));
+    assert_eq!(stored_appearance(&a, &doc, 0), before, "rotation rewrote a marker's appearance without annotation permission");
+}
+
+#[test]
+fn count_page_rotation_keeps_the_appearance_of_a_marker_whose_border_style_it_cannot_draw() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    // The cloudy border is given by reference: read as written, PdfCraft can't draw it either.
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Stamp /Rect [38 38 62 62] /Name /PCCountTriangle /Subj (Door) /BE 4 0 R /AP << /N 5 0 R >> >>] >>",
+            "<< /S /C /I 1 >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 24 24] /Length 3 >>\nstream\nq Q\nendstream",
+        ],
+    );
+    let before = stored_appearance(&a, &doc, 0);
+
+    call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":90}));
+    assert_eq!(stored_appearance(&a, &doc, 0), before, "rotation drew over a marker's supplied appearance");
+}
+
+#[test]
+fn count_marker_without_an_appearance_shows_when_its_border_style_is_given_by_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [38 118 62 142] /Name /PCCountTriangle /Subj (Door) /C [1 0 0] /BE 5 0 R >>",
+            "<< /S /C /I 1 >>",
+        ],
+    );
+    assert_triangle_up(&mut a, &doc, 1, 50, 50);
+}
+
+#[test]
+fn count_markers_without_appearances_are_flattened_upright_on_a_turned_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Rotate 90 /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [38 38 62 62] /Name /PCCountTriangle /Subj (Door) /C [1 0 0] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [98 68 122 92] /Name /PCCountTriangle /Subj (Door) /C [1 0 0] >>",
+        ],
+    );
+    let markers = list(&mut a, &doc)[0]["markers"].clone();
+
+    call(&mut a, "doc_flatten", json!({"doc":doc,"fields":false}));
+    assert!(list(&mut a, &doc).as_array().unwrap().is_empty(), "flattened markers are page content");
+    for marker in markers.as_array().unwrap() {
+        let at = &marker["at"];
+        assert_triangle_up(&mut a, &doc, 1, at[0].as_f64().unwrap().round() as usize, at[1].as_f64().unwrap().round() as usize);
     }
 }
 
@@ -753,6 +846,87 @@ fn count_markers_imported_from_pdf_stay_upright_on_a_turned_page() {
     assert_triangle_up(&mut a, &dst, 1, 130, 50);
     call(&mut a, "edit_undo", json!({"doc":dst}));
     assert_eq!(list(&mut a, &dst), json!([]));
+}
+
+fn assert_count_import_without_annotation_permission_keeps_appearance(path: &str) {
+    use pdfcraft_cos::{Algorithm, Document, NewEncryption, Object, write_full};
+    use pdfcraft_engine::DocId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let src = plan(&mut a, 1);
+    let dst = plan(&mut a, 1);
+    call(&mut a, "count_add", json!({"doc":src,"page":1,"type":"Door","points":[[50,50]],"symbol":"triangle","size":24}));
+    if path.ends_with(".pdf") {
+        call(&mut a, "doc_save", json!({"doc":src,"path":path}));
+    } else {
+        call(&mut a, "doc_export_data", json!({"doc":src,"path":path,"what":"comments"}));
+    }
+    call(&mut a, "page_rotate", json!({"doc":dst,"pages":[1],"degrees":90}));
+    // Synthetic protection allowing document modification but withholding annotation (permission bit 6).
+    let bytes = a.session().get(DocId(dst.as_u64().unwrap())).unwrap().bytes.clone();
+    let mut restricted = Document::open(bytes).unwrap();
+    restricted
+        .set_encryption(&NewEncryption {
+            algorithm: Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: -1 ^ (1 << 5),
+            encrypt_metadata: true,
+            seed: [3; 32],
+        })
+        .unwrap();
+    std::fs::write(dir.path().join("restricted.pdf"), write_full(&restricted, &Default::default()).unwrap()).unwrap();
+    let dst = call(&mut a, "doc_open", json!({"path":"restricted.pdf"}))["doc"].clone();
+    let info = call(&mut a, "doc_info", json!({"doc":dst}));
+    assert_eq!(info["security"]["modify"], true);
+    assert_eq!(info["security"]["annotate"], false);
+
+    call(&mut a, "doc_import_data", json!({"doc":dst,"path":path}));
+
+    assert_eq!(list(&mut a, &dst)[0]["count"], 1);
+    let appearance = |doc| {
+        let (stored, entries) = stored_page_annots(&a, doc);
+        let marker = stored.resolve(&entries[0]);
+        let ap = stored.resolve(marker.as_dict().unwrap().get(b"AP").unwrap());
+        let normal = stored.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+        let Object::Stream(stream) = normal.as_ref() else { panic!("expected a stamp appearance stream") };
+        (stream.dict.get(b"Matrix").cloned(), stream.decoded().unwrap().to_vec())
+    };
+    assert_eq!(appearance(&dst), appearance(&src), "import rewrote the supplied appearance without annotation permission");
+}
+
+#[test]
+fn count_marker_xfdf_import_without_annotation_permission_keeps_its_appearance() {
+    assert_count_import_without_annotation_permission_keeps_appearance("count.xfdf");
+}
+
+#[test]
+fn count_marker_pdf_import_without_annotation_permission_keeps_its_appearance() {
+    assert_count_import_without_annotation_permission_keeps_appearance("count.pdf");
+}
+
+#[test]
+fn count_type_edit_names_the_page_of_an_undrawable_marker_before_changing_any_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Stamp /Rect [95 95 119 119] /Name /PCCountCircle /Subj (Door) /BE << /S /C /I 1 >> >>] >>",
+        ],
+    );
+    add(&mut a, &doc, 1, "Door", &[[50, 50]]);
+    let before = list(&mut a, &doc);
+
+    let error = a.call("count_type_edit", &json!({"doc":doc,"type":"Door","name":"Gate"})).unwrap_err().to_string();
+
+    assert_eq!(list(&mut a, &doc), before);
+    assert!(error.contains("PdfCraft can't draw the count marker on page 2"), "{error}");
 }
 
 #[test]

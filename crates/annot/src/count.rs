@@ -1,7 +1,7 @@
 //! Count types are derived from the stamp annotations on the pages.
 
 use super::create::{finite, normalize, num_array, rgb};
-use super::draw::{build_listed_by, store_built, with_direct_values};
+use super::draw::{build_with_geometry, page_turn, store_built, with_direct_values};
 use super::info::{final_ref, text_value};
 use super::lookup::{annotation_flags, annots, change_annots, page_refs, set_annots};
 use super::modify::{goes_with, release_members, touch, with_replies_and_popups};
@@ -75,6 +75,14 @@ pub fn symbol(doc: &Document, d: &Dict) -> Option<CountSymbol> {
         return None;
     }
     CountSymbol::from_name(doc.resolve(d.get(b"Name")?).as_name()?)
+}
+
+/// Whether PdfCraft may redraw an imported count marker in the destination document.
+pub fn may_redraw_imported(doc: &Document, d: &Dict) -> bool {
+    doc.permissions().is_none_or(|p| p.annotate())
+        && symbol(doc, d).is_some()
+        && annotation_flags(doc, d) & FLAG_LOCKED == 0
+        && super::draw::can_draw(doc, d)
 }
 
 /// Validate a proposed type name and trim its surrounding whitespace.
@@ -193,7 +201,7 @@ pub fn list(doc: &Document) -> Vec<Marker> {
     result
 }
 
-/// Redraw matching count markers, including locked ones, for their pages' current turn.
+/// Redraw count markers selected by `include` for their pages' current turn.
 /// A missing page selection includes every page. Undrawable markers keep their appearance.
 pub fn redraw_on_pages(doc: &mut Document, pages: Option<&[usize]>, include: impl Fn(&Marker) -> bool) -> Result<(), AnnotError> {
     let pages = pages.map(|pages| pages.iter().copied().collect::<HashSet<_>>());
@@ -204,13 +212,14 @@ pub fn redraw_on_pages(doc: &mut Document, pages: Option<&[usize]>, include: imp
         if pages.as_ref().is_some_and(|pages| !pages.contains(&first.page)) {
             continue;
         }
+        let turn = page_turn(doc, first.page_obj);
         let mut entries = annots(doc, first.page_obj);
         let mut promoted = false;
         for marker in page_markers {
             let entry = entries.get_mut(marker.index).ok_or(AnnotError::NoSuchAnnotation { page: marker.page, index: marker.index })?;
             let annotation = doc.resolve(entry);
             let Some(d) = annotation.as_dict() else { continue };
-            let Some(built) = build_listed_by(doc, d, first.page_obj) else { continue };
+            let Some(built) = build_with_geometry(doc, d, None, turn) else { continue };
             let object = if let Some(r) = marker.object {
                 r
             } else {
@@ -282,6 +291,7 @@ pub fn edit_type(doc: &mut Document, name: &str, change: &TypeChange, meta: &Met
     let mut pages = Vec::new();
     for page_markers in targets.chunk_by(|a, b| a.page == b.page) {
         let Some(first) = page_markers.first() else { continue };
+        let turn = page_turn(doc, first.page_obj);
         let entries = annots(doc, first.page_obj);
         let mut updates = Vec::new();
         for marker in page_markers {
@@ -299,7 +309,8 @@ pub fn edit_type(doc: &mut Document, name: &str, change: &TypeChange, meta: &Met
             d.set(b"C".to_vec(), rgb(color));
             d.set(b"Rect".to_vec(), num_array(&rect));
             touch(&mut d, meta);
-            let built = build_listed_by(doc, &d, marker.page_obj).ok_or_else(|| AnnotError::Unsupported("Stamp".into()))?;
+            let built = build_with_geometry(doc, &d, None, turn)
+                .ok_or_else(|| AnnotError::Invalid(format!("PdfCraft can't draw the count marker on page {}", marker.page + 1)))?;
             updates.push((marker.index, d, built));
         }
         pages.push((first.page, first.page_obj, entries, updates));
