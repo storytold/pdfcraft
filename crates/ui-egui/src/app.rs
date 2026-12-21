@@ -910,7 +910,9 @@ impl PdfCraftApp {
         self.poll_print();
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
-        let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
+        // The windowless root never gets OS focus, even during a drag in a document.
+        let focused = ctx.input(|i| i.focused || (self.windows.enabled && i.raw.viewports.values().any(|v| v.focused == Some(true))));
+        let blocked = self.modal_open() || self.palette_open || !focused;
         for (index, view) in self.views.iter_mut().enumerate() {
             let shut = blocked || self.active != Some(index);
             view.session.objects.set_input_blocked(shut);

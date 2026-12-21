@@ -14,6 +14,7 @@ pub(crate) struct Windows {
     pub enabled: bool,
     pub open_separately: bool,
     pub drag: Option<u64>,
+    pub close: Option<u64>,
     next: u64,
     parked: BTreeMap<u64, State>,
     raise: Option<u64>,
@@ -142,7 +143,6 @@ impl PdfCraftApp {
             front = ids.first().copied().unwrap_or(front);
         }
         let showing = front;
-        let mut closed = None;
         let mut released = false;
         let mut previous = None;
         for &id in &ids {
@@ -185,11 +185,11 @@ impl PdfCraftApp {
                 self.windows.placed = out.placed;
             }
             previous = self.windows.placed.or(previous);
-            if out.focus_gained && !raise && !self.modal_open() {
+            if out.focused && !raise && !self.modal_open() {
                 front = id;
             }
-            if out.close_requested.is_some() && !self.modal_open() {
-                closed = Some(id);
+            if out.close_requested.is_some() {
+                self.windows.close = Some(id);
             }
         }
         self.select_window(front);
@@ -201,6 +201,7 @@ impl PdfCraftApp {
         {
             self.detach_tab(key);
         }
+        let closed = self.windows.close.take().filter(|_| !self.modal_open());
         if let Some(id) = closed {
             if ids.len() == 1 {
                 self.request_quit(&ctx);
@@ -257,6 +258,11 @@ mod tests {
         assert_eq!(app.views[1].id, original);
         assert_eq!(app.active_key(), Some(third));
         app.select_window(dest);
+        assert_eq!(app.active_key(), Some(second));
+        assert_eq!(app.tabs_in(Place::Main), [2]);
+        app.split_tab(&ctx, 2, false);
+        assert_eq!(app.tabs_in(Place::Second), [3]);
+        app.unsplit();
         assert_eq!(app.active_key(), Some(second));
         assert_eq!(app.tabs_in(Place::Main), [2]);
     }
