@@ -22,21 +22,44 @@ pub(super) struct Containers {
     complex: bool,
 }
 
+/// What [`Containers::collect_within`] read: the forms it entered and the operators it parsed,
+/// the page's included, and whether they passed the audit's limit.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Prepass {
+    pub(crate) visits: usize,
+    pub(crate) ops: usize,
+    pub(crate) past_limit: bool,
+}
+
 impl Containers {
     pub(super) fn collect(doc: &Document, ops: &[Op], resources: &Dict) -> Self {
+        Self::collect_within(doc, ops, resources, None).0
+    }
+
+    /// [`Containers::collect`], for the audit's reading with `max_ops`: once the page's and its
+    /// forms' operators pass it, no further form is decoded or parsed, and the containers are
+    /// incomplete, which the caller learns from [`Prepass::past_limit`].
+    pub(super) fn collect_within(doc: &Document, ops: &[Op], resources: &Dict, max_ops: Option<usize>) -> (Self, Prepass) {
         let mut collector = Collector {
             doc,
             containers: Self::default(),
             path: Vec::new(),
             budget: super::lines::FormBudget::new(pdfcraft_cos::DecodeBudget::page()),
+            max_ops,
+            read: Prepass { ops: ops.len(), ..Prepass::default() },
         };
-        collector.walk(ops, resources, Matrix::IDENTITY, &[]);
+        collector.read.past_limit = max_ops.is_some_and(|max| collector.read.ops > max);
+        if !collector.read.past_limit {
+            collector.walk(ops, resources, Matrix::IDENTITY, &[]);
+        }
+        collector.read.visits = collector.budget.visits;
+        let read = collector.read;
         let mut first = std::collections::HashMap::new();
         for (index, container) in collector.containers.filled.iter_mut().enumerate() {
             let key = container.page.map(|v| (v * 1000.0).round() as i64);
             container.id = *first.entry(key).or_insert(index);
         }
-        collector.containers
+        (collector.containers, read)
     }
 
     fn observe(&mut self, op: &Op, ctm: Matrix, at: &[usize]) {
@@ -127,6 +150,9 @@ struct Collector<'a> {
     containers: Containers,
     path: Vec<ObjRef>,
     budget: super::lines::FormBudget,
+    /// The audit's operator limit, if this is its reading.
+    max_ops: Option<usize>,
+    read: Prepass,
 }
 
 impl Collector<'_> {
@@ -150,13 +176,22 @@ impl Collector<'_> {
                     }
                 }
                 b"Do" => {
+                    if self.read.past_limit {
+                        continue;
+                    }
                     if let Some(name) = op.name(0)
                         && let Some(form) = super::lines::form_call(self.doc, resources, name, ctm, &self.path, &mut self.budget)
                     {
+                        let ops = super::lines::ops_within(&form.data, self.max_ops.map(|max| max.saturating_sub(self.read.ops)));
+                        self.read.ops = self.read.ops.saturating_add(ops.len());
+                        if self.max_ops.is_some_and(|max| self.read.ops > max) {
+                            self.read.past_limit = true;
+                            continue;
+                        }
                         if let Some(obj) = form.obj {
                             self.path.push(obj);
                         }
-                        self.walk(&pdfcraft_content::parse(&form.data).ops, form.resources(resources), form.ctm, &at);
+                        self.walk(&ops, form.resources(resources), form.ctm, &at);
                         if form.obj.is_some() {
                             self.path.pop();
                         }

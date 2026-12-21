@@ -781,6 +781,11 @@ pub const MAX_FORM_VISITS: usize = 50_000;
 /// a limit left a form unread.
 pub(crate) struct FormBudget {
     pub(crate) visits: usize,
+    /// What the containers prepass read (forms entered, operators parsed), for the audit's
+    /// reading, which bounds it.
+    pub(crate) prepass: super::containers::Prepass,
+    /// Operators the glyph walk parsed, the page's and its forms', for the audit's reading.
+    pub(crate) ops_read: usize,
     decode: DecodeBudget,
     /// A form was left unread because it nests deeper than [`MAX_FORM_DEPTH`], comes past
     /// [`MAX_FORM_VISITS`] or past the decode budget: what it draws is missing from the walk.
@@ -793,7 +798,17 @@ pub(crate) struct FormBudget {
 impl FormBudget {
     /// The walk of a page's forms, spending what `decode` has left after the page's content.
     pub(crate) fn new(decode: DecodeBudget) -> Self {
-        Self { visits: 0, decode, truncated: false, undecoded: false }
+        Self { visits: 0, prepass: Default::default(), ops_read: 0, decode, truncated: false, undecoded: false }
+    }
+}
+
+/// The operators of a decoded content stream. With `left`, the operators the audit still allows,
+/// at most one past them: a stream past its limit is never parsed whole, and the one extra shows
+/// the limit was passed.
+pub(crate) fn ops_within(data: &[u8], left: Option<usize>) -> Vec<Op> {
+    match left {
+        None => parse(data).ops,
+        Some(left) => pdfcraft_content::ops(data).take(left.saturating_add(1)).collect(),
     }
 }
 
@@ -1023,7 +1038,7 @@ pub(crate) fn reading_lines_in(
             return Ok(());
         }
         let Some(form) = form_call(w.doc, resources, name, ts.ctm, &w.path, &mut w.budget) else { return Ok(()) };
-        let ops = parse(&form.data).ops;
+        let ops = ops_within(&form.data, w.audit.map(|max| max.saturating_sub(w.ops)));
         w.ops = w.ops.saturating_add(ops.len());
         if w.past_limit() {
             w.budget.truncated = true;
@@ -1069,16 +1084,29 @@ pub(crate) fn reading_lines_in(
     // can run on from one stream into the next. Text still counts as the stream its operator
     // starts in, which keeps lines from different streams apart.
     let pieces = joined(&streams);
-    let ops = pieces.parse().ops;
+    // The audit reads the page's operators only up to its limit (the joined streams lex as
+    // `Pieces::parse` lexes them; the piece boundaries only record comments).
+    let ops = if audit.is_some() { ops_within(pieces.data(), audit) } else { pieces.parse().ops };
     w.ops = ops.len();
     // A page past the audit's operator limit on its own enters no form.
     if w.past_limit() {
         w.budget.truncated = true;
+        w.budget.ops_read = w.ops;
         return Ok((Vec::new(), w.budget));
     }
     let stream_of = |i: usize| ops.get(i).map_or(0, |op| pieces.pieces_of(op).0);
-    carry.containers = std::rc::Rc::new(super::containers::Containers::collect(doc, &ops, &res));
+    let (containers, prepass) = super::containers::Containers::collect_within(doc, &ops, &res, audit);
+    w.budget.prepass = prepass;
+    // The prepass walks the forms the glyph walk would, in the same order: past the limit there,
+    // the glyph walk would pass it too, so it enters no form.
+    if prepass.past_limit {
+        w.budget.truncated = true;
+        w.budget.ops_read = w.ops;
+        return Ok((Vec::new(), w.budget));
+    }
+    carry.containers = std::rc::Rc::new(containers);
     walk(&mut w, &ops, &res, &mut carry, &stream_of)?;
+    w.budget.ops_read = w.ops;
     let mut lines = w.lines;
     for (page_do, _) in lines.iter_mut().filter_map(|l| l.drawn_by.as_mut()) {
         page_do.0 = stream_of(page_do.1);
