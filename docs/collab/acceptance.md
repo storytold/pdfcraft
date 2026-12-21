@@ -2,8 +2,9 @@
 
 Scope: `TASK.md` §1–8, the eleven acceptance criteria and the §9 test matrix, checked against
 the truth tree of increment 1.43 and the `origin/main` drifts through `ca3ef72a8`
-(upstream-ready `feat/collab-adapter-projection` `acbace916` = `collab/integration`
-`5d712ef3e` tree; adapter 140/140, ui-egui `it` 1805/1805 with `--features collab`).
+(upstream-ready `feat/collab-adapter-projection` tree of `acbace916` = `collab/integration`
+`5d712ef3e` tree; adapter 140/140, daemon 26/26, fresh gate nextest 11142/11142 with 33
+skipped).
 Test names below are in `crates/collab-adapter/src/tests.rs` unless another file is named;
 increment numbers are sections of `STATUS.md`.
 
@@ -34,7 +35,7 @@ increment numbers are sections of `STATUS.md`.
 | 7 | Viewer/commenter cannot do more | `a_viewer_cannot_write` (369), `a_commenter_annotates_and_a_viewer_reads_only` (543), `roles_are_enforced_before_the_session_accepts_a_change` (943), `the_room_loop_refuses_a_role_before_the_document_changes` (2389), `a_viewer_cannot_write_through_the_page` (3039); inc 1.5, 2, 1.12, 1.21, 1.29 |
 | 8 | Commit creates a new version; the original survives | `the_callback_carries_the_bytes_and_the_expected_etag` (1142), `accepted_commits_advance_the_version_and_the_expected_etag` (1181), `a_resolution_names_the_cabinets_copy_and_the_next_commit_replaces_it` (2288), `a_commit_produces_a_readable_pdf` (356); `Store` writes `CURRENT` + `versions/<N>/file.pdf` and the cabinet keeps prior versions (inc 1.20, 1.21) |
 | 9 | Single-user mode intact; feature flagged | `collab = []` off by default (`crates/ui-egui/Cargo.toml:17`), pass-through in `apps/pdfcraft`/`apps/pdfcraft-web`; `tests/it/presence.rs::a_single_user_document_shows_no_participants` (29), `tests/it/hosted.rs::a_window_without_a_room_stays_single_user` (212), `tests/it/room_edit.rs::a_document_without_a_room_keeps_the_single_user_edit_path` (113) |
-| 10 | RFC, protocol, tests, documentation | RFC-0020 adopted; `docs/collab/adapters.md`, `docs/collab/STATUS.md`, this matrix; adapter 140/140 and ui-egui `it` 1805/1805 (9 ignored, `--features collab`) |
+| 10 | RFC, protocol, tests, documentation | RFC-0020 adopted; `docs/collab/adapters.md`, `docs/collab/STATUS.md`, this matrix; adapter 140/140, daemon 26/26 and nextest 11142/11142 (33 skipped) |
 | 11 | PR in `storytold/pdfcraft` | `storytold/pdfcraft#9753` (adapter/room/control plane) and `#9770` (house-rules `AGENTS.md` sync), both OPEN and MERGEABLE for the truth head; fork PR `copoka/pdfcraft#2`/`#3` mirror it |
 
 ## §9 test matrix

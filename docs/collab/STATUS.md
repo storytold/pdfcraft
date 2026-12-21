@@ -8231,8 +8231,9 @@ the local page-room slice 1.37–1.43 is closed.
 
 `docs/collab/acceptance.md` now maps `TASK.md` §1–8, the eleven acceptance criteria and the §9
 matrix against the truth tree of `acbace916` / `collab/integration` `5d712ef3e` (increment 1.43,
-drifts through `origin/main` `ca3ef72a8`): adapter 140/140, ui-egui `it` 1805/1805 (9 ignored,
-`--features collab`). New evidence: increment 1.42 peer row — `presence::tests::
+drifts through `origin/main` `ca3ef72a8`): adapter 140/140, daemon 26/26, fresh gate nextest
+11142/11142 (33 skipped; 1905 `pdfcraft-ui-egui::it` cases run, 1922 listed with `--features
+collab`). New evidence: increment 1.42 peer row — `presence::tests::
 a_peer_row_jumps_to_that_peers_page_by_click_and_keyboard` (566) and
 `tests/it/presence.rs::a_peer_row_jumps_to_that_peers_page` (125); increment 1.43 page-room limits
 — `a_reader_catches_up_across_compactions_from_the_store` (3680),
