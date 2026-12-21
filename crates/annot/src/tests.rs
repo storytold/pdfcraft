@@ -782,6 +782,672 @@ fn move_shifts_all_geometry_and_the_popup() {
     assert_eq!(rect(popup)[0], 140.0);
 }
 
+/// A one-page document whose only annotation is `annot`, written inline in `/Annots`.
+fn annotation_page(annot: &str) -> Document {
+    document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{annot}] >>").as_bytes(),
+    ])
+}
+
+/// A one-page document whose annotations are the dictionaries `annots`, each an indirect object
+/// listed in `/Annots`.
+fn annotations_page(annots: &[&str]) -> Document {
+    let listed: Vec<String> = (0..annots.len()).map(|i| format!("{} 0 R", 4 + i)).collect();
+    let mut objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", listed.join(" ")).into_bytes(),
+    ];
+    objs.extend(annots.iter().map(|a| a.as_bytes().to_vec()));
+    let objs: Vec<&[u8]> = objs.iter().map(Vec::as_slice).collect();
+    document_of(&objs)
+}
+
+#[test]
+fn a_quarter_turn_maps_a_square_by_its_corners() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>"]);
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [-60.0, 10.0, -10.0, 60.0]);
+}
+
+#[test]
+fn a_turned_highlight_maps_every_quad_point() {
+    let mut doc = annotation_page("<< /Type /Annot /Subtype /Highlight /Rect [10 10 100 90] /QuadPoints [10 10 100 10 10 90 100 90] /C [1 1 0] >>");
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let points: Vec<f64> = list(&doc, 0)[0].get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(points, [-10.0, 10.0, -10.0, 100.0, -90.0, 10.0, -90.0, 100.0]);
+}
+
+#[test]
+fn a_malformed_quad_is_left_as_it_was_while_the_valid_one_moves() {
+    let mut doc = annotation_page(
+        "<< /Type /Annot /Subtype /Highlight /Rect [10 10 100 90] /QuadPoints [10 10 100 10 10 90 100 90 20 20 null 20 20 80 40 80] /C [1 1 0] >>",
+    );
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let points: Vec<Option<f64>> = list(&doc, 0)[0].get(b"QuadPoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64()).collect();
+    assert_eq!(
+        points,
+        vec![
+            Some(20.0),
+            Some(30.0),
+            Some(110.0),
+            Some(30.0),
+            Some(20.0),
+            Some(110.0),
+            Some(110.0),
+            Some(110.0),
+            Some(20.0),
+            Some(20.0),
+            None,
+            Some(20.0),
+            Some(20.0),
+            Some(80.0),
+            Some(40.0),
+            Some(80.0)
+        ],
+        "the valid quad moved and the one holding a null stayed where it was"
+    );
+}
+
+#[test]
+fn a_geometry_outside_the_annotation_range_stops_the_whole_page() {
+    let mut doc =
+        annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [0 0 5 5] >>", "<< /Type /Annot /Subtype /Square /Rect [20 20 60 60] >>"]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 9_999_990.0, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the first annotation would fit, but it did not move either");
+    assert!(!doc.is_modified(), "a refused placement writes nothing");
+    // The same placement of a page whose annotations fit moves all of them.
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    assert_eq!(rect(&all[0]), [10.0, 20.0, 15.0, 25.0]);
+    assert_eq!(rect(&all[1]), [30.0, 40.0, 70.0, 80.0]);
+}
+
+#[test]
+fn a_shared_annotation_owned_by_the_first_page_is_not_moved_from_the_second() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>",
+    ]);
+    let first_before = rect(&list(&doc, 0)[0]);
+    // The reader lists the shared object on the first page, so the second page owns nothing to
+    // move and writes nothing.
+    assert!(!transform_annotations(&mut doc, 1, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    assert!(!doc.is_modified());
+    assert_eq!(rect(&list(&doc, 0)[0]), first_before, "the first page's listing did not move");
+    // The page that owns it still moves it.
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 70.0, 80.0]);
+}
+
+#[test]
+fn a_shared_annots_array_owned_by_the_first_page_is_not_moved_from_the_second() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>",
+        b"[6 0 R]",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>",
+    ]);
+    let first_before = rect(&list(&doc, 0)[0]);
+    // The inspector reads the shared `/Annots` array on its first page only; the second page's
+    // sighting owns none of the array's entries, so it writes neither the array nor the object.
+    assert!(!transform_annotations(&mut doc, 1, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    assert!(!doc.is_modified());
+    assert_eq!(rect(&list(&doc, 0)[0]), first_before, "the first page's listing did not move");
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 70.0, 80.0]);
+}
+#[test]
+fn a_turned_line_and_drawing_keep_their_points() {
+    let mut doc = annotations_page(&[
+        "<< /Type /Annot /Subtype /Line /Rect [10 10 60 60] /L [10 10 60 60] /C [0 0 1] >>",
+        "<< /Type /Annot /Subtype /Ink /Rect [10 10 30 30] /InkList [[10 10 20 20 30 10]] /C [1 0 0] >>",
+    ]);
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    let line: Vec<f64> = all[0].get(b"L").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(line, [-10.0, 10.0, -60.0, 60.0]);
+    let ink: Vec<f64> = all[1].get(b"InkList").unwrap().as_array().unwrap()[0].as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(ink, [-10.0, 10.0, -20.0, 20.0, -10.0, 30.0]);
+}
+
+#[test]
+fn turning_a_page_leaves_the_comment_date_alone() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /M (D:20260101120000Z) >>"]);
+    transform_annotations(&mut doc, 0, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(text(&list(&doc, 0)[0], b"M"), "D:20260101120000Z");
+}
+
+#[test]
+fn a_turn_that_is_not_a_quarter_maps_a_rect_by_all_four_corners() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] /C [1 0 0] >>"]);
+    let (sin, cos) = 45f64.to_radians().sin_cos();
+    transform_annotations(&mut doc, 0, [cos, sin, -sin, cos, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let r = rect(&list(&doc, 0)[0]);
+    // All four corners turned: the two diagonal ones alone would give a box of no width.
+    let expected = [-35.355_339, 14.142_136, 35.355_339, 84.852_814];
+    for (got, want) in r.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-5, "{r:?} is not the box around the turned corners {expected:?}");
+    }
+}
+
+/// Baseline for the current `/Rect` behaviour: an annotation stores no source geometry, so a
+/// turn replaces `/Rect` with the bounds of its four turned corners. A wide square grows on the
+/// first 2° turn, and a further 2° turn bounds the previously bounded box again, growing it more
+/// instead of returning to the original 242×62 rectangle.
+#[test]
+fn repeated_small_turns_grow_a_square_rect_to_the_bounds_of_its_turned_corners() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /Square /Rect [100 200 342 262] /C [1 0 0] >>"]);
+    let (sin, cos) = 2f64.to_radians().sin_cos();
+    let m = [cos, sin, -sin, cos, 0.0, 0.0];
+    transform_annotations(&mut doc, 0, m).unwrap();
+    let doc = reopen(&doc);
+    let first = rect(&list(&doc, 0)[0]);
+    let expected_first = [90.795_414_566, 203.368_115_074, 334.811_763_500, 273.776_024_551];
+    for (got, want) in first.iter().zip(expected_first) {
+        assert!((got - want).abs() < 1e-5, "{first:?} is not the bounds of the turned corners {expected_first:?}");
+    }
+    assert!(first[2] - first[0] > 242.0 && first[3] - first[1] > 62.0, "the first 2° turn already grows the 242×62 box: {first:?}");
+
+    let mut doc = doc;
+    transform_annotations(&mut doc, 0, m).unwrap();
+    let doc = reopen(&doc);
+    let second = rect(&list(&doc, 0)[0]);
+    let expected_second = [81.185_458_986, 206.412_942_984, 327.510_360_359, 285.294_009_631];
+    for (got, want) in second.iter().zip(expected_second) {
+        assert!((got - want).abs() < 1e-5, "{second:?} is not the bounds of the previously bounded box {expected_second:?}");
+    }
+    assert!(
+        second[2] - second[0] > first[2] - first[0] && second[3] - second[1] > first[3] - first[1],
+        "the second turn bounds the already-bounded box and grows it further: {first:?} → {second:?}"
+    );
+}
+#[test]
+fn a_rect_held_by_a_reference_is_moved_and_stored_as_a_direct_array() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect 5 0 R /C [1 0 0] >>",
+        b"[10 10 60 60]",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    // `rect` reads the annotation's own `/Rect` as a direct array: a reference left in place would
+    // have kept the annotation where it was while the page moved.
+    assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 70.0, 80.0]);
+}
+
+#[test]
+fn a_popup_listed_and_named_moves_once_and_one_only_named_still_moves() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R] >>",
+        // Listed among the annotations and named in `/Popup`: a second sighting must not move it
+        // by twice the matrix.
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [126 96 306 196] /Parent 4 0 R >>",
+        // Only named in `/Popup`, never listed: still moved.
+        b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] /Parent 6 0 R >>",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    assert_eq!(rect(&all[0]), [110.0, 120.0, 128.0, 138.0]);
+    assert_eq!(rect(&all[1]), [136.0, 116.0, 316.0, 216.0], "the listed pop-up moved once");
+    let unlisted = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the unlisted pop-up");
+    assert_eq!(rect(&unlisted), [336.0, 316.0, 516.0, 416.0]);
+}
+
+#[test]
+fn a_stale_popup_link_to_another_page_does_not_move_that_pages_popup() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] /Parent 6 0 R >>",
+    ]);
+    let page2_before = list(&doc, 1);
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let mut doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the page-2 pop-up");
+    assert_eq!(rect(&popup), [326.0, 296.0, 506.0, 396.0], "page 1's stale /Popup did not move page 2's pop-up");
+    assert_eq!(list(&doc, 1), page2_before, "page 2's listing is unchanged");
+    // Its own page still moves it through the valid link from page 2's note.
+    assert!(transform_annotations(&mut doc, 1, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0]);
+    let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the moved pop-up");
+    assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0]);
+}
+
+#[test]
+fn a_linked_popup_must_have_the_popup_subtype() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [200 200 230 230] >>",
+    ]);
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    let square = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the square");
+    assert_eq!(rect(&square), [200.0, 200.0, 230.0, 230.0], "a /Popup link only moves an object that is a pop-up");
+}
+
+#[test]
+fn a_note_without_a_rect_still_moves_its_linked_unlisted_popup() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [126 96 306 196] /Parent 4 0 R >>",
+    ]);
+    assert!(!list(&doc, 0)[0].contains(b"Rect"), "the note has no geometry of its own");
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let popup = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the linked pop-up");
+    assert_eq!(rect(&popup), [136.0, 116.0, 316.0, 216.0], "the unlisted pop-up followed its page");
+    assert!(list(&doc, 0)[0].get(b"Popup").is_some(), "the note still links to its pop-up");
+}
+
+/// Two pages' notes both name the same parentless pop-up that no `/Annots` lists. The reader
+/// accepts the link for both notes, so ownership has to pick the first listed note (page 1's) as
+/// the only one that moves the pop-up. Page 1's transform moves it once, page 2 still reports the
+/// moved rectangle, and an independently linked pop-up on page 2 is not affected by page 1.
+#[test]
+fn a_shared_unlisted_parentless_popup_is_owned_by_the_first_listed_comment() {
+    let shared_popup_document = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [400 400 418 418] /Popup 9 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [426 396 606 496] /Parent 8 0 R >>",
+        ])
+    };
+    let popup_rect = |doc: &Document, page: usize, index: usize| {
+        summaries(doc).into_iter().find(|s| s.page == page && s.index == index).and_then(|s| s.popup).map(|p| p.rect)
+    };
+    let mut doc = shared_popup_document();
+    assert_eq!(popup_rect(&doc, 0, 0), Some([326.0, 296.0, 506.0, 396.0]));
+    assert_eq!(popup_rect(&doc, 1, 0), Some([326.0, 296.0, 506.0, 396.0]), "the reader links it from both notes");
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    assert!(transform_annotations(&mut doc, 0, m).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+    assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0], "page 1's note moved it exactly once");
+    assert_eq!(popup_rect(&doc, 1, 0), Some([336.0, 316.0, 516.0, 416.0]), "page 2 reports the same moved rectangle");
+    let independent = doc.get(ObjRef::new(9, 0)).as_dict().cloned().expect("page 2's own pop-up");
+    assert_eq!(rect(&independent), [426.0, 396.0, 606.0, 496.0], "page 1 did not move page 2's own pop-up");
+
+    let mut doc = doc;
+    assert!(transform_annotations(&mut doc, 1, m).unwrap());
+    let doc = reopen(&doc);
+    assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0]);
+    let shared = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+    assert_eq!(rect(&shared), [336.0, 316.0, 516.0, 416.0], "page 2's note did not move the same pop-up again");
+    assert_eq!(popup_rect(&doc, 1, 0), Some([336.0, 316.0, 516.0, 416.0]));
+    let independent = doc.get(ObjRef::new(9, 0)).as_dict().cloned().expect("page 2's own pop-up");
+    assert_eq!(rect(&independent), [436.0, 416.0, 616.0, 516.0], "an independently linked pop-up still moves");
+    assert_eq!(popup_rect(&doc, 1, 1), Some([436.0, 416.0, 616.0, 516.0]));
+}
+
+/// A batch prepares ownership once for both pages, so the shared parentless pop-up moves by the
+/// first page's matrix only and the batch ends in the same state as page-by-page transforms.
+#[test]
+fn a_batch_moves_a_shared_unlisted_parentless_popup_once_and_matches_single_pages() {
+    let doc_with_shared_popup = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+        ])
+    };
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    let mut batch = doc_with_shared_popup();
+    let owners = annotation_owners(&batch).unwrap();
+    transform_annotations_with_owners(&mut batch, 0, m, &owners).unwrap();
+    transform_annotations_with_owners(&mut batch, 1, m, &owners).unwrap();
+    let mut singly = doc_with_shared_popup();
+    transform_annotations(&mut singly, 0, m).unwrap();
+    transform_annotations(&mut singly, 1, m).unwrap();
+    let batch = reopen(&batch);
+    let singly = reopen(&singly);
+    for page in 0..2 {
+        assert_eq!(list(&batch, page), list(&singly, page), "page {page} matches the page-by-page transforms");
+    }
+    let popup = batch.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+    assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0], "the batch moved the pop-up by the first page's matrix once");
+    let popup_of = |page: usize| summaries(&batch).into_iter().find(|s| s.page == page).and_then(|s| s.popup).map(|p| p.rect);
+    assert_eq!(popup_of(1), Some([336.0, 316.0, 516.0, 416.0]), "the second page reports the same moved rectangle");
+    assert_eq!(rect(&list(&batch, 0)[0]), [110.0, 120.0, 128.0, 138.0]);
+    assert_eq!(rect(&list(&batch, 1)[0]), [310.0, 320.0, 328.0, 338.0]);
+}
+
+/// Transforming only the second page must leave the shared pop-up alone: ownership belongs to
+/// the first listed note, on page 1, in both the single-page and prepared-owner paths.
+#[test]
+fn a_page_two_only_transform_leaves_a_shared_unlisted_parentless_popup_alone() {
+    let doc_with_shared_popup = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+        ])
+    };
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    for batch in [false, true] {
+        let mut doc = doc_with_shared_popup();
+        if batch {
+            let owners = annotation_owners(&doc).unwrap();
+            assert!(transform_annotations_with_owners(&mut doc, 1, m, &owners).unwrap());
+        } else {
+            assert!(transform_annotations(&mut doc, 1, m).unwrap());
+        }
+        let doc = reopen(&doc);
+        assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0], "page 2's own note moved");
+        let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+        assert_eq!(rect(&popup), [326.0, 296.0, 506.0, 396.0], "page 1 owns the pop-up, so page 2 leaves it (batch={batch})");
+        let report = summaries(&doc).into_iter().find(|s| s.page == 1).and_then(|s| s.popup).map(|p| p.rect);
+        assert_eq!(report, Some([326.0, 296.0, 506.0, 396.0]), "page 2 still reports the same rectangle (batch={batch})");
+    }
+}
+
+#[test]
+fn a_link_does_not_claim_a_popup_the_comment_reader_gives_to_a_note() {
+    // Page 1's link names the same unlisted, parentless pop-up as page 2's text note. The comment
+    // reader only accepts pop-ups of comments, so the link cannot take ownership of the pop-up.
+    let document = || {
+        document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>",
+            b"<< /Type /Annot /Subtype /Link /Rect [10 10 40 40] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+            b"<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] >>",
+        ])
+    };
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    for batch in [false, true] {
+        let mut doc = document();
+        let owners = batch.then(|| annotation_owners(&doc).unwrap());
+        if let Some(owners) = &owners {
+            assert!(transform_annotations_with_owners(&mut doc, 0, m, owners).unwrap());
+        } else {
+            assert!(transform_annotations(&mut doc, 0, m).unwrap());
+        }
+        let doc = reopen(&doc);
+        assert_eq!(rect(&list(&doc, 0)[0]), [20.0, 30.0, 50.0, 60.0], "the link's own rectangle still follows its page");
+        let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the shared pop-up");
+        assert_eq!(rect(&popup), [326.0, 296.0, 506.0, 396.0], "page 1's link claimed nothing (batch={batch})");
+        let mut doc = doc;
+        if let Some(owners) = &owners {
+            assert!(transform_annotations_with_owners(&mut doc, 1, m, owners).unwrap());
+        } else {
+            assert!(transform_annotations(&mut doc, 1, m).unwrap());
+        }
+        let doc = reopen(&doc);
+        assert_eq!(rect(&list(&doc, 1)[0]), [310.0, 320.0, 328.0, 338.0], "page 2's text moved (batch={batch})");
+        let popup = doc.get(ObjRef::new(7, 0)).as_dict().cloned().expect("the moved pop-up");
+        assert_eq!(rect(&popup), [336.0, 316.0, 516.0, 416.0], "page 2's text moved its pop-up (batch={batch})");
+        let owner = summaries(&doc).into_iter().find(|s| s.page == 1).and_then(|s| s.popup);
+        assert_eq!(owner.map(|p| p.rect), Some([336.0, 316.0, 516.0, 416.0]), "the reader still shows it with page 2's note");
+    }
+}
+#[test]
+fn an_unreadable_linked_popup_leaves_the_whole_page_unchanged() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 4 0 R] >>",
+        b"<< /Type /Annot /Subtype /Text /Popup 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Popup /Rect [126 96 306] /Parent 4 0 R >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>",
+    ]);
+    let listed_before = list(&doc, 0);
+    let popup_before = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the linked pop-up");
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), listed_before, "the earlier square did not move either");
+    assert_eq!(doc.get(ObjRef::new(5, 0)).as_dict().cloned(), Some(popup_before));
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+}
+
+/// Three pages whose `/Annots` lists share annotation objects between neighbouring pages.
+fn shared_annotation_batch_document() -> Document {
+    document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [8 0 R 9 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [100 100 150 150] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [200 200 250 250] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [300 300 350 350] >>",
+    ])
+}
+
+#[test]
+fn a_batch_prepares_shared_annotation_ownership_once_and_matches_page_by_page() {
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    let mut batch = shared_annotation_batch_document();
+    super::modify::ANNOTATION_OWNERS_BUILT.with(|c| c.set(0));
+    let owners = annotation_owners(&batch).unwrap();
+    for page in 0..3 {
+        transform_annotations_with_owners(&mut batch, page, m, &owners).unwrap();
+    }
+    assert_eq!(super::modify::ANNOTATION_OWNERS_BUILT.with(std::cell::Cell::get), 1, "one ownership walk for the whole batch");
+    let mut singly = shared_annotation_batch_document();
+    for page in 0..3 {
+        transform_annotations(&mut singly, page, m).unwrap();
+    }
+    let batch = reopen(&batch);
+    let singly = reopen(&singly);
+    for page in 0..3 {
+        assert_eq!(list(&batch, page), list(&singly, page), "page {page} matches the page-by-page transforms");
+    }
+    assert_eq!(rect(&list(&batch, 0)[0]), [20.0, 30.0, 70.0, 80.0], "the shared annotation moved once, on its owner");
+    assert_eq!(rect(&list(&batch, 0)[1]), [110.0, 120.0, 160.0, 170.0]);
+    assert_eq!(rect(&list(&batch, 1)[0]), [20.0, 30.0, 70.0, 80.0]);
+    assert_eq!(rect(&list(&batch, 1)[1]), [210.0, 220.0, 260.0, 270.0]);
+    assert_eq!(rect(&list(&batch, 2)[0]), [210.0, 220.0, 260.0, 270.0]);
+    assert_eq!(rect(&list(&batch, 2)[1]), [310.0, 320.0, 360.0, 370.0]);
+}
+
+#[test]
+fn scaling_a_callout_maps_its_text_box_inset_with_its_outer_box() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [20.0, 20.0, 200.0, 160.0]);
+    assert_eq!(nums_of(d, b"RD"), [40.0, 20.0, 20.0, 20.0], "the inset follows both mapped boxes");
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([60.0, 40.0, 180.0, 140.0]), "the reader derives the mapped text box");
+}
+
+#[test]
+fn a_callout_scaled_below_one_point_is_refused_without_changing_the_document() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [0.01, 0.0, 0.0, 0.01, 0.0, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the callout kept its original rectangle and inset");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [10.0, 10.0, 100.0, 80.0]);
+    assert_eq!(nums_of(d, b"RD"), [20.0, 10.0, 10.0, 10.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([30.0, 20.0, 90.0, 70.0]), "the reader still gets the original text box");
+    // The refusal left a box the reader accepts, so a later large scale still maps from the
+    // original geometry instead of being stuck on a tiny stored text box.
+    let mut doc = doc;
+    transform_annotations(&mut doc, 0, [100.0, 0.0, 0.0, 100.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [1000.0, 1000.0, 10000.0, 8000.0]);
+    assert_eq!(nums_of(d, b"RD"), [2000.0, 1000.0, 1000.0, 1000.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([3000.0, 2000.0, 9000.0, 7000.0]));
+}
+
+#[test]
+fn scaling_a_normal_callout_by_a_hundred_maps_its_text_box() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [100.0, 0.0, 0.0, 100.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [1000.0, 1000.0, 10000.0, 8000.0]);
+    assert_eq!(nums_of(d, b"RD"), [2000.0, 1000.0, 1000.0, 1000.0]);
+    assert_eq!(nums_of(d, b"CL"), [1000.0, 4500.0, 15000.0, 10000.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([3000.0, 2000.0, 9000.0, 7000.0]));
+    let summary = summaries(&doc).into_iter().find(|s| s.subtype == "FreeText").expect("the callout");
+    assert_eq!(summary.text_box, Some([3000.0, 2000.0, 9000.0, 7000.0]), "the annotation summary reads the mapped text box");
+}
+
+#[test]
+fn translating_a_callout_keeps_its_text_box_inset_exactly() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /RD [20 10 10 10] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.5, 20.25]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [20.5, 30.25, 110.5, 100.25]);
+    assert_eq!(nums_of(d, b"RD"), [20.0, 10.0, 10.0, 10.0], "a translation does not change the inset");
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([40.5, 40.25, 100.5, 90.25]));
+}
+
+#[test]
+fn a_callout_whose_final_rounded_text_box_is_under_one_point_is_refused() {
+    // The mapped inner box is exactly 1.0 wide, but the reader reconstructs it from the stored
+    // `/Rect` and the recomputed `/RD` as about 0.9999999999999999 wide, so it would drop the box.
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [-5 0 1 4] /RD [3 0 1 0] /CL [0 2 2 2] >>"]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [0.5, 0.0, 0.0, 0.5, 0.1, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the callout kept its original rectangle and inset");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [-5.0, 0.0, 1.0, 4.0]);
+    assert_eq!(nums_of(d, b"RD"), [3.0, 0.0, 1.0, 0.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([-2.0, 0.0, 0.0, 4.0]), "the reader still gets the original text box");
+}
+
+#[test]
+fn a_translation_that_rounds_a_one_point_callout_below_one_point_is_refused() {
+    // `/RD [1 0 2 0]` leaves exactly a one-point-wide text box. Translating by 0.1 keeps `/RD`
+    // but rounds `(4 + 0.1) - 2` to 2.0999999999999996, leaving the reconstructed box under 1 wide.
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [0 0 4 2] /RD [1 0 2 0] /CL [0 1 3 1] >>"]);
+    assert_eq!(super::modify::callout_text_box(&doc, &list(&doc, 0)[0]), Some([1.0, 0.0, 2.0, 2.0]));
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 0.1, 0.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "the callout kept its original rectangle and inset");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert_eq!(nums_of(d, b"Rect"), [0.0, 0.0, 4.0, 2.0]);
+    assert_eq!(nums_of(d, b"RD"), [1.0, 0.0, 2.0, 0.0]);
+    assert_eq!(super::modify::callout_text_box(&doc, d), Some([1.0, 0.0, 2.0, 2.0]), "the reader still gets the original text box");
+}
+#[test]
+fn a_callout_without_an_inset_does_not_gain_one() {
+    let mut doc = annotations_page(&["<< /Type /Annot /Subtype /FreeText /Rect [10 10 100 80] /CL [10 45 150 100] >>"]);
+    transform_annotations(&mut doc, 0, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    assert!(!d.contains(b"RD"), "a callout without /RD stays without one");
+    assert_eq!(nums_of(d, b"Rect"), [20.0, 20.0, 200.0, 160.0]);
+    assert_eq!(nums_of(d, b"CL"), [20.0, 90.0, 300.0, 200.0], "its leader still maps with the page");
+    assert_eq!(super::modify::callout_text_box(&doc, d), None);
+}
+
+#[test]
+fn a_locked_comment_refuses_the_page_transform_and_its_popup_stays_too() {
+    let mut doc = annotations_page(&[
+        "<< /Type /Annot /Subtype /Text /Rect [100 100 118 118] /F 128 /Popup 5 0 R >>",
+        "<< /Type /Annot /Subtype /Popup /Rect [126 96 306 196] /Parent 4 0 R >>",
+        "<< /Type /Annot /Subtype /Text /Rect [300 300 318 318] /Popup 7 0 R >>",
+        "<< /Type /Annot /Subtype /Popup /Rect [326 296 506 396] /Parent 6 0 R >>",
+    ]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before, "neither the locked comment, its pop-up nor the unlocked comment moved");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    // Unlocking it lets the whole page move again, its pop-up with it.
+    set_locked(&mut doc, 0, 0, false).unwrap();
+    assert!(transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap());
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    assert_eq!(rect(&all[0]), [110.0, 120.0, 128.0, 138.0]);
+    assert_eq!(rect(&all[1]), [136.0, 116.0, 316.0, 216.0]);
+    assert_eq!(rect(&all[2]), [310.0, 320.0, 328.0, 338.0]);
+    assert_eq!(rect(&all[3]), [336.0, 316.0, 516.0, 416.0]);
+}
+
+#[test]
+fn a_radius_and_a_diameter_move_the_points_they_were_fitted_to() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>",
+        b"<< /Type /Annot /Subtype /Line /Rect [10 10 120 120] /L [20 20 106 32] /IT /LineDimension /Subj (Radius) /PCMeasurePoints 5 0 R >>",
+        b"[10 20 30 40 50 60]",
+        b"<< /Type /Annot /Subtype /Line /Rect [30 30 140 140] /L [40 40 126 52] /IT /LineDimension /Subj (Diameter) /PCMeasurePoints 7 0 R >>",
+        b"[20 30 40 50 60 70]",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let all = list(&doc, 0);
+    let points = |d: &Dict| -> Vec<f64> { d.get(b"PCMeasurePoints").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect() };
+    assert_eq!(points(&all[0]), [20.0, 40.0, 40.0, 60.0, 60.0, 80.0], "the radius's fitted points moved");
+    assert_eq!(points(&all[1]), [30.0, 50.0, 50.0, 70.0, 70.0, 90.0], "the diameter's fitted points moved");
+    let line: Vec<f64> = all[0].get(b"L").unwrap().as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect();
+    assert_eq!(line, [30.0, 40.0, 116.0, 52.0], "the leader moved with them");
+}
+
 #[test]
 fn restyle_and_resize_redraw_the_appearance() {
     let mut doc = fixture();
@@ -5269,6 +5935,86 @@ fn freehand_highlight_is_compatible_ink_with_marker_blending() {
     }
 }
 
+/// Mapping a page expands every `/InkList` entry into a new output array. A shared stroke listed
+/// over and over is charged for each listing, as `ink_strokes` counts it, and refused before the
+/// expansion passes the stored point limit; the whole page and document stay untouched.
+#[test]
+fn transforming_a_page_charges_every_listing_of_a_shared_ink_stroke() {
+    let numbers: String = (0..2000).map(|k| format!(" {}", k % 100)).collect();
+    let refs = " 5 0 R".repeat(1001);
+    let mut doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /InkList [{refs}] >>"),
+        format!("[{numbers}]"),
+    ]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    match &refused {
+        Err(AnnotError::Invalid(m)) => assert!(m.contains("more than 1000000 points"), "{m}"),
+        other => panic!("refused: {other:?}"),
+    }
+    assert_eq!(list(&doc, 0), before, "the ink annotation and the page are unchanged");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+}
+
+/// The point budget is for the whole page transform, not one annotation: two drawings each under
+/// the limit together exceed it, and the page is refused with nothing written.
+#[test]
+fn transforming_a_page_charges_ink_points_across_annotations() {
+    let numbers: String = (0..2000).map(|k| format!(" {}", k % 100)).collect();
+    let refs = " 5 0 R".repeat(501);
+    let mut doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>".into(),
+        format!("<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /InkList [{refs}] >>"),
+        format!("[{numbers}]"),
+        format!("<< /Type /Annot /Subtype /Ink /Rect [0 0 100 100] /InkList [{refs}] >>"),
+    ]);
+    let before = format!("{:?}", list(&doc, 0));
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    match &refused {
+        Err(AnnotError::Invalid(m)) => assert!(m.contains("more than 1000000 points"), "{m}"),
+        other => panic!("refused: {other:?}"),
+    }
+    assert_eq!(format!("{:?}", list(&doc, 0)), before, "neither drawing moved");
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+}
+
+#[test]
+fn transforming_an_ordinary_ink_annotation_maps_every_point() {
+    let mut doc = annotations_page(&[
+        "<< /Type /Annot /Subtype /Ink /Rect [10 10 100 100] /InkList [[10 10 20 20 30 10] [40 40 50 60 70 80 90 10]] /C [1 0 0] >>",
+    ]);
+    transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[0];
+    let strokes: Vec<Vec<f64>> =
+        d.get(b"InkList").unwrap().as_array().unwrap().iter().map(|s| s.as_array().unwrap().iter().map(|o| o.as_f64().unwrap()).collect()).collect();
+    assert_eq!(
+        strokes,
+        vec![vec![20.0, 30.0, 30.0, 40.0, 40.0, 30.0], vec![50.0, 60.0, 60.0, 80.0, 80.0, 100.0, 100.0, 30.0]],
+        "every point of both strokes moved"
+    );
+    assert_eq!(rect(d), [20.0, 30.0, 110.0, 120.0]);
+}
+
+/// The transform charges a resolved stroke's numbers in pairs, exactly as `ink_strokes` does:
+/// the stored limit itself is accepted and one more point past it is refused.
+#[test]
+fn transforming_ink_charges_points_like_ink_strokes_at_the_limit() {
+    let doc = annotations_page(&["<< /Type /Annot /Subtype /Ink /Rect [0 0 10 10] /InkList [[0 0 10 10 20 20]] >>"]);
+    let d = list(&doc, 0)[0].clone();
+    let counted: usize = super::modify::ink_strokes(&doc, &d).unwrap().iter().map(Vec::len).sum();
+    assert_eq!(counted, 3, "three two-number points");
+    let mut total = super::modify::MAX_STORED_INK_POINTS - counted;
+    super::modify::charge_ink_points(&mut total, 6).unwrap();
+    assert_eq!(total, super::modify::MAX_STORED_INK_POINTS, "exactly the stored limit is accepted");
+    assert!(super::modify::charge_ink_points(&mut total, 2).is_err(), "one point past the limit is refused");
+}
+
 /// A drawing whose /InkList lists one stroke array over and over is refused once its points
 /// pass the cap, counted as each stroke is resolved, before they are collected or scaled.
 #[test]
@@ -6257,5 +7003,79 @@ endstream",
     let page = page.as_dict().unwrap();
     assert!(page.contains(b"AAPL:PPK") && page.contains(b"AAPL:PPKHash"));
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
+    assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
+}
+
+/// Two pages list the same Apple Markup stamp and each also has an inline annotation whose page
+/// transform writes `/Annots`. The stamp belongs to page 1: moving page 2 must not drop the
+/// stamp's private editable-ink data, while moving its owner page still does.
+fn shared_apple_markup_document() -> Document {
+    document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R << /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>] /AAPL:PPK 6 0 R /AAPL:PPKHash 6 0 R >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [5 0 R << /Type /Annot /Subtype /Square /Rect [200 200 250 250] >>] /AAPL:PPK 6 0 R /AAPL:PPKHash 6 0 R >>",
+        b"<< /Type /Annot /Subtype /Stamp /Rect [100 100 200 150] /F 4 /AAPL:AKExtras << /PPKType (draw) >> >>",
+        b"<< /Length 0 >>
+stream
+
+endstream",
+    ])
+}
+
+#[test]
+fn an_unowned_shared_annotations_apple_private_copy_survives_another_pages_inline_transform() {
+    let mut doc = shared_apple_markup_document();
+    let m = [1.0, 0.0, 0.0, 1.0, 10.0, 20.0];
+    assert!(transform_annotations(&mut doc, 1, m).unwrap());
+    assert!(doc.repair_log().iter().any(|l| l.contains("Apple Markup")), "{:?}", doc.repair_log());
+    let doc = reopen(&doc);
+    let page1 = doc.get(page_refs(&doc).unwrap()[0]);
+    let page1 = page1.as_dict().unwrap();
+    assert!(page1.contains(b"AAPL:PPK") && page1.contains(b"AAPL:PPKHash"), "page 1's private page copy stays");
+    let shared = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the shared stamp");
+    assert!(shared.contains(b"AAPL:AKExtras"), "the page that does not own the stamp kept its private editable-ink data");
+    assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"), "the owner page still lists the stamp with its private data");
+    let page2 = doc.get(page_refs(&doc).unwrap()[1]);
+    let page2 = page2.as_dict().unwrap();
+    assert!(!page2.contains(b"AAPL:PPK") && !page2.contains(b"AAPL:PPKHash"), "page 2's own stale copy is dropped");
+    assert_eq!(rect(&list(&doc, 1)[1]), [210.0, 220.0, 260.0, 270.0], "page 2's inline annotation moved");
+    assert_eq!(rect(&shared), [100.0, 100.0, 200.0, 150.0], "the page that does not own the stamp did not move it");
+
+    let mut doc = doc;
+    assert!(transform_annotations(&mut doc, 0, m).unwrap());
+    assert!(doc.repair_log().iter().any(|l| l.contains("Apple Markup")), "{:?}", doc.repair_log());
+    let doc = reopen(&doc);
+    let shared = doc.get(ObjRef::new(5, 0)).as_dict().cloned().expect("the moved shared stamp");
+    assert_eq!(rect(&shared), [110.0, 120.0, 210.0, 170.0], "the owner page moved the shared stamp");
+    assert!(!shared.contains(b"AAPL:AKExtras"), "the owner page's inline write still drops the stamp's stale Apple copy");
+    assert!(!list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
+    let page1 = doc.get(page_refs(&doc).unwrap()[0]);
+    let page1 = page1.as_dict().unwrap();
+    assert!(!page1.contains(b"AAPL:PPK") && !page1.contains(b"AAPL:PPKHash"));
+    assert_eq!(rect(&list(&doc, 0)[1]), [20.0, 30.0, 70.0, 80.0], "page 1's inline annotation moved");
+}
+
+#[test]
+fn a_locked_annotations_apple_private_copy_survives_a_refused_transform() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R << /Type /Annot /Subtype /Square /Rect [10 10 60 60] >>] /AAPL:PPK 5 0 R /AAPL:PPKHash 5 0 R >>",
+        b"<< /Type /Annot /Subtype /Stamp /Rect [100 100 200 150] /F 132 /AAPL:AKExtras << /PPKType (draw) >> >>",
+        b"<< /Length 0 >>
+stream
+
+endstream",
+    ]);
+    let before = list(&doc, 0);
+    let refused = transform_annotations(&mut doc, 0, [1.0, 0.0, 0.0, 1.0, 10.0, 20.0]);
+    assert!(matches!(refused, Err(AnnotError::Invalid(_))), "{refused:?}");
+    assert_eq!(list(&doc, 0), before);
+    assert!(!doc.is_modified(), "a refused transform writes nothing");
+    assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"), "the locked stamp keeps its private editable-ink data");
+    let page = doc.get(page_refs(&doc).unwrap()[0]);
+    let page = page.as_dict().unwrap();
+    assert!(page.contains(b"AAPL:PPK") && page.contains(b"AAPL:PPKHash"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }

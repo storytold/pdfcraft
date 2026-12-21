@@ -98,7 +98,16 @@ const APPLE_ANNOT_MARKUP: &[u8] = b"AAPL:AKExtras";
 /// Markup signature in its own place and again over a signature added here. Without it, Apple
 /// draws every annotation from its appearance, as other viewers do. The drop is recorded in the
 /// document's repair log (iOS can no longer re-edit those strokes as live ink).
-fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> Result<(), AnnotError> {
+///
+/// `may_touch` picks the annotations whose private copy this edit may drop. An ordinary edit
+/// changes the whole list, so it drops every entry; a page transform only writes this page's own
+/// annotations and must leave a locked or other-page-owned annotation's private data intact.
+fn drop_apple_markup(
+    doc: &mut Document,
+    page: ObjRef,
+    list: &mut [Object],
+    may_touch: &dyn Fn(&Document, Option<ObjRef>, &Dict) -> bool,
+) -> Result<(), AnnotError> {
     let mut dropped = false;
     if doc.get(page).as_dict().is_some_and(|d| APPLE_PAGE_MARKUP.iter().any(|k| d.contains(k))) {
         doc.update_dict(page, |d| {
@@ -111,14 +120,19 @@ fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> R
     for entry in list {
         match entry {
             Object::Dict(d) if d.contains(APPLE_ANNOT_MARKUP) => {
-                d.remove(APPLE_ANNOT_MARKUP);
-                dropped = true;
-            }
-            Object::Ref(r) if doc.get(*r).as_dict().is_some_and(|d| d.contains(APPLE_ANNOT_MARKUP)) => {
-                doc.update_dict(*r, |d| {
+                if may_touch(doc, None, d) {
                     d.remove(APPLE_ANNOT_MARKUP);
-                })?;
-                dropped = true;
+                    dropped = true;
+                }
+            }
+            Object::Ref(r) => {
+                let touch = doc.get(*r).as_dict().is_some_and(|d| d.contains(APPLE_ANNOT_MARKUP) && may_touch(doc, Some(*r), d));
+                if touch {
+                    doc.update_dict(*r, |d| {
+                        d.remove(APPLE_ANNOT_MARKUP);
+                    })?;
+                    dropped = true;
+                }
             }
             _ => {}
         }
@@ -135,7 +149,22 @@ fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> R
 /// Replace a page's `/Annots` after an annotation was added, removed or answered: the point at
 /// which Apple Markup's private copy of the page goes stale (see [`drop_apple_markup`]).
 pub(crate) fn change_annots(doc: &mut Document, page: ObjRef, mut list: Vec<Object>) -> Result<(), AnnotError> {
-    drop_apple_markup(doc, page, &mut list)?;
+    drop_apple_markup(doc, page, &mut list, &|_, _, _| true)?;
+    Ok(set_annots(doc, page, list)?)
+}
+
+/// [`change_annots`] for an edit that writes only some annotations on the page: `may_touch`
+/// receives the document, the annotation's reference (`None` for an inline dictionary) and its
+/// dictionary, and says whether this edit may drop Apple Markup's private copy from it. A page
+/// transform passes its ownership map and lock check, so an annotation owned by another page, or
+/// a locked one, keeps its private editable-ink data.
+pub(crate) fn change_annots_with(
+    doc: &mut Document,
+    page: ObjRef,
+    mut list: Vec<Object>,
+    may_touch: impl Fn(&Document, Option<ObjRef>, &Dict) -> bool,
+) -> Result<(), AnnotError> {
+    drop_apple_markup(doc, page, &mut list, &may_touch)?;
     Ok(set_annots(doc, page, list)?)
 }
 

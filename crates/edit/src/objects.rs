@@ -13,8 +13,13 @@ mod clip;
 pub use clip::{CopiedObjects, copy_objects, paste_objects};
 
 pub const MAX_MOVE_OBJECTS: usize = 1_000;
-const MAX_PAGE_OBJECTS: usize = 10_000;
-const MAX_COORDINATE: f64 = 1e9;
+pub(crate) const MAX_PAGE_OBJECTS: usize = 10_000;
+pub(crate) const MAX_PAGE_OPERATIONS: usize = 100_000;
+pub(crate) const MAX_COORDINATE: f64 = 1e9;
+/// The deepest graphics state stack the mixed-object inventory reads. A page transform wraps the
+/// existing content in one more saved state, so it has to check the peak of the wrapped sequence
+/// against the same limit or its wrapper leaves a page the inventory refuses to list.
+pub(crate) const MAX_GRAPHICS_STATE_DEPTH: usize = 1024;
 const MAX_CONTENT_BYTES: usize = 128 * 1024 * 1024;
 
 /// The source inventory of an editable item. Indexes are zero-based within that inventory.
@@ -51,7 +56,11 @@ pub struct EditableObject {
     pub text: Option<String>,
 }
 
-fn valid_rect(rect: [f64; 4]) -> bool {
+/// Whether the mixed-object inventory can list `rect`: finite, inside the coordinate bound the
+/// geometry writers and readers share, with positive width and height. Page transforms check the
+/// same condition before writing an added item's mapped record so a page they place stays
+/// selectable.
+pub(crate) fn valid_rect(rect: [f64; 4]) -> bool {
     rect.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) && rect[2] > rect[0] && rect[3] > rect[1]
 }
 
@@ -139,6 +148,7 @@ pub fn move_objects(doc: &mut Document, page: usize, targets: &[ObjectTarget], o
 struct AddedGeometry {
     rect: [f64; 4],
     local_rect: [f64; 4],
+    basis: [f64; 6],
     origin: Matrix,
     outside: Matrix,
     current: Matrix,
@@ -150,11 +160,17 @@ struct AddedGeometry {
 /// An added item's metadata is in the coordinate space it was written in, which can differ
 /// from today's page rotation/crop/UserUnit. Read its original placement, including graphics
 /// state from preceding streams. MoveOrigin retains that basis after a byte-preserving move.
+/// Its recorded box is display points, not item coordinates: see where `rect` is built below.
 fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeometry>), EditError> {
     let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
     if added.is_empty() {
         return Ok((Pieces::default(), Vec::new()));
     }
+    let p = pdfcraft_model::pages(doc).into_iter().nth(page).ok_or(EditError::NoSuchPage(page))?;
+    // A recorded box is in display points, and this is the matrix from them to the user space an
+    // inventory reports (`EditableObject::rect`), with the unit those points are in.
+    let view = Matrix(p.view_matrix(doc));
+    let unit = p.user_unit(doc);
     let streams = checked_streams(doc, page)?;
     let pieces = crate::text::joined(&streams);
     let ops = pieces.parse().ops;
@@ -206,15 +222,27 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 {
                     return Err(EditError::Invalid("an added item has invalid geometry".into()));
                 }
-                geometry.insert(
-                    stream,
-                    AddedGeometry { rect: origin.then(&outside).bbox(local_rect), local_rect, origin, outside, current, stream, op: index, params },
-                );
+                // The box an item records is where it draws, in the display points of the view it
+                // was drawn for: /UserUnit, that view's /Rotate and its crop origin are already in
+                // it (scan_markers scales it to today's unit by the same ratio), and a page
+                // transform has already mapped it by the `q … cm … Q` it wraps the page in
+                // (/PCPlacement records that wrapper). The page's CTM holds the wrapper a second
+                // time, so a placed record is read where it is and only converted to the user
+                // space an inventory reports, through its recorded view (/MoveOrigin or
+                // /DrawBasis, else the page's current view when the page has changed since it was
+                // written); an item no wrapper has placed still stores its own coordinates, and
+                // those are placed by the CTM as before.
+                // The matrix from the stored box's coordinates to user space: the recorded view
+                // when it has one, else the stream's leading `cm`, rebased if the page's unit
+                // changed. The unit is handled inside that matrix, once.
+                let basis = crate::added::record_basis(doc, &params, Some(current.0), view.0, unit);
+                let rect = if params.contains(b"PCPlacement") { Matrix(basis).bbox(local_rect) } else { origin.then(&outside).bbox(local_rect) };
+                geometry.insert(stream, AddedGeometry { rect, local_rect, basis, origin, outside, current, stream, op: index, params });
             }
         }
         match op.op.as_slice() {
             b"q" => {
-                if stack.len() >= 1024 {
+                if stack.len() >= MAX_GRAPHICS_STATE_DEPTH {
                     return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
                 }
                 stack.push(matrix);
@@ -243,18 +271,34 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
     let streams = checked_streams(doc, page)?;
     let (pieces, geometry) = added_geometry(doc, page)?;
     let ops = pieces.parse().ops;
-    let mut replacements = BTreeMap::new();
-    let mut parameters = Vec::new();
+    // The requested user-space move read in the frame whose matrix is `inverse`.
     let linear = |inverse: Matrix| {
         let [a, b, c, d, _, _] = inverse.0;
         [a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]
     };
+    // A record a page wrapper has placed is in the display frame it was drawn for, while the caller
+    // moves in user space. That frame's matrix maps the record to user space, so read the move
+    // back through its inverse: the unit scale is already in it and is applied once.
+    let mut replacements = BTreeMap::new();
+    let mut parameters = Vec::new();
     for index in indexes {
         let g = geometry.get(*index).ok_or_else(|| EditError::Invalid("a selected added item no longer exists".into()))?;
-        let delta = linear(g.origin.then(&g.outside).invert().ok_or_else(|| EditError::Invalid("an added item has no area".into()))?);
+        let local_delta = linear(g.origin.then(&g.outside).invert().ok_or_else(|| EditError::Invalid("an added item has no area".into()))?);
         let outer_delta = linear(g.outside.invert().ok_or_else(|| EditError::Invalid("an added item has no area".into()))?);
         let current = g.current.then(&Matrix([1.0, 0.0, 0.0, 1.0, outer_delta[0], outer_delta[1]]));
         let r = g.local_rect;
+        // The stream's `cm` keeps taking the local delta, which moves the drawing by exactly the
+        // requested user-space amount whatever the record holds. The record itself needs a
+        // different delta: one the page wrapper has placed (`/PCPlacement`) is display points, so
+        // it takes the display delta converted into the unit it was written in, as `scan_markers`
+        // reads it back. An item no wrapper has placed still stores its own coordinates, and the
+        // local delta is what moves its record with the drawing.
+        let delta = if g.params.contains(b"PCPlacement") {
+            let to_record_display = Matrix(g.basis).invert().ok_or_else(|| EditError::Invalid("the page has no area".into()))?;
+            linear(to_record_display)
+        } else {
+            local_delta
+        };
         let rect = [r[0] + delta[0], r[1] + delta[1], r[2] + delta[0], r[3] + delta[1]];
         if !valid_rect(rect) || !current.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
             return Err(EditError::Invalid("the added item move is too large".into()));
@@ -262,6 +306,31 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         let mut params = g.params.clone();
         params.set(b"MoveOrigin".to_vec(), Object::Array(g.origin.0.map(Object::Real).to_vec()));
         params.set(b"Rect".to_vec(), Object::Array(rect.map(Object::Real).to_vec()));
+        // Keep the item's own source box in step with its moved record: the record is the source
+        // mapped through the placement in the recorded basis, so the move has to reach the source
+        // through the inverse linear part of that same placement. Otherwise a later page
+        // transform or redraw would read the old source and put the item back where it was.
+        if let Some(source) = crate::added::source_rect(doc, &g.params) {
+            let placement = match g.params.get(b"PCPlacement").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()) {
+                Some(a) => a.iter().map(|v| doc.resolve(v).as_f64()).collect::<Option<Vec<_>>>().and_then(|v| <[f64; 6]>::try_from(v).ok()),
+                None => None,
+            }
+            .unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+            // Leaving the old source box behind is not an option: a later page transform would
+            // move the selection box from the stale source while the drawing stayed at the moved
+            // record. Refuse the whole move unless the inverse placement exists and the shifted
+            // source stays inside the same coordinate bound a recorded source is read with.
+            let inverse_basis = Matrix(g.basis).invert().ok_or_else(|| EditError::Invalid("the added item has no area".into()))?;
+            let forward = crate::transform::followed(crate::transform::followed(g.basis, placement), inverse_basis.0);
+            let inverse = crate::transform::inverted(forward).ok_or_else(|| EditError::Invalid("the added item has no area".into()))?;
+            let [a, b, c, d, _, _] = inverse;
+            let shift = [a * delta[0] + c * delta[1], b * delta[0] + d * delta[1]];
+            let source = [source[0] + shift[0], source[1] + shift[1], source[2] + shift[0], source[3] + shift[1]];
+            if !source.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) {
+                return Err(EditError::Invalid("the added item move is too large".into()));
+            }
+            params.set(b"SourceRect".to_vec(), Object::Array(source.map(Object::Real).to_vec()));
+        }
         parameters.push((g.stream, params));
         replacements.insert(g.op, Op::new("cm", current.0.map(Object::Real).to_vec()));
     }
@@ -328,7 +397,7 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<ContentStream>, Ed
             remaining.checked_sub(bytes.len()).ok_or_else(|| EditError::Invalid("the page content is too large for group selection".into()))?;
         let parsed = pdfcraft_content::parse(&bytes);
         operations = operations.saturating_add(parsed.ops.len());
-        if operations > 100_000 {
+        if operations > MAX_PAGE_OPERATIONS {
             return Err(EditError::Invalid("this page has too many content operations for group selection".into()));
         }
         for op in parsed.ops {
@@ -337,7 +406,7 @@ fn checked_streams(doc: &Document, page: usize) -> Result<Vec<ContentStream>, Ed
             } else if op.is("Q") {
                 depth = depth.saturating_sub(1);
             }
-            if depth > 1024 {
+            if depth > MAX_GRAPHICS_STATE_DEPTH {
                 return Err(EditError::Invalid("the page graphics state is nested too deeply".into()));
             }
         }

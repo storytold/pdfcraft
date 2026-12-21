@@ -26,6 +26,7 @@ pub const EDIT_LABELS: &[&str] = &[
     "Scale page",
     "Scale pages",
     "Set page transitions",
+    "Transform page content",
     "Change Title",
     "Change Author",
     "Change Subject",
@@ -211,6 +212,7 @@ impl Edit {
             Edit::SetPageBox { .. } => Label::of("Set page boxes"),
             Edit::ScalePages { pages, .. } => plural("Scale page", "Scale pages", pages.iter().collect::<std::collections::BTreeSet<_>>().len()),
             Edit::SetTransition { .. } => Label::of("Set page transitions"),
+            Edit::TransformPageContent { .. } => Label::of("Transform page content"),
             // The four `/Info` keys PdfCraft itself offers get a wording of their own, so each can
             // be said in another language; any other key is the document's and goes in as it stands.
             Edit::SetInfo { key, .. } => match key.as_str() {
