@@ -324,7 +324,8 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         let func = date.get(JsString::from(m), ctx)?;
         let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
         let v = func.call(&d, &[], ctx)?.to_number(ctx)?;
-        if v.is_nan() {
+        // Scripts can override Date methods. Check the month before casting and adding one.
+        if !v.is_finite() || (m == "getMonth" && (v.fract() != 0.0 || !(0.0..12.0).contains(&v))) {
             return Err(error("invalid date"));
         }
         Ok(v as i64)
