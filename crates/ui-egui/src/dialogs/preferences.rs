@@ -892,6 +892,11 @@ impl PreferencesDraft for Prefs<'_> {
         let mut saved = PrefsDraft::from_app(self.app);
         // Opening the custom colour controls is a UI choice, even if no colour has changed.
         saved.custom_reading_colors = self.draft.custom_reading_colors;
+        // While Custom is chosen the palette being edited is `reading_colors`; the remembered one follows it when it
+        // is applied, so it is no change of its own.
+        if self.draft.custom_reading_colors {
+            saved.custom_reading_params = self.draft.custom_reading_params;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.agents.as_deref().is_some_and(|agents| agents.edited() != agents.saved) {
             return true;

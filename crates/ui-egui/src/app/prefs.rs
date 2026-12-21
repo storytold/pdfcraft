@@ -574,7 +574,9 @@ impl PdfCraftApp {
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
         }
-        self.custom_reading_colors = v.custom_reading_colors;
+        if let Some(palette) = v.custom_reading_colors {
+            self.custom_reading_colors = Some(palette);
+        }
         // A size out of range follows the system, and so does none: TOML has no null to save it as.
         self.ui_scale = v.ui_scale.and_then(ui_scale::valid);
         // Settings are untrusted: an unusable pattern keeps the default.
