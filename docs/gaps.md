@@ -1,5 +1,7 @@
 # Where PdfCraft falls short of Acrobat Pro
 
+> **Last reviewed:** 2026-12-22 | **Last updated:** 2026-12-22 | **Change:** minor (M11 #10639: exact PDF/E-1 declaration identification by XML namespace only; no PDF/E verifier or converter; `compliant` remains PDF/A-only; estimates unchanged)
+
 > **Last reviewed:** 2026-11-27 | **Last updated:** 2026-11-27 | **Change:** minor (gap 3: #1756 a heading over smaller body lines is its own paragraph; estimates unchanged)
 > **Last reviewed:** 2026-11-11 | **Last updated:** 2026-11-11 | **Change:** minor (gap 8: known residual risk for the LibreOffice sidecar, sandbox tracked in #6953; estimates unchanged)
 > **Last reviewed:** 2026-10-28 | **Last updated:** 2026-10-28 | **Change:** minor (M10, #4119 partial: Enhance scanned file cleans scanned pages in place: background removal, edge shadow removal, despeckle; estimates unchanged)
@@ -221,10 +223,12 @@ update the numbers.
 ### 9. No Preflight; PDF/A partial; PDF/X and PDF/UA absent
 
 - **Missing:** Preflight (profiles, single checks and fixups, results tree, reports, droplets);
-  PDF/A-1, PDF/A-4 and conformance levels a/u; PDF/X verify and convert; PDF/UA-1/2 verify; PDF/E,
-  PDF/VT; output-intent choice; transparency flattening.
-- **Evidence:** 12 Preflight features and 9 standards features planned; `optimize.pdfa-validate`,
-  `optimize.pdfa-convert` partial (2b/3b structural rules; CMYK documents get no output intent).
+  PDF/A-1, PDF/A-4 and conformance levels a/u; PDF/X verify and convert; PDF/UA-1/2 verify;
+  PDF/E verify and convert; PDF/VT; output-intent choice; transparency flattening.
+- **Evidence:** `optimize.pdfa-validate` and `optimize.pdfa-convert` are partial (2b/3b
+  structural rules; CMYK documents get no output intent). `optimize.pdfe` is partial for exact
+  PDF/E-1 declaration identification only; no PDF/E verifier or converter; `compliant` remains PDF/A-only.
+  PDF/E verification/conversion and PDF/VT remain planned.
   Acrobat ships hundreds of built-in Preflight profiles.
 - **Impact:** blocks print shops, archives and accessibility compliance work.
 - **Estimate:** 65–115 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
