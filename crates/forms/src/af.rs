@@ -54,6 +54,8 @@ pub enum Validate {
     None,
     /// `AFRange_Validate(bGreater, nGreater, bLess, nLess)`.
     Range { min: Option<f64>, max: Option<f64> },
+    /// A custom validation script in Field Properties; the reader reports it in `Actions::scripts`.
+    Custom(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

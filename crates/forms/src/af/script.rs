@@ -425,6 +425,7 @@ pub fn format_js(f: &Format) -> Option<(String, String)> {
 pub fn validate_js(v: &Validate) -> Option<String> {
     match v {
         Validate::None => None,
+        Validate::Custom(js) => (!js.trim().is_empty()).then(|| js.clone()),
         Validate::Range { min, max } => {
             Some(format!("AFRange_Validate({}, {}, {}, {});", min.is_some(), min.unwrap_or(0.0), max.is_some(), max.unwrap_or(0.0)))
         }

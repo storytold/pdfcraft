@@ -133,6 +133,32 @@ fn align_own_widgets(doc: &mut Document, f: &Field, q: Option<i64>) -> Result<()
     Ok(())
 }
 
+/// Locate the additional-actions dictionary used by the field script reader and
+/// determine whether its empty form must be kept to shadow old widget scripts.
+fn field_script_dictionary(doc: &Document, f: &Field) -> (ObjRef, Dict, bool) {
+    // The reader also accepts a field's scripts on its sole widget. Edit the same
+    // dictionary when that is where the scripts live, so editing or removing one
+    // leaves its neighbours visible and cannot uncover the old script again.
+    let additional = |obj| doc.get(obj).as_dict().and_then(|d| d.get(b"AA").map(|a| doc.resolve(a))).and_then(|a| a.as_dict().cloned());
+    let has_field_scripts = |a: &Dict| [b"F", b"K", b"V", b"C"].into_iter().any(|key| a.contains(key));
+    let mut script_obj = f.obj;
+    let mut aa = additional(f.obj);
+    if aa.is_none() && f.widgets.len() == 1 {
+        let widget = f.widgets[0].obj;
+        if let Some(existing) = additional(widget).filter(has_field_scripts) {
+            script_obj = widget;
+            aa = Some(existing);
+        }
+    }
+    // If a field dictionary already shadowed legacy widget scripts, an empty AA is
+    // still meaningful: deleting it would make those old scripts run again.
+    let keep_empty = script_obj == f.obj
+        && f.widgets.len() == 1
+        && f.widgets[0].obj != f.obj
+        && additional(f.widgets[0].obj).is_some_and(|a| has_field_scripts(&a));
+    (script_obj, aa.unwrap_or_default(), keep_empty)
+}
+
 fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, props: &FieldProps) -> Result<String, FormError> {
     if props.font_size.is_some_and(|size| !size.is_finite() || size < 0.0) {
         return invalid("font size must be a finite, non-negative number");
@@ -345,13 +371,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         if !matches!(f.kind, FieldKind::Text | FieldKind::Combo) {
             return invalid("only text fields and drop-down lists have format, validate and calculate scripts");
         }
-        let mut aa = doc
-            .get(f.obj)
-            .as_dict()
-            .and_then(|d| d.get(b"AA").cloned())
-            .map(|a| doc.resolve(&a))
-            .and_then(|a| a.as_dict().cloned())
-            .unwrap_or_default();
+        let (script_obj, mut aa, keep_empty) = field_script_dictionary(doc, &f);
         let action = |js: &str| -> Object {
             let mut a = Dict::new();
             a.set(b"S".to_vec(), Object::name("JavaScript"));
@@ -369,9 +389,20 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             }
         }
         if let Some(v) = &props.validate {
+            let previous = aa.get(b"V").map(|a| doc.resolve(a));
             aa.remove(b"V");
             if let Some(js) = crate::af::validate_js(v) {
-                aa.set(b"V".to_vec(), action(&js));
+                let mut a = previous
+                    .as_deref()
+                    .and_then(Object::as_dict)
+                    .filter(|a| a.name(b"S") == Some(b"JavaScript".as_slice()))
+                    .cloned()
+                    .unwrap_or_default();
+                // Custom scripts can use any Unicode text. Keep other keys of the
+                // existing JavaScript action (including Next) when changing its source.
+                a.set(b"S".to_vec(), Object::name("JavaScript"));
+                a.set(b"JS".to_vec(), PdfString::text(&js));
+                aa.set(b"V".to_vec(), Object::Dict(a));
             }
         }
         if let Some(c) = &props.calculate {
@@ -383,8 +414,8 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
             }
             crate::calc_order::keep_listed(doc, f.obj, calculated)?;
         }
-        doc.update_dict(f.obj, |d| {
-            if aa.is_empty() {
+        doc.update_dict(script_obj, |d| {
+            if aa.is_empty() && !keep_empty {
                 d.remove(b"AA");
             } else {
                 d.set(b"AA".to_vec(), Object::Dict(aa));

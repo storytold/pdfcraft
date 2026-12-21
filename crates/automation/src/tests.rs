@@ -57,6 +57,9 @@ fn form_fill_cannot_print_but_js_run_can() {
     let fields = json(&mut a, "form_fields", json!({ "doc": doc.0 }));
     let qty = fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "Qty").unwrap();
     assert_eq!(qty["value"], "4");
+    assert_eq!(qty["validate"], json!({ "script": "this.print(); console.println('validated');" }));
+    let refused = a.call("form_set_props", &json!({"doc": doc.0, "field": "Qty", "validate": {"script": "event.rc = true;", "min": 0}}));
+    assert!(matches!(refused, Err(e) if e.to_string().contains("form_set_script")));
     let explicit = json(&mut a, "js_run", json!({ "doc": doc.0, "script": "this.print();" }));
     assert_eq!(explicit["requests"], json!([{ "print": true }]));
 }

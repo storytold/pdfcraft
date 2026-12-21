@@ -335,6 +335,50 @@ fn format_validate_and_calculate_tabs() {
     assert_eq!(f.actions.calculate, Calculate::Notation("name".into()));
 }
 
+#[test]
+fn field_properties_edit_custom_validation_scripts() {
+    const CUSTOM_VALIDATE: &str = "Run a custom validation script:";
+    let original = "event.rc = event.value !== 'bad';";
+    let replacement = "event.rc = event.value !== 'rejected';";
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    assert!(
+        h.state_mut()
+            .apply_edit(&ctx, pdfcraft_engine::Edit::SetFieldScript { name: "city".into(), event: "validate".into(), script: Some(original.into()) })
+    );
+    h.execute("form.prepare");
+    h.run_steps(2);
+    let stored = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().form.iter().find(|f| f.name == "city").unwrap().actions.scripts.validate.clone()
+    };
+    let open = |h: &mut Harness<'static, PdfCraftApp>| {
+        open_props(h, "city");
+        tab(h, "Validate");
+    };
+
+    open(&mut h);
+    assert!(chosen(&h, CUSTOM_VALIDATE));
+    assert_eq!(boxes(&h, CUSTOM_VALIDATE), [original]);
+    choose(&mut h, "Field value is in range:");
+    choose(&mut h, CUSTOM_VALIDATE);
+    assert_eq!(boxes(&h, CUSTOM_VALIDATE), [original]);
+    retype_box(&mut h, CUSTOM_VALIDATE, replacement);
+    press(&mut h, "Cancel");
+    assert_eq!(stored(&h).as_deref(), Some(original));
+
+    open(&mut h);
+    retype_box(&mut h, CUSTOM_VALIDATE, replacement);
+    press(&mut h, "OK");
+    assert_eq!(stored(&h).as_deref(), Some(replacement));
+
+    open(&mut h);
+    assert_eq!(boxes(&h, CUSTOM_VALIDATE), [replacement]);
+    choose(&mut h, "Field value is not validated");
+    press(&mut h, "OK");
+    assert_eq!(stored(&h), None);
+}
+
 /// The radio of the Calculate tab's custom calculation script (#6630).
 const CUSTOM: &str = "Custom calculation script:";
 
