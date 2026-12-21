@@ -281,6 +281,8 @@ impl PdfCraftApp {
             intake,
             #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
+            #[cfg(target_os = "macos")]
+            dialog_windows: Default::default(),
             settings: None,
             dialogs: craft::ui::dialog::DialogHost::new(),
             prompts: Default::default(),
@@ -837,7 +839,9 @@ impl eframe::App for PdfCraftApp {
         self.begin_ui();
         // The native file panels the host's file service asked for, over this window.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(panels) = self.file_panels.as_mut() {
+        if !craft::ui::runtime::windows::windowless_root(ui.ctx())
+            && let Some(panels) = self.file_panels.as_mut()
+        {
             panels.pump_with(&mut self.dialogs, Some(&*frame));
         }
         let ctx = ui.ctx().clone();

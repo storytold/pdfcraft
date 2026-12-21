@@ -8,6 +8,32 @@ use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::{DocumentWindow, ScreenMode};
 use std::collections::BTreeMap;
 
+#[cfg(target_os = "macos")]
+use std::sync::{Mutex, Weak};
+#[cfg(target_os = "macos")]
+use winit::window::Window;
+
+/// Keep only weak references so the renderer can retire a document window.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct DialogWindows(Mutex<Vec<(eframe::ViewportWindowKey, Weak<Window>)>>);
+
+#[cfg(target_os = "macos")]
+impl eframe::ViewportHooks for DialogWindows {
+    fn window_attached(&self, key: eframe::ViewportWindowKey, window: Weak<Window>) {
+        if let Ok(mut windows) = self.0.lock() {
+            windows.retain(|(old, _)| old.viewport_id() != key.viewport_id());
+            windows.push((key, window));
+        }
+    }
+
+    fn window_detached(&self, key: eframe::ViewportWindowKey) {
+        if let Ok(mut windows) = self.0.lock() {
+            windows.retain(|(old, _)| *old != key);
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Windows {
     pub live: u64,
@@ -121,6 +147,24 @@ impl PdfCraftApp {
         self.windows.raise = Some(self.windows.live);
     }
 
+    #[cfg(target_os = "macos")]
+    fn dialog_owner(&self, showing: u64) -> u64 {
+        self.close_guard
+            .as_ref()
+            .and_then(|guard| guard.current())
+            .and_then(|doc| self.asking_tab(*doc))
+            .map_or(showing, |i| self.views[i].pane.window)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn show_file_panels(&mut self, ctx: &egui::Context) {
+        let viewport = ctx.viewport_id();
+        let parent = self.dialog_windows.0.lock().ok().and_then(|windows| windows.iter().find(|(key, _)| key.viewport_id() == viewport)?.1.upgrade());
+        if let Some(panels) = self.file_panels.as_mut() {
+            panels.pump_with(&mut self.dialogs, parent.as_deref());
+        }
+    }
+
     pub(crate) fn show_document_windows(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let host = WindowHost::of(&ctx);
@@ -147,6 +191,8 @@ impl PdfCraftApp {
             front = ids.first().copied().unwrap_or(front);
         }
         let showing = front;
+        #[cfg(target_os = "macos")]
+        let owner = self.dialog_owner(showing);
         let mut released = false;
         let mut previous: Option<egui::Rect> = None;
         for &id in &ids {
@@ -169,6 +215,10 @@ impl PdfCraftApp {
                     released |= down;
                     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         self.windows.drag = None;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if id == owner {
+                        self.show_file_panels(ui.ctx());
                     }
                     self.window_ui(ui, id == showing);
                 })
@@ -309,6 +359,24 @@ mod tests {
         app.windows.enabled = false;
         app.open_bytes(&ctx, "third.pdf", None, FORM.to_vec()).unwrap();
         assert_eq!(app.views[2].pane.window, 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quitting_asks_on_the_window_owning_each_document() {
+        use craft::quit::{CloseGuard, CloseScope};
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.windows.enabled = true;
+        app.windows.open_separately = true;
+        for name in ["one.pdf", "two.pdf"] {
+            app.open_bytes(&ctx, name, None, FORM.to_vec()).unwrap();
+        }
+        let front = app.views[1].pane.window;
+        assert_eq!(app.dialog_owner(front), front);
+        app.close_guard = Some(CloseGuard::new(CloseScope::Quit, [app.views[0].id]));
+        assert_ne!(app.dialog_owner(front), front);
+        assert_eq!(app.dialog_owner(front), app.views[0].pane.window);
     }
 
     #[test]

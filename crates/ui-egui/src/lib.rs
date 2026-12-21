@@ -54,6 +54,8 @@ mod dialogs;
 mod shown_boxes;
 pub use edit_text_ui::{CropMode, ImageSelection};
 mod document_windows;
+#[cfg(target_os = "macos")]
+pub use document_windows::DialogWindows;
 mod editing;
 mod home;
 mod hotbar;
@@ -245,6 +247,8 @@ pub struct PdfCraftApp {
     /// The native file panels the host's file service asks through; pumped every pass.
     #[cfg(not(target_arch = "wasm32"))]
     file_panels: Option<craft::dialogs::service::FilePanels>,
+    #[cfg(target_os = "macos")]
+    pub dialog_windows: std::sync::Arc<DialogWindows>,
     /// The settings store the preferences are read from and written to.
     pub(crate) settings: Option<settings::Store>,
     /// The dialogs, prompts and notices the app has open, and their results.
