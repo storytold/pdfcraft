@@ -169,7 +169,9 @@ pub fn addon_unrunnable(m: &addons::OcrModel) -> Option<String> {
             // is loaded only when the manifest pins its bytes.
             Some((d, r)) => [d, r].into_iter().find(|f| !listed(m, f)).map(|f| format!("its manifest lists no sha256 for {f}")),
         },
-        "tesseract" => Some("Tesseract reads the language packs of the installed program; this build does not run a Tesseract add-on folder".into()),
+        "tesseract" => Some(
+            "a Tesseract pack is language data, not an engine: the installed Tesseract program reads it when a document's language needs it".into(),
+        ),
         other => Some(format!("this build has no `{other}` engine")),
     }
 }
