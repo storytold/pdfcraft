@@ -889,6 +889,10 @@ fn only_fonts_something_draws_with_are_checked() {
     ];
     let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
     assert_eq!(found.object, Some(12));
+    // And one of the default resources themselves, where an appearance names them as its own.
+    f.extra[3] = stream("/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources 11 0 R", b"BT /Helv 9 Tf (A) Tj ET");
+    let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
+    assert_eq!(found.object, Some(12));
 }
 
 #[test]
@@ -1007,9 +1011,16 @@ fn device_colour_is_checked_where_it_is_drawn() {
         let mut f = Fixture::new(level);
         f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] >> /XObject << /Im0 12 0 R >>".into();
         f.content = "/Im0 Do".into();
-        let unused = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"0 0 1 1 re f");
-        f.extra = vec![rgb_profile(), image(), unused];
+        let unused = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"1 0 0 rg 0 0 1 1 re f");
+        f.extra = vec![rgb_profile(), image(), unused.clone()];
         clean(&f);
+        // Drawn from a form the page draws, it is reported.
+        let outer = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Fm1 13 0 R >> >>", b"/Fm1 Do");
+        f.resources = "/ColorSpace << /DefaultRGB [/ICCBased 11 0 R] >> /XObject << /Im0 12 0 R /Fm0 14 0 R >>".into();
+        f.content = "/Im0 Do /Fm0 Do".into();
+        f.extra = vec![rgb_profile(), image(), unused, outer];
+        let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(13)));
         // RGB a form without DefaultRGB sets is reported, though the page that draws it lists a
         // DeviceRGB space its own DefaultRGB covers.
         let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << >>", b"1 0 0 rg 0 0 1 1 re f");

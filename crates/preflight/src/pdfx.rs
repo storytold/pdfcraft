@@ -666,10 +666,13 @@ fn annotations(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings)
 /// Every font the document draws with embedded (CGATS notes 2.18), as PDF/A's check decides
 /// it: the fonts the resources of pages, forms, patterns, Type3 fonts and appearances list. The
 /// interactive form's default resources (`/DR`) are a palette for filling fields in, and a font
-/// nothing lists is never drawn, so neither is checked.
+/// nothing lists is never drawn, so neither is checked. A page or an appearance may name the same
+/// dictionary as its own `/Resources`, and then it is no palette only.
 fn fonts(doc: &Document, objs: &[(ObjRef, Arc<Object>)], f: &mut Findings) {
     let form = super::catalog(doc).get(b"AcroForm").map(|a| doc.resolve(a));
     let palette = form.as_deref().and_then(Object::as_dict).and_then(|a| a.get(b"DR")).and_then(Object::as_ref);
+    let palette =
+        palette.filter(|dr| !objs.iter().any(|(_, o)| super::dict_of(o).and_then(|d| d.get(b"Resources")).and_then(Object::as_ref) == Some(*dr)));
     let mut checked = HashSet::new();
     for (r, o) in objs {
         if Some(*r) == palette {
@@ -971,10 +974,54 @@ struct ContentScope {
     defaults: Defaults,
 }
 
+/// What the pages can draw with: every object their resources and their annotations' appearances
+/// list, and the resources of those in turn (forms, patterns, Type3 fonts and soft masks' groups).
+fn reachable(doc: &Document, pages: &[pdfcraft_model::Page]) -> HashSet<ObjRef> {
+    let mut seen = HashSet::new();
+    let mut open: Vec<Arc<Object>> = Vec::new();
+    for page in pages {
+        open.push(Arc::new(Object::Dict(page.dict.clone())));
+        let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        for annot in &annots {
+            let Some(ap) = doc.resolve(annot).as_dict().and_then(|d| d.get(b"AP")).map(|ap| doc.resolve(ap)) else { continue };
+            for (_, look) in ap.as_dict().into_iter().flat_map(Dict::iter) {
+                reach(doc, look, &mut seen, &mut open);
+                // An appearance per state is a dictionary of them.
+                if let Object::Dict(states) = &*doc.resolve(look) {
+                    states.iter().for_each(|(_, state)| reach(doc, state, &mut seen, &mut open));
+                }
+            }
+        }
+    }
+    while let Some(o) = open.pop() {
+        let Some(resources) = super::dict_of(&o).and_then(|d| d.get(b"Resources")).map(|r| doc.resolve(r)) else { continue };
+        let Some(resources) = resources.as_dict() else { continue };
+        for key in [&b"XObject"[..], b"Pattern", b"Font", b"ExtGState"] {
+            let Some(list) = resources.get(key).map(|l| doc.resolve(l)) else { continue };
+            for (_, entry) in list.as_dict().into_iter().flat_map(Dict::iter) {
+                reach(doc, entry, &mut seen, &mut open);
+                let entry = doc.resolve(entry);
+                let mask = entry.as_dict().and_then(|g| g.get(b"SMask")).map(|m| doc.resolve(m));
+                if let Some(group) = mask.as_deref().and_then(Object::as_dict).and_then(|m| m.get(b"G")) {
+                    reach(doc, group, &mut seen, &mut open);
+                }
+            }
+        }
+    }
+    seen
+}
+
+/// Note the object `entry` refers to as drawn, to be looked into once.
+fn reach(doc: &Document, entry: &Object, seen: &mut HashSet<ObjRef>, open: &mut Vec<Arc<Object>>) {
+    if entry.as_ref().is_none_or(|r| seen.insert(r)) {
+        open.push(doc.resolve(entry));
+    }
+}
+
 /// Device colour content operators set where it is drawn: on each page, and in each form, tiling
-/// pattern and Type3 font, with the `Default` spaces that apply there (its own resources', or
-/// for one without, those of the resource dictionaries that draw it). Also whether some content
-/// couldn't be read.
+/// pattern and Type3 font the pages can draw with ([`reachable`]), with the `Default` spaces that
+/// apply there (its own resources', or for one without, those of the resource dictionaries that
+/// draw it). Also whether some of that content couldn't be read.
 fn content_scopes(
     doc: &Document,
     objs: &[(ObjRef, Arc<Object>)],
@@ -1007,7 +1054,8 @@ fn content_scopes(
         read(&contents, &mut used);
         out.push(ContentScope { at: page.obj, page: Some(i), used, defaults: own(&page.dict).unwrap_or_default() });
     }
-    for (r, o) in objs {
+    let reachable = reachable(doc, pages);
+    for (r, o) in objs.iter().filter(|(r, _)| reachable.contains(r)) {
         let Some(d) = super::dict_of(o) else { continue };
         let defaults = || own(d).or_else(|| drawn.get(r).copied()).unwrap_or_default();
         let mut used = super::DeviceColour::default();
