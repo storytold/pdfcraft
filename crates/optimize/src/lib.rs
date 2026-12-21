@@ -47,6 +47,7 @@ mod links;
 mod pool;
 mod predict;
 mod samples;
+mod similar;
 mod tiles;
 mod unused;
 
@@ -149,6 +150,27 @@ pub enum Compression {
     Retain,
 }
 
+/// Keep-if-similar JPEG ([`Settings::jpeg_similarity`]): each colour or grey image set to JPEG is
+/// written at the lowest quality, up to its setting's, whose decoded samples still have at least
+/// `target` structural similarity (SSIM, Wang et al. 2004, on BT.601 luma for RGB) to the samples
+/// being written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JpegSimilarity {
+    /// Above 0 and at most 1; anything else turns the search off.
+    pub target: f64,
+    pub when_missed: WhenMissed,
+}
+
+/// What happens to an image whose JPEG at the setting's quality is less similar than the target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WhenMissed {
+    /// Leave the image as it is: neither resampled nor recompressed.
+    #[default]
+    KeepImage,
+    /// Write it at the setting's quality, as without a target.
+    WriteAtQuality,
+}
+
 /// How black-and-white (1-bit) images are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MonoCompression {
@@ -222,6 +244,9 @@ pub struct Settings {
     /// one is converted to Flate in any case), kept only if smaller; other already-filtered
     /// images keep their stream.
     pub flate_predictor: FlatePredictor,
+    /// Keep-if-similar JPEG for colour and grey images set to JPEG (`None` by default: each is
+    /// written at its setting's quality).
+    pub jpeg_similarity: Option<JpegSimilarity>,
     pub discard_thumbnails: bool,
     pub discard_alternate_images: bool,
     pub discard_tags: bool,
@@ -270,6 +295,7 @@ impl Default for Settings {
             gray: ImageSettings::REDUCE,
             mono: MonoSettings::REDUCE,
             flate_predictor: FlatePredictor::Off,
+            jpeg_similarity: None,
             discard_thumbnails: true,
             discard_alternate_images: true,
             discard_tags: false,
@@ -335,6 +361,9 @@ pub struct Report {
     pub images_recompressed: usize,
     /// Images left as they are: decoding them all would take more than one run may spend.
     pub images_refused: usize,
+    /// Images whose JPEG at the setting's quality missed the [`Settings::jpeg_similarity`]
+    /// target: left as they were, or written at that quality, as `when_missed` says.
+    pub images_dissimilar: usize,
     /// Encoded image bytes before and after (images that changed).
     pub image_bytes_before: usize,
     pub image_bytes_after: usize,

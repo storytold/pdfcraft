@@ -9,7 +9,7 @@
 
 mod similarity;
 
-pub use similarity::structural_similarity;
+pub use similarity::{sample_similarity, structural_similarity};
 
 /// A word of one document.
 #[derive(Clone, Debug, PartialEq)]

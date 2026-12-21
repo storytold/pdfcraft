@@ -130,6 +130,33 @@ fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
     h.finish()
 }
 
+/// `doc_optimize`'s `jpeg_similarity`: `{ target: number in (0, 1], when_missed: keep_image |
+/// write_at_quality }`.
+fn jpeg_similarity(v: &Value) -> Result<pdfcraft_engine::optimize::JpegSimilarity> {
+    use pdfcraft_engine::optimize::{JpegSimilarity, WhenMissed};
+    const KEYS: [&str; 2] = ["target", "when_missed"];
+    let o = v
+        .as_object()
+        .ok_or_else(|| ToolError::InvalidArgs("jpeg_similarity must be an object: { target, when_missed: keep_image|write_at_quality }".into()))?;
+    if let Some(key) = o.keys().find(|k| !KEYS.contains(&k.as_str())) {
+        return Err(ToolError::InvalidArgs(format!("unknown jpeg_similarity key {key:?} ({})", KEYS.join(", "))));
+    }
+    let target = o.get("target").ok_or_else(|| ToolError::InvalidArgs("jpeg_similarity needs a target".into()))?;
+    let target = target
+        .as_f64()
+        .filter(|t| *t > 0.0 && *t <= 1.0)
+        .ok_or_else(|| ToolError::InvalidArgs(format!("jpeg_similarity target must be a number above 0 and at most 1, not {target}")))?;
+    let when_missed = match o.get("when_missed") {
+        None => WhenMissed::default(),
+        Some(w) => match w.as_str() {
+            Some("keep_image") => WhenMissed::KeepImage,
+            Some("write_at_quality") => WhenMissed::WriteAtQuality,
+            _ => return Err(ToolError::InvalidArgs(format!("unknown jpeg_similarity when_missed {w} (keep_image, write_at_quality)"))),
+        },
+    };
+    Ok(JpegSimilarity { target, when_missed })
+}
+
 impl Automation {
     /// The headers and footers of `id` (as `Document::header_footers` lists them) with their ids,
     /// giving a new serial to each one not seen before and forgetting those of the ones gone.
@@ -590,6 +617,9 @@ impl Automation {
                 };
             }
         }
+        if let Some(v) = a.get("jpeg_similarity") {
+            settings.jpeg_similarity = Some(jpeg_similarity(v)?);
+        }
         if let Some(p) = a.opt_str("flate_predictor")? {
             settings.flate_predictor =
                 FlatePredictor::from_name(p).ok_or_else(|| ToolError::InvalidArgs(format!("unknown flate_predictor {p:?} (off, png, auto)")))?;
@@ -695,6 +725,7 @@ impl Automation {
             "images_resampled": o.images_resampled,
             "images_recompressed": o.images_recompressed,
             "images_refused": o.images_refused,
+            "images_dissimilar": o.images_dissimilar,
             "image_bytes_before": o.image_bytes_before,
             "image_bytes_after": o.image_bytes_after,
             "images_predicted": o.images_predicted,

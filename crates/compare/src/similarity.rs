@@ -26,14 +26,46 @@ pub fn structural_similarity(a: (&[u8], u32, u32), b: (&[u8], u32, u32)) -> Opti
         return None;
     }
     let (la, lb) = (luma(pa.get(..len)?), luma(pb.get(..len)?));
-    Some(if w < WINDOW || h < WINDOW { global_ssim(&la, &lb) } else { windowed_ssim(&la, &lb, w) })
+    sample_similarity(&la, &lb, (u32::try_from(w).ok()?, u32::try_from(h).ok()?), 1)
+}
+
+/// The SSIM of 8-bit image `b` against `a`, both `width` × `height` with `components`
+/// interleaved samples a pixel: one component scored directly, three (RGB) on BT.601 luma, any
+/// other count as the lowest score of its components, so each must pass. `None` when the size is
+/// empty or either buffer's length isn't the size.
+pub fn sample_similarity(a: &[u8], b: &[u8], (width, height): (u32, u32), components: usize) -> Option<f64> {
+    let (w, h) = (usize::try_from(width).ok()?, usize::try_from(height).ok()?);
+    let len = w.checked_mul(h)?.checked_mul(components)?;
+    if len == 0 || a.len() != len || b.len() != len {
+        return None;
+    }
+    let score = |pa: &[u8], pb: &[u8]| if w < WINDOW || h < WINDOW { global_ssim(pa, pb) } else { windowed_ssim(pa, pb, w) };
+    match components {
+        1 => Some(score(a, b)),
+        3 => Some(score(&luma_rgb(a), &luma_rgb(b))),
+        n => (0..n)
+            .map(|c| {
+                let plane = |s: &[u8]| s.iter().skip(c).step_by(n).copied().collect::<Vec<_>>();
+                score(&plane(a), &plane(b))
+            })
+            .reduce(f64::min),
+    }
+}
+
+/// BT.601 luma of one pixel.
+fn luma_of(r: u8, g: u8, b: u8) -> u8 {
+    // 0 to 255 by construction.
+    (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).round() as u8
 }
 
 /// BT.601 luma of each RGBA pixel.
 fn luma(rgba: &[u8]) -> Vec<u8> {
-    let (pixels, _) = rgba.as_chunks::<4>();
-    // 0 to 255 by construction.
-    pixels.iter().map(|&[r, g, b, _]| (0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b)).round() as u8).collect()
+    rgba.as_chunks::<4>().0.iter().map(|&[r, g, b, _]| luma_of(r, g, b)).collect()
+}
+
+/// BT.601 luma of each RGB pixel.
+fn luma_rgb(rgb: &[u8]) -> Vec<u8> {
+    rgb.as_chunks::<3>().0.iter().map(|&[r, g, b]| luma_of(r, g, b)).collect()
 }
 
 /// The normalised 11-tap Gaussian, sigma 1.5.
@@ -138,6 +170,33 @@ mod tests {
             let heavy = structural_similarity((&a, w, h), (&heavy, w, h)).unwrap_or(1.0);
             assert!(same > light && light > heavy, "{w}x{h}: {same} {light} {heavy}");
         }
+    }
+
+    #[test]
+    fn samples_are_scored_by_their_components() {
+        let (w, h) = (16u32, 12u32);
+        let grey: Vec<u8> = (0..w * h).map(|i| ((i * 37) % 200) as u8 + 20).collect();
+        let rgb: Vec<u8> = grey.iter().flat_map(|&v| [v, v, v]).collect();
+        assert_eq!(sample_similarity(&grey, &grey, (w, h), 1), Some(1.0));
+        assert_eq!(sample_similarity(&rgb, &rgb, (w, h), 3), Some(1.0));
+        let damaged: Vec<u8> = grey.iter().enumerate().map(|(i, &v)| if i % 2 == 0 { v.saturating_add(40) } else { v.saturating_sub(40) }).collect();
+        let low = sample_similarity(&grey, &damaged, (w, h), 1).unwrap_or(1.0);
+        assert!(low < 0.9, "{low}");
+        // Two components: one damaged plane fails the pair.
+        let pair: Vec<u8> = grey.iter().flat_map(|&v| [v, v]).collect();
+        let one_bad: Vec<u8> = grey.iter().zip(&damaged).flat_map(|(&v, &d)| [v, d]).collect();
+        assert_eq!(sample_similarity(&pair, &one_bad, (w, h), 2), Some(low));
+        // RGB is scored on luma: red up 38 and blue down 100 keeps BT.601 luma within rounding,
+        // so the pair passes, though the red plane alone, shifted throughout, scores lower.
+        let before: Vec<u8> = grey.iter().flat_map(|&v| [v / 2, v, 150]).collect();
+        let after: Vec<u8> = grey.iter().flat_map(|&v| [v / 2 + 38, v, 50]).collect();
+        let rgb_score = sample_similarity(&before, &after, (w, h), 3).unwrap_or(0.0);
+        let red = |px: &[u8]| px.iter().step_by(3).copied().collect::<Vec<_>>();
+        let red_score = sample_similarity(&red(&before), &red(&after), (w, h), 1).unwrap_or(1.0);
+        assert!(rgb_score > 0.99 && red_score < 0.95, "{rgb_score} {red_score}");
+        assert_eq!(sample_similarity(&grey, &grey[1..], (w, h), 1), None, "short");
+        assert_eq!(sample_similarity(&[], &[], (0, 0), 1), None, "empty");
+        assert_eq!(sample_similarity(&grey, &grey, (u32::MAX, u32::MAX), 7), None, "absurd size");
     }
 
     #[test]
