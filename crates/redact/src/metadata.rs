@@ -526,7 +526,9 @@ pub(crate) fn scrub_within(doc: &mut Document, removed: &[String], complete: boo
             // is written back, in a packet of its own.
             let replacement = if Some(holder) == root {
                 let (id, packet) = crate::identification::keep(doc, &xmp, &search);
-                out.identification = crate::Identification { for_thumbnail: !held, ..id };
+                // Without a claim there is nothing to report, as for a packet that held the text.
+                let claimed = id != crate::Identification::default();
+                out.identification = crate::Identification { for_thumbnail: claimed && !held, ..id };
                 packet.map(|p| doc.add(Object::Stream(p)))
             } else {
                 None

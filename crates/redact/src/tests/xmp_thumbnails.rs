@@ -77,6 +77,18 @@ fn a_catalog_xmp_thumbnail_does_not_survive_apply() {
     assert!(xmp_of(&reopened, page).is_some_and(|t| t.contains("Quarterly")), "the plain page packet stays");
 }
 
+/// A catalog packet that goes for its thumbnail and made no conformance claim leaves nothing to report about the
+/// identification, as a packet that held the removed text without one does (#10395).
+#[test]
+fn a_catalog_thumbnail_packet_without_a_claim_reports_no_identification() {
+    let mut doc = document(&with_thumbnail(""), &plain());
+    mark(&mut doc, 0, &[[35.0, 95.0, 105.0, 110.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.metadata, 1, "the packet is counted: {r:?}");
+    assert_eq!(xmp_of(&doc, doc.root().unwrap()), None, "the packet goes");
+    assert_eq!(r.identification, Identification::default(), "{r:?}");
+}
+
 /// A page's packet with a thumbnail goes too, found by its namespace under a prefix of its own,
 /// and so it does when the mark removed no text at all (an empty area of the page).
 #[test]
