@@ -5,6 +5,8 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap
 
+> **Last reviewed:** 2026-12-22 | **Last updated:** 2026-12-22 | **Change:** minor (M11 #10639: exact PDF/E-1 declaration identification by XML namespace only; no PDF/E verifier or converter; `compliant` remains PDF/A-only; estimates unchanged)
+
 > **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged)
 
 > **Last reviewed:** 2026-11-25 | **Last updated:** 2026-11-25 | **Change:** patch (M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged)
@@ -275,6 +277,10 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-22 (M11, #10639):** Exact PDF/E-1 declarations in `pdfe:ISO_PDFEVersion` are identified by XML namespace and exposed through preflight,
+  CLI info, `pdfa_verify` and the Standards dialog. Identification only: no PDF/E verifier or converter;
+  `compliant` remains PDF/A-only. Estimates unchanged.
+
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
 - **2026-12-21 (M12, #8333)** Direct FormCalc descendant steps count matches among siblings of the first match.
