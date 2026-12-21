@@ -6622,9 +6622,12 @@ fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_bre
     let mut doc = fixture();
     let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
     let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
-    for (rc, contents) in
-        [("<body><p><span style=\"font-weight:bold\" title=\"a>b\">x</span></p></body>", "x"), ("<body><p><b>a<br></br>b</b></p></body>", "a\nb")]
-    {
+    for (rc, contents) in [
+        ("<body><p><span style=\"font-weight:bold\" title=\"a>b\">x</span></p></body>", "x"),
+        ("<body><p><b>a<br></br>b</b></p></body>", "a\nb"),
+        // A comment or processing instruction ends at its own terminator, not at a `>` inside it.
+        ("<?xml version=\"1.0\"?><body><!-- x > y \" --><p><?pi a > b ' ?><b>x</b></p></body>", "x"),
+    ] {
         doc.update_dict(r, |d| {
             d.set(b"Contents".to_vec(), PdfString::text(contents));
             d.set(b"RC".to_vec(), PdfString::text(rc));
@@ -6632,6 +6635,22 @@ fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_bre
         .unwrap();
         assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain(contents) }]), "{rc}");
     }
+}
+
+/// Reading the bodies of a page's comments one after another copies the page's `/Annots` once.
+#[test]
+fn a_body_reader_copies_a_page_annotation_list_once() {
+    let mut doc = fixture();
+    let notes: Vec<usize> = (0..200)
+        .map(|i| add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, f64::from(i)], icon: NoteIcon::Comment }), &meta("n")).unwrap())
+        .collect();
+    let listed = annots(&doc, page_refs(&doc).unwrap()[0]).len();
+    let mut reader = BodyReader::new(1 << 20);
+    ANNOTS_ENTRIES_COPIED.with(|c| c.set(0));
+    assert!(notes.iter().all(|&note| reader.read(&doc, 0, note).unwrap() == Body::Plain));
+    assert_eq!(ANNOTS_ENTRIES_COPIED.with(std::cell::Cell::get), listed);
+    assert!(matches!(reader.read(&doc, 0, listed), Err(AnnotError::NoSuchAnnotation { .. })));
+    assert!(matches!(reader.read(&doc, 99, 0), Err(AnnotError::NoSuchPage(99))));
 }
 
 #[test]

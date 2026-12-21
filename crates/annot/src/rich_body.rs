@@ -8,10 +8,10 @@
 
 mod parse;
 
-use super::lookup::{annot_dict, annot_ref, annots, is_comment_dict, page_ref};
+use super::lookup::{annot_dict, annot_ref, annots, is_comment_dict, page_refs};
 use super::modify::touch;
 use super::types::{Meta, Rgb};
-use super::{AnnotError, Dict, Document, Object, PdfString};
+use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString};
 use parse::parse_rich;
 
 /// The most runs one body takes.
@@ -112,19 +112,23 @@ pub enum Body {
 /// Reads the formatted bodies of many comments within one allowance of rich-text bytes, so a file
 /// whose comments all point at one large `/RC` stream, or many large ones, cannot multiply the
 /// work of listing them.
+///
+/// A reader reads one unchanged document: it keeps the page list and the last page's `/Annots`,
+/// so listing a page's comments one after another walks the page tree and copies that list once.
 pub struct BodyReader {
     left: usize,
+    pages: Option<Vec<ObjRef>>,
+    page_annots: Option<(usize, Vec<Object>)>,
 }
 
 impl BodyReader {
     pub fn new(bytes: usize) -> BodyReader {
-        BodyReader { left: bytes }
+        BodyReader { left: bytes, pages: None, page_annots: None }
     }
 
     /// The body of the comment at `(page, index)`, as [`rich_contents`] reads it.
     pub fn read(&mut self, doc: &Document, page: usize, index: usize) -> Result<Body, AnnotError> {
-        let p = page_ref(doc, page)?;
-        let entry = annots(doc, p).get(index).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })?;
+        let entry = self.entry(doc, page, index)?;
         let obj = doc.resolve(&entry);
         let d = obj.as_dict().filter(|d| is_comment_dict(d)).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
         if d.name(b"Subtype") == Some(b"FreeText") {
@@ -134,6 +138,19 @@ impl BodyReader {
             Err(Unread) => Body::Unread,
             Ok(rc) => rc.and_then(|rc| runs_of(doc, d, &rc)).map_or(Body::Plain, Body::Formatted),
         })
+    }
+
+    /// The `/Annots` entry at `(page, index)`, from the kept page list and annotation list.
+    fn entry(&mut self, doc: &Document, page: usize, index: usize) -> Result<Object, AnnotError> {
+        if self.page_annots.as_ref().is_none_or(|(kept, _)| *kept != page) {
+            let pages = match &self.pages {
+                Some(pages) => pages,
+                None => self.pages.insert(page_refs(doc)?),
+            };
+            let p = *pages.get(page).ok_or(AnnotError::NoSuchPage(page))?;
+            self.page_annots = Some((page, annots(doc, p)));
+        }
+        self.page_annots.as_ref().and_then(|(_, list)| list.get(index)).cloned().ok_or(AnnotError::NoSuchAnnotation { page, index })
     }
 
     /// The text of `/RC`, a text string or a text stream (ISO 32000-2 §12.7.4.3), or `None` when it
