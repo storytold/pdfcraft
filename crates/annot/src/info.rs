@@ -184,8 +184,11 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 if let Some(i) = t.iter().position(|x| *x == "rg")
                     && i >= 3
                 {
-                    let f = |k: usize| t[k].parse::<f32>().unwrap_or(0.0);
-                    color = Some([f(i - 3), f(i - 2), f(i - 1)]);
+                    // Rust also parses NaN, inf and out-of-range numbers, which are no PDF numbers.
+                    let f = |k: usize| t[k].parse::<f32>().ok().filter(|v| v.is_finite());
+                    if let (Some(r), Some(g), Some(b)) = (f(i - 3), f(i - 2), f(i - 1)) {
+                        color = Some([r, g, b]);
+                    }
                 }
             }
             // Only usable quads, by the rule redaction apply reads them with, so a mark's outline
