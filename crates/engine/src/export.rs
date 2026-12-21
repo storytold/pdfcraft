@@ -623,11 +623,11 @@ mod raster_tests {
     fn a_mono_tiff_is_1_bit_ccitt_group_4_and_smaller_than_rgb() {
         // 16×2 keeps each row on two bytes, so packed bits have no padding in the last byte.
         let mut rgba = vec![255u8; 16 * 2 * 4];
-        for px in rgba.chunks_exact_mut(4) {
+        for px in rgba.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
         // First eight pixels of row 0: black ink.
-        for px in rgba[..8 * 4].chunks_exact_mut(4) {
+        for px in rgba[..8 * 4].as_chunks_mut::<4>().0 {
             px[..3].fill(0);
         }
         // Row 1: a mid-grey (paper) then a dark grey (ink), the rest white.
@@ -713,10 +713,10 @@ mod raster_tests {
 
         // The existing 16×2 fixture, including mid-grey 128 as paper.
         let mut fixture = vec![255u8; 16 * 2 * 4];
-        for px in fixture.chunks_exact_mut(4) {
+        for px in fixture.as_chunks_mut::<4>().0 {
             px[3] = 255;
         }
-        for px in fixture[..8 * 4].chunks_exact_mut(4) {
+        for px in fixture[..8 * 4].as_chunks_mut::<4>().0 {
             px[..3].fill(0);
         }
         fixture[16 * 4..16 * 4 + 3].fill(128);
