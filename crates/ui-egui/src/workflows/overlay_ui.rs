@@ -13,12 +13,15 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use craft::behavior::IconId;
 use craft::theme::TypeRole;
 use craft::ui::buttons::{Button, IconButton};
+use craft::ui::choice::{Checkbox, Swatch};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::Field;
+use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::requests::ColorRequest;
+use craft::ui::sections::Section;
 use craft::ui::text::NumberField;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use pdfcraft_engine::overlay::{OverlayImage, OverlayRenderer, OverlayRequest, OverlayStyle, Placement};
@@ -27,6 +30,7 @@ use crate::PdfCraftApp;
 use crate::canvas::PageXform;
 use crate::canvas::page_overlays::FLASH_SECONDS;
 use crate::canvas::rulers::token_color;
+use crate::comments::RecentColours;
 use crate::panes::Place;
 
 /// How long the view stays still before what shows is rendered again, in seconds.
@@ -52,7 +56,11 @@ pub struct OverlayView {
     pub new_page: usize,
     /// How far the old page is from the new; page turns keep it, also past either end of the old file.
     distance: i64,
+    /// The colours. Its opacities are each revision's strength, which [`Self::drawn_style`]
+    /// draws only while the revision is shown.
     pub style: OverlayStyle,
+    /// Whether each revision (old, new) is shown, apart from how strongly.
+    pub visible: [bool; 2],
     /// Where the old sheet sits on the new one: corner on corner until two points align them.
     pub placement: Placement,
     /// Screen points per display point; `None` fits the sheets into the view on the next frame.
@@ -131,6 +139,7 @@ impl Default for OverlayView {
             new_page: 0,
             distance: 0,
             style: OverlayStyle::default(),
+            visible: [true, true],
             placement: Placement::default(),
             zoom: None,
             pan: Vec2::ZERO,
@@ -155,6 +164,10 @@ impl Default for OverlayView {
 pub enum OverlayAction {
     /// Overlay these pages (old, new; 0-based).
     Pages(usize, usize),
+    /// Draw the revisions in this style, each shown or not (old, new).
+    Style(OverlayStyle, [bool; 2]),
+    /// "Other colour…" for the old (0) or new (1) revision: the app opens its colour picker.
+    OtherColour(usize, ColorRequest),
     Align,
     CancelAlign,
     ResetAlignment,
@@ -181,6 +194,16 @@ impl OverlayView {
     /// The display point (of the new page) at the view's top-left corner.
     pub fn pan(&self) -> Vec2 {
         self.pan
+    }
+
+    /// The style drawn: a hidden revision at no strength, whatever its slider says.
+    pub fn drawn_style(&self) -> OverlayStyle {
+        let shown = |visible: bool, strength: f32| if visible { strength } else { 0.0 };
+        OverlayStyle {
+            old_opacity: shown(self.visible[0], self.style.old_opacity),
+            new_opacity: shown(self.visible[1], self.style.new_opacity),
+            ..self.style
+        }
     }
 
     /// Whether two-point alignment is under way.
@@ -226,6 +249,11 @@ impl OverlayView {
                 }
                 self.distance = old as i64 - new as i64;
             }
+            OverlayAction::Style(style, visible) => {
+                self.style = style;
+                self.visible = visible;
+            }
+            OverlayAction::OtherColour(..) => {}
             OverlayAction::Align => {
                 self.aligning = Some(Vec::new());
                 self.note = None;
@@ -842,7 +870,8 @@ fn schedule_render(ov: &mut OverlayView, ui: &egui::Ui, body: Rect, extent: Rect
         let scale = render_scale(wanted.size(), zoom * ppp, ui.input(|i| i.max_texture_side));
         let origin = [f64::from((wanted.min.x * scale).floor()), f64::from((wanted.min.y * scale).floor())];
         let size = [(wanted.width() * scale).ceil().max(1.0) as u32, (wanted.height() * scale).ceil().max(1.0) as u32];
-        let req = OverlayRequest { old_page: ov.old_page, new_page: ov.new_page, scale, origin, size, placement: ov.placement, style: ov.style };
+        let req =
+            OverlayRequest { old_page: ov.old_page, new_page: ov.new_page, scale, origin, size, placement: ov.placement, style: ov.drawn_style() };
         let now = ui.input(|i| i.time);
         if !ov.has(&req) {
             let since = match ov.want {
@@ -919,6 +948,14 @@ pub(crate) fn panel_section(ui: &mut egui::Ui, ov: &OverlayView, pages: [usize; 
     if picked != [ov.old_page, ov.new_page] {
         action = Some(OverlayAction::Pages(picked[0], picked[1]));
     }
+    let (mut style, mut visible) = (ov.style, ov.visible);
+    // Show and the strength are apart: hiding keeps the strength, and a strength of nothing leaves
+    // Show on.
+    Row::new().wrap(true).show(ui, |ui, _| {
+        for (shown, label) in visible.iter_mut().zip([tl!("Show old"), tl!("Show new")]) {
+            Checkbox::new(Bind::bound(shown)).label(label.to_string()).show(ui);
+        }
+    });
     Row::new().wrap(true).show(ui, |ui, _| {
         if ov.is_aligning() {
             if Button::new(tl!("Cancel alignment")).show(ui).clicked() {
@@ -938,13 +975,78 @@ pub(crate) fn panel_section(ui: &mut egui::Ui, ov: &OverlayView, pages: [usize; 
     if let Some(note) = &ov.note {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
     }
-    Text::new(tl!("Black is in both; red only in the old, teal only in the new.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+    Text::new(tl!("Black is in both; each file's colour marks what only it draws.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+    // Folded at first, so the list of differences below stays in view.
+    Section::new(tl!("Colours and strength")).initially_open(false).show(ui, |ui, _| {
+        for (k, label) in [(0, tl!("Old colour")), (1, tl!("New colour"))] {
+            let colour = if k == 0 { &mut style.old } else { &mut style.new };
+            let current = rgb_f(*colour);
+            let mut pick = crate::comments::colours::PalettePick::default();
+            Field::new(label).id_salt(("overlay-colour", k)).show(ui, |ui, _| {
+                crate::comments::popover_from(
+                    ui,
+                    label,
+                    |ui| Swatch::new(label.to_string(), crate::comments::colours::to_srgba(current)).show(ui).response,
+                    |ui| {
+                        let key = if k == 0 { "compare.overlay-old" } else { "compare.overlay-new" };
+                        let got = crate::comments::palette(ui, label, Some(current), key, &RecentColours::default());
+                        let done = got.picked.is_some() || got.request.is_some();
+                        pick.picked = pick.picked.take().or(got.picked);
+                        pick.request = pick.request.take().or(got.request);
+                        done
+                    },
+                );
+            });
+            if let Some(c) = pick.picked {
+                *colour = rgb8(c);
+            }
+            if let Some(request) = pick.request {
+                action = Some(OverlayAction::OtherColour(k, request));
+            }
+        }
+        for (strength, label) in [(&mut style.old_opacity, tl!("Old strength")), (&mut style.new_opacity, tl!("New strength"))] {
+            let mut percent = f64::from(*strength) * 100.0;
+            SliderField::new(label, Bind::bound(&mut percent), 0.0..=100.0).step(5.0).unit("%").show(ui);
+            *strength = (percent / 100.0).clamp(0.0, 1.0) as f32;
+        }
+        Checkbox::new(Bind::bound(&mut style.solid_lines)).label(tl!("Treat grey lines as solid").to_string()).show(ui);
+        Text::new(tl!("A line grey in one file and black in the other counts as the same.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+    });
+    if (style, visible) != (ov.style, ov.visible) && action.is_none() {
+        action = Some(OverlayAction::Style(style, visible));
+    }
     action
+}
+
+/// An overlay colour as the palette's components.
+fn rgb_f(c: [u8; 3]) -> [f64; 3] {
+    c.map(|v| f64::from(v) / 255.0)
+}
+
+/// A palette colour as the overlay's bytes.
+pub(crate) fn rgb8(c: [f64; 3]) -> [u8; 3] {
+    c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn show_and_strength_are_apart() {
+        let mut ov = OverlayView::default();
+        let mut style = ov.style;
+        style.old_opacity = 0.0;
+        ov.act(OverlayAction::Style(style, ov.visible));
+        assert_eq!(ov.visible, [true, true], "no strength leaves Show on");
+        assert_eq!(ov.drawn_style().old_opacity, 0.0);
+        style.new_opacity = 0.4;
+        ov.act(OverlayAction::Style(style, [true, false]));
+        assert_eq!(ov.drawn_style().new_opacity, 0.0, "hidden");
+        assert_eq!(ov.style.new_opacity, 0.4, "hiding keeps the strength");
+        ov.act(OverlayAction::Style(style, [true, true]));
+        assert_eq!(ov.drawn_style().new_opacity, 0.4, "shown again at its strength");
+    }
 
     #[test]
     fn pages_turn_together_and_stop_at_the_new_files_ends() {

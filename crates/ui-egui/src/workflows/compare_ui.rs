@@ -392,6 +392,20 @@ impl PdfCraftApp {
                     s.overlay = Some(crate::overlay_ui::OverlayView::at_page(page, s.page_counts(&self.session)));
                 }
             }
+            PanelAction::OverlayDo(crate::overlay_ui::OverlayAction::OtherColour(k, request)) => {
+                self.open_colour_picker(crate::colour_picker::PickerHost::App, request, move |app: &mut PdfCraftApp, _ctx: &egui::Context, c| {
+                    if let Some(ov) = app.compare.as_mut().and_then(|s| s.overlay.as_mut()) {
+                        let mut style = ov.style;
+                        let rgb = crate::overlay_ui::rgb8(crate::comments::to_rgb(c));
+                        if k == 0 {
+                            style.old = rgb;
+                        } else {
+                            style.new = rgb;
+                        }
+                        ov.act(crate::overlay_ui::OverlayAction::Style(style, ov.visible));
+                    }
+                });
+            }
             PanelAction::OverlayDo(a) => {
                 if let Some(ov) = s.overlay.as_mut() {
                     ov.act(a);

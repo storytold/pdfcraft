@@ -308,7 +308,17 @@ impl Automation {
         };
         let defaults = OverlayStyle::default();
         let solid_lines = a.opt_bool("solid_lines")?.unwrap_or(true);
-        let style = OverlayStyle { old: colour("old_colour", defaults.old)?, new: colour("new_colour", defaults.new)?, solid_lines, ..defaults };
+        let strength = |key: &str| -> Result<f32> {
+            let v = a.opt_num(key)?.unwrap_or(1.0);
+            if (0.0..=1.0).contains(&v) { Ok(v as f32) } else { Err(ToolError::InvalidArgs(format!("{key} must be between 0 and 1"))) }
+        };
+        let style = OverlayStyle {
+            old: colour("old_colour", defaults.old)?,
+            new: colour("new_colour", defaults.new)?,
+            old_opacity: strength("old_strength")?,
+            new_opacity: strength("new_strength")?,
+            solid_lines,
+        };
         let pair = |v: Option<&Value>, key: &str| -> Result<[[f64; 2]; 2]> {
             let pts: Option<Vec<[f64; 2]>> = v
                 .and_then(Value::as_array)

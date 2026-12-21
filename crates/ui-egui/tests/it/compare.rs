@@ -861,3 +861,37 @@ fn the_overlay_aligns_by_keyboard() {
     let p = placement(&h);
     assert!((p.scale - 1.0).abs() < 1e-6 && p.offset[0] > 0.0, "{p:?}");
 }
+
+/// The colours and strengths fold away at first, so the differences below them stay in view.
+#[test]
+fn the_overlays_colours_fold_away_above_the_differences() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Old strength").is_none() && h.query_by_label("Treat grey lines as solid").is_none());
+    let row = h.get_all_by_label_contains("\"Old\" → \"New\"").next().unwrap().rect();
+    assert!(row.max.y < 900.0, "a difference is in view: {row:?}");
+    h.get_by_role_and_label(Role::Button, "Colours and strength").click();
+    h.run_steps(20);
+    assert!(h.query_all_by_label("Old strength").next().is_some() && h.query_by_label("Treat grey lines as solid").is_some());
+    for name in ["Old colour", "New colour"] {
+        let _ = h.get_by_role_and_label(Role::Label, name);
+    }
+}
+
+/// Each revision's Show and strength are its own: hiding the old leaves the new drawn, and the
+/// strength a hidden revision had comes back with it.
+#[test]
+fn each_revision_of_the_overlay_shows_hides_and_fades_on_its_own() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let drawn = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).map(|o| o.drawn_style()).unwrap();
+    h.get_by_label("Show old").click();
+    h.run_steps(2);
+    let style = drawn(&h);
+    assert!(style.old_opacity == 0.0 && style.new_opacity > 0.0, "the old is hidden, the new still drawn: {style:?}");
+    h.get_by_label("Show old").click();
+    h.run_steps(2);
+    assert!(drawn(&h).old_opacity > 0.0, "shown again");
+}
