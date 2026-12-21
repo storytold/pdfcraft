@@ -689,6 +689,10 @@ impl PdfCraftApp {
     /// on the document underneath it. The full-screen prompt covers the pages (`covers_pages`)
     /// while leaving the menus on, as production's `pending_full_screen` did.
     pub(crate) fn modal_open(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.native_close_pending() {
+            return true;
+        }
         // Dialogs other than the full-screen prompt (which leaves the menus on) and the startup recovery offer.
         let fs_open = self.prompts.full_screen.is_some_and(|(id, _)| self.dialogs.open_dialogs().iter().any(|d| d.id == id));
         self.dialogs.open_dialogs().len() > usize::from(fs_open) + usize::from(self.dialogs.is_open::<craft::ui::dialog::RecoveryDialog>())

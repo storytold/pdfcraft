@@ -146,8 +146,13 @@ impl PdfCraftApp {
     }
 
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
-    /// one still asking; a quit it replaces is called off.
+    /// one still asking unless a native sheet is waiting for its answer.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
+        // The outstanding sheet's answer belongs to this guard, even if Quit arrives from the Dock.
+        #[cfg(target_os = "macos")]
+        if self.native_close_pending() {
+            return;
+        }
         let Some(first) = docs.first().copied() else { return };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
             self.session_keeper.quit_cancelled();
@@ -291,6 +296,11 @@ impl PdfCraftApp {
             dialog.title(title).message(tl!("Your changes will be lost if you don't save them."))
         };
         self.close_guard_dialog = Some(self.dialogs.open(HostedUnsavedChangesDialog::new(dialog)));
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn native_close_pending(&self) -> bool {
+        self.save_sheet.is_some() && self.close_guard.as_ref().is_some_and(|g| g.scope() != CloseScope::Revert && g.current().is_some())
     }
 
     /// macOS: asks as the system's sheet on the document's window. False when there is no sheet to ask with.
@@ -438,6 +448,33 @@ mod tests {
         let (intake, _) = craft::platform::open::FileIntake::new(wake.clone());
         let watch = craft::platform::watch::FileWatch::new(wake.clone());
         PdfCraftApp::with_host(Arc::new(host), crate::AppServices::new(wake, clipboard, None, None, intake, watch))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quit_during_a_save_sheet_cannot_discard_the_other_document() {
+        use craft::dialogs::{Answer, Dialogs, MessageResult};
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        for name in ["first.pdf", "second.pdf"] {
+            app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
+            assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        }
+        let first = app.views[0].id;
+        let mut sheet = Dialogs::new(app.wake.clone());
+        sheet.set_override(Some(Box::new(|_| Answer::Message(MessageResult::Custom(tl!("Don't save").to_owned())))));
+        app.save_sheet = Some(sheet);
+        app.request_close_tab(&ctx, 1);
+        assert!(!app.request_quit(&ctx));
+        assert_eq!(app.close_guard.as_ref().unwrap().current(), Some(&app.views[1].id));
+        assert!(app.modal_open());
+        app.save_sheet.as_mut().unwrap().show_pending::<eframe::Frame>(None);
+        app.close_guard_pass(&ctx);
+        assert_eq!(app.views.len(), 1);
+        assert_eq!(app.views[0].id, first);
+        assert!(app.has_unsaved_work(0));
+        assert!(!app.modal_open());
     }
 
     /// The window's close is held, and the quit question asked, while a document has unsaved
