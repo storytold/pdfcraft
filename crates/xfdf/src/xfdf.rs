@@ -1288,8 +1288,10 @@ pub(crate) fn import_xfdf_with(
             let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else { continue };
             let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
-            // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
-            if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
+            // PdfCraft draws redaction marks and count markers itself (see `place`).
+            if let Some(ap) =
+                node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact" && pdfcraft_annot::count::symbol(doc, &d).is_none())
+            {
                 let text = el_text(ap);
                 match super::appearance::decode(&text, &mut appearance_budget) {
                     Ok(tree) => {

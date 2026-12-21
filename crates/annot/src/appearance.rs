@@ -1482,9 +1482,9 @@ fn turn_stamp(mut stream: Stream, turn: i64, rect: [f64; 4]) -> Stream {
 fn count_path(c: &mut String, symbol: crate::CountSymbol, [x0, y0, x1, y1]: [f64; 4], color: Rgb) {
     use crate::CountSymbol::*;
     let (x, y) = (x0.midpoint(x1), y0.midpoint(y1));
-    let side = (x1 - x0).min(y1 - y0);
-    let radius = side * 0.44;
-    c.push_str(&format!("{}{}{} w 1 j\n", rg(color), rg_stroke(color), n(side * 0.075)));
+    let (width, height) = (x1 - x0, y1 - y0);
+    let (rx, ry) = (width * 0.44, height * 0.44);
+    c.push_str(&format!("{}{}{} w 1 j\n", rg(color), rg_stroke(color), n(width.min(height) * 0.075)));
     let cross = [
         [-0.32, 1.0],
         [0.32, 1.0],
@@ -1501,7 +1501,7 @@ fn count_path(c: &mut String, symbol: crate::CountSymbol, [x0, y0, x1, y1]: [f64
     ];
     let points: Vec<_> = match symbol {
         Circle => {
-            c.push_str(&ellipse(x - radius, y - radius, x + radius, y + radius));
+            c.push_str(&ellipse(x - rx, y - ry, x + rx, y + ry));
             c.push_str("b\n");
             return;
         }
@@ -1522,7 +1522,7 @@ fn count_path(c: &mut String, symbol: crate::CountSymbol, [x0, y0, x1, y1]: [f64
         X => cross.into_iter().map(|[x, y]| [(x - y) / 1.32, (x + y) / 1.32]).collect(),
     };
     for (i, [dx, dy]) in points.into_iter().enumerate() {
-        c.push_str(&format!("{} {} {}\n", n(x + dx * radius), n(y + dy * radius), if i == 0 { "m" } else { "l" }));
+        c.push_str(&format!("{} {} {}\n", n(x + dx * rx), n(y + dy * ry), if i == 0 { "m" } else { "l" }));
     }
     c.push_str("b\n");
 }

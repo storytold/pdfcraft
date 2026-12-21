@@ -1,6 +1,6 @@
 //! Other files to combine with or copy pages from: opening them, and why one can't be used.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use crate::{EditError, SourceProblem};
 
@@ -50,9 +50,12 @@ pub(crate) fn open_source_into(name: &str, bytes: &Arc<Vec<u8>>, dest: &pdfcraft
 
 /// Import the comments of `src` onto the pages of `doc` with the same numbers.
 pub(crate) fn import_pdf_comments(doc: &mut pdfcraft_cos::Document, src: &pdfcraft_cos::Document) -> Result<(), EditError> {
-    if pdfcraft_organize::import_comments(doc, src)? == 0 {
+    let imported: HashSet<_> = pdfcraft_organize::import_comments_with_refs(doc, src)?.into_iter().collect();
+    if imported.is_empty() {
         return Err(pdfcraft_xfdf::DataError::NothingImported.into());
     }
+    // Every object the import wrote, including a comment it replaced by name, carries the source's drawing.
+    pdfcraft_annot::count::redraw_on_pages(doc, None, |marker| marker.object.is_some_and(|object| imported.contains(&object)))?;
     Ok(())
 }
 

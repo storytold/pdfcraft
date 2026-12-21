@@ -50,6 +50,11 @@ struct Incoming {
 /// comment (a link, a redaction mark, a form widget), is not replaced: the copy is added beside it
 /// without the name. Returns the number of comments copied.
 pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, OrganizeError> {
+    Ok(import_comments_with_refs(dst, src)?.len())
+}
+
+/// Copy comments as in [`import_comments`], returning the destination objects of the copied comments.
+pub fn import_comments_with_refs(dst: &mut Document, src: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
     let from = walk(src)?;
     let to = walk(dst)?;
     let pages: Vec<(ObjRef, ObjRef)> = from.iter().zip(&to).map(|((s, _), (d, _))| (*s, *d)).collect();
@@ -123,7 +128,7 @@ pub fn import_comments(dst: &mut Document, src: &Document) -> Result<usize, Orga
     }
     copier.fix_annotations(dst, &annot_pages)?;
     register_layers(dst, src, &copier.ocgs)?;
-    Ok(planned.len())
+    Ok(planned.into_iter().map(|(_, target, _)| target).collect())
 }
 
 /// Choose the object a comment is copied into: the comment of `annots` with its name, or a new

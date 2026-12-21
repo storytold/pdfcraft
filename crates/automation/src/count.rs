@@ -17,9 +17,13 @@ fn change(a: &Args) -> Result<TypeChange> {
             .map(|s| CountSymbol::parse(s).ok_or_else(|| ToolError::InvalidArgs(format!("unknown count symbol {s:?}"))))
             .transpose()?,
         color: a.opt_str("color")?.map(parse_color).transpose()?,
-        size: a.opt_num("size")?.map(count_markers::checked_size).transpose().map_err(|e| ToolError::InvalidArgs(e.to_string()))?,
+        size: a.opt_num("size")?,
         ..Default::default()
     })
+}
+
+fn checked_size(size: Option<f64>) -> Result<Option<f64>> {
+    size.map(count_markers::checked_size).transpose().map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }
 
 fn points(a: &Args) -> Result<Vec<[f64; 2]>> {
@@ -65,7 +69,7 @@ impl Automation {
         } else {
             let used: HashSet<_> = all.iter().map(|m| m.symbol).collect();
             let symbol = requested.symbol.unwrap_or_else(|| CountSymbol::ALL.into_iter().find(|s| !used.contains(s)).unwrap_or(CountSymbol::Circle));
-            (symbol, requested.color.unwrap_or(count_markers::DEFAULT_COLOR), requested.size.unwrap_or(count_markers::DEFAULT_SIZE))
+            (symbol, requested.color.unwrap_or(count_markers::DEFAULT_COLOR), checked_size(requested.size)?.unwrap_or(count_markers::DEFAULT_SIZE))
         };
         let before: HashSet<_> = all.iter().filter(|m| m.name == name).map(|m| (m.page, m.index)).collect();
         let half = size / 2.0;
@@ -148,7 +152,8 @@ impl Automation {
         let name = a.str("type")?.trim().to_owned();
         let new_name = a.opt_str("name")?.map(count_markers::checked_name).transpose().map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         let merge = a.opt_bool("merge")?.unwrap_or(false);
-        let change = TypeChange { name: new_name.map(str::to_owned), merge, ..change(a)? };
+        let look = change(a)?;
+        let change = TypeChange { name: new_name.map(str::to_owned), merge, size: checked_size(look.size)?, ..look };
         let markers = self.doc(a)?.count_markers().map_err(failed)?;
         let changed = markers.iter().filter(|m| m.name == name || (merge && new_name == Some(m.name.as_str()))).count();
         let mut out = self.apply(a, Edit::EditCountType { name, change })?;

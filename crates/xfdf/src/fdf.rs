@@ -571,8 +571,10 @@ pub(crate) fn import_fdf(doc: &mut Document, bytes: &[u8]) -> Result<Report, Dat
         if had_action {
             report.actions_dropped.push(text_of(&fdf, &src, b"NM").unwrap_or_else(|| "comment".to_string()));
         }
-        // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not copied.
-        if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice())) {
+        // PdfCraft draws redaction marks and count markers itself (see `place`).
+        if src.get(b"Subtype").is_some_and(|s| fdf.resolve(s).as_name() == Some(b"Redact".as_slice()))
+            || pdfcraft_annot::count::symbol(&fdf, &src).is_some()
+        {
             src.remove(b"AP");
         }
         let mut path: Vec<ObjRef> = a.as_ref().into_iter().collect();

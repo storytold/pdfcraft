@@ -80,9 +80,10 @@ pub fn symbol(doc: &Document, d: &Dict) -> Option<CountSymbol> {
 /// Validate a proposed type name and trim its surrounding whitespace.
 pub fn checked_name(name: &str) -> Result<&str, AnnotError> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 || name.chars().any(char::is_control) || !PdfString::text(trimmed).text_eq(trimmed) {
+    if trimmed.is_empty() || trimmed.chars().count() > 256 || trimmed.chars().any(char::is_control) || !PdfString::text(trimmed).text_eq(trimmed) {
         return Err(AnnotError::Invalid(
-            "a count type needs a name of at most 256 UTF-8 bytes, without control characters or a leading byte order mark".into(),
+            "a count type name must be non-empty and at most 256 characters after trimming, without control characters or a leading byte order mark"
+                .into(),
         ));
     }
     Ok(trimmed)
@@ -113,6 +114,8 @@ pub fn same_color(a: Rgb, b: Rgb) -> bool {
 pub struct Marker {
     pub page: usize,
     pub index: usize,
+    /// The final annotation reference, absent for an inline marker.
+    pub object: Option<ObjRef>,
     pub name: String,
     pub symbol: CountSymbol,
     pub color: Rgb,
@@ -159,7 +162,8 @@ pub fn list(doc: &Document) -> Vec<Marker> {
             let obj = doc.resolve(entry);
             let Some(d) = obj.as_dict() else { continue };
             let Some(symbol) = symbol(doc, d) else { continue };
-            if entry.as_ref().is_some_and(|r| !seen_markers.insert(final_ref(doc, r))) {
+            let object = entry.as_ref().map(|r| final_ref(doc, r));
+            if object.is_some_and(|r| !seen_markers.insert(r)) {
                 continue;
             }
             let Some([x0, y0, x1, y1]) = rectangle(doc, d) else { continue };
@@ -167,10 +171,12 @@ pub fn list(doc: &Document) -> Vec<Marker> {
             let size = (x1 - x0).min(y1 - y0) * unit;
             let direct = with_direct_values(doc, d);
             let color = super::appearance::color(&direct, b"C").flatten().filter(|c| finite(c)).unwrap_or([0.0; 3]).map(|x| x.clamp(0.0, 1.0));
-            let hidden = annotation_flags(doc, d) & (FLAG_HIDDEN | FLAG_NO_VIEW) != 0;
+            let flags = annotation_flags(doc, d);
+            let hidden = flags & (FLAG_HIDDEN | FLAG_NO_VIEW) != 0 || direct.get(b"CA").and_then(Object::as_f64).is_some_and(|ca| ca <= 0.0);
             result.push(Marker {
                 page,
                 index,
+                object,
                 name: text_value(doc, d, b"Subj").unwrap_or_default(),
                 symbol,
                 color,
@@ -178,13 +184,48 @@ pub fn list(doc: &Document) -> Vec<Marker> {
                 centre,
                 hidden,
                 outside_page: !hidden && !(inside(centre[0], left, right) && inside(centre[1], bottom, top)),
-                locked: annotation_flags(doc, d) & FLAG_LOCKED != 0,
+                locked: flags & FLAG_LOCKED != 0,
                 page_obj: p.obj,
                 unit,
             });
         }
     }
     result
+}
+
+/// Redraw matching count markers, including locked ones, for their pages' current turn.
+/// A missing page selection includes every page. Undrawable markers keep their appearance.
+pub fn redraw_on_pages(doc: &mut Document, pages: Option<&[usize]>, include: impl Fn(&Marker) -> bool) -> Result<(), AnnotError> {
+    let pages = pages.map(|pages| pages.iter().copied().collect::<HashSet<_>>());
+    let mut markers = list(doc);
+    markers.retain(include);
+    for page_markers in markers.chunk_by(|a, b| a.page == b.page) {
+        let Some(first) = page_markers.first() else { continue };
+        if pages.as_ref().is_some_and(|pages| !pages.contains(&first.page)) {
+            continue;
+        }
+        let mut entries = annots(doc, first.page_obj);
+        let mut promoted = false;
+        for marker in page_markers {
+            let entry = entries.get_mut(marker.index).ok_or(AnnotError::NoSuchAnnotation { page: marker.page, index: marker.index })?;
+            let annotation = doc.resolve(entry);
+            let Some(d) = annotation.as_dict() else { continue };
+            let Some(built) = build_listed_by(doc, d, first.page_obj) else { continue };
+            let object = if let Some(r) = marker.object {
+                r
+            } else {
+                let r = doc.add(entry.clone());
+                *entry = Object::Ref(r);
+                promoted = true;
+                r
+            };
+            store_built(doc, object, d, built)?;
+        }
+        if promoted {
+            set_annots(doc, first.page_obj, entries)?;
+        }
+    }
+    Ok(())
 }
 
 /// Changes to apply to every marker of a type.

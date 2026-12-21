@@ -2285,6 +2285,32 @@ fn fdf_with(body: &str, objects: &[String]) -> Vec<u8> {
     out.into_bytes()
 }
 
+#[test]
+fn count_marker_fdf_import_ignores_a_broken_appearance() {
+    let mut doc = blank();
+    let page = pdfcraft_model::pages(&doc)[0].obj;
+    doc.update_dict(page, |p| p.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
+    // A synthetic /AP whose references nest too deeply to copy.
+    let mut objects = vec!["<< /Subtype /Stamp /Name /PCCountTriangle /Subj (Door) /Rect [38 118 62 142] /Page 0 /AP << /N 3 0 R >> >>".into()];
+    objects.extend((4..=303).map(|next| format!("[{next} 0 R]")));
+    objects.push("null".into());
+    let fdf = fdf_with("/Annots [2 0 R]", &objects);
+
+    let report = import(&mut doc, &fdf).unwrap();
+    assert_eq!(report.comments, 1);
+    assert!(report.skipped.is_empty(), "{report:?}");
+    let markers = pdfcraft_annot::count::list(&doc);
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].symbol, pdfcraft_annot::CountSymbol::Triangle);
+    let annots = annots_of(&doc);
+    let normal = annots[0].get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap();
+    let normal = doc.resolve(normal);
+    let Object::Stream(appearance) = normal.as_ref() else { panic!("expected a drawn appearance") };
+    let matrix = appearance.dict.get(b"Matrix").unwrap().as_array().unwrap();
+    // The appearance counter-rotates the triangle to stay upright on the 90-degree page.
+    assert_eq!(matrix[..4].iter().map(Object::as_f64).collect::<Vec<_>>(), [Some(0.0), Some(1.0), Some(-1.0), Some(0.0)]);
+}
+
 /// A field that lists itself as a kid is read once.
 #[test]
 fn an_fdf_field_listing_itself_is_read_once() {

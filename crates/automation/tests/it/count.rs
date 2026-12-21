@@ -41,6 +41,14 @@ fn render(a: &mut Automation, doc: &Value, page: u64) -> (usize, Vec<u8>) {
     (*width as usize, craft_image_codecs::decode(data).unwrap().to_rgba8())
 }
 
+fn stored_page_annots(a: &Automation, doc: &Value) -> (pdfcraft_cos::Document, Vec<pdfcraft_cos::Object>) {
+    let bytes = a.session().get(pdfcraft_engine::DocId(doc.as_u64().unwrap())).unwrap().bytes.clone();
+    let stored = pdfcraft_cos::Document::open(bytes).unwrap();
+    let page = &pdfcraft_model::pages(&stored)[0];
+    let entries = stored.resolve(page.dict.get(b"Annots").unwrap()).as_array().unwrap().clone();
+    (stored, entries)
+}
+
 fn ink(img: &(usize, Vec<u8>), x: usize, y: usize) -> bool {
     let i = (y * img.0 + x) * 4;
     img.1[i..i + 3].iter().any(|c| *c < 240)
@@ -645,4 +653,241 @@ fn count_subject_can_only_change_via_a_type_edit() {
     assert_eq!(session.get(id).unwrap().comment_props(0, index).unwrap().subject, "Door");
     session.apply(id, author(None)).unwrap();
     assert_eq!(session.get(id).unwrap().comment_props(0, index).unwrap().author, "Reviewer");
+}
+
+#[test]
+fn count_markers_stay_upright_when_their_page_rotates() {
+    let mut a = Automation::default();
+    let doc = plan(&mut a, 1);
+    let added = call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[50,50],[110,80]],"symbol":"triangle","size":24}));
+    call(&mut a, "comment_lock", json!({"doc":doc,"page":1,"index":added["markers"][1]["index"]}));
+    let before = list(&mut a, &doc);
+    for (degrees, centres) in [(90, [(130, 50), (100, 110)]), (270, [(50, 150), (80, 90)])] {
+        call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":degrees}));
+        let turned = list(&mut a, &doc);
+        assert_eq!(turned[0]["count"], before[0]["count"]);
+        assert_eq!(turned[0]["locked"], before[0]["locked"]);
+        for (i, (x, y)) in centres.into_iter().enumerate() {
+            let at = &turned[0]["markers"][i]["at"];
+            assert!((at[0].as_f64().unwrap() - x as f64).abs() < 0.01);
+            assert!((at[1].as_f64().unwrap() - y as f64).abs() < 0.01);
+            assert_triangle_up(&mut a, &doc, 1, x, y);
+        }
+        call(&mut a, "edit_undo", json!({"doc":doc}));
+        assert_eq!(list(&mut a, &doc), before);
+        assert_triangle_up(&mut a, &doc, 1, 50, 50);
+        assert_triangle_up(&mut a, &doc, 1, 110, 80);
+    }
+}
+
+#[test]
+fn count_resized_circle_keeps_its_proportions_when_its_page_rotates() {
+    let mut a = Automation::default();
+    let doc = plan(&mut a, 1);
+    let added = call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[60,50]],"symbol":"circle"}));
+    call(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":added["markers"][0]["index"],"rect":[40,40,80,60]}));
+    call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":90}));
+
+    let img = render(&mut a, &doc, 1);
+    // The 40 × 20 pt rectangle turns into a 20 × 40 pt rectangle centred at (130, 60).
+    let width = (0..img.0).filter(|&x| ink(&img, x, 60)).count();
+    let height = (0..img.1.len() / (img.0 * 4)).filter(|&y| ink(&img, 130, y)).count();
+    // The stroke and antialiasing can move each edge by a pixel.
+    assert!(width > 0 && (1.8..=2.2).contains(&(height as f64 / width as f64)), "expected a 1:2 rendered ellipse, got {width} × {height} pixels");
+}
+
+#[test]
+fn count_page_rotation_skips_an_undrawable_marker_and_redraws_its_neighbour() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Stamp /Rect [95 95 119 119] /Name /PCCountCircle /Subj (Switch) /C [1 0] /AP << /N 4 0 R >> >>] >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 3 >>\nstream\nq Q\nendstream",
+        ],
+    );
+    call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[50,50]],"symbol":"triangle","size":24}));
+    let (_, before) = stored_page_annots(&a, &doc);
+    assert!(before[0].as_dict().unwrap().contains(b"AP"));
+    assert_eq!(list(&mut a, &doc)[0]["name"], "Switch");
+
+    call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":90}));
+
+    let (_, after) = stored_page_annots(&a, &doc);
+    assert_eq!(after[0], before[0], "the undrawable marker keeps its inline dictionary and appearance");
+    assert_triangle_up(&mut a, &doc, 1, 130, 50);
+}
+
+#[test]
+fn count_markers_stay_upright_when_their_page_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = plan(&mut a, 1);
+    let src = plan(&mut a, 1);
+    call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[50,50]],"symbol":"triangle","size":24}));
+    call(&mut a, "page_rotate", json!({"doc":src,"pages":[1],"degrees":90}));
+    call(&mut a, "doc_save", json!({"doc":src,"path":"replacement.pdf"}));
+
+    call(&mut a, "page_replace", json!({"doc":doc,"pages":[1],"path":"replacement.pdf"}));
+
+    assert_triangle_up(&mut a, &doc, 1, 130, 50);
+    call(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_triangle_up(&mut a, &doc, 1, 50, 50);
+}
+
+#[test]
+fn count_markers_imported_from_pdf_stay_upright_on_a_turned_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let src = plan(&mut a, 1);
+    let dst = plan(&mut a, 1);
+    call(&mut a, "count_add", json!({"doc":src,"page":1,"type":"Door","points":[[50,50]],"symbol":"triangle","size":24}));
+    call(&mut a, "doc_save", json!({"doc":src,"path":"count.pdf"}));
+    call(&mut a, "page_rotate", json!({"doc":dst,"pages":[1],"degrees":90}));
+    call(&mut a, "doc_import_data", json!({"doc":dst,"path":"count.pdf"}));
+    assert_eq!(list(&mut a, &dst)[0]["count"], 1);
+    assert_triangle_up(&mut a, &dst, 1, 130, 50);
+    call(&mut a, "edit_undo", json!({"doc":dst}));
+    assert_eq!(list(&mut a, &dst), json!([]));
+}
+
+#[test]
+fn count_marker_replaced_by_name_on_reimport_is_redrawn_for_its_turned_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let src = plan(&mut a, 1);
+    call(&mut a, "count_add", json!({"doc":src,"page":1,"type":"Door","points":[[50,50]],"symbol":"triangle","size":24}));
+    call(&mut a, "doc_save", json!({"doc":src,"path":"count.pdf"}));
+    // A later revision of the same plan, turned: re-importing its comments replaces the marker by name.
+    let dst = call(&mut a, "doc_open", json!({"path":"count.pdf"}))["doc"].clone();
+    call(&mut a, "page_rotate", json!({"doc":dst,"pages":[1],"degrees":90}));
+    call(&mut a, "doc_import_data", json!({"doc":dst,"path":"count.pdf"}));
+    assert_eq!(list(&mut a, &dst)[0]["count"], 1);
+    assert_triangle_up(&mut a, &dst, 1, 130, 50);
+}
+
+#[test]
+fn count_markers_keep_their_appearances_when_a_sticky_note_is_imported_from_pdf() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let src = plan(&mut a, 1);
+    let dst = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Stamp /Rect [95 95 119 119] /Name /PCCountTriangle /Subj (Gate) >>] >>",
+        ],
+    );
+    let circle = add(&mut a, &dst, 1, "Door", &[[50, 50]]);
+    call(&mut a, "comment_edit", json!({"doc":dst,"page":1,"index":circle["markers"][0]["index"],"rect":[30,40,70,60]}));
+    let appearances = |a: &Automation| {
+        let (stored, entries) = stored_page_annots(a, &dst);
+        entries.iter().take(2).map(|e| stored.resolve(e).as_dict().unwrap().get(b"AP").cloned()).collect::<Vec<_>>()
+    };
+    let before = appearances(&a);
+    assert!(before[0].is_none() && before[1].is_some());
+    call(&mut a, "comment_add", json!({"doc":src,"page":1,"type":"note","at":[80,80],"contents":"Imported note"}));
+    call(&mut a, "doc_save", json!({"doc":src,"path":"note.pdf"}));
+
+    call(&mut a, "doc_import_data", json!({"doc":dst,"path":"note.pdf"}));
+
+    assert_eq!(appearances(&a), before);
+    assert_eq!(call(&mut a, "comment_list", json!({"doc":dst}))["count"], 3);
+}
+
+#[test]
+fn count_marker_xfdf_import_ignores_a_broken_appearance() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = plan(&mut a, 1);
+    call(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":90}));
+    // Synthetic XFDF carrying a broken appearance that the count marker does not need.
+    std::fs::write(
+        dir.path().join("count.xfdf"),
+        r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><stamp page="0" rect="38,118,62,142" icon="PCCountTriangle" subject="Door"><appearance>!invalid!</appearance></stamp></annots></xfdf>"#,
+    )
+    .unwrap();
+    let imported = call(&mut a, "doc_import_data", json!({"doc":doc,"path":"count.xfdf"}));
+    assert_eq!(imported["import_repairs"], json!([]));
+    assert_eq!(list(&mut a, &doc)[0]["count"], 1);
+    assert_triangle_up(&mut a, &doc, 1, 130, 50);
+}
+
+#[test]
+fn count_zero_opacity_markers_are_hidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = plan(&mut a, 1);
+    let added = add(&mut a, &doc, 1, "Door", &[[50, 50]]);
+    let before = list(&mut a, &doc);
+    call(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":added["markers"][0]["index"],"opacity":0}));
+    let after = list(&mut a, &doc);
+    assert_eq!(after[0]["count"].as_u64().unwrap() + 1, before[0]["count"].as_u64().unwrap());
+    assert_eq!(after[0]["hidden"].as_u64().unwrap(), before[0]["hidden"].as_u64().unwrap() + 1);
+
+    let negative = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Stamp /Rect [20 20 44 44] /Name /PCCountCircle /Subj (Door) /CA -0.5 >>] >>",
+        ],
+    );
+    let negative = list(&mut a, &negative);
+    assert_eq!(negative[0]["hidden"], after[0]["hidden"]);
+    assert_eq!(negative[0]["count"], after[0]["count"]);
+}
+
+#[test]
+fn count_add_accepts_the_listed_size_of_a_marker_resized_past_the_new_type_limit() {
+    let tool = pdfcraft_automation::tools().into_iter().find(|t| t.name == "count_add").unwrap();
+    let schema = &tool.input_schema["properties"]["size"];
+    for (rect, expected_size) in [([50.0, 50.0, 50.75, 50.75], 0.75), ([-200.0, -200.0, 300.0, 300.0], 500.0)] {
+        let mut a = Automation::default();
+        let doc = plan(&mut a, 1);
+        let added = add(&mut a, &doc, 1, "Door", &[[50, 50]]);
+        call(&mut a, "comment_edit", json!({"doc":doc,"page":1,"index":added["markers"][0]["index"],"rect":rect}));
+        let before = list(&mut a, &doc);
+        let size = before[0]["size"].as_f64().unwrap();
+        assert_eq!(size, expected_size);
+        let added = call(&mut a, "count_add", json!({"doc":doc,"page":1,"type":"Door","points":[[80,80]],"size":size}));
+        assert_eq!(added["total"].as_u64().unwrap(), before[0]["count"].as_u64().unwrap() + 1);
+        assert!(a.call("count_add", &json!({"doc":doc,"page":1,"type":"Switch","points":[[80,80]],"size":size})).is_err());
+        // Automation checks argument names and presence; clients may also enforce schema bounds.
+        assert!(schema["minimum"].as_f64().is_none_or(|min| size >= min), "the advertised minimum must admit {size} pt");
+        assert!(schema["maximum"].as_f64().is_none_or(|max| size <= max), "the advertised maximum must admit {size} pt");
+    }
+}
+
+#[test]
+fn count_type_name_limit_is_measured_in_characters() {
+    let mut a = Automation::default();
+    let doc = plan(&mut a, 1);
+    let name = "\u{628}".repeat(200);
+    add(&mut a, &doc, 1, &name, &[[50, 50]]);
+    assert_eq!(list(&mut a, &doc)[0]["name"], name);
+    for invalid in ["   ".to_owned(), "a".repeat(257)] {
+        let err = a.call("count_add", &json!({"doc":doc,"page":1,"type":invalid,"points":[[80,80]]})).unwrap_err();
+        assert!(err.to_string().contains("non-empty and at most 256 characters after trimming"), "{err}");
+    }
+    let padded = format!(" {} ", "b".repeat(256));
+    let tools = pdfcraft_automation::tools();
+    for (tool, arg) in [("count_add", "type"), ("count_type_edit", "name")] {
+        let schema = &tools.iter().find(|t| t.name == tool).unwrap().input_schema;
+        let maximum = schema["properties"][arg]["maxLength"].as_u64();
+        assert!(maximum.is_none_or(|max| padded.chars().count() as u64 <= max), "{tool} must advertise support for padded names");
+    }
+    call(&mut a, "count_type_edit", json!({"doc":doc,"type":name,"name":padded}));
+    assert_eq!(list(&mut a, &doc)[0]["name"], padded.trim());
+    // A name pasted with its line break is trimmed like spaces; a control character inside it is still refused.
+    add(&mut a, &doc, 1, "Door\n", &[[90, 90]]);
+    assert!(list(&mut a, &doc).as_array().unwrap().iter().any(|t| t["name"] == "Door"));
+    assert!(a.call("count_add", &json!({"doc":doc,"page":1,"type":"Do\u{7}or","points":[[95,95]]})).is_err());
 }
