@@ -326,7 +326,7 @@ mod tests {
                 ..Default::default()
             };
             input.viewports.insert(id, info);
-            let _ = ctx.run_ui(input, viewport.viewport_ui_cb);
+            ctx.run_ui(input, viewport.viewport_ui_cb).textures_delta.clear();
         });
         let mut app = PdfCraftApp::for_unit_tests();
         app.windows.enabled = true;
@@ -336,11 +336,12 @@ mod tests {
         }
         let second = app.views[1].id;
         let mut frame = || {
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
                 children.borrow_mut().clear();
                 embed::logic(ui.ctx(), || embed::CloseDecision::Close);
                 app.show_document_windows(ui);
             });
+            output.textures_delta.clear();
             children.take()
         };
         let open = frame();
