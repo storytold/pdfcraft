@@ -702,10 +702,10 @@ impl PageText {
         self.cell_text(glyphs, |_| None)
     }
 
-    /// [`Self::column_text`] with the cells a layout graph knows of: `cell` gives a glyph's (its table row's line, its
-    /// column), and two glyphs of one line in different known cells are parted by a tab however narrow the gap between
-    /// them.
-    pub fn cell_text(&self, glyphs: &[usize], cell: impl Fn(usize) -> Option<(usize, usize)>) -> String {
+    /// [`Self::column_text`] with the cells a layout graph knows of: `cell` gives a glyph's (its table, its
+    /// table row's line, its column). Two glyphs of one line in different known cells are parted by a tab however narrow
+    /// the gap between them, and a table's rows keep the graph's order.
+    pub fn cell_text(&self, glyphs: &[usize], cell: impl Fn(usize) -> Option<(usize, usize, usize)>) -> String {
         // The selected glyphs of each line, with their box: (glyphs, bbox). A line is cut where a gap wider than one run
         // of text can hold separates two glyphs (`arrange` joins runs on one baseline into a line, as table cells are), so
         // cells keep their tab; and between two cells the graph knows.
@@ -758,13 +758,13 @@ impl PageText {
             cy(*a).total_cmp(&cy(*b))
         });
         let mut rows: Vec<(f32, f32, Vec<usize>)> = Vec::new();
-        // The rows of cells the graph knows, by its row, and the graph's row of the last of `rows`.
-        let mut known: HashMap<usize, usize> = HashMap::new();
-        let mut last_known: Option<usize> = None;
+        // The rows of cells the graph knows, by its table and row, and that of the last of `rows`.
+        let mut known: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut last_known: Option<(usize, usize)> = None;
         for k in order {
             let Some((glyphs, bb)) = lines.get(k) else { continue };
             let cy = (bb[1] + bb[3]) / 2.0;
-            let row = glyphs.iter().find_map(|&i| cell(i)).map(|(row, _)| row);
+            let row = glyphs.iter().find_map(|&i| cell(i)).map(|(table, row, _)| (table, row));
             if let Some((_, _, members)) = row.and_then(|row| known.get(&row)).and_then(|&at| rows.get_mut(at)) {
                 members.push(k);
                 continue;
@@ -783,9 +783,23 @@ impl PageText {
                 last_known = Some(row);
             }
         }
+        // A table's rows take the places they have among the other rows in the graph's order: a tall row's centre can lie
+        // below that of the row after it.
+        let mut places: Vec<usize> = (0..rows.len()).collect();
+        let tables: Vec<((usize, usize), usize)> = known.into_iter().collect();
+        for table in tables.chunk_by(|a, b| a.0.0 == b.0.0) {
+            let mut taken: Vec<usize> = table.iter().map(|&(_, at)| at).collect();
+            taken.sort_unstable();
+            for (place, &(_, at)) in taken.into_iter().zip(table) {
+                if let Some(p) = places.get_mut(place) {
+                    *p = at;
+                }
+            }
+        }
         let rtl = |members: &[usize]| members.iter().any(|&i| self.glyphs.get(i).is_some_and(|g| g.text.chars().any(is_rtl)));
         let mut out = Vec::with_capacity(rows.len());
-        for (_, _, mut members) in rows {
+        for at in places {
+            let Some(mut members) = rows.get_mut(at).map(|(_, _, members)| std::mem::take(members)) else { continue };
             let right_to_left = members.iter().all(|&k| lines.get(k).is_some_and(|(m, _)| rtl(m)));
             members.sort_by(|a, b| {
                 let x = |k: usize| lines.get(k).map_or(0.0, |(_, bb)| bb[0]);

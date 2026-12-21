@@ -355,13 +355,13 @@ impl PageLayout {
         self.table_glyphs(glyph).is_some()
     }
 
-    /// The cell of a table the graph knows that `glyph` is in, as its row's line and its column.
-    pub fn cell_of(&self, glyph: usize) -> Option<(usize, usize)> {
+    /// The cell of a table the graph knows that `glyph` is in, as the table (its region), its row's line and its column.
+    pub fn cell_of(&self, glyph: usize) -> Option<(usize, usize, usize)> {
         let line = self.row_of(glyph)?;
         let region = self.lines.get(line)?.region;
         let table = self.tables.iter().find(|t| t.region == region)?;
         let row = table.rows.get(table.rows.binary_search_by_key(&line, |r| r.line).ok()?)?;
-        row.cells.iter().find(|c| c.glyphs.contains(&glyph)).map(|c| (line, c.column))
+        row.cells.iter().find(|c| c.glyphs.contains(&glyph)).map(|c| (region, line, c.column))
     }
 
     /// The glyphs of the table or contents region `glyph` is in, if it is in one: a region's lines, and so its glyphs,

@@ -5328,8 +5328,8 @@ fn copy_parts_glyphs_by_their_known_cells_not_by_the_gap() {
     set(&mut line, "b", 63.0, 100.0, 5.0);
     let t = page_of(vec![line]);
     assert!(t.cell_text(&[0, 1], |_| None).contains('\t'), "geometry alone parts them");
-    assert!(!t.cell_text(&[0, 1], |_| Some((0, 0))).contains('\t'), "one known cell keeps them together");
-    assert!(t.cell_text(&[0, 1], |i| Some((0, i))).contains('\t'), "two known cells part them");
+    assert!(!t.cell_text(&[0, 1], |_| Some((0, 0, 0))).contains('\t'), "one known cell keeps them together");
+    assert!(t.cell_text(&[0, 1], |i| Some((0, 0, i))).contains('\t'), "two known cells part them");
 }
 
 /// Cells the graph puts on one row copy to one line even where one sits higher than the other, and cells it puts on
@@ -5344,10 +5344,22 @@ fn copy_groups_known_cells_by_their_row_not_by_their_height() {
     };
     let raised = page(88.0);
     assert!(raised.cell_text(&[0, 1], |_| None).contains('\n'), "geometry alone puts them on two rows");
-    assert_eq!(raised.cell_text(&[0, 1], |i| Some((0, i))), "a\tb");
+    assert_eq!(raised.cell_text(&[0, 1], |i| Some((0, 0, i))), "a\tb");
     let level = page(100.0);
     assert_eq!(level.cell_text(&[0, 1], |_| None), "a\tb", "geometry alone puts them on one row");
-    assert_eq!(level.cell_text(&[0, 1], |i| Some((i, 0))), "a\nb");
+    assert_eq!(level.cell_text(&[0, 1], |i| Some((0, i, 0))), "a\nb");
+}
+
+/// A tall row's centre can lie below that of the row after it: Copy keeps a table's rows in the graph's order, and rows
+/// of two tables where they lie.
+#[test]
+fn copy_keeps_the_order_of_a_known_tables_rows() {
+    let mut line = Vec::new();
+    set(&mut line, "a", 40.0, 140.0, 60.0);
+    set(&mut line, "b", 100.0, 100.0, 10.0);
+    let t = page_of(vec![line]);
+    assert_eq!(t.cell_text(&[0, 1], |i| Some((i, i, 0))), "b\na", "by their centres");
+    assert_eq!(t.cell_text(&[0, 1], |i| Some((0, i, 0))), "a\nb");
 }
 
 /// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table
