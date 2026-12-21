@@ -298,9 +298,15 @@ impl Automation {
         let page = PageOverlay { old_page, new_page, dpi: dpi as f32, placement: Placement::default(), style };
         let image = self.session.overlay_page(old, new, page).map_err(failed)?;
         let data = crate::pages::encode_png(image.width, image.height, &image.rgba)?;
+        // What couldn't be drawn, then what the renderer met drawing each revision's page.
+        let mut warnings = image.errors.clone();
+        warnings.extend(image.warnings.iter().map(|w| {
+            let file = if w.old { "old file" } else { "new file" };
+            format!("{file}, page {}: {}", w.page.saturating_add(1), crate::pages::render_warning_text(w.warning))
+        }));
         Ok(vec![
             crate::Content::Png { data, width: image.width, height: image.height },
-            crate::Content::Json(json!({ "page": new_page + 1, "other_page": old_page + 1, "warnings": image.errors })),
+            crate::Content::Json(json!({ "page": new_page + 1, "other_page": old_page + 1, "warnings": warnings })),
         ])
     }
 

@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind, Tile};
+use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind, Tile};
 
 use crate::{DocId, EditError, Session};
 
@@ -18,6 +18,9 @@ use crate::{DocId, EditError, Session};
 const MAX_PIXELS: u64 = 32 << 20;
 /// Longest side of an overlay render, in pixels.
 const MAX_SIDE: u32 = 16_384;
+/// Longest side of one page render: the renderer draws a tile of at most this many pixels a
+/// side, so a page region is drawn in tiles of this size.
+const RENDER_TILE: u32 = 4096;
 /// Pixels a display point at least, at which lines are told apart from fills when lines count
 /// as solid: drawn smaller, a faint line covers part of a pixel and falls under the faintest a
 /// line can be, while a darker one doesn't, so a zoomed-out view would colour lines a closer one
@@ -88,6 +91,19 @@ pub struct OverlayImage {
     pub rgba: Vec<u8>,
     /// Why a page, or the whole render, couldn't be drawn; what could be is still drawn.
     pub errors: Vec<String>,
+    /// What the renderer met drawing either revision's page without failing, once each.
+    pub warnings: Vec<OverlayWarning>,
+}
+
+/// A non-fatal condition met drawing one revision's page, such as content left out at a
+/// renderer limit, which would read as a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverlayWarning {
+    /// Whether it was the old revision's page.
+    pub old: bool,
+    /// The page (0-based).
+    pub page: usize,
+    pub warning: RenderWarning,
 }
 
 /// A whole-page overlay: page `old_page` of the old document on page `new_page` of the new, at
@@ -129,12 +145,16 @@ impl Session {
     pub fn overlay_page(&self, old: DocId, new: DocId, page: PageOverlay) -> Result<OverlayImage, EditError> {
         let PageOverlay { old_page, new_page, dpi, placement, style } = page;
         let mut r = self.overlay_renderer(old, new)?;
-        let size = r.new_size(new_page).ok_or_else(|| EditError::Invalid(format!("the new file has no page {}", new_page + 1)))?;
+        let size = r.new_size(new_page).ok_or_else(|| EditError::Invalid(format!("the new file has no page {}", new_page.saturating_add(1))))?;
         if r.old_size(old_page).is_none() {
-            return Err(EditError::Invalid(format!("the old file has no page {}", old_page + 1)));
+            return Err(EditError::Invalid(format!("the old file has no page {}", old_page.saturating_add(1))));
         }
         let scale = dpi.clamp(18.0, 600.0) / 72.0;
-        let size = [device(size[0], scale), device(size[1], scale)];
+        let [w, h] = size.map(|p| device(p, scale));
+        if w > MAX_SIDE || h > MAX_SIDE {
+            return Err(EditError::Invalid(format!("the page is {w} × {h} pixels at {dpi} dpi, more than {MAX_SIDE} on a side: use a lower dpi")));
+        }
+        let size = [w, h];
         let image = r.render(OverlayRequest { old_page, new_page, scale, origin: [0.0, 0.0], size, placement, style });
         if let Some(e) = image.errors.first().filter(|_| image.rgba.is_empty()) {
             return Err(EditError::Invalid(e.clone()));
@@ -143,10 +163,11 @@ impl Session {
     }
 }
 
-/// A side of `points` at `scale`, in whole device pixels.
+/// A side of `points` at `scale`, in whole device pixels (0 when it isn't a number; at most
+/// `u32::MAX`).
 fn device(points: f32, scale: f32) -> u32 {
-    let v = (points * scale).floor();
-    if v.is_finite() && v > 0.0 { (v as u32).min(MAX_SIDE) } else { 0 }
+    let v = (f64::from(points) * f64::from(scale)).floor();
+    if v.is_finite() && v > 0.0 { v.min(f64::from(u32::MAX)) as u32 } else { 0 }
 }
 
 impl OverlayRenderer {
@@ -163,11 +184,14 @@ impl OverlayRenderer {
     /// Draw `req`. Never panics: what can't be drawn is white, and said in `errors`.
     pub fn render(&mut self, req: OverlayRequest) -> OverlayImage {
         let mut errors = Vec::new();
-        let (w, h) = (req.size[0].min(MAX_SIDE), req.size[1].min(MAX_SIDE));
+        let mut warnings = Vec::new();
+        let [w, h] = req.size;
         let [x, y] = req.origin;
-        let empty = |errors: Vec<String>| OverlayImage { request: req, width: 0, height: 0, rgba: Vec::new(), errors };
+        let empty = |errors: Vec<String>| OverlayImage { request: req, width: 0, height: 0, rgba: Vec::new(), errors, warnings: Vec::new() };
         if w == 0
             || h == 0
+            || w > MAX_SIDE
+            || h > MAX_SIDE
             || u64::from(w) * u64::from(h) > MAX_PIXELS
             || !(req.scale.is_finite() && req.scale > 0.0)
             || !(x.is_finite() && y.is_finite())
@@ -177,11 +201,19 @@ impl OverlayRenderer {
         // Lines counting as solid are found in ink drawn at LINE_SCALE at least, then shrunk.
         let k = if req.style.solid_lines { supersample(req.scale, w, h) } else { 1 };
         let (sw, sh, scale) = (w * k, h * k, req.scale * k as f32);
-        let (x, y) = (x * f64::from(k), y * f64::from(k));
+        // Lines are what is narrower than a point and a half on the page.
+        let reach = ((1.5 * scale).ceil() as usize).clamp(1, MAX_LINE_REACH);
+        // Finding lines looks `2 × reach` pixels around each one, so the ink is drawn with that
+        // margin around the region and cut back after: a region then matches the same pixels of
+        // the whole page.
+        let margin = if req.style.solid_lines { 2 * reach as u32 } else { 0 };
+        let (mw, mh) = (sw + 2 * margin, sh + 2 * margin);
+        let (x, y) = (x * f64::from(k) - f64::from(margin), y * f64::from(k) - f64::from(margin));
+        let mut out = Out { errors: &mut errors, warnings: &mut warnings };
         let new_ink = match self.new_size(req.new_page) {
-            Some(size) => ink_of(&mut self.new, req.new_page, size, scale, Region { x, y, w: sw, h: sh }, &mut errors),
+            Some(size) => ink_of(&mut self.new, req.new_page, size, scale, Region { x, y, w: mw, h: mh }, false, &mut out),
             None => {
-                errors.push(format!("the new file has no page {}", req.new_page + 1));
+                out.errors.push(format!("the new file has no page {}", req.new_page.saturating_add(1)));
                 None
             }
         };
@@ -193,31 +225,56 @@ impl OverlayRenderer {
                 let ox = x - req.placement.offset[0] * scale as f64;
                 let oy = y - req.placement.offset[1] * scale as f64;
                 if ox.is_finite() && oy.is_finite() {
-                    ink_of(&mut self.old, req.old_page, size, old_scale as f32, Region { x: ox, y: oy, w: sw, h: sh }, &mut errors)
+                    ink_of(&mut self.old, req.old_page, size, old_scale as f32, Region { x: ox, y: oy, w: mw, h: mh }, true, &mut out)
                 } else {
+                    out.errors.push(UNPLACED.into());
                     None
                 }
             }
-            Some(_) => None,
+            Some(_) => {
+                out.errors.push(UNPLACED.into());
+                None
+            }
             None => {
-                errors.push(format!("the old file has no page {}", req.old_page + 1));
+                out.errors.push(format!("the old file has no page {}", req.old_page.saturating_add(1)));
                 None
             }
         };
         let (mut old_ink, mut new_ink) = (old_ink, new_ink);
-        if req.style.solid_lines {
-            // Lines are what is narrower than a point and a half on the page.
-            let reach = ((1.5 * scale).ceil() as usize).clamp(1, MAX_LINE_REACH);
-            for ink in [old_ink.as_mut(), new_ink.as_mut()].into_iter().flatten() {
-                solidify(ink, sw as usize, sh as usize, reach);
+        for ink in [old_ink.as_mut(), new_ink.as_mut()].into_iter().flatten() {
+            if req.style.solid_lines {
+                solidify(ink, mw as usize, mh as usize, reach);
+                *ink = crop(ink, mw as usize, margin as usize, sw as usize, sh as usize);
                 if k > 1 {
                     *ink = shrink(ink, w as usize, h as usize, k as usize);
                 }
             }
         }
         let rgba = blend(old_ink.as_deref(), new_ink.as_deref(), w as usize * h as usize, &req.style);
-        OverlayImage { request: req, width: w, height: h, rgba, errors }
+        OverlayImage { request: req, width: w, height: h, rgba, errors, warnings }
     }
+}
+
+/// Why the old revision is left out when its placement can't be used.
+const UNPLACED: &str = "the old file's placement is not finite and positive, so it isn't drawn";
+
+/// Where a render says what went wrong or was left out.
+struct Out<'a> {
+    errors: &'a mut Vec<String>,
+    warnings: &'a mut Vec<OverlayWarning>,
+}
+
+/// The `w` × `h` pixels `margin` in from the top-left of `ink`, which is `stride` wide.
+fn crop(ink: &[u8], stride: usize, margin: usize, w: usize, h: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w * h);
+    for row in 0..h {
+        let start = (row + margin) * stride + margin;
+        match ink.get(start..start + w) {
+            Some(line) => out.extend_from_slice(line),
+            None => out.resize(out.len() + w, 0),
+        }
+    }
+    out
 }
 
 /// `w` × `h` device pixels from device pixel (`x`, `y`) of a page drawn at some scale.
@@ -229,34 +286,49 @@ struct Region {
     h: u32,
 }
 
-/// The ink (0 white … 255 black) of `region` of `page` drawn at `scale`; where the region runs
-/// past the page, no ink. `None` when nothing of the page is in it or it couldn't be drawn (said
-/// in `errors`).
-fn ink_of(r: &mut PageRenderer, page: usize, size: [f32; 2], scale: f32, region: Region, errors: &mut Vec<String>) -> Option<Vec<u8>> {
+/// The ink (0 white … 255 black) of `region` of `page` (of the old revision when `old`) drawn
+/// at `scale`, in tiles the renderer can draw; where the region runs past the page, no ink.
+/// `None` when nothing of the page is in it or it couldn't be drawn (said in `out`).
+fn ink_of(r: &mut PageRenderer, page: usize, size: [f32; 2], scale: f32, region: Region, old: bool, out: &mut Out) -> Option<Vec<u8>> {
     let Region { x, y, w, h } = region;
-    let (pw, ph) = (device(size[0], scale), device(size[1], scale));
+    let (pw, ph) = (f64::from(device(size[0], scale)), f64::from(device(size[1], scale)));
     // The part of the region on the page, in page pixels.
     let (x0, y0) = (x.floor().max(0.0), y.floor().max(0.0));
-    let (x1, y1) = ((x + w as f64).min(pw as f64), (y + h as f64).min(ph as f64));
+    let (x1, y1) = ((x + f64::from(w)).min(pw), (y + f64::from(h)).min(ph));
     if !(x0 < x1 && y0 < y1) {
         return None;
     }
-    let tile = Tile { x: x0 as u32, y: y0 as u32, w: (x1 - x0) as u32, h: (y1 - y0) as u32 };
-    let drawn = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
-    if let Some(e) = drawn.error {
-        errors.push(format!("page {}: {e}", page + 1));
-        return None;
-    }
+    let (on_w, on_h) = ((x1 - x0) as u32, (y1 - y0) as u32);
     let mut ink = vec![0u8; w as usize * h as usize];
     // Where the drawn part starts in the region.
     let (dx, dy) = ((x0 - x.floor()) as usize, (y0 - y.floor()) as usize);
-    let (tw, th) = (drawn.width as usize, drawn.height as usize);
-    for row in 0..th.min(h as usize - dy.min(h as usize)) {
-        let src = drawn.rgba.get(row * tw * 4..(row + 1) * tw * 4)?;
-        let start = (row + dy) * w as usize + dx;
-        let Some(dst) = ink.get_mut(start..start + tw.min(w as usize - dx.min(w as usize))) else { break };
-        for (d, px) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
-            *d = ink_of_pixel(*px);
+    for ty in (0..on_h).step_by(RENDER_TILE as usize) {
+        for tx in (0..on_w).step_by(RENDER_TILE as usize) {
+            let tile = Tile { x: x0 as u32 + tx, y: y0 as u32 + ty, w: RENDER_TILE.min(on_w - tx), h: RENDER_TILE.min(on_h - ty) };
+            let drawn = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
+            if let Some(e) = drawn.error {
+                out.errors.push(format!("page {}: {e}", page.saturating_add(1)));
+                return None;
+            }
+            for &warning in &drawn.warnings {
+                let seen = OverlayWarning { old, page, warning };
+                if !out.warnings.contains(&seen) {
+                    out.warnings.push(seen);
+                }
+            }
+            let (tw, th) = (drawn.width as usize, drawn.height as usize);
+            let (left, top) = (dx + tx as usize, dy + ty as usize);
+            for row in 0..th {
+                let Some(src) = drawn.rgba.get(row * tw * 4..(row + 1) * tw * 4) else { break };
+                if top + row >= h as usize || left >= w as usize {
+                    break;
+                }
+                let start = (top + row) * w as usize + left;
+                let Some(dst) = ink.get_mut(start..start + tw.min(w as usize - left)) else { break };
+                for (d, px) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                    *d = ink_of_pixel(*px);
+                }
+            }
         }
     }
     Some(ink)
@@ -593,5 +665,66 @@ mod tests {
         assert!(image.width > 200 && image.height > 100, "finer than a pixel a point: {}x{}", image.width, image.height);
         assert!(s.overlay_page(old, new, PageOverlay { old_page: 3, ..page }).is_err());
         assert!(s.overlay_page(old, new, PageOverlay { new_page: 3, ..page }).is_err());
+    }
+    #[test]
+    fn a_page_taller_than_one_render_tile_is_drawn_to_its_foot() {
+        // At 2 pixels a point the sheet is 4400 pixels tall, past one tile of the renderer; the
+        // new revision adds a mark at its foot.
+        let mut s = Session::new();
+        let old = s.open("old.pdf", None, Arc::new(pdf(100, 2200, "")), None).unwrap();
+        let new = s.open("new.pdf", None, Arc::new(pdf(100, 2200, "0 0 0 rg 10 5 80 20 re f\n")), None).unwrap();
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let style = OverlayStyle { solid_lines: false, ..Default::default() };
+        let size = [200, 4400];
+        let req = OverlayRequest { old_page: 0, new_page: 0, scale: 2.0, origin: [0.0, 0.0], size, placement: Placement::default(), style };
+        let image = r.render(req);
+        assert!(image.errors.is_empty(), "{:?}", image.errors);
+        assert_eq!(px(&image.rgba, size[0], 100, size[1] - 30), [0, 255, 255], "the new mark at the foot of the sheet");
+    }
+
+    #[test]
+    fn a_page_wider_than_the_largest_render_is_refused_not_cut() {
+        let mut s = Session::new();
+        let old = s.open("old.pdf", None, Arc::new(pdf(5000, 20, "")), None).unwrap();
+        let new = s.open("new.pdf", None, Arc::new(pdf(5000, 20, "")), None).unwrap();
+        let page = PageOverlay { old_page: 0, new_page: 0, dpi: 300.0, placement: Placement::default(), style: OverlayStyle::default() };
+        assert!(s.overlay_page(old, new, page).is_err(), "past the widest render at 300 dpi");
+        assert!(s.overlay_page(old, new, PageOverlay { dpi: 72.0, ..page }).is_ok(), "within it at 72");
+    }
+
+    #[test]
+    fn an_unusable_placement_says_so_and_still_draws_the_new_revision() {
+        let (s, old, new) = revisions();
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let placement = Placement { scale: f64::NAN, offset: [0.0, 0.0] };
+        let req =
+            OverlayRequest { old_page: 0, new_page: 0, scale: 1.0, origin: [0.0, 0.0], size: [200, 100], placement, style: OverlayStyle::default() };
+        let image = r.render(req);
+        assert!(!image.errors.is_empty(), "the old revision left out is said");
+        assert_eq!(px(&image.rgba, 200, 150, 50), [0, 255, 255], "the new revision is still drawn");
+    }
+
+    #[test]
+    fn a_region_matches_the_same_pixels_of_the_whole_page() {
+        // A pale line two points wide from x = 98 to 100: a region starting at x = 98 holds all
+        // of its width but none of the paper left of it, and must still find it a line.
+        let bay = "0.85 G 2 w 99 10 m 99 90 l S\n";
+        let mut s = Session::new();
+        let old = s.open("old.pdf", None, Arc::new(pdf(200, 100, bay)), None).unwrap();
+        let new = s.open("new.pdf", None, Arc::new(pdf(200, 100, bay)), None).unwrap();
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let whole = OverlayRequest {
+            old_page: 0,
+            new_page: 0,
+            scale: 1.0,
+            origin: [0.0, 0.0],
+            size: [200, 100],
+            placement: Placement::default(),
+            style: OverlayStyle::default(),
+        };
+        let all = r.render(whole);
+        let part = r.render(OverlayRequest { origin: [98.0, 0.0], size: [60, 100], ..whole });
+        let (a, b) = (px(&all.rgba, 200, 98, 50), px(&part.rgba, 60, 0, 50));
+        assert!(a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 8), "the same pixel, whole or in a region: {a:?} {b:?}");
     }
 }
