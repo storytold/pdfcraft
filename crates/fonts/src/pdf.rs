@@ -290,7 +290,7 @@ pub fn embedded_sfnt_within(doc: &Document, font: &Dict, budget: &mut DecodeBudg
                 // ToUnicode names the editor key. The PDF encoding, not the extracted text,
                 // selects the outline, even when the two describe different characters.
                 let glyph = if remap_mac {
-                    simple_glyph(&charmap, Some(&cmap), &metrics.unicode.encoding, code, true)
+                    simple_glyph(&charmap, Some(&cmap), &metrics.unicode, code, true)
                 } else {
                     cmap.map_codepoint(code).or_else(|| cmap.map_codepoint(code + 0xf000))
                 };
@@ -398,7 +398,7 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         let remap_mac = nonsymbolic && cmap.as_ref().is_some_and(has_mac_roman);
         m.widths = (0..=255u32)
             .map(|code| {
-                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode.encoding, code, remap_mac);
+                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode, code, remap_mac);
                 // A subset holds only the glyphs it draws: 0 keeps `has_glyph` false for the rest.
                 match glyph {
                     None if m.subset => 0.0,
@@ -424,18 +424,23 @@ fn has_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap) -> bool {
 fn simple_glyph(
     charmap: &skrifa::charmap::Charmap,
     cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
-    encoding: &HashMap<u32, String>,
+    unicode: &Unicode,
     code: u32,
     remap_mac: bool,
 ) -> Option<skrifa::GlyphId> {
     let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
-    let character = encoding.get(&code).and_then(|t| only_char(t));
+    let character = unicode.encoding.get(&code).and_then(|t| only_char(t));
     if let Some(glyph) = found(character.and_then(|c| charmap.map(c))) {
         return Some(glyph);
     }
     let cmap = cmap?;
     let offsets = [0, 0xF000, 0xF100, 0xF200];
     if remap_mac && let Some(c) = character {
+        // ISO 32000 Annex D also encodes the space as WinAnsi 0xA0 and MacRoman 0xCA, and that code
+        // "shall signify a nonbreaking space", which Mac OS Roman keeps at 0xCA. A `/Differences`
+        // name there says itself which glyph it means.
+        let base_second_space = matches!(code, 0xA0 | 0xCA) && !unicode.differences.contains(&code);
+        let c = if c == ' ' && base_second_space { '\u{a0}' } else { c };
         return mac_roman_glyph(cmap, c).or_else(|| offsets.into_iter().find_map(|o| raw_glyph_in_symbol_table(cmap, code + o)));
     }
     offsets.into_iter().find_map(|o| found(cmap.map_codepoint(code + o)))
@@ -455,10 +460,11 @@ fn raw_glyph_in_symbol_table(cmap: &skrifa::raw::tables::cmap::Cmap, code: u32) 
 }
 
 /// `c`'s glyph in the cmap's Macintosh Roman (1, 0) subtable, at the code the repository's Mac
-/// Roman table gives it. Other non-Unicode subtables are not Mac Roman.
+/// Roman table gives it, or at 0xCA for the nonbreaking space, which that table reads as a space.
+/// Other non-Unicode subtables are not Mac Roman.
 fn mac_roman_glyph(cmap: &skrifa::raw::tables::cmap::Cmap, c: char) -> Option<skrifa::GlyphId> {
     use skrifa::raw::tables::cmap::PlatformId;
-    let code = crate::encodings::MAC_ROMAN.iter().position(|&u| u == u32::from(c))?;
+    let code = if c == '\u{a0}' { 0xCA } else { crate::encodings::MAC_ROMAN.iter().position(|&u| u == u32::from(c))? };
     let code = u32::try_from(code).ok()?;
     cmap.encoding_records().iter().find_map(|record| {
         if record.platform_id() != PlatformId::Macintosh || record.encoding_id() != 0 {
@@ -472,7 +478,7 @@ fn mac_roman_glyph(cmap: &skrifa::raw::tables::cmap::Cmap, c: char) -> Option<sk
 /// by [`simple_glyph`] and, in a TrueType program, with an outline, unless the code shows white
 /// space. A subsetter drops the other glyphs, or leaves them empty, while the font's `/Widths`
 /// may still give every code a width. `None` without a readable sfnt program.
-fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String>, reads: &mut Reads<'_>) -> Option<[u64; 4]> {
+fn codes_with_glyphs(doc: &Document, font: &Dict, unicode: &Unicode, reads: &mut Reads<'_>) -> Option<[u64; 4]> {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
     let descriptor = dict(doc, font.get(b"FontDescriptor"))?;
     let nonsymbolic = descriptor_flags(doc, &descriptor) & 32 != 0;
@@ -491,9 +497,9 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
         let mut bits = [0u64; 4];
         let mut resolved = false;
         for code in 0..=255u32 {
-            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), encoding, code, remap_mac) else { continue };
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), unicode, code, remap_mac) else { continue };
             resolved = true;
-            let blank = encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
+            let blank = unicode.encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
             if (blank || outlined(gid))
                 && let Some(word) = bits.get_mut(code as usize / 64)
             {
@@ -796,6 +802,8 @@ fn text_y_extent(r: [f64; 4], b: f64, d: f64, f: f64) -> Option<(f64, f64)> {
 struct Unicode {
     /// Simple fonts: the encoding table and `/Differences`, which ToUnicode overrides.
     encoding: HashMap<u32, String>,
+    /// Simple fonts: the codes a `/Differences` name sets, read or not.
+    differences: HashSet<u32>,
     /// `bfchar` and array-form entries: the text of each code, with the declaration order of its last one.
     explicit: HashMap<u32, (u32, String)>,
     /// Sequential `bfrange` records, in declaration order.
@@ -1201,7 +1209,7 @@ impl Metrics {
             embedded_widths(doc, font, &mut m, &mut reads);
         }
         if !m.composite && m.subset && !m.glyphless {
-            m.glyph_codes = codes_with_glyphs(doc, font, &m.unicode.encoding, &mut reads);
+            m.glyph_codes = codes_with_glyphs(doc, font, &m.unicode, &mut reads);
         }
         m.past_allowance = reads.refused;
         let mut reverse = HashMap::new();
@@ -2085,6 +2093,7 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                                 out.encoding.remove(&code)
                             }
                         };
+                        out.differences.insert(code);
                         code = code.saturating_add(1);
                     }
                     _ => {}

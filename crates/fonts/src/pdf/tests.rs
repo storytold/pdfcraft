@@ -2366,8 +2366,8 @@ fn mac_roman_only_sfnt(entries: &[(u8, u16)]) -> Vec<u8> {
     sfnt_with_cmaps(&[(1, 0, mac_format6(entries))])
 }
 
-/// A subset simple TrueType font with fixed 500 widths, `flags`, and an optional base encoding.
-fn simple_with_program(program: Vec<u8>, flags: i64, encoding: Option<&str>) -> Metrics {
+/// A subset simple TrueType font with fixed 500 widths, `flags`, and an optional `/Encoding`.
+fn simple_with_program(program: Vec<u8>, flags: i64, encoding: Option<Object>) -> Metrics {
     let mut doc = Document::new_empty();
     let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
     let mut descriptor = Dict::new();
@@ -2382,7 +2382,7 @@ fn simple_with_program(program: Vec<u8>, flags: i64, encoding: Option<&str>) -> 
         ("FontDescriptor", Object::Dict(descriptor)),
     ];
     if let Some(encoding) = encoding {
-        entries.push(("Encoding", Object::name(encoding)));
+        entries.push(("Encoding", encoding));
     }
     let f = font(&mut doc, entries);
     Metrics::from_dict(&doc, &f)
@@ -2396,7 +2396,7 @@ fn ascii_glyphs() -> Vec<(u8, u16)> {
 fn mac_roman_only_subset_finds_retained_eacute_by_its_mac_code() {
     let mut entries = ascii_glyphs();
     entries.push((0x8E, 300));
-    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some("WinAnsiEncoding"));
+    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some(Object::name("WinAnsiEncoding")));
     assert_eq!(m.encode("A").as_deref(), Some(&b"A"[..]));
     assert_eq!(m.encode("é").as_deref(), Some(&b"\xe9"[..]), "WinAnsi é finds the glyph Mac Roman 0x8E maps");
 }
@@ -2405,17 +2405,41 @@ fn mac_roman_only_subset_finds_retained_eacute_by_its_mac_code() {
 fn mac_roman_only_subset_does_not_take_mac_egrave_for_winansi_eacute() {
     let mut entries = ascii_glyphs();
     entries.push((0xE9, 301));
-    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some("WinAnsiEncoding"));
+    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some(Object::name("WinAnsiEncoding")));
     assert_eq!(m.encode("é"), None, "WinAnsi 0xE9 (é) must not use Mac Roman 0xE9 (È)");
     assert_eq!(m.encode("È").as_deref(), Some(&b"\xc8"[..]), "WinAnsi È finds the retained glyph through Mac Roman 0xE9");
+}
+
+/// ISO 32000 Annex D encodes the space twice: at 0x20, and at WinAnsi 0xA0 and MacRoman 0xCA as
+/// the nonbreaking space, which Mac OS Roman keeps at 0xCA. Each code is looked up at its own
+/// position; a `/Differences` name says itself which space it means.
+#[test]
+fn mac_roman_only_subset_looks_each_space_code_up_at_its_own_position() {
+    let space_at = |mac: u8, encoding: Object| simple_with_program(mac_roman_only_sfnt(&[(0x41, 1), (mac, 2)]), 32, Some(encoding));
+    let differences = |base: &str, code: u8, name: &str| {
+        let mut d = Dict::new();
+        d.set(b"BaseEncoding".to_vec(), Object::name(base));
+        d.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(i64::from(code)), Object::name(name)]));
+        Object::Dict(d)
+    };
+    for (base, second) in [("WinAnsiEncoding", 0xA0u8), ("MacRomanEncoding", 0xCA)] {
+        let high = space_at(0xCA, Object::name(base));
+        assert!(!high.has_glyph(0x20), "{base} 0x20 is read at Mac Roman 0x20, which this subset lacks");
+        assert_eq!(high.encode(" "), Some(vec![second]), "{base} {second:#04x} is read at Mac Roman 0xCA");
+        assert!(!space_at(0x20, Object::name(base)).has_glyph(u32::from(second)), "{base} {second:#04x} is not read at Mac Roman 0x20");
+        let named = space_at(0xCA, differences(base, second, "space"));
+        assert!(!named.has_glyph(u32::from(second)), "`space` at {second:#04x} is read at Mac Roman 0x20");
+        let nbsp = space_at(0xCA, differences(base, 0x42, "nbspace"));
+        assert_eq!(nbsp.encode("\u{a0}"), Some(vec![0x42]), "`nbspace` is read at Mac Roman 0xCA");
+    }
 }
 
 #[test]
 fn mac_roman_only_lookup_keeps_unicode_and_symbol_controls() {
     let full = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
-    let unicode = simple_with_program(full, 32, Some("WinAnsiEncoding"));
+    let unicode = simple_with_program(full, 32, Some(Object::name("WinAnsiEncoding")));
     assert_eq!(unicode.encode("é").as_deref(), Some(&b"\xe9"[..]), "a Unicode cmap is still used first");
-    let not_mac = simple_with_program(cmap_only_sfnt(None, &[(0x008E, 7)]), 32, Some("WinAnsiEncoding"));
+    let not_mac = simple_with_program(cmap_only_sfnt(None, &[(0x008E, 7)]), 32, Some(Object::name("WinAnsiEncoding")));
     assert_eq!(not_mac.encode("é"), None, "a Windows symbol table is not a Mac Roman table");
     let symbolic = simple_with_program(cmap_only_sfnt(None, &[(0xF041, 7)]), 4, None);
     assert_eq!(symbolic.encode("A").as_deref(), Some(&b"A"[..]), "symbolic raw/F000 fallback still works");
@@ -2506,7 +2530,7 @@ fn mac_roman_only_lookup_precedence_and_symbolic_fallback_at_glyph_level() {
     let unicode = format4_cmap(&[(0x0041, 1), (0x00E9, 9)]);
     let program = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, unicode)]);
     let face = skrifa::FontRef::new(&program).unwrap();
-    let encoding = HashMap::from([(0x41u32, "A".to_string()), (0xE9u32, "é".to_string())]);
+    let encoding = Unicode { encoding: HashMap::from([(0x41u32, "A".to_string()), (0xE9u32, "é".to_string())]), ..Unicode::default() };
     let gid = |nonsymbolic| simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0xE9, nonsymbolic).map(|g| g.to_u32());
     assert_eq!(gid(true), Some(9), "the Unicode cmap wins over the Macintosh table when both map the character");
     let mac_only_program = sfnt_with_cmaps(&[(1, 0, mac)]);
@@ -2529,7 +2553,7 @@ fn mac_roman_only_lookup_precedence_and_symbolic_fallback_at_glyph_level() {
 fn mac_roman_lookup_does_not_read_the_raw_byte_in_a_unicode_table() {
     use skrifa::{MetadataProvider as _, raw::TableProvider as _};
     let mac = mac_format6(&[(0x41, 1)]);
-    let encoding = HashMap::from([(0x41u32, "é".to_string())]);
+    let encoding = Unicode { encoding: HashMap::from([(0x41u32, "é".to_string())]), ..Unicode::default() };
     let gid = |program: Vec<u8>| {
         let face = skrifa::FontRef::new(&program).unwrap();
         simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0x41, true).map(|g| g.to_u32())

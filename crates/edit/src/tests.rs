@@ -19023,8 +19023,13 @@ fn mac_only_mono_program(entries: &[(u8, u16)]) -> Vec<u8> {
 /// The glyph ids are those of `assets/fonts/JetBrainsMono-Regular.ttf`: C 0x1B, a 0xC6, f 0xFE,
 /// ! 0x391, é 0xEB, È 0x32.
 fn mac_only_mono_page(entries: &[(u8, u16)], content: &str) -> Document {
+    mono_subset_page(mac_only_mono_program(entries), content)
+}
+
+/// A synthetic one-line page whose `/F1` is the non-symbolic WinAnsi TrueType subset `program`.
+fn mono_subset_page(program: Vec<u8>, content: &str) -> Document {
     let mut doc = text_page(content);
-    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &mac_only_mono_program(entries))));
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
     let descriptor = Dict::from_iter([
         (b"Type".to_vec(), Object::name("FontDescriptor")),
         (b"FontName".to_vec(), Object::name("ABCDEF+JetBrainsMono-Regular")),
@@ -19086,4 +19091,34 @@ fn editing_uses_the_fallback_when_no_code_finds_a_glyph_in_a_mac_roman_only_subs
     let lines = text::text_lines(&doc, 0).unwrap();
     assert_eq!(lines[0].text, "A");
     assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}
+
+/// `program` with its `post` table set to format 3, which names no glyph: the renderer then finds
+/// a glyph only through the cmap.
+fn without_glyph_names(mut program: Vec<u8>) -> Vec<u8> {
+    let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &program[*i..*i + 4] == b"post").unwrap();
+    let offset = u32::from_be_bytes(program[entry + 8..entry + 12].try_into().unwrap()) as usize;
+    program[offset..offset + 4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    program
+}
+
+/// ISO 32000 Annex D also encodes the space as WinAnsi 0xA0, the nonbreaking space, which Mac OS
+/// Roman keeps at 0xCA. A subset may keep its space glyph only there; code 0x20 then draws the
+/// `.notdef` box, so a typed space is written with 0xA0.
+#[test]
+fn typing_a_space_uses_a_space_glyph_kept_only_at_mac_roman_0xca() {
+    // JetBrains Mono: A is glyph 1, the space glyph 821.
+    let page = |space: u8, content: &str| mono_subset_page(without_glyph_names(mac_only_mono_program(&[(0x41, 1), (space, 821)])), content);
+    let mut doc = page(0xCA, "BT /F1 48 Tf 72 600 Td (AA) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "A A").unwrap();
+    assert_eq!(edit.substituted, None, "the subset has the space");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("A A", "F1"));
+    // The subset's own space, 600 wide as at 0x20: nothing drawn in it, and the second A after it.
+    let kept_at_0x20 = page(0x20, "BT /F1 48 Tf 72 600 Td (A A) Tj ET");
+    let (space, second) = ([101.0, 585.0, 129.0, 650.0], [130.0, 585.0, 158.0, 650.0]);
+    assert_eq!(ink_in(&doc, space), 0, "no .notdef box, and no letter pulled into the space");
+    assert_eq!(ink_in(&doc, second), ink_in(&kept_at_0x20, second));
 }
