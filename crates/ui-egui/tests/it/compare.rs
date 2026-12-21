@@ -776,3 +776,88 @@ fn a_picked_difference_shows_its_own_pages_and_a_render_note_is_over_the_drawing
     let view = h.get_by_label_contains("Overlay of the old and new drawings").rect();
     assert!(note.max.y <= view.min.y, "over the drawing: {note:?} {view:?}");
 }
+
+/// The overlay's placement of the old sheet.
+fn placement(h: &Harness<'_, PdfCraftApp>) -> pdfcraft_engine::overlay::Placement {
+    h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).map(|o| o.placement).unwrap()
+}
+
+/// Two pairs of points clicked on the view align the sheets: here the new points sit 10 screen
+/// points right of the old, so the old sheet moves right at the same size.
+#[test]
+fn two_pairs_of_clicked_points_align_the_overlay() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    h.get_by_label("Align by two points").click();
+    h.run_steps(2);
+    let c = h.get_by_label_contains("Overlay of the old and new drawings").rect().center();
+    for at in [c + egui::vec2(-150.0, -100.0), c + egui::vec2(-140.0, -100.0), c + egui::vec2(150.0, 100.0), c + egui::vec2(160.0, 100.0)] {
+        h.hover_at(at);
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    let p = placement(&h);
+    assert!((p.scale - 1.0).abs() < 1e-6 && p.offset[0] > 0.0 && p.offset[1].abs() < 1e-3, "{p:?}");
+    // The render of the aligned sheets comes after; the alignment's result stays said.
+    let note = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).and_then(|o| o.note.clone());
+    let said = note(&h);
+    assert!(said.is_some(), "the alignment says how it went");
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    assert_eq!(note(&h), said, "a render doesn't wipe the alignment's result");
+    h.get_by_label("Reset alignment").click();
+    h.run_steps(2);
+    assert_eq!(placement(&h), pdfcraft_engine::overlay::Placement::default(), "Reset puts the sheets corner on corner");
+}
+
+/// By keyboard alone: with the view focused, Enter picks the point under the cross in its middle
+/// and the arrows move the sheets under it, so each new point is the old one moved right.
+#[test]
+fn the_overlay_aligns_by_keyboard() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let aligning = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).is_some_and(|o| o.is_aligning());
+    h.get_by_label("Align by two points").click();
+    h.run_steps(2);
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!aligning(&h), "Esc in the view stops the alignment");
+    h.get_by_label("Align by two points").click();
+    h.run_steps(2);
+    h.get_by_label("Cancel alignment").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(aligning(&h), "Esc on a panel control leaves the alignment under way");
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    // Zoomed in, so the arrows have room to pan.
+    for _ in 0..4 {
+        h.key_press(egui::Key::Plus);
+        h.run_steps(1);
+    }
+    for second in [false, true] {
+        if second {
+            h.key_press(egui::Key::ArrowDown);
+            h.run_steps(1);
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
+    }
+    assert!(!aligning(&h), "four picks finish the alignment");
+    let p = placement(&h);
+    assert!((p.scale - 1.0).abs() < 1e-6 && p.offset[0] > 0.0, "{p:?}");
+}

@@ -1,7 +1,8 @@
 //! Compare ▸ Overlay: the old and new revisions of a sheet drawn as one, the old red and the new
 //! teal, so what both draw is black and what changed keeps a colour (see
 //! [`pdfcraft_engine::overlay`]). The view zooms and pans on its own; what shows is rendered on a
-//! thread once the view settles, and the last render stands in, scaled, until then.
+//! thread once the view settles, and the last render stands in, scaled, until then. Two matching
+//! points picked on each revision align a sheet that moved or changed scale.
 
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,7 +20,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::env::Env;
 use craft::ui::text::NumberField;
-use egui::{Color32, Pos2, Rect, Sense, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use pdfcraft_engine::overlay::{OverlayImage, OverlayRenderer, OverlayRequest, OverlayStyle, Placement};
 
 use crate::PdfCraftApp;
@@ -34,6 +35,8 @@ const SETTLE: f64 = 0.15;
 const MAX_RENDER_PIXELS: f32 = 16_000_000.0;
 /// Longest side of one render of the view, in pixels (the engine's limit).
 const MAX_RENDER_SIDE: f32 = 16_384.0;
+/// Turns between the picked pairs past which alignment says the sheets are turned, in degrees.
+const TURN_WARNING: f64 = 0.5;
 /// After a page turn the wheel waits this long before turning another, in seconds, so one flick
 /// turns one page.
 const TURN_PAUSE: f64 = 0.35;
@@ -50,11 +53,16 @@ pub struct OverlayView {
     /// How far the old page is from the new; page turns keep it, also past either end of the old file.
     distance: i64,
     pub style: OverlayStyle,
+    /// Where the old sheet sits on the new one: corner on corner until two points align them.
+    pub placement: Placement,
     /// Screen points per display point; `None` fits the sheets into the view on the next frame.
     zoom: Option<f32>,
     /// The display point (of the new page) at the view's top-left corner.
     pan: Vec2,
-    /// What the panel says under the controls (why the overlay can't be drawn).
+    /// Two-point alignment under way: the points picked so far, old and new in turn (old ones
+    /// in old display points, new ones in new).
+    aligning: Option<Vec<[f64; 2]>>,
+    /// What the panel says under the controls (an alignment's result, or why the overlay can't be drawn).
     pub note: Option<String>,
     /// What the last render couldn't draw or met, said in the strip over the drawing.
     pub render_note: Option<String>,
@@ -123,8 +131,10 @@ impl Default for OverlayView {
             new_page: 0,
             distance: 0,
             style: OverlayStyle::default(),
+            placement: Placement::default(),
             zoom: None,
             pan: Vec2::ZERO,
+            aligning: None,
             note: None,
             render_note: None,
             worker: None,
@@ -145,6 +155,9 @@ impl Default for OverlayView {
 pub enum OverlayAction {
     /// Overlay these pages (old, new; 0-based).
     Pages(usize, usize),
+    Align,
+    CancelAlign,
+    ResetAlignment,
 }
 
 impl OverlayView {
@@ -168,6 +181,11 @@ impl OverlayView {
     /// The display point (of the new page) at the view's top-left corner.
     pub fn pan(&self) -> Vec2 {
         self.pan
+    }
+
+    /// Whether two-point alignment is under way.
+    pub fn is_aligning(&self) -> bool {
+        self.aligning.is_some()
     }
 
     /// The size in pixels of the render on screen, once there is one.
@@ -208,7 +226,62 @@ impl OverlayView {
                 }
                 self.distance = old as i64 - new as i64;
             }
+            OverlayAction::Align => {
+                self.aligning = Some(Vec::new());
+                self.note = None;
+            }
+            OverlayAction::CancelAlign => self.aligning = None,
+            OverlayAction::ResetAlignment => {
+                self.placement = Placement::default();
+                self.aligning = None;
+                self.note = None;
+                self.zoom = None;
+            }
         }
+    }
+
+    /// Take a picked point (new display points) for the alignment under way. Whether the
+    /// alignment finished, for better or worse.
+    fn pick(&mut self, at: [f64; 2]) -> bool {
+        let Some(picks) = self.aligning.as_mut() else { return false };
+        if picks.len() % 2 == 0 {
+            // A point of the old sheet, where the placement shows it: back to old display points.
+            let p = self.placement;
+            picks.push([(at[0] - p.offset[0]) / p.scale, (at[1] - p.offset[1]) / p.scale]);
+        } else {
+            picks.push(at);
+        }
+        if picks.len() < 4 {
+            return false;
+        }
+        let (old, new) = ([picks[0], picks[2]], [picks[1], picks[3]]);
+        self.aligning = None;
+        match Placement::from_points(old, new) {
+            Some(p) => {
+                self.placement = p;
+                let turn = Placement::turn_between(old, new);
+                self.note = Some(if turn.abs() > TURN_WARNING {
+                    crate::i18n::fmt(
+                        tl!("Aligned by moving and scaling; the sheets are also turned {deg}°, which an overlay can't follow."),
+                        &[("deg", &format!("{turn:.1}"))],
+                    )
+                } else {
+                    crate::i18n::fmt(tl!("Aligned: the old sheet at {pct}% of its size."), &[("pct", &format!("{:.2}", p.scale * 100.0))])
+                });
+            }
+            None => self.note = Some(tl!("Pick points further apart: these couldn't align the sheets.").to_string()),
+        }
+        true
+    }
+
+    /// What the next pick is, for the hint over the view.
+    fn pick_hint(&self) -> Option<&'static str> {
+        Some(match self.aligning.as_ref()?.len() {
+            0 => tl!("Click a point on the old drawing, or move it under the cross and press Enter. Esc cancels."),
+            1 => tl!("Pick the same point on the new drawing."),
+            2 => tl!("Pick a second point on the old drawing, far from the first."),
+            _ => tl!("Pick the same second point on the new drawing."),
+        })
     }
 
     /// Show these pages: another pair's picture and what was said of it go. Whether the pair changed.
@@ -384,6 +457,7 @@ pub(crate) fn area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
 struct Paint {
     pasteboard: Color32,
     panel: Color32,
+    text: Color32,
     muted: Color32,
     focus: egui::Stroke,
     /// Round a picked difference.
@@ -398,6 +472,7 @@ impl Paint {
         Paint {
             pasteboard: token_color(c.surface.canvas.0),
             panel: token_color(c.surface.panel.0),
+            text: token_color(c.text.normal.0),
             muted: token_color(c.text.muted.0),
             focus: egui::Stroke::new(env.tokens.stroke.focus, token_color(c.line.focus.0)),
             flash: egui::Stroke::new(env.tokens.stroke.thick, token_color(c.accent.solid.0)),
@@ -457,12 +532,14 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
         ov.finish(&ctx, image);
         ctx.request_repaint();
     }
+    let hint_before = ov.pick_hint();
     let caption = caption_bar(ui, &t, rect, clear.x_range(), &names, ov, pages);
     let body = Rect::from_min_max(pos2(rect.min.x, caption.max.y), rect.max);
     let free = Rect::from_x_y_ranges(clear.x_range(), body.y_range());
 
-    // The sheets' extent: the new page and the old one over it.
-    let old_rect = Rect::from_min_size(Pos2::ZERO, old_size);
+    // The sheets' extent: the new page and the old one where the placement puts it.
+    let p = ov.placement;
+    let old_rect = Rect::from_min_size(pos2(p.offset[0] as f32, p.offset[1] as f32), old_size * p.scale as f32);
     let new_rect = Rect::from_min_size(Pos2::ZERO, new_size);
     let extent = new_rect.union(old_rect);
     let zoom = match ov.zoom {
@@ -496,9 +573,10 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
     let to_screen = |pan: Vec2, zoom: f32, q: Pos2| body.min + (q.to_vec2() - pan) * zoom;
 
     let zoom = navigate(ov, ui, &resp, &Reach { free, extent, pages, covered, active }, zoom);
+    let aligned = !covered && align_input(ov, ui, &resp, body, zoom);
     schedule_render(ov, ui, body, extent, zoom);
 
-    // Draw: the pasteboard, the sheets' paper, the last render where it belongs.
+    // Draw: the pasteboard, the sheets' paper, the last render where it belongs, the picks.
     let painter = ui.painter_at(body);
     painter.rect_filled(body, 0.0, t.pasteboard);
     for r in [new_rect, old_rect] {
@@ -517,7 +595,38 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
         painter.rect_stroke(r.expand(4.0), 2.0, stroke, egui::StrokeKind::Outside);
         ui.ctx().request_repaint();
     }
-    if (ov.shown.is_none() && ov.failed.is_none()) || ov.pending.is_some() {
+    if let Some(picks) = &ov.aligning {
+        let arm = t.small.size * 0.75;
+        let mark = |at: Pos2, colour: Color32| {
+            let s = to_screen(ov.pan, zoom, at);
+            let stroke = Stroke::new(2.0, colour);
+            painter.line_segment([s - vec2(arm, 0.0), s + vec2(arm, 0.0)], stroke);
+            painter.line_segment([s - vec2(0.0, arm), s + vec2(0.0, arm)], stroke);
+            painter.circle_stroke(s, arm * 0.5, stroke);
+        };
+        for (i, q) in picks.iter().enumerate() {
+            if i % 2 == 0 {
+                let p = ov.placement;
+                mark(pos2((p.scale * q[0] + p.offset[0]) as f32, (p.scale * q[1] + p.offset[1]) as f32), rgb(ov.style.old));
+            } else {
+                mark(pos2(q[0] as f32, q[1] as f32), rgb(ov.style.new));
+            }
+        }
+        // The cross Enter picks at, while the view has the keyboard.
+        if resp.has_focus() {
+            let c = body.center();
+            let stroke = t.focus;
+            painter.line_segment([c - vec2(arm * 2.0, 0.0), c + vec2(arm * 2.0, 0.0)], stroke);
+            painter.line_segment([c - vec2(0.0, arm * 2.0), c + vec2(0.0, arm * 2.0)], stroke);
+        }
+    }
+    if let Some(hint) = ov.pick_hint() {
+        let text = t.text;
+        let galley = painter.layout_no_wrap(hint.to_string(), egui::TextStyle::Body.resolve(ui.style()), text);
+        let at = pos2(body.center().x - galley.size().x / 2.0, body.min.y + 12.0);
+        painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(6.0), 6.0, t.panel);
+        painter.galley(at, galley, text);
+    } else if (ov.shown.is_none() && ov.failed.is_none()) || ov.pending.is_some() {
         let galley = painter.layout_no_wrap(tl!("Rendering…").to_string(), t.small.clone(), t.muted);
         let at = body.right_bottom() - galley.size() - vec2(12.0, 10.0);
         painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(4.0), 4.0, t.panel);
@@ -526,12 +635,18 @@ fn draw(app: &mut PdfCraftApp, index: usize, pages: [usize; 2], ui: &mut egui::U
     if resp.has_focus() {
         painter.rect_stroke(body.shrink(1.0), 0.0, t.focus, egui::StrokeKind::Inside);
     }
-    // A page turn by key or wheel happens away from the page box, so it is announced.
+    // A page turn by key or wheel happens away from the page box, so it is announced; so are each
+    // step of an alignment and its result.
     if ov.new_page != before {
         announce(ui.ctx(), page_of(ov.new_page, pages[1]), Politeness::Polite);
     }
     if let Some(said) = ov.render_note.as_ref().filter(|_| ov.render_note != said_before) {
         announce(ui.ctx(), said.clone(), Politeness::Polite);
+    }
+    if aligned && let Some(note) = &ov.note {
+        announce(ui.ctx(), note.clone(), Politeness::Polite);
+    } else if let Some(hint) = ov.pick_hint().filter(|h| Some(*h) != hint_before) {
+        announce(ui.ctx(), hint.to_string(), Politeness::Polite);
     }
     let name = crate::i18n::fmt(tl!("Overlay of the old and new drawings, {page}"), &[("page", &page_of(ov.new_page, pages[1]))]);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name.clone()));
@@ -611,7 +726,8 @@ fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, reach: &
     // With the view focused, the arrows pan (they stay with the view instead of moving focus) and
     // + and - zoom about its centre.
     if resp.has_focus() && !covered {
-        let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+        // During an alignment Esc stays with the view too, to stop it.
+        let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, escape: ov.aligning.is_some(), ..Default::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
         let (left, right, up, down, zoom_in, zoom_out) = ui.input(|i| {
             (
@@ -671,6 +787,38 @@ fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, reach: &
     zoom
 }
 
+/// Alignment picks: a click, or Enter at the cross in the middle of the focused view; Esc in the
+/// view stops.
+/// Whether an alignment finished.
+fn align_input(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, body: Rect, zoom: f32) -> bool {
+    if ov.aligning.is_none() {
+        return false;
+    }
+    let pan = ov.pan;
+    let to_page = |s: Pos2| (pan + (s - body.min) / zoom).to_pos2();
+    let (escape, enter) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
+    // Esc stops the alignment from the view, not when it only closes a popup elsewhere.
+    if escape && (resp.has_focus() || resp.hovered()) {
+        ov.aligning = None;
+        return false;
+    }
+    // Enter on the focused view also reads as a click, one with no pointer: it picks at the cross.
+    let at = if enter && resp.has_focus() {
+        Some(body.center())
+    } else if resp.clicked() {
+        resp.interact_pointer_pos()
+    } else {
+        None
+    };
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    at.is_some_and(|at| {
+        let q = to_page(at);
+        ov.pick([f64::from(q.x), f64::from(q.y)])
+    })
+}
+
 /// The scale to draw `wanted` display points at: `scale`, or less where the picture would hold too
 /// many pixels or be too long on a side for the engine or for the GPU's textures (`max_side`).
 fn render_scale(wanted: Vec2, mut scale: f32, max_side: usize) -> f32 {
@@ -694,8 +842,7 @@ fn schedule_render(ov: &mut OverlayView, ui: &egui::Ui, body: Rect, extent: Rect
         let scale = render_scale(wanted.size(), zoom * ppp, ui.input(|i| i.max_texture_side));
         let origin = [f64::from((wanted.min.x * scale).floor()), f64::from((wanted.min.y * scale).floor())];
         let size = [(wanted.width() * scale).ceil().max(1.0) as u32, (wanted.height() * scale).ceil().max(1.0) as u32];
-        let req =
-            OverlayRequest { old_page: ov.old_page, new_page: ov.new_page, scale, origin, size, placement: Placement::default(), style: ov.style };
+        let req = OverlayRequest { old_page: ov.old_page, new_page: ov.new_page, scale, origin, size, placement: ov.placement, style: ov.style };
         let now = ui.input(|i| i.time);
         if !ov.has(&req) {
             let since = match ov.want {
@@ -772,6 +919,22 @@ pub(crate) fn panel_section(ui: &mut egui::Ui, ov: &OverlayView, pages: [usize; 
     if picked != [ov.old_page, ov.new_page] {
         action = Some(OverlayAction::Pages(picked[0], picked[1]));
     }
+    Row::new().wrap(true).show(ui, |ui, _| {
+        if ov.is_aligning() {
+            if Button::new(tl!("Cancel alignment")).show(ui).clicked() {
+                action = Some(OverlayAction::CancelAlign);
+            }
+        } else if Button::new(tl!("Align by two points"))
+            .tooltip(tl!("Pick two points on the old drawing and the same two on the new"))
+            .show(ui)
+            .clicked()
+        {
+            action = Some(OverlayAction::Align);
+        }
+        if ov.placement != Placement::default() && Button::new(tl!("Reset alignment")).show(ui).clicked() {
+            action = Some(OverlayAction::ResetAlignment);
+        }
+    });
     if let Some(note) = &ov.note {
         Text::new(note.clone()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
     }
@@ -929,5 +1092,33 @@ mod tests {
         assert!(ov.rendered().is_none() && ov.render_note.is_none());
         ov.finish(&ctx, image);
         assert!(ov.rendered().is_none() && ov.render_note.is_none() && ov.pending.is_none());
+    }
+
+    #[test]
+    fn four_picks_align_and_a_bad_pair_says_so() {
+        let mut ov = OverlayView::default();
+        ov.act(OverlayAction::Align);
+        // The new sheet is the old one moved 10 right and 5 down.
+        for at in [[100.0, 100.0], [110.0, 105.0], [400.0, 300.0], [410.0, 305.0]] {
+            ov.pick(at);
+        }
+        assert!(!ov.is_aligning());
+        assert!((ov.placement.offset[0] - 10.0).abs() < 1e-9 && (ov.placement.offset[1] - 5.0).abs() < 1e-9, "{:?}", ov.placement);
+        assert!((ov.placement.scale - 1.0).abs() < 1e-9);
+
+        // Picks on the old sheet are read where the placement shows it.
+        ov.act(OverlayAction::Align);
+        for at in [[110.0, 105.0], [110.0, 105.0], [410.0, 305.0], [410.0, 305.0]] {
+            ov.pick(at);
+        }
+        assert!((ov.placement.offset[0] - 10.0).abs() < 1e-9, "already aligned stays aligned: {:?}", ov.placement);
+
+        ov.act(OverlayAction::Align);
+        for at in [[100.0, 100.0], [100.0, 100.0], [100.2, 100.0], [300.0, 300.0]] {
+            ov.pick(at);
+        }
+        assert!(ov.note.as_deref().is_some_and(|n| n.contains("further apart")), "{:?}", ov.note);
+        ov.act(OverlayAction::ResetAlignment);
+        assert_eq!(ov.placement, Placement::default());
     }
 }
