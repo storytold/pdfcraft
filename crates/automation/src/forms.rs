@@ -260,6 +260,10 @@ fn value_for(f: &FormField, v: &Value) -> Result<FieldValue> {
                 FieldValue::Radio(Some(f.state_for_export(&s).map_or_else(|| s.clone(), str::to_owned)))
             }
         }
+        // {"rich": "<body …>…</body>"} fills a text field with a rich value (ISO 32000-1 §12.7.3.4).
+        (FormFieldKind::Text, Value::Object(o)) => FieldValue::Rich(
+            o.get("rich").and_then(Value::as_str).ok_or_else(|| wrong("use {\"rich\": \"<body>…</body>\"} for rich text"))?.to_owned(),
+        ),
         (FormFieldKind::Combo | FormFieldKind::List, Value::Array(a)) => FieldValue::Choice(
             a.iter().map(|x| x.as_str().map(str::to_owned).ok_or_else(|| wrong("list values must be strings"))).collect::<Result<_>>()?,
         ),
@@ -325,6 +329,15 @@ impl Automation {
                 let o = &mut more;
                 if let Some(t) = &f.tooltip {
                     o.insert("tooltip".into(), json!(t));
+                }
+                if f.has(field_flags::RICH_TEXT) {
+                    o.insert("rich_text".into(), json!(true));
+                }
+                if let Some(r) = doc.field_rich_value(&f.name) {
+                    o.insert("rich_value".into(), json!(r.rv));
+                    if let Some(ds) = r.ds {
+                        o.insert("default_style".into(), json!(ds));
+                    }
                 }
                 if let Some(s) = doc.field_check_style(&f.name) {
                     o.insert("check_style".into(), json!(s.label().to_lowercase()));

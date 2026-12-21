@@ -100,7 +100,13 @@ let cells: Vec<table::Cell> = grid.cells_for(names)?;      // "Table1_1", "Table
   widget-specific `/DA` overrides, indirect `/MK` and `/BS` contents, dash arrays and unknown
   dictionary keys are preserved. It is mutually exclusive with the complete `look` replacement.
   Use the engine's `Edit::Batch` to change several fields atomically in one undo step.
-- `/RV` (rich text) is removed when a value is set so it can't contradict `/V`.
+- Rich text (`richtext`): a text field's `/RV` is parsed into styled runs (bold, italic, size,
+  colour, family, underline, strike, rise, stretch, alignment) over its `/DS` default style and
+  drawn into the appearance with the standard fonts when it says the same words as `/V`. Setting
+  `FieldValue::Rich` stores the XHTML in `/RV`, its plain text in `/V` and sets the RichText
+  flag; a plain value keeps the styles of the text it leaves in place, and `/RV` is removed
+  when it can't be kept (unreadable, or a value over 1 MiB). Text a standard font can't draw,
+  password and comb fields are drawn plain.
 - New fields follow Acrobat: names Text1, Check Box1, Group1 (radio groups), Dropdown1, List Box1,
   Button1, Date1, Signature1; `/Helv` is added to `/DR`; appearances are drawn at once. Radio
   buttons joining a group become kid widgets with their own export state. Renaming changes only

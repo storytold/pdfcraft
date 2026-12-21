@@ -8896,3 +8896,186 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }
+
+const RICH_NOTE: &str = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Due <b>today</b></p><p><span style=\"font-family:Times;font-style:italic\">signed</span></p></body>";
+
+/// #2188: a rich value is stored beside its plain text and drawn run by run, each in its own face.
+#[test]
+fn a_rich_fill_draws_each_run_in_its_face() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "notes");
+    assert_eq!(f.value, ["Due today\nsigned"]);
+    assert!(f.has(flags::RICH_TEXT));
+    let shown = ap(&doc, &f.widgets[0]);
+    assert!(shown.contains("HelveticaBold") && shown.contains("TimesItalic"), "{shown}");
+    let plain = field(&all, "name");
+    assert!(!ap_after_fill(&mut doc, plain, "Ada").contains("Bold"), "plain fields draw as before");
+}
+
+fn ap_after_fill(doc: &mut Document, f: &Field, v: &str) -> String {
+    set_value(doc, &f.name, &FieldValue::Text(v.into())).unwrap();
+    let all = fields(doc);
+    ap(doc, &field(&all, &f.name).widgets[0])
+}
+
+/// A plain edit keeps the formatting of what it leaves alone, in `/RV` and on screen.
+#[test]
+fn a_plain_edit_keeps_the_rich_formatting() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    let all = fields(&doc);
+    let shown = ap_after_fill(&mut doc, field(&all, "notes"), "Due today!\nsigned");
+    assert!(shown.contains("HelveticaBold") && shown.contains("TimesItalic"), "{shown}");
+    let all = fields(&doc);
+    let rv = richtext::field_rich_value(&doc, field(&all, "notes")).unwrap().rv;
+    assert!(richtext::parse(&rv, None).unwrap().iter().any(|r| r.text.contains("today") && r.style.weight.is_some_and(|w| w >= 600)), "{rv}");
+}
+
+/// Shown text the rich value doesn't say (a Format script's output) is drawn plain, not from
+/// the stale formatting.
+#[test]
+fn a_rich_value_that_says_something_else_is_not_drawn() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "notes");
+    let s = appearance::field_appearance(&doc, f, &f.widgets[0], &["$12.00".into()]);
+    let shown = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(!shown.contains("Bold") && shown.contains("12.00"), "{shown}");
+}
+
+const XHTML: &str = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+
+/// A one-field form: text field `r` with `keys` (its `/Rect`, `/Ff`, `/RV`, …) beside a
+/// standard `/Helv` and a non-standard `/Gar` in `/DR`.
+fn rich_form(keys: &[&str]) -> Document {
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Fields [7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R /Gar 6 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Garamond /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    objs.push(format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (r) /P 3 0 R {} >>", keys.join(" ")));
+    document(&objs)
+}
+
+/// Field `r`'s appearance content when it shows `value`.
+fn rich_drawn(doc: &Document, value: &str) -> String {
+    let all = fields(doc);
+    let f = field(&all, "r");
+    let s = appearance::field_appearance(doc, f, &f.widgets[0], &[value.into()]);
+    String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+}
+
+/// The x and y of each `Tm` in `content`.
+fn text_origins(content: &str) -> Vec<(f64, f64)> {
+    let words: Vec<&str> = content.split_whitespace().collect();
+    words.windows(7).filter(|w| w[6] == "Tm").filter_map(|w| Some((w[4].parse().ok()?, w[5].parse().ok()?))).collect()
+}
+
+/// #2188: size, colour, underline, strike-through, rise and stretch each change how a run is
+/// drawn.
+#[test]
+fn each_run_style_reaches_the_drawing() {
+    let rv = format!(
+        "/RV (<body {XHTML}><p>a <span style=\"font-size:14pt;color:#ff0000\">big</span> <span style=\"text-decoration:underline\">under</span> \
+         <span style=\"text-decoration:line-through\">struck</span> <span style=\"vertical-align:3pt\">up</span> \
+         <span style=\"font-stretch:condensed\">narrow</span></p></body>)"
+    );
+    let doc = rich_form(&["/Rect [0 0 400 30]", &rv]);
+    let shown = rich_drawn(&doc, "a big under struck up narrow");
+    assert!(shown.contains("14 Tf") && shown.contains("10 Tf"), "the big run is larger: {shown}");
+    assert!(shown.contains("1 0 0 rg"), "the red run is red: {shown}");
+    assert!(shown.matches(" re f").count() >= 2, "underline and strike-through are drawn: {shown}");
+    assert!(shown.contains("3 Ts"), "the raised run is raised: {shown}");
+    assert!(shown.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[1] == "Tz" && w[0].parse::<f64>().is_ok_and(|z| z < 100.0)), "{shown}");
+}
+
+/// A centred paragraph starts further right than the same text left-aligned.
+#[test]
+fn a_centred_rich_paragraph_moves_right() {
+    let start = |style: &str| {
+        let rv = format!("/RV (<body {XHTML}><p{style}>middle</p></body>)");
+        let doc = rich_form(&["/Rect [0 0 400 30]", &rv]);
+        text_origins(&rich_drawn(&doc, "middle")).first().map_or(0.0, |o| o.0)
+    };
+    assert!(start(" style=\"text-align:center\"") > start("") + 50.0);
+}
+
+/// In a multiline field, rich text wider than the box wraps onto more lines.
+#[test]
+fn rich_text_wraps_in_a_multiline_field() {
+    let rv = format!("/RV (<body {XHTML}><p>one <b>two</b> three four five six seven</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 60 200] /Ff 4096", &rv]);
+    let shown = rich_drawn(&doc, "one two three four five six seven");
+    let mut ys: Vec<f64> = text_origins(&shown).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert!(ys.len() > 2 && shown.contains("HelveticaBold"), "{ys:?} {shown}");
+}
+
+/// `/DS` gives a run what it leaves unset; what the run sets wins.
+#[test]
+fn the_default_style_fills_what_a_run_leaves_unset() {
+    let doc = rich_form(&[
+        "/Rect [0 0 400 30]",
+        "/DS (font-family:Times; font-size:16pt)",
+        &format!("/RV (<body {XHTML}><p>serif <span style=\"font-family:Courier\">mono</span></p></body>)"),
+    ]);
+    let shown = rich_drawn(&doc, "serif mono");
+    assert!(shown.contains("TimesRoman") && shown.contains("Courier") && shown.contains("16 Tf"), "{shown}");
+    assert!(!shown.contains("Helvetica"), "the /DA font is not used: {shown}");
+}
+
+/// Where the standard fonts can't draw the field as its rich value says (a password or comb
+/// field, characters outside WinAnsi, a run left in a non-standard `/DA` font), it is drawn plain.
+#[test]
+fn rich_values_the_standard_fonts_cannot_draw_are_drawn_plain() {
+    let bold = |rv_text: &str, keys: &[&str], value: &str| {
+        let rv = format!("/RV (<body {XHTML}><p><b>{rv_text}</b></p></body>)");
+        let mut all = vec!["/Rect [0 0 400 30]", rv.as_str()];
+        all.extend_from_slice(keys);
+        rich_drawn(&rich_form(&all), value).contains("HelveticaBold")
+    };
+    assert!(bold("abc", &[], "abc"), "the control draws rich");
+    assert!(!bold("abc", &["/Ff 8192"], "abc"), "password");
+    assert!(!bold("abc", &["/Ff 16777216 /MaxLen 5"], "abc"), "comb");
+    assert!(!bold("\u{3042}", &[], "\u{3042}"), "outside WinAnsi");
+    assert!(!bold("abc", &["/DA (/Gar 10 Tf 0 g)"], "abc"), "non-standard /DA font");
+}
+
+/// A twin text field (same name, separate field) shows the source's rich value with its
+/// default style and flag.
+#[test]
+fn a_twin_text_field_shows_the_same_rich_text() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /DS (font-size:14pt) /Rect [50 700 300 730] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /Rect [50 600 300 630] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "dup", &FieldValue::Rich(format!("<body {XHTML}><p>a <b>b</b></p></body>"))).unwrap();
+    let all = fields(&doc);
+    let twin = all.iter().find(|f| f.obj == pdfcraft_cos::ObjRef::new(7, 0)).unwrap();
+    assert!(twin.has(flags::RICH_TEXT));
+    assert_eq!(richtext::field_rich_value(&doc, twin).and_then(|r| r.ds).as_deref(), Some("font-size:14pt"));
+    let shown = ap(&doc, &twin.widgets[0]);
+    assert!(shown.contains("HelveticaBold") && shown.contains("14 Tf"), "{shown}");
+}
+
+/// A near-1 MiB rich value at a vanishing size draws in bounded time and output.
+#[test]
+fn a_huge_tiny_rich_value_draws_bounded() {
+    let text = "a ".repeat(400_000);
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:0.001pt\">{text}</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 300 100] /Ff 4096", &rv]);
+    let shown = rich_drawn(&doc, text.trim_end());
+    assert!(shown.len() < text.len() * 4, "{}", shown.len());
+}

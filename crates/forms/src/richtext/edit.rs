@@ -1,0 +1,141 @@
+//! Rich runs to plain text (the `/V` beside an `/RV`), and a plain-text edit carried back onto
+//! the runs so the formatting survives it.
+
+use pdfcraft_cos::Document;
+
+use super::{MAX_RICH_BYTES, Run, field_rich_value, parse, to_xhtml};
+use crate::Field;
+
+/// How [`flat_text`] joins paragraphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum FlatText {
+    /// A line feed between paragraphs. The default.
+    #[default]
+    ParagraphLines,
+    /// The character data with nothing added between paragraphs.
+    Concatenated,
+}
+
+/// The plain text of `runs`. Under [`FlatText::ParagraphLines`] each paragraph index advanced is
+/// one line feed, so empty paragraphs stay blank lines.
+pub fn flat_text(runs: &[Run], mode: FlatText) -> String {
+    let mut out = String::new();
+    // Bounds the line feeds a hostile index can ask for.
+    let mut breaks_left = MAX_RICH_BYTES;
+    let mut last = 0;
+    for run in runs {
+        if mode == FlatText::ParagraphLines {
+            // A decrease starts a new paragraph.
+            let breaks = run.paragraph.checked_sub(last).unwrap_or(1).min(breaks_left);
+            breaks_left = breaks_left.saturating_sub(breaks);
+            out.extend(std::iter::repeat_n('\n', breaks));
+            last = run.paragraph;
+        }
+        out.push_str(&run.text);
+    }
+    out
+}
+
+/// `text` with `\r\n` and `\r` as `\n`, the paragraph break [`flat_text`] writes.
+pub(crate) fn normalise_breaks(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// `runs` edited to say `text`, keeping the formatting: the characters `text` shares with the
+/// runs' plain text at its start and end keep their styles, and the characters between take the
+/// style of the character before them (the first character's when the edit is at the start). A
+/// line break in `text` is a paragraph break. `None` when `text` is over [`MAX_RICH_BYTES`].
+pub fn restyle(runs: &[Run], text: &str) -> Option<Vec<Run>> {
+    if text.len() > MAX_RICH_BYTES {
+        return None;
+    }
+    let text = normalise_breaks(text);
+    let old = styled_chars(runs);
+    let new: Vec<char> = text.chars().collect();
+    let prefix = old.iter().zip(&new).take_while(|((a, _), b)| a == *b).count();
+    let room = old.len().min(new.len()).saturating_sub(prefix);
+    let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|((a, _), b)| a == *b).count();
+    // Typed text takes the style before it; at a paragraph's start, that paragraph's.
+    let before = prefix.checked_sub(1).and_then(|i| old.get(i)).filter(|(c, _)| *c != '\n');
+    let inserted = before.or_else(|| old.get(prefix)).or_else(|| old.last()).map(|(_, s)| *s);
+    let tail_start = new.len().saturating_sub(suffix);
+    let old_tail_start = old.len().saturating_sub(suffix);
+    let style_at = |i: usize| -> Option<usize> {
+        if i < prefix {
+            old.get(i).map(|(_, s)| *s)
+        } else if i >= tail_start {
+            old.get(old_tail_start.saturating_add(i - tail_start)).map(|(_, s)| *s)
+        } else {
+            inserted
+        }
+    };
+    let style_of = |s: Option<usize>| s.and_then(|i| runs.get(i)).map(|r| r.style.clone()).unwrap_or_default();
+    let mut out: Vec<Run> = Vec::new();
+    let mut paragraph = 0usize;
+    let mut current: Option<Option<usize>> = None;
+    let mut break_style = runs.first().map(|_| 0);
+    for (i, ch) in new.iter().enumerate() {
+        let s = style_at(i);
+        if *ch == '\n' {
+            paragraph = paragraph.saturating_add(1);
+            current = None;
+            break_style = s;
+            continue;
+        }
+        match out.last_mut() {
+            Some(run) if current == Some(s) => run.text.push(*ch),
+            _ => {
+                out.push(Run { text: ch.to_string(), style: style_of(s), paragraph });
+                current = Some(s);
+            }
+        }
+    }
+    // A last paragraph with no text is one empty run, as `parse` reads it.
+    if out.last().is_none_or(|r| r.paragraph < paragraph) {
+        out.push(Run { text: String::new(), style: style_of(break_style), paragraph });
+    }
+    Some(out)
+}
+
+/// The characters of `flat_text(runs)`, each with the index of the run it belongs to (a
+/// paragraph break, the run after it).
+fn styled_chars(runs: &[Run]) -> Vec<(char, usize)> {
+    let mut out = Vec::new();
+    let mut breaks_left = MAX_RICH_BYTES;
+    let mut last = 0;
+    for (i, run) in runs.iter().enumerate() {
+        let breaks = run.paragraph.checked_sub(last).unwrap_or(1).min(breaks_left);
+        breaks_left = breaks_left.saturating_sub(breaks);
+        out.extend(std::iter::repeat_n(('\n', i), breaks));
+        last = run.paragraph;
+        out.extend(run.text.chars().map(|c| (c, i)));
+    }
+    out
+}
+
+/// What a value write does to a text field's `/RV`.
+#[derive(Debug, PartialEq)]
+pub(crate) enum RvWrite {
+    /// No rich value, or one that can't follow the new text: none is kept.
+    Remove,
+    /// The rich value already says the new text.
+    Keep,
+    Set(String),
+}
+
+/// The `/RV` for field `f` once its `/V` is `text`: `given` (the rich value being filled) when it
+/// still says `text`, else the field's own rich value, restyled onto `text` when it says something
+/// else, so a plain edit keeps the formatting around it.
+pub(crate) fn rv_after(doc: &Document, f: &Field, given: Option<&str>, text: &str) -> RvWrite {
+    let source = match given {
+        Some(rv) => Some((rv.to_owned(), true)),
+        None => field_rich_value(doc, f).map(|r| (r.rv, false)),
+    };
+    let Some((rv, is_given)) = source else { return RvWrite::Remove };
+    let Ok(runs) = parse(&rv, None) else { return RvWrite::Remove };
+    if normalise_breaks(&flat_text(&runs, FlatText::ParagraphLines)) == normalise_breaks(text) {
+        return if is_given { RvWrite::Set(rv) } else { RvWrite::Keep };
+    }
+    restyle(&runs, text).map_or(RvWrite::Remove, |runs| RvWrite::Set(to_xhtml(&runs)))
+}

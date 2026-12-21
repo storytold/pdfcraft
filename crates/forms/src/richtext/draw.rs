@@ -1,0 +1,423 @@
+//! A rich text field's appearance: its runs drawn in their own standard-14 faces, sizes,
+//! colours and decorations, paragraph by paragraph (ISO 32000-1 §12.7.3.3 and §12.7.3.4).
+
+use pdfcraft_cos::{Dict, Document, Object};
+use pdfcraft_fonts::{Std14, literal, win_ansi};
+
+use super::{Align, Run, Stretch, Style, edit, field_rich_value, parse_noting, parse_style};
+use crate::appearance::{Da, Overflow, auto_text_size, fmt};
+use crate::{Field, FieldKind, acroform, flags};
+
+/// Which of `/DS` and `/DA` styles a run that sets neither font, size nor colour itself. The
+/// standard does not order them; [`StyleFirst`](Self::StyleFirst), the default, follows the
+/// rich value's own default style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum RichStylePrecedence {
+    /// `/DS`, then `/DA`.
+    #[default]
+    StyleFirst,
+    /// `/DA`, then `/DS`, for family, size and colour; the rest always comes from `/DS`.
+    DefaultAppearanceFirst,
+}
+
+/// The widget box a rich value is laid out in, in form space.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Area {
+    pub width: f64,
+    pub height: f64,
+    /// Inset from the edges to the text.
+    pub pad: f64,
+    /// Border width; text below it is cut off.
+    pub border: f64,
+    /// `/Q`: 0 left, 1 centred, 2 right.
+    pub quadding: i64,
+}
+
+/// The text operators (`BT` … `ET` and decoration fills), their font resources and how the text
+/// overflows the box.
+pub(crate) struct Drawn {
+    pub body: Vec<u8>,
+    pub fonts: Dict,
+    pub overflow: Option<Overflow>,
+}
+
+/// The most blank paragraphs drawn for one field.
+const MAX_BLANK_LINES: usize = 4096;
+/// The smallest size drawn, so every line moves down and every word has width.
+const MIN_SIZE: f64 = 0.5;
+/// Line spacing, as a multiple of the line's largest size, as plain text fields are drawn.
+const LEADING: f64 = 1.15;
+
+/// Draw text field `f` from its rich value when that value says `text` (the same words; line
+/// breaks and spacing aside) and every character is one the standard fonts hold. `None` draws
+/// `text` plain: no rich value, one that won't parse or says something else (a Format script's
+/// output), a password or comb field, or characters only the plain appearance's fallback faces
+/// draw.
+pub(crate) fn draw_field(doc: &Document, f: &Field, text: &str, da: &Da, area: &Area, precedence: RichStylePrecedence) -> Option<Drawn> {
+    if f.kind != FieldKind::Text || f.has(flags::PASSWORD) || f.is_comb() || pdfcraft_fonts::first_undrawable(text).is_some() {
+        return None;
+    }
+    let rich = field_rich_value(doc, f)?;
+    let runs = parse_noting(&rich.rv, None).ok()?.runs;
+    let flat = edit::flat_text(&runs, edit::FlatText::ParagraphLines);
+    if !flat.split_whitespace().eq(text.split_whitespace()) {
+        return None;
+    }
+    let multiline = f.has(flags::MULTILINE);
+    let inner_w = (area.width - 2.0 * area.pad).max(1.0);
+    let auto = || auto_text_size(text, inner_w, area.height - 2.0 * area.pad, multiline, pdfcraft_fonts::helvetica_width);
+    let fallback = Fallback {
+        ds: rich.ds.as_deref().map(parse_style).unwrap_or_default(),
+        da_face: da_face(doc, &da.font),
+        da_size: Some(da.size).filter(|s| *s > 0.0).unwrap_or_else(auto),
+        da_color: da.color.clone(),
+        precedence,
+    };
+    let spans: Vec<Span> = runs.iter().map(|r| fallback.span(r)).collect::<Option<_>>()?;
+    let lines = if multiline { wrap(&spans, inner_w) } else { one_line(&spans) };
+    Some(emit(&spans, &lines, area, inner_w, multiline))
+}
+
+/// What a run that leaves a property unset is drawn with.
+struct Fallback {
+    ds: Style,
+    /// `None` when the `/DA` font is not a standard one, which these appearances can't use.
+    da_face: Option<Std14>,
+    da_size: f64,
+    da_color: String,
+    precedence: RichStylePrecedence,
+}
+
+/// A run ready to draw.
+struct Span {
+    text: String,
+    face: Std14,
+    size: f64,
+    color: String,
+    underline: bool,
+    strike: bool,
+    rise: f64,
+    /// Horizontal scale, percent.
+    scale: f64,
+    paragraph: usize,
+    align: Option<Align>,
+}
+
+impl Span {
+    fn width(&self, text: &str) -> f64 {
+        self.face.text_width(text, self.size) * self.scale / 100.0
+    }
+}
+
+impl Fallback {
+    /// `None` when the run would take the `/DA` font and that font is not a standard one.
+    fn span(&self, run: &Run) -> Option<Span> {
+        let own = &run.style;
+        let mut style = self.ds.clone();
+        style.overlay(own);
+        let ds_face = || family_of(&self.ds.family);
+        let (face, size, color) = match self.precedence {
+            RichStylePrecedence::StyleFirst => (
+                family_of(&own.family).or_else(ds_face).or(self.da_face)?,
+                own.size_pt.or(self.ds.size_pt).unwrap_or(self.da_size),
+                own.color.or(self.ds.color).map_or_else(|| self.da_color.clone(), rgb),
+            ),
+            RichStylePrecedence::DefaultAppearanceFirst => {
+                (family_of(&own.family).or(self.da_face)?, own.size_pt.unwrap_or(self.da_size), own.color.map_or_else(|| self.da_color.clone(), rgb))
+            }
+        };
+        let bold = style.weight.is_some_and(|w| w >= 600);
+        let italic = style.italic == Some(true);
+        Some(Span {
+            text: run.text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect(),
+            face: styled(face, bold, italic),
+            size: size.clamp(MIN_SIZE, 300.0),
+            color,
+            underline: style.underline == Some(true),
+            strike: style.strikethrough == Some(true),
+            rise: style.baseline_shift_pt.unwrap_or(0.0).clamp(-300.0, 300.0),
+            scale: style.stretch.map_or(100.0, stretch_percent),
+            paragraph: run.paragraph,
+            align: style.align,
+        })
+    }
+}
+
+fn rgb([r, g, b]: [f64; 3]) -> String {
+    format!("{} {} {} rg", fmt(r), fmt(g), fmt(b))
+}
+
+/// CSS's `font-stretch` keywords as percentages, drawn as horizontal scaling.
+fn stretch_percent(s: Stretch) -> f64 {
+    match s {
+        Stretch::UltraCondensed => 50.0,
+        Stretch::ExtraCondensed => 62.5,
+        Stretch::Condensed => 75.0,
+        Stretch::SemiCondensed => 87.5,
+        Stretch::Normal => 100.0,
+        Stretch::SemiExpanded => 112.5,
+        Stretch::Expanded => 125.0,
+        Stretch::ExtraExpanded => 150.0,
+        Stretch::UltraExpanded => 200.0,
+    }
+}
+
+/// The standard-14 text face the `/DA` font names through the form's `/DR`; Helvetica when
+/// `/DR` has no such font.
+fn da_face(doc: &Document, name: &str) -> Option<Std14> {
+    let base = || {
+        let af = acroform(doc)?;
+        let dr = doc.resolve(af.get(b"DR")?);
+        let fonts = doc.resolve(dr.as_dict()?.get(b"Font")?);
+        let font = doc.resolve(fonts.as_dict()?.get(name.as_bytes())?);
+        font.as_dict().map(|d| d.name(b"BaseFont").map(|b| String::from_utf8_lossy(b).into_owned()))
+    };
+    match base() {
+        None => Some(Std14::Helvetica),
+        Some(base) => text_face(Std14::from_base_font(&base?)?),
+    }
+}
+
+/// The first family in `list` a standard-14 text face stands for.
+fn family_of(list: &[String]) -> Option<Std14> {
+    list.iter().find_map(|name| family_face(name))
+}
+
+fn family_face(name: &str) -> Option<Std14> {
+    let key: String = name.chars().filter(|c| !matches!(c, ' ' | '-' | '\'' | '"')).flat_map(char::to_lowercase).collect();
+    match key.as_str() {
+        "helvetica" | "sansserif" | "arial" | "arialmt" => Some(Std14::Helvetica),
+        "times" | "timesroman" | "serif" | "timesnewroman" | "timesnewromanpsmt" => Some(Std14::TimesRoman),
+        "courier" | "monospace" | "couriernew" | "couriernewpsmt" => Some(Std14::Courier),
+        _ => Std14::from_base_font(&key).and_then(text_face),
+    }
+}
+
+/// `face` unless it is a symbol face, which can't draw WinAnsi text.
+fn text_face(face: Std14) -> Option<Std14> {
+    (!matches!(face, Std14::Symbol | Std14::ZapfDingbats)).then_some(face)
+}
+
+/// `face`'s family in the wanted weight and slant.
+fn styled(face: Std14, bold: bool, italic: bool) -> Std14 {
+    use Std14::{
+        Courier, CourierBold, CourierBoldOblique, CourierOblique, Helvetica, HelveticaBold, HelveticaBoldOblique, HelveticaOblique, TimesBold,
+        TimesBoldItalic, TimesItalic, TimesRoman,
+    };
+    let family = match face {
+        Helvetica | HelveticaBold | HelveticaOblique | HelveticaBoldOblique => [Helvetica, HelveticaBold, HelveticaOblique, HelveticaBoldOblique],
+        TimesRoman | TimesBold | TimesItalic | TimesBoldItalic => [TimesRoman, TimesBold, TimesItalic, TimesBoldItalic],
+        Courier | CourierBold | CourierOblique | CourierBoldOblique => [Courier, CourierBold, CourierOblique, CourierBoldOblique],
+        other => return other,
+    };
+    let [regular, b, i, bi] = family;
+    match (bold, italic) {
+        (false, false) => regular,
+        (true, false) => b,
+        (false, true) => i,
+        (true, true) => bi,
+    }
+}
+
+/// A line to draw: pieces of spans (span index, text) and the paragraph it belongs to.
+#[derive(Default)]
+struct Line {
+    pieces: Vec<(usize, String)>,
+    paragraph: usize,
+    /// The size of a line with no pieces (a blank paragraph).
+    blank_size: f64,
+    /// Wrapped from the line before, in the same paragraph.
+    continued: bool,
+    /// The pieces' width, kept as they are pushed.
+    width: f64,
+    /// Whether a piece has more than spaces.
+    texted: bool,
+}
+
+impl Line {
+    fn measure(&self, spans: &[Span]) -> f64 {
+        self.pieces.iter().filter_map(|(i, t)| spans.get(*i).map(|s| s.width(t))).sum()
+    }
+
+    fn size(&self, spans: &[Span]) -> f64 {
+        self.pieces.iter().filter_map(|(i, _)| spans.get(*i).map(|s| s.size)).fold(self.blank_size, f64::max)
+    }
+
+    fn push(&mut self, spans: &[Span], span: usize, text: &str) {
+        self.width += spans.get(span).map_or(0.0, |s| s.width(text));
+        self.texted |= !text.trim().is_empty();
+        match self.pieces.last_mut() {
+            Some((i, t)) if *i == span => t.push_str(text),
+            _ => self.pieces.push((span, text.to_owned())),
+        }
+    }
+
+    fn trim_end(&mut self, spans: &[Span]) {
+        while let Some((_, t)) = self.pieces.last_mut() {
+            let kept = t.trim_end().len();
+            t.truncate(kept);
+            if !t.is_empty() {
+                break;
+            }
+            self.pieces.pop();
+        }
+        self.width = self.measure(spans);
+    }
+}
+
+/// Every span on one line, paragraphs joined by a space.
+fn one_line(spans: &[Span]) -> Vec<Line> {
+    let mut line = Line::default();
+    let mut last = spans.first().map_or(0, |s| s.paragraph);
+    for (i, s) in spans.iter().enumerate() {
+        if s.paragraph != last && line.texted {
+            line.push(spans, i, " ");
+        }
+        last = s.paragraph;
+        line.push(spans, i, &s.text);
+        line.blank_size = line.blank_size.max(s.size);
+    }
+    vec![line]
+}
+
+/// The spans wrapped at word boundaries to `width`, a paragraph starting a line and a skipped
+/// paragraph a blank line.
+fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut blanks_left = MAX_BLANK_LINES;
+    let mut next_paragraph = 0usize;
+    let mut line: Option<Line> = None;
+    for (i, s) in spans.iter().enumerate() {
+        if line.as_ref().is_none_or(|l| l.paragraph != s.paragraph) {
+            if let Some(mut done) = line.take() {
+                done.trim_end(spans);
+                lines.push(done);
+            }
+            let blanks = s.paragraph.saturating_sub(next_paragraph).min(blanks_left);
+            blanks_left = blanks_left.saturating_sub(blanks);
+            for k in 0..blanks {
+                lines.push(Line { paragraph: next_paragraph.saturating_add(k), blank_size: s.size, ..Line::default() });
+            }
+            next_paragraph = s.paragraph.saturating_add(1);
+        }
+        let l = line.get_or_insert_with(|| Line { paragraph: s.paragraph, blank_size: s.size, ..Line::default() });
+        for word in words(&s.text) {
+            let blank = word.trim().is_empty();
+            // A wrapped line starts at its first word.
+            if blank && l.continued && l.pieces.is_empty() {
+                continue;
+            }
+            if !blank && l.texted && l.width + s.width(word) > width + 0.01 {
+                l.trim_end(spans);
+                let paragraph = l.paragraph;
+                lines.push(std::mem::replace(l, Line { paragraph, continued: true, ..Line::default() }));
+            }
+            l.push(spans, i, word);
+        }
+    }
+    if let Some(mut done) = line {
+        done.trim_end(spans);
+        lines.push(done);
+    }
+    lines
+}
+
+/// `text` as alternating runs of spaces and of other characters.
+fn words(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut prev: Option<bool> = None;
+    for (i, c) in text.char_indices() {
+        let space = c == ' ';
+        if prev.is_some_and(|p| p != space) {
+            out.extend(text.get(start..i));
+            start = i;
+        }
+        prev = Some(space);
+    }
+    out.extend(text.get(start..).filter(|t| !t.is_empty()));
+    out
+}
+
+/// The operators for `lines` in `area`, top to bottom; the overflow as plain fields report it.
+fn emit(spans: &[Span], lines: &[Line], area: &Area, inner_w: f64, multiline: bool) -> Drawn {
+    let mut body = b"BT\n".to_vec();
+    let mut marks = String::new();
+    let mut fonts = Dict::new();
+    let mut overflow = None;
+    let mut room = 0usize;
+    let first = lines.first().map_or(0.0, |l| l.size(spans));
+    let mut y = if multiline {
+        area.height - area.pad - 0.85 * first
+    } else {
+        let ink = 0.925 * first;
+        let room_h = area.height - 2.0 * area.border;
+        if ink > room_h + 0.01 {
+            overflow = Some(Overflow::High { height: ink, room: room_h, size: first });
+        }
+        (area.height - ink) / 2.0 + 0.207 * first
+    };
+    for (n, line) in lines.iter().enumerate() {
+        let size = line.size(spans);
+        if n > 0 {
+            y -= size * LEADING;
+        }
+        if y < -size {
+            break;
+        }
+        if y - 0.207 * size >= area.border - 0.01 {
+            room = room.saturating_add(1);
+        }
+        let lw = line.width;
+        if overflow.is_none() && lw > inner_w + 0.01 {
+            overflow = Some(Overflow::Wide { width: lw, room: inner_w, size });
+        }
+        let align = line.pieces.first().and_then(|(i, _)| spans.get(*i)).and_then(|s| s.align);
+        let mut x = match (align, area.quadding) {
+            (Some(Align::Center), _) | (None, 1) => area.pad + (inner_w - lw) / 2.0,
+            (Some(Align::Right), _) | (None, 2) => area.width - area.pad - lw,
+            _ => area.pad,
+        };
+        for (i, text) in &line.pieces {
+            let Some(s) = spans.get(*i) else { continue };
+            let name = font_resource(&mut fonts, s.face);
+            body.extend(
+                format!("/{name} {} Tf\n{}\n{} Tz\n{} Ts\n1 0 0 1 {} {} Tm\n", fmt(s.size), s.color, fmt(s.scale), fmt(s.rise), fmt(x), fmt(y))
+                    .into_bytes(),
+            );
+            body.extend(literal(&win_ansi(text)));
+            body.extend_from_slice(b" Tj\n");
+            let w = s.width(text);
+            let thick = (0.05 * s.size).max(0.5);
+            for (on, dy) in [(s.underline, -0.12), (s.strike, 0.25)] {
+                if on && !text.trim().is_empty() {
+                    let ly = y + s.rise + dy * s.size;
+                    marks.push_str(&format!("{}\n{} {} {} {} re f\n", s.color, fmt(x), fmt(ly), fmt(w), fmt(thick)));
+                }
+            }
+            x += w;
+        }
+    }
+    body.extend_from_slice(b"ET\n");
+    body.extend(marks.into_bytes());
+    if multiline && room < lines.len() {
+        let size = lines.iter().map(|l| l.size(spans)).fold(0.0, f64::max);
+        overflow = Some(Overflow::Tall { lines: lines.len(), room, size });
+    }
+    Drawn { body, fonts, overflow }
+}
+
+/// The resource name for `face` in `fonts`, adding its WinAnsi Type 1 dictionary.
+fn font_resource(fonts: &mut Dict, face: Std14) -> String {
+    let name: String = face.base_font().chars().filter(|c| *c != '-').collect();
+    if !fonts.contains(name.as_bytes()) {
+        let mut f = Dict::new();
+        f.set(b"Type".to_vec(), Object::name("Font"));
+        f.set(b"Subtype".to_vec(), Object::name("Type1"));
+        f.set(b"BaseFont".to_vec(), Object::name(face.base_font()));
+        f.set(b"Encoding".to_vec(), Object::name("WinAnsiEncoding"));
+        fonts.set(name.as_bytes().to_vec(), Object::Dict(f));
+    }
+    name
+}

@@ -859,6 +859,13 @@ impl Document {
         matches!(f.kind, FormFieldKind::CheckBox | FormFieldKind::Radio).then(|| pdfcraft_forms::check_style(&e.cos, f))
     }
 
+    /// Text field `name`'s rich value (`/RV`) and default style (`/DS`), when it has one.
+    pub fn field_rich_value(&self, name: &str) -> Option<pdfcraft_forms::richtext::FieldRichValue> {
+        let e = self.editor.as_ref()?;
+        let f = self.form.iter().find(|f| f.name == name)?;
+        pdfcraft_forms::richtext::field_rich_value(&e.cos, f)
+    }
+
     /// Whether text field `name`'s value is cut off by its box at the field's font size (#4018):
     /// the page (0-based) of the first widget that cuts it, and how.
     pub fn field_overflow(&self, name: &str) -> Option<(Option<usize>, pdfcraft_forms::appearance::Overflow)> {

@@ -17807,3 +17807,37 @@ fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
     let undone = ok(&mut a, "page_scale_shared_measures", size);
     assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }
+
+/// #2188: `form_fill` takes a rich value: `/V` gets its plain text and `form_fields` shows the
+/// rich value and flag; a later plain fill keeps the formatting of the words it leaves alone.
+#[test]
+fn form_fill_keeps_rich_text_formatting() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 250 310 268] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let dir = workdir("form-rich");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let rich = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Pay <b>now</b> please</p></body>";
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": { "rich": rich } } }));
+    let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
+    assert_eq!(f["value"], "Pay now please");
+    assert_eq!(f["rich_text"], true);
+    assert!(f["rich_value"].as_str().is_some_and(|rv| rv.contains("<b>now</b>")), "{f}");
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": "Pay now, please" } }));
+    let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
+    assert_eq!(f["value"], "Pay now, please");
+    let rv = f["rich_value"].as_str().unwrap_or_default();
+    // The span holding the untouched word is still bold.
+    let at = rv.find("now").unwrap_or(0);
+    let span = rv[..at].rfind("<span").map_or("", |open| &rv[open..at]);
+    assert!(span.contains("font-weight:700"), "the untouched word stays bold: {rv}");
+    let bad = a.call("form_fill", &json!({ "doc": doc, "values": { "note": { "rich": "<div>x</div>" } } }));
+    assert!(bad.is_err(), "a value that isn't rich text is refused");
+}

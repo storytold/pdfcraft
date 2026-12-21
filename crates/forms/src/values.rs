@@ -1,5 +1,7 @@
 use super::appearances::{declares_pdfa, need_appearances};
 use super::read::{acroform, field_flags, fields, listed_indices, listing_fields_named, page_refs, selected_options};
+use crate::richtext::RvWrite;
+
 use super::{
     Dict, Document, Field, FieldEvent, FieldKind, FieldValue, FormError, NoScripts, ObjRef, Object, PdfString, Scripts, Widget, af, appearance,
     author, calc_order, flags, invalid, name_obj, scripting,
@@ -181,7 +183,20 @@ fn share_value(
                         d.remove(b"I");
                     }
                 }
-                d.remove(b"RV");
+                // A twin text field shows the same formatting, its default style and flag included;
+                // a choice field has no rich value.
+                match src.get(b"RV").filter(|_| twin.kind == FieldKind::Text) {
+                    Some(rv) => {
+                        d.set(b"RV".to_vec(), rv.clone());
+                        if let Some(ds) = src.get(b"DS") {
+                            d.set(b"DS".to_vec(), ds.clone());
+                        }
+                        d.set(b"Ff".to_vec(), Object::Int(i64::from(twin.flags | flags::RICH_TEXT)));
+                    }
+                    None => {
+                        d.remove(b"RV");
+                    }
+                }
             })?;
             // Drawn with the options that `/I` selects, not only the export values.
             let mut shown = twin.clone();
@@ -311,6 +326,50 @@ pub fn calculations_changed(before: &[Field], after: &[Field]) -> Vec<String> {
         .collect()
 }
 
+/// Fill text field `f` with `t`, its rich value `rich` (already parsed) when filled with one. A
+/// field's own rich value follows a plain edit (see [`crate::richtext::restyle`]).
+fn write_text(doc: &mut Document, f: &Field, t: &str, rich: Option<&str>, scripts: &mut dyn Scripts, resetting: bool) -> Result<(), FormError> {
+    if let Some(max) = f.max_len
+        && t.chars().count() > max
+    {
+        return invalid(format!("{:?} takes at most {max} characters", f.name));
+    }
+    // Thai this build can't draw is refused (before any script runs), rather than stored
+    // and drawn as `?`.
+    if let Some(why) = appearance::thai_refusal(doc, f, t) {
+        return invalid(format!("{:?} can't take this text: {why}", f.name));
+    }
+    // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
+    let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
+    af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
+    let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
+    let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
+    let rv = crate::richtext::rv_after(doc, f, rich, &t);
+    let mark_rich = rich.is_some() && !f.has(flags::RICH_TEXT);
+    doc.update_dict(f.obj, |d| {
+        if t.is_empty() && !shadow {
+            d.remove(b"V");
+        } else {
+            d.set(b"V".to_vec(), PdfString::text(&t));
+        }
+        match &rv {
+            RvWrite::Remove => {
+                d.remove(b"RV");
+            }
+            RvWrite::Keep => {}
+            RvWrite::Set(rv) => d.set(b"RV".to_vec(), PdfString::text(rv)),
+        }
+        if mark_rich {
+            d.set(b"Ff".to_vec(), Object::Int(i64::from(f.flags | flags::RICH_TEXT)));
+        }
+    })?;
+    if resetting {
+        return Ok(());
+    }
+    let current = refresh_field.then(|| fields(doc).into_iter().find(|current| current.obj == f.obj)).flatten();
+    redraw(doc, current.as_ref().unwrap_or(f), std::slice::from_ref(&t), scripts)
+}
+
 pub(crate) fn write_value(doc: &mut Document, f: &Field, value: &FieldValue, scripts: &mut dyn Scripts) -> Result<(), FormError> {
     write_value_impl(doc, f, value, scripts, false)
 }
@@ -318,35 +377,11 @@ pub(crate) fn write_value(doc: &mut Document, f: &Field, value: &FieldValue, scr
 /// Persist a value according to the field kind. A reset bypasses custom input validation and defers text and choice appearances.
 fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: &mut dyn Scripts, resetting: bool) -> Result<(), FormError> {
     match (f.kind, value) {
-        (FieldKind::Text, FieldValue::Text(t)) => {
-            if let Some(max) = f.max_len
-                && t.chars().count() > max
-            {
-                return invalid(format!("{:?} takes at most {max} characters", f.name));
-            }
-            // Thai this build can't draw is refused (before any script runs), rather than stored
-            // and drawn as `?`.
-            if let Some(why) = appearance::thai_refusal(doc, f, t) {
-                return invalid(format!("{:?} can't take this text: {why}", f.name));
-            }
-            // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
-            let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
-            af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
-            let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
-            let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
-            doc.update_dict(f.obj, |d| {
-                if t.is_empty() && !shadow {
-                    d.remove(b"V");
-                } else {
-                    d.set(b"V".to_vec(), PdfString::text(&t));
-                }
-                d.remove(b"RV");
-            })?;
-            if resetting {
-                return Ok(());
-            }
-            let current = refresh_field.then(|| fields(doc).into_iter().find(|current| current.obj == f.obj)).flatten();
-            redraw(doc, current.as_ref().unwrap_or(f), std::slice::from_ref(&t), scripts)
+        (FieldKind::Text, FieldValue::Text(t)) => write_text(doc, f, t, None, scripts, resetting),
+        (FieldKind::Text, FieldValue::Rich(rv)) => {
+            let runs = crate::richtext::parse(rv, None).map_err(|e| FormError::Invalid(format!("{:?} can't take this rich text: {e}", f.name)))?;
+            let t = crate::richtext::flat_text(&runs, crate::richtext::FlatText::ParagraphLines);
+            write_text(doc, f, &t, Some(rv), scripts, resetting)
         }
         (FieldKind::CheckBox | FieldKind::Radio, FieldValue::Widget(i)) => {
             // A button can be read-only on its own (its own `/Ff`), though the field isn't.
@@ -384,7 +419,7 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                     }
                 }
                 FieldValue::Radio(None) => None,
-                FieldValue::Choice(_) | FieldValue::ChoiceIndices(_) | FieldValue::Widget(_) => {
+                FieldValue::Choice(_) | FieldValue::ChoiceIndices(_) | FieldValue::Widget(_) | FieldValue::Rich(_) => {
                     return invalid(format!("{:?} is a check box: use true or false", f.name));
                 }
             };
