@@ -8253,3 +8253,27 @@ base), `Cargo.toml`/`Cargo.lock` and pins (`3d597d24`, `83724dbd`, `c87184c6`) a
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the
 local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `4fff174a7` merged (2026-12-21)
+
+`origin/main` moved one commit past `ca3ef72a8` to `4fff174a7` (M8: skip redaction audit
+comparisons outside page text bounds, #10677; 4 files +42/−9: `ROADMAP.md`,
+`crates/audit/src/lib.rs`, `crates/audit/src/tests.rs`, `parity/acrobat-features.toml`).
+`merge-tree` rc 0 for both branches; merged `--no-ff` as `c38a7e255`
+(`feat/collab-adapter-projection`) and `91036f5d2` (`collab/integration`). Both heads are
+0 behind `origin/main` and their trees match (`20bd6ebf4`); `.github` (fork base),
+`Cargo.toml`/`Cargo.lock` and pins (upstream `3d597d24`, `craft-live` `83724dbd`,
+`craft-crdt` `c87184c6`) are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `91036f5d2`: `cargo xtask ci` 9/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check, deny and
+parity green; nextest 11143 run, 11142 passed (20 slow), 1 failed, 33 skipped — the one
+failure is the known load-bounded sign case
+`shared_annotation_arrays_are_judged_in_bounded_time` (30.3 s), and it passes isolated on
+the same tree (12.34 s). The other red is the known host-env upstream `crates/render`
+`src/text/layout.rs:291` clippy under stable 1.99.x (identical in `origin/main`). Both
+branches pushed to the fork.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
