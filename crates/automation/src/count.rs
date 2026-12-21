@@ -162,7 +162,9 @@ impl Automation {
         let targets: Vec<_> = markers.iter().filter(|m| m.name == name).collect();
         let pages = targets.chunk_by(|a, b| a.page == b.page).count();
         let mut out = self.apply(a, Edit::DeleteCountType { name })?;
-        out["deleted"] = json!(targets.len());
+        // A marker of another type can go too, as a reply to one of these.
+        let left = self.doc(a)?.count_markers().map_err(failed)?.len();
+        out["deleted"] = json!(markers.len().saturating_sub(left));
         out["pages"] = json!(pages);
         Ok(out)
     }

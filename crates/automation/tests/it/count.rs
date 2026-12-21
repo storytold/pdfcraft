@@ -359,6 +359,47 @@ fn count_type_delete_keeps_a_reply_that_names_a_marker_on_another_page() {
 }
 
 #[test]
+fn count_type_names_are_compared_without_surrounding_spaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    // Imported comments keep a subject as written, spaces included.
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [20 40 34 54] /Name /PCCountCircle /Subj ( Door ) >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [60 40 74 54] /Name /PCCountCircle /Subj (Door) >>",
+        ],
+    );
+    let types = list(&mut a, &doc);
+    assert_eq!((types.as_array().unwrap().len(), types[0]["count"].clone()), (1, json!(2)), "{types}");
+    let deleted = call(&mut a, "count_type_delete", json!({"doc":doc,"type":types[0]["name"]}));
+    assert_eq!((deleted["deleted"].clone(), list(&mut a, &doc)), (json!(2), json!([])));
+}
+
+#[test]
+fn count_type_delete_reports_a_marker_of_another_type_removed_as_a_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    let doc = open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [20 40 34 54] /Name /PCCountCircle /Subj (Door) >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [60 40 74 54] /Name /PCCountSquare /Subj (Gate) /IRT 4 0 R >>",
+        ],
+    );
+    let deleted = call(&mut a, "count_type_delete", json!({"doc":doc,"type":"Door"}));
+    assert_eq!((deleted["deleted"].clone(), list(&mut a, &doc)), (json!(2), json!([])));
+}
+
+#[test]
 fn count_type_edits_and_deletes_refuse_any_locked_marker_before_mutating() {
     let mut a = Automation::default();
     let doc = plan(&mut a, 3);
