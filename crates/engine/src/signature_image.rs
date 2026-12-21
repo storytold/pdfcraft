@@ -21,6 +21,13 @@ pub struct ImageSignaturePreview {
 }
 
 impl ImageSignaturePreview {
+    /// Keep the original paints for a viewer that recolours the finished pixels.
+    #[must_use]
+    pub fn without_reading_colors(mut self) -> Self {
+        self.config.reading_colors = Default::default();
+        self
+    }
+
     /// One background worker; the UI reuses its page texture throughout a gesture.
     pub fn renderer(&self) -> pdfcraft_render::RenderPool {
         pdfcraft_render::RenderPool::new(self.bytes.clone(), 1, self.config.clone())

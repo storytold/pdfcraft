@@ -906,6 +906,7 @@ struct PageBodyCx<'a> {
     current: usize,
     /// The scale the pages render at this pass, which the dragged comment's layers render at too.
     render_scale: f32,
+    page_appearance: PageAppearance,
     /// Full screen: the page, display and rotation it shows, captured before the page view holds the view state;
     /// `None` outside full screen.
     present_at: Option<presenter::PresentAt>,
@@ -1514,7 +1515,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         let target = movable.then(|| session.comments.primary()).flatten();
         let loading = |page: usize| body.pages.iter().any(|p| p.page == page && matches!(p.picture, TextureState::Loading { .. }));
         let drag = &mut session.signature_drag;
-        drag.prepare(&ctx, cx.doc, target, cx.render_scale);
+        drag.prepare(&ctx, cx.doc, target, cx.render_scale, cx.page_appearance);
         if session.pending_edit.is_none() {
             for placed in body.pages.iter().filter(|p| !loading(p.page)) {
                 drag.page_received(placed.page);
@@ -1860,6 +1861,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         rotation: state.rotation,
         current: state.current,
         render_scale: scale,
+        page_appearance: app.page_appearance,
         sizes: &page_sizes[..],
         view_key,
         tools,
