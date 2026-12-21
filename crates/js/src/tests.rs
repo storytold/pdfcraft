@@ -407,6 +407,28 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn beep_requests_report_silent_playback_once_per_run() {
+    let script = "app.beep(); app.beep(); 6 * 7;";
+    let acro = go(script, &Event::doc("Open"));
+    assert_eq!(acro.requests, [Request::Beep, Request::Beep]);
+    assert_eq!(acro.error, None);
+    assert_eq!(acro.result.as_deref(), Some("42"));
+    assert_eq!(acro.console.len(), 1);
+    assert!(acro.console[0].contains("beep"));
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let doc = xfa::XfaDoc::default();
+    let root = xfa_model::form();
+    let js = xfa::run_xfa(script, &event, &doc, &root, Limits::default());
+    let calc = crate::formcalc::run_formcalc("$host.beep()\n$host.beep()\n6 * 7", &event, &doc, &root, Limits::default());
+    for out in [js, calc] {
+        assert_eq!(out.effects, [xfa::XfaEffect::Beep, xfa::XfaEffect::Beep]);
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("42"));
+        assert_eq!(out.console, acro.console);
+    }
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

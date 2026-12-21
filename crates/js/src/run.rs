@@ -5,6 +5,9 @@ use super::{
     Arc, BTreeSet, Context, HostHooks, JsNativeError, JsObject, JsResult, JsString, JsValue, NativeFunction, Realm, RefCell, Source, js_string,
 };
 
+/// Requests stay available to automation even though PdfCraft plays no sound.
+pub(crate) const BEEP_NOTICE: &str = "The script requested a beep. PdfCraft does not play a sound.";
+
 /// Longest script, in bytes.
 pub(crate) const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 
@@ -346,6 +349,9 @@ pub(crate) fn run_in_context(
         out.changed = h.changed.iter().filter_map(|i| h.fields.get(*i).cloned()).collect();
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
         out.alerts = std::mem::take(&mut h.alerts);
+        if h.requests.contains(&crate::Request::Beep) {
+            h.print(BEEP_NOTICE.into());
+        }
         out.console = std::mem::take(&mut h.console);
         out.requests = std::mem::take(&mut h.requests);
         let layers = std::mem::take(&mut h.layers_changed);

@@ -188,6 +188,7 @@ pub(crate) fn run_formcalc_at(
             ..Default::default()
         };
     }
+    host.report_beep();
     out.notes = host.notes();
     out.effects = host.effects;
     out.console = host.console;
