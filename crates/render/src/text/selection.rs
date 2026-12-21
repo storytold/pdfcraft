@@ -262,10 +262,39 @@ impl SelectionLayout {
         flow.runs.iter().rev().find_map(|r| r.clone().rfind(|&i| text.glyphs[i].above(bottom)))
     }
 
-    /// The glyph a press at a view-space point anchors a selection on: the one under it, else
-    /// the nearest one above the footer margin ([`PageText::nearest_above`]).
+    /// Anchor to the hit glyph (or nearest above the footer), including the edge of
+    /// a short table cell if the pointer is over drawn padding inside its column.
     pub fn press(&self, text: &PageText, at: [f32; 2], bottom: f32) -> Option<usize> {
-        self.inside(text, at, bottom).or_else(|| text.nearest_above(at[0], at[1], bottom))
+        let glyph = self.inside(text, at, bottom).or_else(|| text.nearest_above(at[0], at[1], bottom))?;
+        Some(self.padded_cell_edge(text, glyph, at, bottom).unwrap_or(glyph))
+    }
+
+    fn grid_at(&self, glyph: usize) -> Option<&fragments::Grid> {
+        let i = self.grids.partition_point(|g| g.cells[0].start <= glyph);
+        self.grids.get(i.checked_sub(1)?)
+    }
+
+    // A drawn separator sometimes starts inside a column: a value in this row is
+    // shorter than its neighbours above or below. Only its unambiguous in-column
+    // part takes the cell's edge. The actual gutter keeps ordinary pointer hits.
+    fn padded_cell_edge(&self, text: &PageText, glyph: usize, at: [f32; 2], bottom: f32) -> Option<usize> {
+        if !text.glyphs[glyph].text.trim().is_empty() {
+            return None;
+        }
+        let grid = self.grid_at(glyph)?;
+        let right = grid.cells.partition_point(|cell| cell.end <= glyph);
+        let col = right % grid.lanes.len();
+        if col == 0 || glyph >= grid.cells.get(right)?.start {
+            return None;
+        }
+        let within = |[lo, hi]: [f32; 2]| (lo..=hi).contains(&at[0]);
+        let i = match (within(grid.lanes[col - 1]), within(grid.lanes[col])) {
+            (true, false) => grid.cells[right - 1].end - 1,
+            (false, true) => grid.cells[right].start,
+            _ => return None,
+        };
+        let g = &text.glyphs[i];
+        (g.above(bottom) && (g.rect[1]..=g.rect[3]).contains(&at[1])).then_some(i)
     }
 
     /// Where a drag from glyph `anchor` reaches with the pointer at view-space point `at`, and
@@ -290,7 +319,8 @@ impl SelectionLayout {
             let glyph = self.press(text, at, f32::INFINITY)?;
             return Some((DragHit { glyph, flow: self.flow_of(glyph)? }, by_rows(glyph)));
         }
-        let hit = self.focus(text, at, active.unwrap_or(anchor_flow))?;
+        let mut hit = self.focus(text, at, active.unwrap_or(anchor_flow))?;
+        hit.glyph = self.padded_cell_edge(text, hit.glyph, at, f32::INFINITY).unwrap_or(hit.glyph);
         let selected = if self.flows.get(&hit.flow).is_some_and(|flow| flow.prose) {
             let whole = range(hit.glyph);
             self.split_column(text, anchor, hit.glyph, false).or_else(|| self.interrupted(whole.clone())).unwrap_or(Selected::Range(whole))
@@ -355,20 +385,23 @@ impl SelectionLayout {
     // Both endpoints must belong to the same grid. Crossing cells reads
     // across rows. Staying in one column clips only its first and last cells.
     fn in_grid(&self, range: Range<usize>) -> Option<Selected> {
-        let i = self.grids.partition_point(|g| g.cells[0].start <= range.start);
-        let grid = self.grids.get(i.checked_sub(1)?)?;
-        if range.is_empty() || range.end > grid.cells.last()?.end {
+        let grid = self.grid_at(range.start)?;
+        if range.is_empty() {
             return None;
         }
-        let first = grid.cells.partition_point(|cell| cell.end <= range.start);
-        let last = grid.cells.partition_point(|cell| cell.end < range.end);
+        // An explicitly drawn separator between cell runs belongs to neither cell.
+        let cell_of = |glyph| {
+            let i = grid.cells.partition_point(|cell| cell.end <= glyph);
+            grid.cells.get(i)?.contains(&glyph).then_some(i)
+        };
+        let (first, last) = (cell_of(range.start)?, cell_of(range.end - 1)?);
         if first == last {
             return None;
         }
-        if first % grid.columns != last % grid.columns {
+        if first % grid.lanes.len() != last % grid.lanes.len() {
             return Some(Selected::Rows(range.collect()));
         }
-        let column = grid.cells[first..=last].iter().step_by(grid.columns);
+        let column = grid.cells[first..=last].iter().step_by(grid.lanes.len());
         Some(Selected::Flow(column.map(|cell| cell.start.max(range.start)..cell.end.min(range.end)).collect()))
     }
 

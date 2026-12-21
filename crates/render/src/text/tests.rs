@@ -5446,3 +5446,142 @@ fn a_spanning_insert_keeps_both_resuming_columns_selectable() {
     let (_, across) = index.drag(&t, 0, [40., 179.], None).unwrap();
     assert_eq!(across.glyphs(), (0..12).collect::<Vec<_>>());
 }
+
+fn spaced_grid(blanks: usize, shorten_last: bool) -> PageText {
+    let mut glyphs = Vec::new();
+    for row in 0..4 {
+        let y = 10. + 14. * row as f32;
+        for (x, label) in [(10., "J"), (45., "K"), (80., "L")] {
+            let end = x + if shorten_last && label == "K" && row == 3 { 13. } else { 15. };
+            glyphs.push(em_box(label, x, y, x + 5., y + 10.));
+            glyphs.push(em_box(" ", x + 5., y, x + 10., y + 10.));
+            glyphs.push(em_box(&(row + 1).to_string(), x + 10., y, end, y + 10.));
+            if x < 80. {
+                for n in 0..blanks {
+                    let w = (x + 35. - end) / blanks as f32;
+                    let left = end + n as f32 * w;
+                    glyphs.push(em_box(" ", left, y, left + w, y + 10.));
+                }
+            }
+        }
+    }
+    layout(glyphs)
+}
+
+#[test]
+fn a_vertical_drag_at_a_short_values_edge_stays_in_its_table_column() {
+    for blanks in [0, 1, 4] {
+        let t = spaced_grid(blanks, true);
+        let index = selection::SelectionLayout::new(&t);
+        let quads = [[55., 10., 60.], [45., 24., 60.], [45., 38., 60.], [45., 52., 58.]].map(|[l, y, r]| em_box("", l, y, r, y + 10.).quad);
+        let column = t.glyphs_in([45., 10., 58., 62.]);
+        for (start, end) in [([59., 15.], [59., 57.]), ([59., 57.], [59., 15.])] {
+            let anchor = index.press(&t, start, f32::INFINITY).unwrap();
+            let (_, selected) = index.drag(&t, anchor, end, None).unwrap();
+            assert_eq!(selected.text(&t), "1\nK 2\nK 3\nK 4", "short row with {blanks} drawn spaces");
+            assert_eq!(selected.quads(&t), quads);
+            assert_eq!(selected.glyphs(), column[2..]);
+        }
+        // Ending in the actual gutter is not the short value's edge.
+        if blanks != 0 {
+            let at = [70., 57.];
+            let hit = index.inside(&t, at, f32::INFINITY).unwrap();
+            assert_eq!(t.glyphs[hit].text, " ");
+            assert_eq!(index.press(&t, at, f32::INFINITY), Some(hit));
+            let anchor = index.press(&t, [59., 15.], f32::INFINITY).unwrap();
+            let (_, selected) = index.drag(&t, anchor, at, None).unwrap();
+            assert_eq!(selected.glyphs(), (anchor..=hit).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[test]
+fn drawn_spaces_between_grid_cells_do_not_extend_a_column_drag() {
+    // All three encodings have the same ink. The space inside each cell belongs to
+    // it; neither a single wide space nor a run of ordinary ones in the gutter does.
+    for blanks in [0, 1, 4] {
+        let text = spaced_grid(blanks, false);
+        let index = selection::SelectionLayout::new(&text);
+        let drag = |a, b| {
+            let from = index.press(&text, a, f32::INFINITY).unwrap();
+            index.drag(&text, from, b, None).unwrap().1
+        };
+        let expected: Vec<_> = text.glyphs.iter().enumerate().filter(|(_, g)| g.rect[0] >= 45. && g.rect[2] <= 60.).map(|(i, _)| i).collect();
+        let quads: Vec<_> = (0..4)
+            .map(|row| {
+                let y = 10. + 14. * row as f32;
+                em_box("", 45., y, 60., y + 10.).quad
+            })
+            .collect();
+        let (a, b) = ([47.5, 15.], [57.5, 57.]);
+        for (start, end) in [(a, b), (b, a)] {
+            let selected = drag(start, end);
+            assert_eq!(selected.glyphs(), expected, "inter-cell spaces: {blanks}");
+            assert_eq!(selected.text(&text), "K 1\nK 2\nK 3\nK 4");
+            assert_eq!(selected.quads(&text), quads);
+        }
+        // A start or end inside a cell clips that cell, in either direction.
+        let (a_last, b_first) = ([57.5, 15.], [47.5, 57.]);
+        for (start, end) in [(a_last, b_first), (b_first, a_last)] {
+            assert_eq!(drag(start, end).glyphs(), expected[2..expected.len() - 2]);
+        }
+        if blanks != 0 {
+            // A drawn separator is not in either cell. Starting or stopping on it
+            // keeps ordinary reading order rather than clipping to the middle column.
+            for (start, end) in [([35., 15.], b), (a, [35., 57.])] {
+                let first = index.press(&text, start, f32::INFINITY).unwrap();
+                let last = index.press(&text, end, f32::INFINITY).unwrap();
+                assert_eq!(drag(start, end).glyphs(), (first..=last).collect::<Vec<_>>());
+            }
+        }
+        // Crossing cells still takes the intervening glyphs, including explicit spaces.
+        let separator = " ".repeat(blanks.max(1));
+        assert_eq!(drag([12.5, 15.], [92.5, 15.]).text(&text), format!("J 1{separator}K 1{separator}L 1"));
+        assert_eq!(drag([47.5, 15.], [22.5, 29.]).text(&text), format!("K 1{separator}L 1\nJ 2"));
+    }
+}
+
+#[test]
+fn aligned_word_spaces_in_wide_prose_do_not_make_a_table_column() {
+    // At selection time these are already lines of running text. Their long
+    // phrases happen to align, with two generous justified spaces on each row.
+    let mut text = PageText::default();
+    for row in 0..3 {
+        let y = 12. * row as f32;
+        for (x, phrase) in [(0., "Before the meeting"), (110., "the members had"), (220., "time to prepare.")] {
+            text.glyphs.push(em_box(phrase, x, y, x + 90., y + 10.));
+            if x < 220. {
+                text.glyphs.push(em_box(" ", x + 90., y, x + 110., y + 10.));
+            }
+        }
+        text.line_of.resize(text.glyphs.len(), row);
+    }
+    text.space_before.resize(text.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&text);
+    let a = index.press(&text, [155., 5.], f32::INFINITY).unwrap();
+    let (b, selected) = index.drag(&text, a, [155., 29.], None).unwrap();
+    assert_eq!((a, b.glyph), (2, 12));
+    assert_eq!(selected.glyphs(), (a..=b.glyph).collect::<Vec<_>>());
+}
+
+#[test]
+fn overlapping_table_column_envelopes_do_not_claim_the_separator() {
+    // The aligned rows shift slightly as they descend. At x=27 both neighbouring
+    // columns have ink on other rows: it cannot settle which cell the padding means.
+    let mut t = PageText::default();
+    for row in 0..6 {
+        let y = 12. * row as f32;
+        for (c, label) in ["J", "K", "L"].into_iter().enumerate() {
+            let x = 25. * c as f32 + 5. * row as f32;
+            t.glyphs.push(em_box(label, x, y, x + 10., y + 10.));
+            if c != 2 {
+                t.glyphs.push(em_box(" ", x + 10., y, x + 25., y + 10.));
+            }
+        }
+        t.line_of.resize(t.glyphs.len(), row);
+    }
+    t.space_before.resize(t.glyphs.len(), false);
+    let index = selection::SelectionLayout::new(&t);
+    assert_eq!(index.press(&t, [16., 17.], f32::INFINITY), Some(5)); // unambiguous left edge
+    assert_eq!(index.press(&t, [27., 17.], f32::INFINITY), Some(6)); // keep the separator
+}
