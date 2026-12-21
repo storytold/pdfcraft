@@ -4176,6 +4176,67 @@ fn page_duplicate_at_inserts_the_copies_there() {
 }
 
 #[test]
+fn scaling_pages_to_a_size_through_tools() {
+    let dir = workdir("scale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let width = |a: &mut Automation, page: u64| {
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": format!("Page {page}") }));
+        let r = found["matches"][0]["rects"][0].as_array().unwrap().clone();
+        r[2].as_f64().unwrap() - r[0].as_f64().unwrap()
+    };
+    let before = width(&mut a, 1);
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [1], "width": 400, "height": 600 }));
+    assert_eq!(r["page_sizes"][0], json!([400.0, 600.0]), "the page takes the size asked for");
+    assert_eq!(r["page_sizes"][1], json!([200.0, 300.0]), "other pages are untouched");
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("escape the scaling") && notes.contains("Thumbnails"), "the limits are told: {notes}");
+    assert!(width(&mut a, 1) > before * 1.5, "the text grows with the page");
+    assert_eq!(page_text(&mut a, doc)[0], "Page 1");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert!((width(&mut a, 1) - before).abs() < 0.5, "undo puts it back");
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 600, "height": 400 }));
+    assert_eq!(r["page_sizes"][2], json!([400.0, 600.0]), "the size turns to the page's own orientation");
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [2], "width": 300, "height": 200, "orientation": "exact", "mode": "fill" }));
+    assert_eq!(r["page_sizes"][1], json!([300.0, 200.0]));
+    for bad in [
+        json!({ "doc": doc, "width": 0, "height": 100 }),
+        json!({ "doc": doc, "width": 100 }),
+        json!({ "doc": doc, "width": 100, "height": 100, "mode": "stretch" }),
+    ] {
+        assert!(matches!(a.call("page_scale", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+}
+
+/// A page with /UserUnit takes sizes past 14400 points, as the engine allows, and the result lists
+/// the repairs the scaling wrote (a geospatial measure left as it was).
+#[test]
+fn page_scale_takes_user_unit_sizes_and_returns_its_repairs() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-unit");
+    let mut d = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&d, 0).unwrap().obj;
+    let mut geo = pdfcraft_cos::Dict::default();
+    geo.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+    geo.set(b"Subtype".to_vec(), Object::Name(b"GEO".to_vec()));
+    let mut vp = pdfcraft_cos::Dict::default();
+    vp.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+    vp.set(b"Measure".to_vec(), Object::Dict(geo));
+    d.update_dict(page, |p| {
+        p.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        p.set(b"VP".to_vec(), Object::Array(vec![Object::Dict(vp)]));
+    })
+    .unwrap();
+    std::fs::write(dir.join("unit.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "unit.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 20000, "height": 20000, "orientation": "exact" }));
+    let repairs = r["repairs"].as_array().unwrap();
+    assert!(repairs.iter().any(|l| l.as_str().unwrap().contains("geospatial")), "{r}");
+}
+
+#[test]
 fn duplicate_before_runs_as_a_command_only_with_a_position() {
     let dir = workdir("duplicate-before-command");
     let mut a = auto(&dir);
@@ -5404,7 +5465,8 @@ fn superscript_and_subscript_through_tools() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     let paragraph =
         |a: &mut Automation| ok(a, "text_paragraphs", json!({ "doc": doc, "page": 2 }))["paragraphs"][0]["text"].as_str().unwrap().to_string();
-    let script = |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range });
+    let script =
+        |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range, "mode": "characters" });
     // "Page 2": the 2 is byte 5.
     let r = ok(&mut a, "text_script", script("superscript", json!([5, 6])));
     assert_eq!((r["script"].as_str(), r["paragraph"]["text"].as_str()), (Some("superscript"), Some("Page ²")), "{r}");
@@ -6548,6 +6610,50 @@ fn replacing_pages_through_tools() {
     );
 }
 
+/// Replacing a page of a form with a page from another file whose hidden fields reuse the form's
+/// names (one with a widget on no page, one with no widget at all) leaves the form as it was,
+/// in the document, after saving and in exported data (#7920).
+#[test]
+fn replacing_pages_adds_no_field_from_the_replacement_file_through_tools() {
+    let dir = workdir("replace-fields");
+    let form = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Total) /V (42) /Rect [10 10 90 30] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Payee) /V (user-value) /Rect [10 40 90 60] /P 3 0 R >>",
+    ]);
+    let replacement = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] /Zzz 7 0 R >>",
+        "<< /FT /Tx /T (Payee) /V (replacement-value) /Kids [5 0 R 6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [10 40 90 60] /P 3 0 R >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [0 0 0 0] >>",
+        "<< /FT /Tx /T (Total) /V (999) >>",
+    ]);
+    std::fs::write(dir.join("form.pdf"), form).unwrap();
+    std::fs::write(dir.join("replacement.pdf"), replacement).unwrap();
+    let mut a = auto(&dir);
+    let fields = |a: &mut Automation, doc: u64| -> Vec<(String, Value, Value)> {
+        let list = ok(a, "form_fields", json!({ "doc": doc }));
+        list["fields"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap().to_owned(), f["value"].clone(), f["page"].clone())).collect()
+    };
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let before = fields(&mut a, doc);
+    assert_eq!(before.len(), 2, "{before:?}");
+    ok(&mut a, "page_replace", json!({ "doc": doc, "pages": [2], "path": "replacement.pdf" }));
+    assert_eq!(fields(&mut a, doc), before, "the form has the same fields, with the same values");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "out.pdf" }));
+    let saved = ok(&mut a, "doc_open", json!({ "path": "out.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(fields(&mut a, saved), before, "and so does the saved file");
+    ok(&mut a, "doc_export_data", json!({ "doc": saved, "path": "data.txt", "what": "fields" }));
+    let data = std::fs::read_to_string(dir.join("data.txt")).unwrap();
+    assert!(data.contains("42") && data.contains("user-value"), "{data}");
+    assert!(!data.contains("999") && !data.contains("replacement-value"), "{data}");
+}
+
 #[test]
 fn preparing_a_form_through_tools() {
     let dir = workdir("prepare");
@@ -7300,6 +7406,27 @@ fn auditing_faux_redactions_through_tools() {
     // A clean document audits clean.
     let clean = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     assert_eq!(ok(&mut a, "doc_audit_redactions", json!({ "doc": clean }))["count"], 0);
+}
+
+/// #9975: covers whose finite edges exceed f32 or the f32 x100 rounding used for display still
+/// report four finite, ordered page-edge coordinates through the automation tool.
+#[test]
+fn auditing_huge_finite_cover_edges_reports_finite_rect() {
+    let dir = workdir("faux-redaction-huge-finite");
+    let cases =
+        [("huge.pdf", "q 1e100 0 0 1 0 0 cm -10000000000 690 20000000000 30 re f Q"), ("rounding.pdf", "q 4e36 0 0 1 0 0 cm 0 690 1 30 re f Q")];
+    let mut a = auto(&dir);
+    for (name, cover) in cases {
+        let body = format!("BT /F1 24 Tf 100 700 Td (SAMPLE) Tj ET\n0 g\n{cover}");
+        std::fs::write(dir.join(name), helvetica_page(&body)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "doc_audit_redactions", json!({ "doc": doc }));
+        assert_eq!(r["count"], 1, "{name}: {r}");
+        let rect = r["findings"][0]["rect"].as_array().expect("rect array");
+        assert_eq!(rect.len(), 4, "{name}: {r}");
+        assert!(rect.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)), "{name}: finite numbers: {r}");
+        assert_eq!(r["findings"][0]["rect"], json!([0.0, 72.0, 612.0, 102.0]), "{name}: {r}");
+    }
 }
 
 /// An applied redaction at the end of a line leaves the words before it, then a gap the text
@@ -13753,6 +13880,44 @@ fn table_pdf() -> Vec<u8> {
     ])
 }
 
+/// #7867: a stale widget appearance can differ from what the viewer draws.
+#[test]
+fn text_extract_reads_displayed_form_text() {
+    let dir = workdir("displayed-form-text");
+    let stored = "BT /Helv 12 Tf 2 10 Td (OLD MARK) Tj ET\n";
+    let appearance = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 180 30] /Resources << /Font << /Helv 6 0 R >> >> /Length {} >>\nstream\n{stored}endstream",
+        stored.len()
+    );
+    let mut a = auto(&dir);
+    for (flag, expected) in [("false", "OLD MARK"), ("true", "NEW LABEL")] {
+        let form = format!("<< /Fields [5 0 R] /NeedAppearances {flag} /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>");
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R] >>",
+            &form,
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (label) /V (NEW LABEL) /Rect [20 200 200 230] /F 4 /P 3 0 R /AP << /N 7 0 R >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            &appearance,
+        ]);
+        let path = format!("form-{flag}.pdf");
+        std::fs::write(dir.join(&path), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        // Interleave the two tools: Find continues to read the stored glyphs, even with
+        // the display extraction cached for this same page.
+        for _ in 0..2 {
+            let found = ok(&mut a, "text_find", json!({ "doc": doc, "query": "OLD MARK" }));
+            assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+            assert_eq!(page_text(&mut a, doc), [expected], "NeedAppearances = {flag}");
+            let html = ok(&mut a, "text_extract", json!({ "doc": doc, "format": "html" }));
+            let page = &html["pages"][0];
+            assert_eq!(page["text"], expected);
+            assert!(page["html"].as_str().unwrap().contains(expected), "{page}");
+        }
+    }
+}
+
 /// Issue #740: `text_extract` with `rect` takes what Column select takes, in the displayed-page
 /// coordinates `text_find` reports, on upright and turned pages alike.
 #[test]
@@ -15534,6 +15699,81 @@ fn page_render_draws_stamps_without_an_appearance() {
     assert!(grey > 100 && grey == custom.len(), "an unknown name is a grey placeholder: {grey} of {}", custom.len());
 }
 
+/// #3123: removing a clipping title must preserve every pixel outside the mark, including
+/// content after Q. Exercise the public tools and render the saved, reopened document.
+#[test]
+fn redacting_clipping_titles_does_not_flood_the_page() {
+    let dir = workdir("redact-clipping-title");
+    let mut a = auto(&dir);
+    let glyph = "500 0 0 0 500 700 d1\n0 0 500 700 re f\n";
+    let glyph_stream = format!("<< /Length {} >>\nstream\n{glyph}endstream", glyph.len());
+    // Partial redaction clears the portion of the shading under the mark.
+    for (mode, translated, suffix) in [
+        (0, false, ""),
+        (4, false, ""),
+        (5, false, ""),
+        (6, false, ""),
+        (7, false, ""),
+        (7, true, ""),
+        (7, false, "(MASK) Tj"),
+        (7, false, "/T3 48 Tf (X) Tj"),
+    ] {
+        let (transform, x, y) = if translated { ("1 0 0 1 250 350 cm", -178, 310) } else { ("", 72, 660) };
+        let body = format!(
+            "q {transform} BT /F1 48 Tf {mode} Tr {x} {y} Td (Title) Tj 1 0 0 1 280 660 Tm {suffix} ET /Blue sh Q BT /F1 12 Tf 72 600 Td (Body text) Tj ET"
+        );
+        let stream = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let bytes = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /T3 6 0 R >> /Shading << /Blue << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 612 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 1] /C1 [0 0 1] /N 1 >> >> >> >> >>",
+            &stream,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Font /Subtype /Type3 /Name /Box /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 88 /LastChar 88 /Widths [500] /Encoding << /Differences [88 /Box] >> /CharProcs << /Box 7 0 R >> /Resources << >> >>",
+            &glyph_stream,
+        ]);
+        std::fs::write(dir.join("title.pdf"), bytes).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({"path": "title.pdf"}))["doc"].as_u64().unwrap();
+        let (w, h, before) = a.render_pixels(doc, 1, 1.0).unwrap();
+        assert!(
+            before.as_ref().as_chunks::<4>().0.iter().any(|pixel| pixel[2] > 180 && pixel[0] < 80 && pixel[1] < 80),
+            "mode {mode}, translated {translated}, suffix {suffix:?}: the original page must show the blue shading"
+        );
+        ok(&mut a, "redact_mark", json!({"doc": doc, "page": 1, "rect": [60, 90, 200, 140]}));
+        ok(&mut a, "redact_apply", json!({"doc": doc, "pages": [1]}));
+        let path = format!("redacted-{mode}-{translated}.pdf");
+        ok(&mut a, "doc_save", json!({"doc": doc, "path": path}));
+        ok(&mut a, "doc_close", json!({"doc": doc}));
+        let reopened = ok(&mut a, "doc_open", json!({"path": path}))["doc"].as_u64().unwrap();
+        let (after_w, after_h, after) = a.render_pixels(reopened, 1, 1.0).unwrap();
+        assert_eq!((after_w, after_h), (w, h));
+        let mut mask_interior = 0;
+        for (i, (old, new)) in before.as_ref().as_chunks::<4>().0.iter().zip(after.as_ref().as_chunks::<4>().0.iter()).enumerate() {
+            let (x, y) = (i % w as usize, i / w as usize);
+            if (59..=201).contains(&x) && (89..=141).contains(&y) {
+                continue;
+            }
+            if suffix == "(MASK) Tj" {
+                // A rewritten shading can change antialiasing on the edge of a surviving
+                // outline. Check the opaque interior and that the clip admits no new artwork.
+                if *old == [0, 0, 255, 255] {
+                    assert!(new[0] < 80 && new[1] < 80 && new[2] > 180, "the mask interior disappeared at ({x}, {y})");
+                    mask_interior += 1;
+                } else if *old == [255; 4] {
+                    assert!(new[0] > 245 && new[1] > 245, "shading escaped the mask at ({x}, {y})");
+                }
+            } else {
+                assert_eq!(old, new, "mode {mode}, translated {translated}, suffix {suffix:?}, pixel ({x}, {y}) outside the mark changed");
+            }
+        }
+        if suffix == "(MASK) Tj" {
+            assert!(mask_interior > 0, "the fixture must render the surviving mask outside the mark");
+        }
+        assert!(page_text(&mut a, reopened)[0].contains("Body text"));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn deleting_one_radio_button_through_tools_keeps_the_group() {
     let dir = workdir("delete-radio");
@@ -16615,7 +16855,7 @@ fn mixed_script_tools_normalize_but_undo_restores_the_exact_mixture() {
             |a: &mut Automation| ok(a, "text_paragraphs", json!({"doc":doc,"page":1}))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
         assert_eq!(paragraph(&mut a), mixed);
         let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
-        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script});
+        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script,"mode":"characters"});
         let once = ok(&mut a, "text_script", args.clone());
         assert_eq!(once["paragraph"]["text"], uniform);
         assert_eq!(paragraph(&mut a), uniform);
@@ -17149,6 +17389,82 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
 }
 
+/// Encrypted with revision 4, whose crypt filter names AESV3 with a 16-byte key: it opens, but a
+/// rewrite can't be read again (empty user password, owner password "o"). `pad` zeros in an array
+/// on the page make the file larger than its rewrite, which packs the page into a compressed
+/// object stream.
+fn r4_aesv3_encrypted(pad: usize) -> Vec<u8> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(pad)),
+        concat!(
+            "<< /Filter /Standard /V 4 /R 4 /Length 128 /P -4 ",
+            "/O <77b8fb098022d3ab34237ea5643c08710ea5123fc5f88bf993a68cca5f12b40f> ",
+            "/U <217a5274f4997a9a14068dc1a7a60fb300000000000000000000000000000000> ",
+            "/CF << /StdCF << /CFM /AESV3 /Length 16 /AuthEvent /DocOpen >> >> /StmF /StdCF /StrF /StdCF >>"
+        )
+        .to_owned(),
+    ];
+    let mut out = b"%PDF-1.6\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        b"trailer\n<< /Size 5 /Root 1 0 R /Encrypt 4 0 R /ID [<00112233445566778899aabbccddeeff> <00112233445566778899aabbccddeeff>] >>\n",
+    );
+    out.extend_from_slice(format!("startxref\n{xref}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// Optimize and Reduce File Size refuse a copy they would write that does not reopen, as a save
+/// does, naming their copy, and leave no file behind. Reduce File Size's copy that isn't smaller
+/// is still reported as not written.
+#[test]
+fn optimizing_refuses_a_copy_that_does_not_reopen_through_tools() {
+    let dir = workdir("optimize-reopen-check");
+    std::fs::write(dir.join("padded.pdf"), r4_aesv3_encrypted(20_000)).unwrap();
+    std::fs::write(dir.join("small.pdf"), r4_aesv3_encrypted(0)).unwrap();
+    let mut a = auto(&dir);
+    let padded = ok(&mut a, "doc_open", json!({ "path": "padded.pdf" }))["doc"].as_u64().unwrap();
+    for (tool, args, copy) in [
+        ("doc_reduce", json!({ "doc": padded, "path": "out.pdf" }), "reduced copy"),
+        ("doc_optimize", json!({ "doc": padded, "path": "out.pdf" }), "optimized copy"),
+        ("doc_optimize", json!({ "doc": padded, "path": "out.pdf", "target_bytes": 1 }), "optimized copy"),
+    ] {
+        let e = err(&mut a, tool, args).to_string();
+        assert!(e.contains(&format!("the {copy} could not be reopened")), "{tool}: {e}");
+        assert!(!dir.join("out.pdf").exists(), "{tool} wrote a file that does not reopen");
+    }
+    // The same document's copy without the padding is larger than the file.
+    let small = ok(&mut a, "doc_open", json!({ "path": "small.pdf" }))["doc"].as_u64().unwrap();
+    let reduced = ok(&mut a, "doc_reduce", json!({ "doc": small, "path": "out.pdf" }));
+    assert_eq!(reduced["written"], false, "{reduced}");
+    assert!(reduced["bytes_after"].as_u64() >= reduced["bytes_before"].as_u64(), "{reduced}");
+    assert!(!dir.join("out.pdf").exists());
+    // Printing to a PDF still works, and its output opens.
+    ok(&mut a, "doc_print", json!({ "doc": small, "path": "printed.pdf" }));
+    ok(&mut a, "doc_open", json!({ "path": "printed.pdf" }));
+
+    // A batch optimize step fails the file whose smaller copy does not reopen and publishes
+    // nothing for it; the file whose copy isn't smaller goes on as it was.
+    let report = ok(&mut a, "doc_batch", json!({ "paths": ["padded.pdf", "small.pdf"], "steps": ["optimize"], "out_dir": "batch" }));
+    let file = |name: &str| report["files"].as_array().unwrap().iter().find(|f| f["path"].as_str().unwrap().ends_with(name)).cloned().unwrap();
+    let (padded, small) = (file("padded.pdf"), file("small.pdf"));
+    assert_eq!(padded["status"], "error", "{report}");
+    assert!(padded["error"].as_str().unwrap().contains("optimize: the optimized copy could not be reopened"), "{report}");
+    assert!(!dir.join("batch/padded.pdf").exists(), "{report}");
+    assert_eq!(small["status"], "ok", "{report}");
+    assert_eq!(std::fs::read(dir.join("batch/small.pdf")).unwrap(), r4_aesv3_encrypted(0), "the original bytes are kept");
+}
+
 /// A file with no cross-reference data whose catalog names a page tree that isn't there: opening
 /// it finds the page by scanning and keeps the rebuilt tree as a revision in memory, but the
 /// file on disk is still the damaged one. Its first save rewrites that file in full, so it is
@@ -17425,4 +17741,69 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     let image_page = size(&mut a, doc_mixed, last);
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
+}
+
+/// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
+/// scale and the existing one that matches; reusing it points the scaled page there, a scale that
+/// doesn't match is refused, and one undo restores both pages.
+#[test]
+fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-shared");
+    let mut d = Document::open(Arc::new(fixture(2))).unwrap();
+    let measure = |d: &mut Document, c: f64| {
+        let format = |u: &str, c: f64| {
+            let mut f = Dict::default();
+            f.set(b"U".to_vec(), pdfcraft_cos::PdfString::text(u));
+            f.set(b"C".to_vec(), Object::Real(c));
+            Object::Array(vec![Object::Dict(f)])
+        };
+        let mut m = Dict::default();
+        m.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+        m.set(b"Subtype".to_vec(), Object::Name(b"RL".to_vec()));
+        m.set(b"X".to_vec(), format("ft", c));
+        m.set(b"D".to_vec(), format("ft", 1.0));
+        m.set(b"A".to_vec(), format("sq ft", 1.0));
+        d.add(Object::Dict(m))
+    };
+    let (shared, half, third) = (measure(&mut d, 1.0), measure(&mut d, 2.0), measure(&mut d, 3.0));
+    let vp = |m| {
+        let mut v = Dict::default();
+        v.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+        v.set(b"Measure".to_vec(), Object::Ref(m));
+        Object::Dict(v)
+    };
+    let (p1, p2) = (pdfcraft_model::page_at(&d, 0).unwrap().obj, pdfcraft_model::page_at(&d, 1).unwrap().obj);
+    d.update_dict(p1, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared)]))).unwrap();
+    d.update_dict(p2, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared), vp(half), vp(third)]))).unwrap();
+    std::fs::write(dir.join("shared.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "shared.pdf" }))["doc"].as_u64().unwrap();
+    // The fixture's pages are 200×300: halving the first.
+    let size = json!({ "doc": doc, "pages": [1], "width": 100, "height": 150 });
+    let listed = ok(&mut a, "page_scale_shared_measures", size.clone());
+    // Saving numbers the objects afresh, so the references are the ones the query gives.
+    assert_eq!(listed["count"], 1, "{listed}");
+    let found = &listed["shared"][0];
+    let (shared, half) = (found["measure"].clone(), found["matches"][0]["measure"].clone());
+    assert_eq!((&found["scaled_pages"], &found["kept_pages"], &found["scale"]), (&json!([1]), &json!([2]), &json!(0.5)));
+    assert_eq!(found["matches"].as_array().map(Vec::len), Some(1), "only the 1 pt = 2 ft scale matches: {listed}");
+    assert_eq!(found["matches"][0]["pages"], json!([2]));
+    let mut wrong = size.clone();
+    wrong["shared_measures"] = json!([{ "measure": shared, "use": shared }]);
+    assert!(a.call("page_scale", &wrong).is_err(), "a scale that doesn't match is refused");
+    for bad in [json!("copy"), json!([{ "measure": shared }]), json!([{ "measure": [1], "use": half }])] {
+        let mut call = size.clone();
+        call["shared_measures"] = bad.clone();
+        assert!(matches!(a.call("page_scale", &call), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    let mut reuse = size.clone();
+    reuse["shared_measures"] = json!([{ "measure": shared, "use": half }]);
+    ok(&mut a, "page_scale", reuse);
+    let after = ok(&mut a, "page_scale_shared_measures", json!({ "doc": doc, "pages": [1], "width": 50, "height": 75 }));
+    assert_eq!(after["shared"][0]["measure"], half, "the scaled page now uses the matching scale: {after}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    let undone = ok(&mut a, "page_scale_shared_measures", size);
+    assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }

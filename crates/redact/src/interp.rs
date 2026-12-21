@@ -9,8 +9,8 @@
 //! - images: fully covered → the `Do` is removed; partly covered → the covered pixels are
 //!   cleared in a copy of the image (or the image is removed when its codec can't be re-encoded);
 //!   inline images under a region are removed;
-//! - vectors: fully covered paths are removed; partly covered ones are clipped so nothing shows
-//!   inside the regions; shadings are clipped the same way;
+//! - vectors: paths intersecting a region are removed whole; shadings are clipped so nothing
+//!   paints inside the regions;
 //! - form XObjects under a region are rewritten recursively into new objects (copy-on-write, so
 //!   other pages using the original are untouched).
 //!
@@ -572,6 +572,9 @@ struct Walk {
     /// save and restore them too (ISO 32000-2 §9.4.1 as corrected by the PDF Association's
     /// errata, issue 368), as the renderer does.
     stack: Vec<(Gs, Matrix, Matrix)>,
+    /// A `q` went past [`MAX_GS_STACK`](crate::verify::limits::MAX_GS_STACK) (#10335): what the
+    /// content draws after it can't be followed, and it is said once.
+    too_deep: bool,
     tm: Matrix,
     tlm: Matrix,
     fonts_res: Dict,
@@ -591,6 +594,9 @@ struct Walk {
     /// Painting operators written again under a clip that cuts the regions out: unchanged as
     /// operators, but what they paint is no longer all there.
     clipped: HashSet<usize>,
+    /// Clipping glyphs removed and retained across all shows in the current text object.
+    clip_removed: bool,
+    clip_kept: bool,
     out: Output,
 }
 
@@ -599,6 +605,7 @@ impl Walk {
         Self {
             gs,
             stack: Vec::new(),
+            too_deep: false,
             tm: Matrix::IDENTITY,
             tlm: Matrix::IDENTITY,
             fonts_res: res_dict(doc, resources, b"Font"),
@@ -611,6 +618,8 @@ impl Walk {
             clip: false,
             pending: Vec::new(),
             clipped: HashSet::new(),
+            clip_removed: false,
+            clip_kept: false,
             out: Output::default(),
         }
     }
@@ -645,6 +654,24 @@ impl Walk {
             }
             b"BT" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Td" | b"TD" | b"Tm" | b"T*" => {
                 self.text_state(&op);
+                Some(op)
+            }
+            b"ET" => {
+                // An empty text show does not intersect the clip; preserve the empty mask
+                // for the remainder of the original graphics-state scope.
+                let needs_empty_clip = scope.mode == Mode::Apply && self.clip_removed && !self.clip_kept;
+                self.clip_removed = false;
+                self.clip_kept = false;
+                if needs_empty_clip {
+                    piece.ops.push(op);
+                    // A move-only subpath has no segments to scan-convert. A closed
+                    // zero-area rectangle can retain the pixel at the transformed origin.
+                    piece.ops.push(Op::new("m", vec![num(0.0); 2]));
+                    piece.ops.push(Op::new("W", vec![]));
+                    piece.ops.push(Op::new("n", vec![]));
+                    piece.changed = true;
+                    return;
+                }
                 Some(op)
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => self.show_text(scope, op, piece),
@@ -777,9 +804,32 @@ impl Walk {
         // behind clipping (F-008). Refuse partial clip retention and remove the path.
     }
 
+    /// Content that saves the graphics state deeper than the stack is kept: Apply refuses the
+    /// page, and the scans count it, as for a form whose `/Matrix` can't be read.
+    fn stack_too_deep(&mut self, scope: &mut Scope<'_>) {
+        if std::mem::replace(&mut self.too_deep, true) {
+            return;
+        }
+        if scope.mode == Mode::Apply {
+            self.out.error.get_or_insert_with(|| {
+                RedactError::Refused(format!(
+                    "the content saves the graphics state more than {} levels deep, so what it draws can't be followed",
+                    crate::verify::limits::MAX_GS_STACK
+                ))
+            });
+        } else if scope.everywhere() {
+            scope.layer_blocks += 1;
+        } else {
+            self.out.residue += 1;
+        }
+    }
+
     fn graphics_state(&mut self, doc: &Document, scope: &mut Scope<'_>, op: &Op) {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
+            // Each saved state is a copy of the whole state: the stack is bounded, as the proof's
+            // and the renderer's are, and content that goes deeper fails closed (#10335).
+            b"q" if self.stack.len() >= crate::verify::limits::MAX_GS_STACK => self.stack_too_deep(scope),
             b"q" => self.stack.push((self.gs.clone(), self.tm, self.tlm)),
             b"Q" => {
                 if let Some((g, m, lm)) = self.stack.pop() {
@@ -846,6 +896,8 @@ impl Walk {
         let last = op.nums::<1>().map(|[v]| v);
         match op.op.as_slice() {
             b"BT" => {
+                self.clip_removed = false;
+                self.clip_kept = false;
                 self.tm = Matrix::IDENTITY;
                 self.tlm = Matrix::IDENTITY;
             }
@@ -927,6 +979,10 @@ impl Walk {
             self.out.dropped_codes = true;
         }
         let (new_items, removed) = show(scope, &self.gs, &mut self.tm, &items);
+        if (4..=7).contains(&mode) {
+            self.clip_removed |= removed > 0 && !self.gs.font.type3;
+            self.clip_kept |= !self.gs.font.type3 && shows_an_outline(&self.gs.font, &new_items);
+        }
         if removed == 0 {
             return Some(op);
         }
@@ -1050,6 +1106,19 @@ fn clean_replacements(
 /// Lay out a shown string (or `TJ` array) glyph by glyph, advancing `tm`. Returns the `TJ`
 /// items with the glyphs under a region replaced by displacements, and how many were removed.
 /// In apply mode the runs removed under each region are also handed to `scope.removed`.
+/// Whether the strings of a show's `items` hold a glyph that can have an outline: one whose text isn't known, or is
+/// something other than white space. A space adds nothing to a text clip, so a clipping show that keeps only spaces
+/// keeps no clip, and the text object still needs its empty one (#10307).
+fn shows_an_outline(font: &Metrics, items: &[Object]) -> bool {
+    items.iter().any(|item| match item {
+        Object::String(s) => font
+            .codes(&s.bytes)
+            .into_iter()
+            .any(|(code, _)| font.text_of(code).is_none_or(|text| text.is_empty() || !text.chars().all(char::is_whitespace))),
+        _ => false,
+    })
+}
+
 fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, items: &[Object]) -> (Vec<Object>, usize) {
     let f = &gs.font;
     let size = gs.size;
@@ -1395,6 +1464,9 @@ fn xobject(
             }
             let mut dict = s.dict.clone();
             dict.remove(b"Length");
+            // The form's own XMP packet describes it as it drew before, and may carry a thumbnail
+            // of it (`xmp:Thumbnails`), as an image's may (#7981).
+            dict.remove(b"Metadata");
             if new_data.is_some() {
                 // As for page content streams: the source text of an added item (Edit ▸ Add
                 // content) would keep what the rewrite removed.
@@ -1457,8 +1529,12 @@ fn xobject(
         // fills or, when it has a `/BBox`, the box a form would draw in: either one under a mark
         // counts. Both are read as the proof reads a form's, entries by reference included; a
         // `/Matrix` or `/BBox` that is present but malformed leaves its place unknown, so it counts
-        // as under a mark rather than as outside every one.
+        // as under a mark rather than as outside every one. With no mark at all (Remove Hidden
+        // Information reads hidden text and layers so), no place is under one, malformed or not.
         _ => {
+            if scope.rects.is_empty() {
+                return None;
+            }
             let unit = gs.ctm.bbox([0.0, 0.0, 1.0, 1.0]);
             let framed = match (crate::verify::matrix_of(doc, &s.dict), crate::verify::bbox_of(doc, &s.dict)) {
                 (Ok(m), Ok(bbox)) => bbox.is_some_and(|b| scope.hits(m.then(&gs.ctm).bbox(b))),

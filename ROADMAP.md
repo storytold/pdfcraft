@@ -5,11 +5,15 @@
 - 2026-11-04 (M6, PR #5699 reset estimate): Charge expanded-name scans and field-name copy/comparison bytes; add three negative regressions and byte-exact refusal checks.
 # PdfCraft roadmap
 
+> **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M2 #7867: headless text extraction reads the displayed copy, including generated field and comment appearances and signature status layers when shown; estimates unchanged)
+
 > **Last reviewed:** 2026-11-25 | **Last updated:** 2026-11-25 | **Change:** patch (M7 #7190: Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker; estimates unchanged)
 
 > **Last reviewed:** 2026-11-23 | **Last updated:** 2026-11-23 | **Change:** patch (M12 #7459: tag listings read table Summary and header-cell Scope through the structure class map after direct attributes; estimates unchanged)
 
 > **Last reviewed:** 2026-11-04 | **Last updated:** 2026-11-04 | **Change:** minor (M7: paragraph boundaries respect row typography and page-wide filled panels; estimates unchanged)
+
+> **Last reviewed:** 2026-11-20 | **Last updated:** 2026-11-20 | **Change:** patch (M3 #7951: pinned folders update while Home is idle at the existing rescan interval, with scans on a worker thread; estimates unchanged)
 
 > **Last reviewed:** 2026-11-16 | **Last updated:** 2026-11-16 | **Change:** patch (M5 #3741: Ctrl+M opens Comments on Windows/Linux without toggling it closed; macOS leaves Command+M for Minimize; platform-specific shortcut surfaces and regressions retained; estimates unchanged)
 
@@ -272,7 +276,16 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 ## Progress log
 - **2026-12-16 (M3, #9227, #9220):** File > Exit no longer shows or binds Ctrl+Q on Windows, matching v0.22.0; macOS keeps Cmd+Q and Linux keeps Ctrl+Q. The tab strip's button reads "Open" (the translated File > Open label without its ellipsis); the File menu item keeps "Open…". Unit and UI regressions cover each platform's quit shortcut and the strip label; estimates unchanged.
+
+- **2026-11-04 (M7, #6145):** A paragraph holding a tab (a list's tab after its bullet, read back from its `/ActualText`) edits when it is rewritten run by run: the tab is written as a space, as the one-style rewrite writes it. Every edit of such a paragraph was refused with "the source font cannot show the replacement text", because the tab went to a substitute font that has no glyph for it either.
+
+- **2026-11-20 (M2, #7867):** The headless text extraction tool reads the displayed copy, including generated field and comment appearances and signature status layers when shown. Search and edits continue to use the stored glyphs.
+- **2026-11-04 (M7, #6145):** Form artwork whose /BBox gives its top first ([0 842 595 0], the same rectangle under ISO 32000-2 §7.9.5) is listed and picked in Edit text & images, so a logo, rules and text drawn through such a Form can be selected, moved and deleted. It used to be skipped as an empty box.
+
+- **2026-12-04 (M8, #3123):** Redacting the last clipping glyph preserves an empty clip. Synthetic regressions cover clipping modes and saved-page rendering. Estimates unchanged.
 - **2026-12-01 (M10, #2001 follow-up):** The Print dialog remembers Reverse pages for each printer, across restarts, with its paper, page sizing and two-sided choice: a printer that stacks its output face up keeps it on, and the others stay in order. It comes back when the printer is chosen and when the dialog opens on it; settings saved before keep every setup, in order. Odd/even pages, copies and the pages to print still start fresh for each job. Estimates unchanged.
+
+- **2026-11-05 (M7, letter-spaced small caps):** Edit text reads the word space between letter-spaced small caps. TeX sets `\textsc` under a wide `Tc` that TJ adjustments take back between letters, so the only gap between two words of one string is the `Tc` after the first: "1. A section" listed as "1. Asection", and editing that heading wrote "Asubsection". `Tc` now counts as the gap it opens, and `Tc` that spaces every letter alike stays tracking. Of 987 corpus files, Edit text's page 1 listing changes in two: this heading, and a formula whose letters sit an em apart.
 
 - **2026-11-25 (M7, #7190):** Edit text keeps both rows of a paragraph together when a rounded text position slightly overlaps an attached raised footnote marker. The synthetic tool and Edit double-click regressions cover the same two rows. Estimates unchanged.
 - **2026-10-28 (M14, #4002 partial):** Native macOS keeps the outlines of bundled Inter and JetBrains Mono UI glyphs instead of vertically fitting them beyond their design bounds at small physical sizes.
@@ -283,6 +296,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 - **2026-11-18 (M7, #7687):** PDF-page watermarks clip the source CropBox to MediaBox before sizing and rotating the imported form. Synthetic geometry and save/reopen render regressions cover oversized and partially overlapping crops; estimates unchanged.
 
 - **2026-11-23 (M12, #7459):** Tag listings read table Summary and header-cell Scope from direct attributes first, then from classes in their declared order. A headless regression covers both properties and direct-attribute precedence.
+- **2026-11-20 (M3, #7951):** Pinned folders update while Home is idle. Home schedules its next refresh at the existing rescan deadline, and scans still run on a worker thread.
+
 - **2026-11-16 (M5, #3741):** Ctrl+M opens Comments on Windows/Linux and repeated activation keeps it open. macOS leaves Command+M unbound for Minimize. Dispatch, menus, palette, shortcut help and control/headless metadata resolve the platform-specific registry binding. Mapping and real-input regressions are retained through the rebase; estimates unchanged.
 - **2026-11-15 (M1, core.password-prompt):** CLI `render` (and every page-renderer user) reports a missing or incorrect password in the words `info` and `doc_open` use, not "the document could not be parsed" (ISO 32000-2 §7.6.4.1). Synthetic RC4/AES regressions in the renderer and the CLI. Estimates unchanged.
 - **2026-11-03 (M3, #3669):** A drag across a table selects its rows, as Preview does, instead of reading order's detour down each column; a cell padded with spaces reads with the next cell of its row. Synthetic render and UI drag regressions; estimates unchanged.
