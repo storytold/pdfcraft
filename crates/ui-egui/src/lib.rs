@@ -721,6 +721,9 @@ pub struct PdfCraftApp {
     pub object_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
     /// What copying them put on the system clipboard (see [`app::ObjectClipMark`]).
     pub(crate) object_clip_mark: app::ObjectClipMark,
+    /// They were copied from a PDF opened or unlocked with a non-empty password: a document they
+    /// are pasted into is not autosaved, as one comments or pages of it are pasted into isn't.
+    pub(crate) object_clip_protected: bool,
     /// Files dropped on the page grid, waiting for the pointer to say which gap they go to.
     grid_drop: Option<GridDrop>,
     /// The last snapshot (width, height, RGBA); `system_clipboard` also puts it on the

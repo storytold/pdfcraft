@@ -163,6 +163,7 @@ impl PdfCraftApp {
             ObjectClipMark::None
         };
         self.object_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
+        self.object_clip_protected = self.holds_protected_content(id);
         if cut && let Some(delete) = pdfcraft_engine::Edit::delete_objects(page, targets) {
             self.apply_edit(delete);
         }
@@ -203,6 +204,9 @@ impl PdfCraftApp {
         };
         if !self.apply_edit(edit) {
             return false;
+        }
+        if self.object_clip_protected {
+            self.no_autosave.insert(id);
         }
         if let (Some(Ok(after)), Some(view)) = (self.session.get(id).map(|d| d.editable_objects(page)), self.views.get_mut(i)) {
             view.objects.select_pasted(page, &before, after);
@@ -292,16 +296,23 @@ impl PdfCraftApp {
             self.notify_tr("The clipboard holds no comments");
             return false;
         };
+        // Copied from a protected PDF ([`CommentClip::protected`]): decided now, as the clipboard
+        // may hold another copy by the time a click places these.
+        let protected = self.comment_clipboard.as_ref().is_some_and(|c| c.protected && c.xfdf == xfdf);
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
-                self.apply_edit(pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
+                let pasted = self.apply_edit(pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) });
+                if pasted && protected {
+                    self.no_autosave.insert(id);
+                }
+                pasted
             }
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };
                 view.comments.clear_selection();
                 let outlines = pdfcraft_engine::comment_outlines(&xfdf);
-                view.comments.gesture = Some(comments::Gesture::Place { xfdf, bounds, count, outlines });
+                view.comments.gesture = Some(comments::Gesture::Place { xfdf, bounds, count, outlines, protected });
                 self.notify_tr("Click where the copied comments go; Escape lets them go");
                 true
             }

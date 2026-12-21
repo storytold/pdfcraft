@@ -35,7 +35,7 @@ pub(crate) fn page_input(ui: &egui::Ui, resp: &egui::Response, cx: &PageCx<'_>, 
     }
     // Copied comments on the pointer: a click places the bundle, centred where it is clicked,
     // on this page; a right-click lets it go. Nothing else on the page takes the click.
-    if let Some(Gesture::Place { xfdf, bounds, .. }) = cv.gesture.clone() {
+    if let Some(Gesture::Place { xfdf, bounds, protected, .. }) = cv.gesture.clone() {
         if over_page {
             view.cursor.claim(Layer::Drag, egui::CursorIcon::Grabbing);
         }
@@ -62,6 +62,7 @@ pub(crate) fn page_input(ui: &egui::Ui, resp: &egui::Response, cx: &PageCx<'_>, 
                 }
             }
             cv.gesture = None;
+            cv.placed_protected = protected;
             view.pending_edit = Some(Edit::PasteComments { xfdf, page: cx.page, offset: Some(offset) });
         }
         return true;

@@ -32,8 +32,10 @@ pub enum Gesture {
     Reshape { page: usize, index: usize, point: usize, points: Vec<[f64; 2]> },
     /// Copied comments hanging on the pointer as one bundle (their box `bounds` in user space,
     /// `count` of them, their `outlines` drawn along so the drop can be aimed): a click puts
-    /// their centre there, on the page clicked; Escape or a right-click lets them go.
-    Place { xfdf: String, bounds: [f64; 4], count: usize, outlines: Vec<pdfcraft_engine::CommentOutline> },
+    /// their centre there, on the page clicked; Escape or a right-click lets them go. `protected`:
+    /// copied from a PDF opened or unlocked with a password (`CommentClip::protected`), as it
+    /// was when they were picked up.
+    Place { xfdf: String, bounds: [f64; 4], count: usize, outlines: Vec<pdfcraft_engine::CommentOutline>, protected: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +158,9 @@ pub struct CommentView {
     /// the member clicked ([`Self::target`]).
     pub(crate) member: Option<((usize, usize), (usize, usize))>,
     pub gesture: Option<Gesture>,
+    /// The click that queued the edit placed a protected bundle (`Gesture::Place`): the app keeps
+    /// the document out of autosave once that edit is applied.
+    pub(crate) placed_protected: bool,
     /// Drawings just released: shown from their points until the page raster that includes the
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,

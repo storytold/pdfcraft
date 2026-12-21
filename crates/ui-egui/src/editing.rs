@@ -219,13 +219,6 @@ impl PdfCraftApp {
         };
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
-                // Comments copied from a protected PDF ([`crate::state::CommentClip::protected`]),
-                // pasted with a click or from the page's menu: their text is in this document now.
-                if let Edit::PasteComments { xfdf, .. } = &edit
-                    && self.comment_clipboard.as_ref().is_some_and(|c| c.protected && c.xfdf == *xfdf)
-                {
-                    self.no_autosave.insert(id);
-                }
                 let Some(doc) = self.session.get(id) else { return true };
                 let info = &doc.info;
                 let view = &mut self.views[i];
@@ -944,6 +937,7 @@ impl PdfCraftApp {
     fn apply_queued_edit(&mut self, i: usize) -> bool {
         let Some(edit) = self.views.get_mut(i).and_then(|v| v.pending_edit.take()) else { return true };
         let signature_page = self.views.get_mut(i).and_then(|v| v.fill_signature_page.take());
+        let protected_paste = self.views.get_mut(i).is_some_and(|v| std::mem::take(&mut v.comments.placed_protected));
         let doc_id = self.views.get(i).map(|v| v.id);
         let committed = self.views.get_mut(i).and_then(|v| v.forms.committed.take());
         let typed = match (&edit, &committed) {
@@ -951,6 +945,10 @@ impl PdfCraftApp {
             _ => false,
         };
         if self.apply_edit(edit) {
+            // Comments copied from a protected PDF, placed with a click: their text is here now.
+            if protected_paste && let Some(id) = doc_id {
+                self.no_autosave.insert(id);
+            }
             if signature_page.is_some()
                 && let Some(id) = doc_id
             {
