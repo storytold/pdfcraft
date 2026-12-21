@@ -308,7 +308,14 @@ fn a_save_that_asks_where_starts_in_the_documents_folder() {
     std::fs::create_dir(&output).unwrap();
     let copy = output.join("copy.pdf");
     let fallback = || Answer::Unavailable("show the in-app chooser".into());
-    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: copy.clone(), filter: None }, fallback(), fallback()]);
+    let answers = [
+        Answer::Saved { path: copy.clone(), filter: None },
+        fallback(),
+        fallback(),
+        Answer::Saved { path: source.join("again.pdf"), filter: None },
+        fallback(),
+    ];
+    let (files, mut panels) = FileService::scripted(Wake::none(), answers);
     let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
     let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
     let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
@@ -342,6 +349,19 @@ fn a_save_that_asks_where_starts_in_the_documents_folder() {
     panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
     let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
     assert_eq!(fields["folder"].as_str(), source.to_str(), "so does the Save after Apply redactions");
+
+    // Undoing the redaction while that picker is open asks again, still in the document's folder.
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    app.save_active(&ctx, SaveTarget::InPlace);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.views[1].redactions_applied = 0;
+    app.save_flow_pass(&ctx);
+    assert!(!source.join("again.pdf").exists(), "the name proposed for the redacted content is not written");
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str(), "asking again keeps the document's folder");
     std::fs::remove_dir_all(source).unwrap();
 }
 
