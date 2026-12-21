@@ -249,10 +249,15 @@ fn letters_winansi_lacks_in_form_text_are_drawn_instead_of_question_marks() {
     // face and only the Thai can be reported.
     let mut doc = Document::open(Arc::new(shell(&xdp(r#"<draw w="7in" h="0.3in"><value><text>ไทย Příjmení</text></value></draw>"#)))).unwrap();
     let report = render_into(&mut doc).unwrap();
-    let ops = page_ops(&doc);
-    assert!(!ops.contains("P?"), "ř is drawn beside Thai: {ops}");
-    if let Some(warning) = undrawn(&report.warnings) {
-        assert!(warning.contains("U+0E44"), "only the Thai can be undrawable: {warning}");
+    let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let text = first_page_text(&doc);
+    assert!(text.contains("Příjmení"), "ř is drawn beside Thai and reads back as written: {text}");
+    match pdfcraft_fonts::document_thai_font() {
+        Some(_) => assert_eq!(undrawn(&report.warnings), None, "with a Thai face nothing is undrawable: {:?}", report.warnings),
+        None => {
+            let warning = undrawn(&report.warnings).expect("without a Thai face the Thai is reported");
+            assert!(warning.contains("U+0E44"), "the Thai is what is undrawable, not ř: {warning}");
+        }
     }
 }
 
@@ -274,6 +279,17 @@ fn extra_latin_letters_in_form_text_extract_back_to_the_same_unicode() {
     let report = render_into(&mut doc).unwrap();
     assert!(!report.warnings.iter().any(|w| w.contains("standard fonts")), "{:?}", report.warnings);
     let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let got = first_page_text(&doc);
+    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    assert_eq!(squash(&got), squash(&text));
+    assert_eq!(got.matches('\u{021B}').count(), text.matches('\u{021B}').count(), "ț read back as U+021B");
+    assert_eq!(got.matches('\u{021A}').count(), text.matches('\u{021A}').count(), "Ț read back as U+021A");
+    assert!(!got.contains('?'), "{got}");
+}
+
+/// The text of a document's first page as a viewer copies or searches it: each `(<string>) Tj` of
+/// its content decoded through the font it is shown in (`/ToUnicode`, else the encoding).
+fn first_page_text(doc: &Document) -> String {
     let root = doc.get(doc.root().unwrap());
     let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
     let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
@@ -298,18 +314,14 @@ fn extra_latin_letters_in_form_text_extract_back_to_the_same_unicode() {
             b'(' => {
                 let s = lx.object().unwrap();
                 let f = doc.resolve(fonts.as_dict().unwrap().get(font.as_deref().expect("a font before the text")).unwrap());
-                got.push_str(&pdfcraft_fonts::pdf::Metrics::from_dict(&doc, f.as_dict().unwrap()).decode(&s.as_string().unwrap().bytes));
+                got.push_str(&pdfcraft_fonts::pdf::Metrics::from_dict(doc, f.as_dict().unwrap()).decode(&s.as_string().unwrap().bytes));
             }
             _ => {
                 lx.token();
             }
         }
     }
-    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
-    assert_eq!(squash(&got), squash(&text));
-    assert_eq!(got.matches('\u{021B}').count(), text.matches('\u{021B}').count(), "ț read back as U+021B");
-    assert_eq!(got.matches('\u{021A}').count(), text.matches('\u{021A}').count(), "Ț read back as U+021A");
-    assert!(!got.contains('?'), "{got}");
+    got
 }
 
 /// The sample template parses without warnings into what the layout uses: its page areas,
