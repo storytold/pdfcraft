@@ -2,7 +2,8 @@
 //! `pdfcraft_render::text::layout` on pages of 12 five-letter words a line, drawn in reading order
 //! and in the orders some producers use, at several sizes, so how the time grows with the page
 //! shows. Run with `cargo run --release -p pdfcraft-render --example layout_bench --locked` on both
-//! revisions with the same toolchain and profile. Timings are diagnostic, never a CI deadline.
+//! revisions with the same toolchain and profile, copying this file to the older one if it lacks it.
+//! Timings are diagnostic, never a CI deadline.
 //!
 //! Usage: `layout_bench [SCALE...] [-- SCENARIO...]`: a scale is tens of lines (default 2 and 8),
 //! and a scenario one of the names in `SCENARIOS` (default all of them).
