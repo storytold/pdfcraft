@@ -8301,3 +8301,32 @@ branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `1d7417859` merged; craft-agents synced to canon `d3336b6` (2026-12-21)
+
+`origin/main` moved one commit past `4b9a1dbd4` to `1d7417859` (M6: keep the decimal
+separator for alternate printf floats, #8708; 3 files +17/−5: `crates/js/src/format.rs`,
+`crates/js/src/tests.rs`, `parity/acrobat-features.toml`). `merge-tree` rc 0 for both
+branches; merged `--no-ff` as `32cff5779` (`feat/collab-adapter-projection`) and
+`bee55018a` (`collab/integration`). Both heads are 0 behind `origin/main` and their
+trees match (`b798765567`); `.github` (fork base), `Cargo.toml`/`Cargo.lock` and pins
+(upstream `3d597d24`, `craft-live` `83724dbd`, `craft-crdt` `c87184c6`) are untouched.
+
+`AGENTS.md` on both branches carries the craft-agents block synced to
+`standards/app-agents.md` at storytold/craft-contrib
+`d3336b610e279ba2caabd5b81fc78d7cfad5609a` (RFC-0090: rule 18 covers connected agent
+entry points, wording cleanups); marker `source=d3336b610e279ba2caabd5b81fc78d7cfad5609a`
+`sha256=4ba08a7ca5b8b5deb6a1cab5f8ea9b2c6d1ff62da722e494b973009b1cc0f001`, body
+byte-equal to canon, project `## This repository` untouched. `craft-rules.sh check
+pdfcraft` still reads `origin/main:AGENTS.md` (old block) and reports
+`agents=stale(src 5b1a2b19, канон новее: d3336b6)` until the upstream PR lands; on the
+branch the block body equals canon.
+
+Gate on `agents` (gate env, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, umask 022) at
+`32cff5779`: `cargo xtask ci` 10/11 — fmt, pdf-deps, cli-no-default-features, layers 41,
+wasm (33 crates), i18n-report, license-check, deny and parity green; nextest 11145 run,
+11145 passed (6 slow), 33 skipped, 0 failed. The one red is the known host-env upstream
+`crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x, identical in
+`origin/main`.
+
+Both branches pushed to the fork; `#9753`/`#9770` MERGEABLE. Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the local page-room slice 1.37–1.43 is closed.
