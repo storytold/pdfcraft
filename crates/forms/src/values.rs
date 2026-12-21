@@ -170,6 +170,12 @@ fn share_value(
                 }
                 _ => None,
             };
+            // The twin's flags as the scripts left them, not as they were read before they ran.
+            let twin_flags = if src.contains(b"RV") && twin.kind == FieldKind::Text {
+                fields(doc).into_iter().find(|x| x.obj == twin.obj).map_or(twin.flags, |x| x.flags)
+            } else {
+                twin.flags
+            };
             doc.update_dict(twin.obj, |d| {
                 match src.get(b"V") {
                     Some(v) => d.set(b"V".to_vec(), v.clone()),
@@ -188,10 +194,13 @@ fn share_value(
                 match src.get(b"RV").filter(|_| twin.kind == FieldKind::Text) {
                     Some(rv) => {
                         d.set(b"RV".to_vec(), rv.clone());
-                        if let Some(ds) = src.get(b"DS") {
-                            d.set(b"DS".to_vec(), ds.clone());
+                        match src.get(b"DS") {
+                            Some(ds) => d.set(b"DS".to_vec(), ds.clone()),
+                            None => {
+                                d.remove(b"DS");
+                            }
                         }
-                        d.set(b"Ff".to_vec(), Object::Int(i64::from(twin.flags | flags::RICH_TEXT)));
+                        d.set(b"Ff".to_vec(), Object::Int(i64::from(twin_flags | flags::RICH_TEXT)));
                     }
                     None => {
                         d.remove(b"RV");
@@ -346,6 +355,8 @@ fn write_text(doc: &mut Document, f: &Field, t: &str, rich: Option<&str>, script
     let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
     let rv = crate::richtext::rv_after(doc, f, rich, &t);
     let mark_rich = rich.is_some() && !f.has(flags::RICH_TEXT);
+    // The flags as the scripts left them: `accept` may have set read-only or required.
+    let rich_flags = if mark_rich { fields(doc).into_iter().find(|x| x.obj == f.obj).map_or(f.flags, |x| x.flags) } else { f.flags };
     doc.update_dict(f.obj, |d| {
         if t.is_empty() && !shadow {
             d.remove(b"V");
@@ -360,7 +371,7 @@ fn write_text(doc: &mut Document, f: &Field, t: &str, rich: Option<&str>, script
             RvWrite::Set(rv) => d.set(b"RV".to_vec(), PdfString::text(rv)),
         }
         if mark_rich {
-            d.set(b"Ff".to_vec(), Object::Int(i64::from(f.flags | flags::RICH_TEXT)));
+            d.set(b"Ff".to_vec(), Object::Int(i64::from(rich_flags | flags::RICH_TEXT)));
         }
     })?;
     if resetting {

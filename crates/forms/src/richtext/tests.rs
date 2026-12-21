@@ -145,3 +145,36 @@ fn too_many_runs_are_refused() {
     let many = "<b>x</b> ".repeat(MAX_RICH_RUNS);
     assert_eq!(parse(&body(&format!("<p>{many}</p>")), None), Err(RichTextError::TooManyRuns { limit: MAX_RICH_RUNS }));
 }
+
+/// The root `<body>`'s own `style` applies to everything inside it.
+#[test]
+fn the_body_style_is_inherited_by_its_runs() {
+    let runs = parse("<body style='font-size:20pt;color:#ff0000'><p>x</p></body>", Some("font-size:9pt")).unwrap();
+    assert_eq!(runs[0].style.size_pt, Some(20.0));
+    assert!(runs[0].style.color.is_some());
+}
+
+/// Every run holds its own copy of the style it inherits, so the copies are bounded together.
+#[test]
+fn the_font_names_runs_hold_are_bounded_in_total() {
+    let family = "F".repeat(8000);
+    let runs = "<b>x</b>".repeat(300);
+    let rv = body(&format!("<p><span style=\"font-family:{family}\">{runs}</span></p>"));
+    assert_eq!(parse(&rv, None), Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES }));
+}
+
+/// Typing into a value that is one styled empty paragraph takes that paragraph's style.
+#[test]
+fn typing_into_an_empty_styled_paragraph_keeps_its_style() {
+    let runs = parse(&body("<p style='font-size:20pt'></p>"), None).unwrap();
+    let edited = restyle(&runs, "x").unwrap();
+    assert_eq!(edited[0].style.size_pt, Some(20.0));
+}
+
+/// An empty paragraph's style survives writing and reading back.
+#[test]
+fn an_empty_paragraph_keeps_its_style_through_writing() {
+    let runs = parse(&body("<p style='font-size:20pt'></p>"), None).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(parse(&to_xhtml(&runs), None).unwrap(), runs);
+}

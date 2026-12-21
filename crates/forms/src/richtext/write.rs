@@ -62,8 +62,20 @@ fn paragraphs(runs: &[Run]) -> Vec<(usize, Vec<&Run>)> {
     out
 }
 
-fn write_paragraph(out: &mut String, runs: &[&Run]) {
-    let runs: Vec<&Run> = runs.iter().copied().filter(|r| !r.text.is_empty()).collect();
+fn write_paragraph(out: &mut String, all: &[&Run]) {
+    let runs: Vec<&Run> = all.iter().copied().filter(|r| !r.text.is_empty()).collect();
+    // A paragraph with no text still carries the style it was given.
+    if let (true, Some(empty)) = (runs.is_empty(), all.first()) {
+        let decls = declarations(&empty.style, true);
+        out.push_str("<p");
+        if !decls.is_empty() {
+            out.push_str(" style=\"");
+            escape(out, &decls, true);
+            out.push('"');
+        }
+        out.push_str("></p>");
+        return;
+    }
     let shared = runs.first().and_then(|r| r.style.align).filter(|a| runs.iter().all(|r| r.style.align == Some(*a)));
     out.push_str("<p");
     if let Some(a) = shared {

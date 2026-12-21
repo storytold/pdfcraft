@@ -58,7 +58,8 @@ pub fn restyle(runs: &[Run], text: &str) -> Option<Vec<Run>> {
     let suffix = old.iter().rev().zip(new.iter().rev()).take(room).take_while(|((a, _), b)| a == *b).count();
     // Typed text takes the style before it; at a paragraph's start, that paragraph's.
     let before = prefix.checked_sub(1).and_then(|i| old.get(i)).filter(|(c, _)| *c != '\n');
-    let inserted = before.or_else(|| old.get(prefix)).or_else(|| old.last()).map(|(_, s)| *s);
+    // With no character at all, the value's last (empty) run still carries a style.
+    let inserted = before.or_else(|| old.get(prefix)).or_else(|| old.last()).map(|(_, s)| *s).or_else(|| runs.len().checked_sub(1));
     let tail_start = new.len().saturating_sub(suffix);
     let old_tail_start = old.len().saturating_sub(suffix);
     let style_at = |i: usize| -> Option<usize> {
@@ -133,9 +134,22 @@ pub(crate) fn rv_after(doc: &Document, f: &Field, given: Option<&str>, text: &st
         None => field_rich_value(doc, f).map(|r| (r.rv, false)),
     };
     let Some((rv, is_given)) = source else { return RvWrite::Remove };
+    // XML cannot hold these characters, so the `/RV` could not say what `/V` does.
+    if text.chars().any(xml_forbidden) {
+        return RvWrite::Remove;
+    }
     let Ok(runs) = parse(&rv, None) else { return RvWrite::Remove };
     if normalise_breaks(&flat_text(&runs, FlatText::ParagraphLines)) == normalise_breaks(text) {
         return if is_given { RvWrite::Set(rv) } else { RvWrite::Keep };
     }
-    restyle(&runs, text).map_or(RvWrite::Remove, |runs| RvWrite::Set(to_xhtml(&runs)))
+    match restyle(&runs, text).map(|runs| to_xhtml(&runs)) {
+        // A value the reader would refuse is no rich value.
+        Some(xhtml) if xhtml.len() <= MAX_RICH_BYTES => RvWrite::Set(xhtml),
+        _ => RvWrite::Remove,
+    }
+}
+
+/// A character XML 1.0 does not allow, even as a character reference.
+fn xml_forbidden(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
 }

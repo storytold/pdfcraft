@@ -9079,3 +9079,107 @@ fn a_huge_tiny_rich_value_draws_bounded() {
     let shown = rich_drawn(&doc, text.trim_end());
     assert!(shown.len() < text.len() * 4, "{}", shown.len());
 }
+
+/// A run that sets no weight or slant keeps the face its family names; one that sets them wins.
+#[test]
+fn a_run_keeps_the_face_its_family_names() {
+    let rv = format!(
+        "/RV (<body {XHTML}><p><span style=\"font-family:Helvetica-Bold\">a</span><span style=\"font-family:Helvetica-Bold;font-weight:normal\">b</span></p></body>)"
+    );
+    let doc = rich_form(&["/Rect [0 0 400 30]", &rv]);
+    let shown = rich_drawn(&doc, "ab");
+    assert!(shown.contains("/HelveticaBold ") && shown.contains("/Helvetica "), "{shown}");
+}
+
+/// A word wider than a multiline field is split between characters rather than clipped.
+#[test]
+fn an_oversized_word_wraps_between_characters() {
+    let rv = format!("/RV (<body {XHTML}><p>WWWWWWWWWWWWWWWWWWWWWWWW</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 60 200] /Ff 4096", &rv]);
+    let mut ys: Vec<f64> = text_origins(&rich_drawn(&doc, "WWWWWWWWWWWWWWWWWWWWWWWW")).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert!(ys.len() > 2, "{ys:?}");
+}
+
+/// Text raised out of the widget is an overflow, as text too big for it is.
+#[test]
+fn raised_text_outside_the_widget_overflows() {
+    let rv = format!("/RV (<body {XHTML}><p><span style=\"vertical-align:300pt\">x</span></p></body>)");
+    let doc = rich_form(&["/Rect [0 0 400 30] /V (x)", &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    assert!(appearance::value_overflow(&doc, f, &f.widgets[0]).is_some());
+}
+
+/// A line under a large one clears its descenders.
+#[test]
+fn a_small_line_clears_the_large_line_above() {
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:100pt\">A</p><p style=\"font-size:10pt\">B</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 400 400] /Ff 4096", &rv]);
+    let ys: Vec<f64> = text_origins(&rich_drawn(&doc, "A\nB")).iter().map(|o| o.1).collect();
+    assert!(ys.len() == 2 && ys[0] - ys[1] > 25.0, "{ys:?}");
+}
+
+/// A plain edit with characters XML cannot hold leaves no `/RV` that disagrees with `/V`.
+#[test]
+fn a_plain_edit_with_xml_forbidden_characters_drops_the_rich_value() {
+    let rv = format!("/RV (<body {XHTML}><p><b>abc</b></p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /V (abc)", &rv]);
+    set_value(&mut doc, "r", &FieldValue::Text("a\u{1}bc".into())).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none());
+    assert_eq!(field(&all, "r").value, ["a\u{1}bc"]);
+}
+
+/// A plain edit whose rich value would pass the reader's limit drops it instead of keeping one
+/// that cannot be read back.
+#[test]
+fn a_plain_edit_too_big_for_a_rich_value_drops_it() {
+    let rv = format!("/RV (<body {XHTML}><p><b>abc</b></p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /V (abc)", &rv]);
+    set_value(&mut doc, "r", &FieldValue::Text("&".repeat(210_000))).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none());
+}
+
+/// A twin with its own default style takes the source's absence of one.
+#[test]
+fn a_twin_loses_a_default_style_the_source_lacks() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /Rect [50 700 300 730] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /DS (font-size:30pt) /Rect [50 600 300 630] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "dup", &FieldValue::Rich(format!("<body {XHTML}><p>a</p></body>"))).unwrap();
+    let twin = doc.get(pdfcraft_cos::ObjRef::new(7, 0)).as_dict().cloned().unwrap();
+    assert!(twin.get(b"DS").is_none());
+}
+
+/// A flag a Validate script sets while a plain field is filled with a rich value is kept beside
+/// the RichText flag.
+#[test]
+fn a_rich_fill_keeps_the_flags_a_script_set() {
+    struct Lock;
+    impl Scripts for Lock {
+        fn run(&mut self, _event: FieldEvent, _script: &str, _target: &Field, value: &str, _fields: &[Field], _doc: &Document) -> ScriptResult {
+            ScriptResult {
+                rc: true,
+                value: value.into(),
+                value_set: false,
+                changes: vec![FieldChange { name: "name".into(), read_only: Some(true), ..Default::default() }],
+                message: None,
+            }
+        }
+    }
+    let mut doc = fixture();
+    set_field_script(&mut doc, "name", "validate", Some("lock")).unwrap();
+    set_value_with(&mut doc, "name", &FieldValue::Rich(format!("<body {XHTML}><p>Ada</p></body>")), &mut Lock).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "name");
+    assert!(f.has(flags::RICH_TEXT) && f.read_only(), "{:#x}", f.flags);
+}

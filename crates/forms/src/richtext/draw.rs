@@ -48,6 +48,9 @@ const MAX_BLANK_LINES: usize = 4096;
 const MIN_SIZE: f64 = 0.5;
 /// Line spacing, as a multiple of the line's largest size, as plain text fields are drawn.
 const LEADING: f64 = 1.15;
+/// How far glyphs reach below the baseline and above it, in multiples of the size.
+const DESCENT: f64 = 0.207;
+const ASCENT: f64 = 0.718;
 
 /// Draw text field `f` from its rich value when that value says `text` (the same words; line
 /// breaks and spacing aside) and every character is one the standard fonts hold. `None` draws
@@ -127,8 +130,10 @@ impl Fallback {
                 (family_of(&own.family).or(self.da_face)?, own.size_pt.unwrap_or(self.da_size), own.color.map_or_else(|| self.da_color.clone(), rgb))
             }
         };
-        let bold = style.weight.is_some_and(|w| w >= 600);
-        let italic = style.italic == Some(true);
+        // What the run leaves unset stays as the chosen face has it.
+        let (face_bold, face_italic) = face_traits(face);
+        let bold = style.weight.map_or(face_bold, |w| w >= 600);
+        let italic = style.italic.unwrap_or(face_italic);
         Some(Span {
             text: run.text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect(),
             face: styled(face, bold, italic),
@@ -199,6 +204,17 @@ fn text_face(face: Std14) -> Option<Std14> {
     (!matches!(face, Std14::Symbol | Std14::ZapfDingbats)).then_some(face)
 }
 
+/// Whether `face` is a bold member of its family, and whether an oblique or italic one.
+fn face_traits(face: Std14) -> (bool, bool) {
+    use Std14::{
+        CourierBold, CourierBoldOblique, CourierOblique, HelveticaBold, HelveticaBoldOblique, HelveticaOblique, TimesBold, TimesBoldItalic,
+        TimesItalic,
+    };
+    let bold = matches!(face, HelveticaBold | HelveticaBoldOblique | TimesBold | TimesBoldItalic | CourierBold | CourierBoldOblique);
+    let italic = matches!(face, HelveticaOblique | HelveticaBoldOblique | TimesItalic | TimesBoldItalic | CourierOblique | CourierBoldOblique);
+    (bold, italic)
+}
+
 /// `face`'s family in the wanted weight and slant.
 fn styled(face: Std14, bold: bool, italic: bool) -> Std14 {
     use Std14::{
@@ -242,6 +258,15 @@ impl Line {
 
     fn size(&self, spans: &[Span]) -> f64 {
         self.pieces.iter().filter_map(|(i, _)| spans.get(*i).map(|s| s.size)).fold(self.blank_size, f64::max)
+    }
+
+    /// How far the line's glyphs reach above and below its baseline, text rise included.
+    fn extent(&self, spans: &[Span]) -> (f64, f64) {
+        let blank = self.blank_size;
+        self.pieces
+            .iter()
+            .filter_map(|(i, _)| spans.get(*i))
+            .fold((ASCENT * blank, -DESCENT * blank), |(top, bottom), s| (top.max(s.rise + ASCENT * s.size), bottom.min(s.rise - DESCENT * s.size)))
     }
 
     fn push(&mut self, spans: &[Span], span: usize, text: &str) {
@@ -309,9 +334,18 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
                 continue;
             }
             if !blank && l.texted && l.width + s.width(word) > width + 0.01 {
-                l.trim_end(spans);
-                let paragraph = l.paragraph;
-                lines.push(std::mem::replace(l, Line { paragraph, continued: true, ..Line::default() }));
+                break_line(&mut lines, l, spans);
+            }
+            if !blank && s.width(word) > width + 0.01 {
+                // A word wider than the line is split between characters.
+                for ch in word.chars() {
+                    let piece = ch.to_string();
+                    if l.texted && l.width + s.width(&piece) > width + 0.01 {
+                        break_line(&mut lines, l, spans);
+                    }
+                    l.push(spans, i, &piece);
+                }
+                continue;
             }
             l.push(spans, i, word);
         }
@@ -321,6 +355,13 @@ fn wrap(spans: &[Span], width: f64) -> Vec<Line> {
         lines.push(done);
     }
     lines
+}
+
+/// Finish line `l` and start the next one of its paragraph.
+fn break_line(lines: &mut Vec<Line>, l: &mut Line, spans: &[Span]) {
+    l.trim_end(spans);
+    let paragraph = l.paragraph;
+    lines.push(std::mem::replace(l, Line { paragraph, continued: true, ..Line::default() }));
 }
 
 /// `text` as alternating runs of spaces and of other characters.
@@ -348,25 +389,30 @@ fn emit(spans: &[Span], lines: &[Line], area: &Area, inner_w: f64, multiline: bo
     let mut overflow = None;
     let mut room = 0usize;
     let first = lines.first().map_or(0.0, |l| l.size(spans));
+    let first_extent = lines.first().map_or((0.0, 0.0), |l| l.extent(spans));
     let mut y = if multiline {
         area.height - area.pad - 0.85 * first
     } else {
-        let ink = 0.925 * first;
+        let ink = first_extent.0 - first_extent.1;
         let room_h = area.height - 2.0 * area.border;
         if ink > room_h + 0.01 {
             overflow = Some(Overflow::High { height: ink, room: room_h, size: first });
         }
-        (area.height - ink) / 2.0 + 0.207 * first
+        (area.height - ink) / 2.0 - first_extent.1
     };
+    let mut prev_size = first;
     for (n, line) in lines.iter().enumerate() {
         let size = line.size(spans);
         if n > 0 {
-            y -= size * LEADING;
+            // From the line above's descent to this line's ascent, plus the leading.
+            y -= size * (LEADING - DESCENT) + prev_size * DESCENT;
         }
+        prev_size = size;
         if y < -size {
             break;
         }
-        if y - 0.207 * size >= area.border - 0.01 {
+        let (top, bottom) = line.extent(spans);
+        if y + bottom >= area.border - 0.01 && (!multiline || y + top <= area.height + 0.01) {
             room = room.saturating_add(1);
         }
         let lw = line.width;

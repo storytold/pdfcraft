@@ -25,6 +25,9 @@ pub const MAX_RICH_DEPTH: usize = 32;
 pub const MAX_RICH_BYTES: usize = 1 << 20;
 /// The most runs one rich value may hold; more is refused, so drawing it stays bounded.
 pub const MAX_RICH_RUNS: usize = 4096;
+/// The most bytes of `font-family` names the runs of one rich value may hold between them, each run
+/// holding its own copy of the style it inherits.
+pub const MAX_RICH_STYLE_BYTES: usize = 1 << 20;
 /// The most entries [`RichText::ignored`] keeps.
 const MAX_IGNORED: usize = 64;
 
@@ -113,6 +116,8 @@ pub enum RichTextError {
     TooLarge { len: usize, limit: usize },
     #[error("the rich text value has more than {limit} styled runs")]
     TooManyRuns { limit: usize },
+    #[error("the rich text value's runs hold more than {limit} bytes of font names between them")]
+    StyleTooLarge { limit: usize },
 }
 
 /// A parsed rich value: its runs, and the markup and properties read but not modelled.
@@ -148,8 +153,12 @@ pub fn parse_noting(rv: &str, ds: Option<&str>) -> Result<RichText, RichTextErro
         return Err(RichTextError::RootNotBody { found: root.name.clone() });
     }
     let mut ignored = Vec::new();
-    let base = ds.map(|d| parse_declarations(d, &mut ignored)).unwrap_or_default();
-    let mut w = Walk { paragraph: 0, started: false, last_p_style: base.clone(), runs: Vec::new(), ignored };
+    let mut base = ds.map(|d| parse_declarations(d, &mut ignored)).unwrap_or_default();
+    // The root's own `style` sits between the defaults and everything inside it.
+    if let Some(decl) = root.attr("style") {
+        base.overlay(&parse_declarations(decl, &mut ignored));
+    }
+    let mut w = Walk { paragraph: 0, started: false, last_p_style: base.clone(), runs: Vec::new(), style_bytes: 0, ignored };
     w.walk(&root, &base, 0)?;
     let last_text = w.runs.iter().rev().find(|r| !r.text.is_empty());
     let trailing_blank = w.started && last_text.is_none_or(|r| r.paragraph < w.paragraph);
@@ -176,6 +185,8 @@ struct Walk {
     started: bool,
     last_p_style: Style,
     runs: Vec<Run>,
+    /// The `font-family` bytes of the runs so far.
+    style_bytes: usize,
     ignored: Vec<String>,
 }
 
@@ -193,6 +204,11 @@ impl Walk {
                     self.started = true;
                     if self.runs.len() >= MAX_RICH_RUNS {
                         return Err(RichTextError::TooManyRuns { limit: MAX_RICH_RUNS });
+                    }
+                    let family_bytes: usize = inherited.family.iter().map(String::len).sum();
+                    self.style_bytes = self.style_bytes.saturating_add(family_bytes);
+                    if self.style_bytes > MAX_RICH_STYLE_BYTES {
+                        return Err(RichTextError::StyleTooLarge { limit: MAX_RICH_STYLE_BYTES });
                     }
                     self.runs.push(Run { text: t.clone(), style: inherited.clone(), paragraph: self.paragraph });
                 }
