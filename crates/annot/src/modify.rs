@@ -82,9 +82,10 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
         (col[1].clamp(0.0, 1.0) * 255.0).round() as u8,
         (col[2].clamp(0.0, 1.0) * 255.0).round() as u8
     );
-    let align = match d.get(b"Q").and_then(Object::as_int) {
-        Some(1) => "center",
-        Some(2) => "right",
+    let q = d.get(b"Q").and_then(Object::as_int).unwrap_or(0);
+    let align = match q {
+        1 => "center",
+        2 => "right",
         _ => "left",
     };
     // XML 1.0 has no way to write the C0 controls other than tab, LF and CR, or U+FFFE and U+FFFF,
@@ -104,7 +105,23 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
         }
         out
     };
-    let body: String = text.split('\n').map(|line| format!("<p dir=\"ltr\">{}</p>", esc(line.trim_end_matches('\r')))).collect();
+    // Text the Arabic and Hebrew writer draws has the paragraphs that writer gives it (CR, LF, a
+    // CRLF pair once, U+2029), each with its own direction. Any other text has the rich text
+    // it always had.
+    let shaped = pdfcraft_fonts::appearance_text::has_shaped_text(&text) && pdfcraft_fonts::appearance_text::can_shape(&text);
+    let body: String = if shaped {
+        text.replace("\r\n", "\n")
+            .split(['\r', '\n', '\u{0085}', '\u{2029}'])
+            .map(|line| {
+                let rtl = pdfcraft_fonts::appearance_text::paragraph_rtl(line);
+                let direction = if rtl { "rtl" } else { "ltr" };
+                let paragraph_style = if q == 0 && rtl { " style=\"text-align:right\"" } else { "" };
+                format!("<p dir=\"{direction}\"{paragraph_style}>{}</p>", esc(line))
+            })
+            .collect()
+    } else {
+        text.split('\n').map(|line| format!("<p dir=\"ltr\">{}</p>", esc(line.trim_end_matches('\r')))).collect()
+    };
     let style = format!(
         "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family};font-stretch:normal",
         n(size)
@@ -343,9 +360,13 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         // `draw_appearance`). A circle snug around its text stays snug around the new text; one
         // made larger by hand keeps its size, only growing for more lines.
         let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, text, false) };
-        match fit {
-            Some(rect) => apply_text_box(doc, r, rect, meta, true)?,
-            None => draw_appearance(doc, r)?,
+        let result = match fit {
+            Some(rect) => apply_text_box(doc, r, rect, meta, true),
+            None => draw_appearance(doc, r),
+        };
+        if let Err(error) = result {
+            doc.set(r, Object::Dict(before));
+            return Err(error);
         }
     }
     Ok(())
@@ -380,12 +401,21 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let w = if w.is_finite() && w >= 1.0 {
         w
     } else {
-        // No usable old width: fall back to the creation-time width (at most 300 pt).
-        let longest = text.lines().map(|l| measure(l, size)).fold(0.0, f64::max);
+        // No usable old width: fall back to the creation-time width (at most 300 pt). Arabic and
+        // Hebrew are measured as the shaped writer draws them, not as placeholder widths.
+        let longest = shaped_text_box(text)
+            .then(|| pdfcraft_fonts::appearance_text::wrap_with_latin(text, size, f64::MAX, face).ok())
+            .flatten()
+            .map_or_else(|| text.lines().map(|l| measure(l, size)).fold(0.0, f64::max), |lines| lines.iter().map(|l| l.width).fold(0.0, f64::max));
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
-    let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
-    let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
+    let width = (w - 2.0 * pad).max(1.0);
+    let text_height = if shaped_text_box(text) {
+        pdfcraft_fonts::appearance_text::height(&pdfcraft_fonts::appearance_text::wrap_with_latin(text, size, width, face).ok()?, size)
+    } else {
+        appearance::text_lines_height(&pdfcraft_fonts::wrap_with(text, size, width, measure), size)
+    };
+    let h = text_height + 2.0 * pad + 2.0;
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
         // A callout has no `/TextBox`: its current text box (`/Rect` less `/RD`) is the floor.
@@ -399,6 +429,11 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
         270 => [right - h, top - w, right, top],
         _ => [left, top - h, left + w, top],
     })
+}
+
+/// Whether a text box's appearance draws `text` with the Arabic and Hebrew writer.
+fn shaped_text_box(text: &str) -> bool {
+    pdfcraft_fonts::appearance_text::has_shaped_text(text) && pdfcraft_fonts::appearance_text::can_shape(text)
 }
 
 /// Reply to a comment; returns the reply's index in the page's `/Annots`.
@@ -772,6 +807,12 @@ pub(crate) fn circle_text_style(doc: &Document, d: &Dict, shape: BorderShape) ->
 /// appearance lays the text out `wrap` wide.
 fn text_extent(d: &Dict, wrap: f64, TextStyle { face, size, .. }: TextStyle) -> [f64; 2] {
     let text = d.get(b"Contents").and_then(|o| o.as_string()).map(PdfString::to_text).unwrap_or_default();
+    // Arabic and Hebrew are measured on the lines their writer draws, in the box's face.
+    if shaped_text_box(&text)
+        && let Ok(lines) = pdfcraft_fonts::appearance_text::wrap_with_latin(&text, size, wrap.max(1.0), face)
+    {
+        return [lines.iter().map(|line| line.width).fold(0.0, f64::max), pdfcraft_fonts::appearance_text::height(&lines, size)];
+    }
     let measure = |s: &str, size| appearance::text_width_in(face, s, size);
     let lines = pdfcraft_fonts::wrap_with(&text, size, wrap.max(1.0), measure);
     let widest = lines.iter().map(|line| measure(line, size)).fold(0.0, f64::max);

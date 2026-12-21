@@ -299,6 +299,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 - **2026-11-18 (M7, #7687):** PDF-page watermarks clip the source CropBox to MediaBox before sizing and rotating the imported form. Synthetic geometry and save/reopen render regressions cover oversized and partially overlapping crops; estimates unchanged.
 
+- **2026-11-18 (M5, #4085):** Text boxes, callouts and Fill & Sign text draw Arabic and Hebrew shaped, joined and in reading order from the craft-fonts faces, with Latin words and digits in place; contents, copied text and flattened page text stay in typing order through save and reopen. Fill & Sign boxes are sized by the shaped width and ink height, and a right-to-left paragraph starts at the right edge under default quadding. Form fields, Add text and Edit text are unchanged here. Estimates unchanged.
 - **2026-11-23 (M12, #7459):** Tag listings read table Summary and header-cell Scope from direct attributes first, then from classes in their declared order. A headless regression covers both properties and direct-attribute precedence.
 - **2026-11-20 (M3, #7951):** Pinned folders update while Home is idle. Home schedules its next refresh at the existing rescan deadline, and scans still run on a worker thread.
 
