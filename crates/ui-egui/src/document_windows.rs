@@ -97,6 +97,7 @@ impl PdfCraftApp {
     fn rehome(&mut self, i: usize, id: u64, place: Place) {
         let view = &mut self.views[i];
         let group = view.group.take();
+        view.pane.shown_seq = 0;
         view.pane.window = id;
         view.pane.place = place;
         view.pane.placed = true;
@@ -108,6 +109,9 @@ impl PdfCraftApp {
 
     pub(crate) fn receive_tab(&mut self, key: u64, place: Place, before: Option<u64>) {
         let Some(i) = self.tab_with_key(key) else { return };
+        if place == Place::Second && self.panes.split.is_none() {
+            self.panes.split = Some(crate::panes::Split::new(false));
+        }
         let tabs = self.tabs_in(place);
         let to = before.and_then(|k| tabs.iter().position(|&n| self.views[n].pane.key == k)).unwrap_or(tabs.len());
         self.rehome(i, self.windows.live, place);
@@ -265,6 +269,10 @@ mod tests {
         app.unsplit();
         assert_eq!(app.active_key(), Some(second));
         assert_eq!(app.tabs_in(Place::Main), [2]);
+        app.receive_tab(third, Place::Second, None);
+        app.settle_panes(&ctx);
+        assert!(app.panes.split.is_some());
+        assert_eq!(app.pane_front(Place::Second), app.tab_with_key(third));
     }
 
     #[test]

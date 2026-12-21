@@ -68,7 +68,7 @@ pub struct Split {
 }
 
 impl Split {
-    fn new(down: bool) -> Self {
+    pub(crate) fn new(down: bool) -> Self {
         Self { down, fraction: 0.5 }
     }
 }
@@ -530,6 +530,14 @@ pub(crate) fn page_area(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         for document in drop.documents {
             let StripTab::View(key) = document else { continue };
             let Some(index) = app.tab_with_key(key) else { continue };
+            if app.views[index].pane.window != app.windows.live {
+                match drop.target {
+                    TabDropTarget::Pane(0) => app.receive_tab(key, Place::Main, None),
+                    TabDropTarget::Pane(_) | TabDropTarget::SplitEnd => app.receive_tab(key, Place::Second, None),
+                    _ => {}
+                }
+                continue;
+            }
             match drop.target {
                 TabDropTarget::Pane(pane) => {
                     let place = if pane == 0 { Place::Main } else { Place::Second };
