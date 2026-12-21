@@ -243,6 +243,17 @@ fn letters_winansi_lacks_in_form_text_are_drawn_instead_of_question_marks() {
     let report = render_into(&mut doc).unwrap();
     let warning = undrawn(&report.warnings).expect("Chinese, which no bundled face draws, is reported");
     assert!(warning.contains("U+4E2D"), "the first undrawable character is the Chinese one, not ř: {warning}");
+
+    // Thai in the same span: with a Thai face both are shaped. Without one (a build without the
+    // craft-fonts input) the span is shaped again without Thai, so ř still comes from the bundled
+    // face and only the Thai can be reported.
+    let mut doc = Document::open(Arc::new(shell(&xdp(r#"<draw w="7in" h="0.3in"><value><text>ไทย Příjmení</text></value></draw>"#)))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let ops = page_ops(&doc);
+    assert!(!ops.contains("P?"), "ř is drawn beside Thai: {ops}");
+    if let Some(warning) = undrawn(&report.warnings) {
+        assert!(warning.contains("U+0E44"), "only the Thai can be undrawable: {warning}");
+    }
 }
 
 /// Romanian, Polish and Czech letters in a dynamic form's text extract back from the written page
