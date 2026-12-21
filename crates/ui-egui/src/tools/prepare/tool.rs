@@ -78,10 +78,22 @@ pub(crate) fn field_press(session: &mut PageSession, form: &[FormField], press: 
         }
         PointerButton::Primary if matches!(press.phase, PressPhase::Down { .. }) => {
             let extend = press.mods.shift || press.mods.cmd;
-            session.prepare.select((f.name.clone(), widget), extend);
+            let key = (f.name.clone(), widget);
+            // A press on one of several selected fields keeps them selected, so a drag that follows
+            // moves them all (#10690); a click without a drag selects it alone on release.
+            let in_group = !session.prepare.also.is_empty() && session.prepare.contains(&key);
+            if extend || !in_group {
+                session.prepare.select(key, extend);
+            }
             // The `Down` of a second primary press: the one double press, as `PressState::double_pressed` reads it.
             if start.clicks >= 2 && !extend {
                 session.prepare.outcome.properties = true;
+            }
+        }
+        PointerButton::Primary if matches!(press.phase, PressPhase::Release { click: true, .. }) => {
+            let key = (f.name.clone(), widget);
+            if !(press.mods.shift || press.mods.cmd) && !session.prepare.also.is_empty() && session.prepare.contains(&key) {
+                session.prepare.select(key, false);
             }
         }
         _ => {}
@@ -184,32 +196,66 @@ impl<'a> PrepareTool<'a> {
         self.prepare.outcome.placed = true;
     }
 
-    fn finish_move(&mut self, page: usize, offset: craft::behavior::kurbo::Vec2, widget: (String, usize)) {
+    /// The selected widgets, the anchor first.
+    fn selection(&self) -> Vec<(String, usize)> {
+        self.prepare.selected.iter().chain(self.prepare.also.iter()).cloned().collect()
+    }
+
+    /// The edit that moves each of `keys` by `by` screen points: a widget on a page shown this pass by its own
+    /// transform, one on a page that isn't by the user-space offset `user_by` the first one moved. Several fields
+    /// are one undo step (#10690).
+    fn move_edit(&self, keys: &[(String, usize)], by: Vec2) -> Option<Edit> {
+        let mut user_by: Option<[f64; 2]> = None;
+        let mut moved = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some((page, w)) = widget_of(self.form, key) else { continue };
+            let rect = match (transform_of(self.xforms, page), user_by) {
+                (Some(xf), _) => {
+                    let user = user_rect(&xf, self.info, page, screen_rect(&xf, self.info, page, w.rect).translate(by));
+                    user_by.get_or_insert([user[0] - w.rect[0], user[1] - w.rect[1]]);
+                    user
+                }
+                (None, Some([dx, dy])) => [w.rect[0] + dx, w.rect[1] + dy, w.rect[2] + dx, w.rect[3] + dy],
+                (None, None) => continue,
+            };
+            moved.push((key.clone(), rect));
+        }
+        let mut edits: Vec<Edit> = moved
+            .into_iter()
+            .map(|((name, wi), rect)| Edit::SetFieldProps { name, props: Box::new(FieldProps { rect: Some((wi, rect)), ..Default::default() }) })
+            .collect();
+        match edits.len() {
+            0 => None,
+            1 => edits.pop(),
+            _ => Some(Edit::Batch { label: "Move fields".into(), edits }),
+        }
+    }
+
+    fn finish_move(&mut self, offset: craft::behavior::kurbo::Vec2, widget: (String, usize)) {
         // A move under a point changes nothing.
         if offset.hypot() < 1.0 {
             return;
         }
-        let Some((_, rect)) = widget_rect(self.xforms, self.info, self.form, &widget) else { return };
-        let Some(xf) = transform_of(self.xforms, page) else { return };
-        let moved = rect.translate(vec2(offset.x as f32, offset.y as f32));
-        let user = user_rect(&xf, self.info, page, moved);
-        let (name, wi) = widget;
-        self.prepare.outcome.edit = Some(Edit::SetFieldProps { name, props: Box::new(FieldProps { rect: Some((wi, user)), ..Default::default() }) });
+        // The dragged field and every field selected with it.
+        let mut keys = self.selection();
+        if !keys.contains(&widget) {
+            keys = vec![widget];
+        }
+        self.prepare.outcome.edit = self.move_edit(&keys, vec2(offset.x as f32, offset.y as f32));
     }
 
-    /// An arrow moves the selected field a point the way it points on screen, Shift and an arrow ten points, whatever
+    /// An arrow moves the selected fields a point the way it points on screen, Shift and an arrow ten points, whatever
     /// the zoom; one press is one edit. Whether there was a field to move.
     fn nudge(&mut self, direction: Vec2, shift: bool) -> bool {
         let Some(key) = self.prepare.selected.clone() else { return false };
-        let Some((page, rect)) = widget_rect(self.xforms, self.info, self.form, &key) else { return false };
+        let Some((page, _)) = widget_rect(self.xforms, self.info, self.form, &key) else { return false };
         let Some(xf) = transform_of(self.xforms, page) else { return false };
         // Screen points per page point: the page's width on screen over its width as turned.
         let across = if xf.rot % 180 == 90 { xf.ph } else { xf.pw };
         let zoom = xf.rect.width() / across.max(1.0);
         let step = if shift { 10.0 } else { 1.0 };
-        let user = user_rect(&xf, self.info, page, rect.translate(direction * step * zoom));
-        let (name, wi) = key;
-        self.prepare.outcome.edit = Some(Edit::SetFieldProps { name, props: Box::new(FieldProps { rect: Some((wi, user)), ..Default::default() }) });
+        let keys = self.selection();
+        self.prepare.outcome.edit = self.move_edit(&keys, direction * step * zoom);
         true
     }
 
@@ -234,9 +280,11 @@ impl CanvasTool for PrepareTool<'_> {
             return ToolAction::Claimed;
         }
         // A drag that began on a field part moves the field the part's press selected.
-        let on_selected = self.prepare.selected.clone().filter(|key| {
-            widget_rect(self.xforms, self.info, self.form, key).is_some_and(|(page, r)| page == placed.page && r.contains(pointer.pos))
-        });
+        // Any selected field: a drag from one of several moves them all (#10690).
+        let on_selected = self
+            .selection()
+            .into_iter()
+            .find(|key| widget_rect(self.xforms, self.info, self.form, key).is_some_and(|(page, r)| page == placed.page && r.contains(pointer.pos)));
         if let Some(widget) = on_selected {
             let slop = f64::from(cx.slop);
             let gesture = MoveGesture::press(&ConstrainStyle::new(slop, slop), point(pointer.pos), pointer.mods, Directions::Four);
@@ -274,9 +322,9 @@ impl CanvasTool for PrepareTool<'_> {
                 marquee.update(pointer.pos);
                 self.finish_marquee(marquee);
             }
-            Gesture::Move { page, gesture, widget } => {
+            Gesture::Move { gesture, widget, .. } => {
                 let value = gesture.release(point(pointer.pos), pointer.mods, 1.0);
-                self.finish_move(page, value.delta, widget);
+                self.finish_move(value.delta, widget);
             }
         }
     }
@@ -434,18 +482,20 @@ impl PrepareOverlay {
     ) -> Option<Self> {
         let xf = transform_of(xforms, page)?;
         let prep: &PrepareView = &session.prepare;
+        // The dragged field and the fields selected with it move together (#10690).
         let moving = match &prep.gesture {
-            Gesture::Move { page: p, gesture, widget } if *p == page => {
+            Gesture::Move { gesture, widget, .. } => {
                 let d = gesture.value().delta;
-                Some((widget.clone(), vec2(d.x as f32, d.y as f32)))
+                let keys: Vec<(String, usize)> =
+                    if prep.contains(widget) { prep.selected.iter().chain(prep.also.iter()).cloned().collect() } else { vec![widget.clone()] };
+                Some((keys, vec2(d.x as f32, d.y as f32)))
             }
             _ => None,
         };
         let shown = |f: &FormField, wi: usize, w: &pdfcraft_engine::FormWidget| {
             let mut rect = screen_rect(&xf, info, page, w.rect);
-            if let Some((key, by)) = &moving
-                && key.0 == f.name
-                && key.1 == wi
+            if let Some((keys, by)) = &moving
+                && keys.iter().any(|key| key.0 == f.name && key.1 == wi)
             {
                 rect = rect.translate(*by);
             }

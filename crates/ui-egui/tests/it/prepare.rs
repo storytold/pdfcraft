@@ -2336,3 +2336,95 @@ fn a_paste_on_a_turned_page_moves_right_and_down_as_shown() {
     let moved = [b[0] - a[0], b[1] - a[1]];
     assert!((moved[0] + 18.0).abs() < 0.01 && (moved[1] - 18.0).abs() < 0.01, "{moved:?}");
 }
+
+/// A blank page with check boxes `first` and `second` and the text field `text`, preparing a form,
+/// with `first` and then `second` (Shift-click) selected.
+fn two_selected() -> Harness<'static, PdfCraftApp> {
+    use egui::{Event, Modifiers, PointerButton};
+    use pdfcraft_engine::{Edit, NewField, Session};
+
+    let mut session = Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 1).unwrap();
+    let id = session.open("move.pdf", None, bytes, None).unwrap();
+    for (name, rect, kind) in [
+        ("first", [40.0, 290.0, 54.0, 304.0], NewField::CheckBox),
+        ("second", [90.0, 290.0, 104.0, 304.0], NewField::CheckBox),
+        ("text", [40.0, 230.0, 230.0, 254.0], NewField::Text { multiline: false }),
+    ] {
+        session.apply(id, Edit::AddField { name: Some(name.into()), page: 0, rect, kind }).unwrap();
+    }
+    let mut h = harness_with("move.pdf", session.save_bytes(id).unwrap().as_ref().clone());
+    assert!(h.execute("form.prepare"));
+    h.run_steps(3);
+    for (x, modifiers) in [(47.0, Modifiers::NONE), (97.0, Modifiers::SHIFT)] {
+        let pos = at(&h, x, 103.0);
+        h.event(Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "two fields selected");
+    h
+}
+
+fn x_of(h: &Harness<'static, PdfCraftApp>, name: &str) -> f64 {
+    rect_of(h, name)[0]
+}
+
+/// #10690: dragging one of several selected fields moves them all by the same offset, as one undo
+/// step, and keeps them selected; an unselected field stays put.
+#[test]
+fn dragging_one_of_several_selected_fields_moves_them_all() {
+    let mut h = two_selected();
+    let (first, second, text) = (x_of(&h, "first"), x_of(&h, "second"), x_of(&h, "text"));
+    // Drag the second (not the anchor) 20 pt right.
+    let c = at(&h, 97.0, 103.0);
+    let d = c + egui::vec2(at(&h, 20.0, 0.0).x - at(&h, 0.0, 0.0).x, 0.0);
+    drag(&mut h, c, d);
+    assert!((x_of(&h, "first") - first - 20.0).abs() < 1.5, "the anchor moved with it: {first} → {}", x_of(&h, "first"));
+    assert!((x_of(&h, "second") - second - 20.0).abs() < 1.5, "the dragged field moved: {second} → {}", x_of(&h, "second"));
+    assert_eq!(x_of(&h, "text"), text, "an unselected field stays put");
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "both stay selected");
+    assert_eq!(undo_label(&h).as_deref(), Some("Move fields"), "one undo step");
+    // Undo puts both back.
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first).abs() < 1e-6 && (x_of(&h, "second") - second).abs() < 1e-6);
+}
+
+/// #10690: an arrow nudges every selected field, one point (Shift: ten), as one undo step.
+#[test]
+fn an_arrow_nudges_every_selected_field() {
+    let mut h = two_selected();
+    let (first, second, text) = (x_of(&h, "first"), x_of(&h, "second"), x_of(&h, "text"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 1.0).abs() < 0.01 && (x_of(&h, "second") - second - 1.0).abs() < 0.01);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 11.0).abs() < 0.01 && (x_of(&h, "second") - second - 11.0).abs() < 0.01);
+    assert_eq!(x_of(&h, "text"), text);
+    assert_eq!(undo_label(&h).as_deref(), Some("Move fields"));
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2);
+}
+
+/// A click (no drag) on one of several selected fields still selects only that one.
+#[test]
+fn a_click_on_one_of_several_selected_fields_selects_it_alone() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = two_selected();
+    let pos = at(&h, 47.0, 103.0);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names(), ["first"]);
+}

@@ -199,6 +199,11 @@ impl PrepareView {
         names
     }
 
+    /// Whether `key` is selected: the anchor or one of the fields selected with it.
+    pub(crate) fn contains(&self, key: &(String, usize)) -> bool {
+        self.selected.as_ref() == Some(key) || self.also.contains(key)
+    }
+
     pub(crate) fn select(&mut self, key: (String, usize), extend: bool) {
         if !extend || self.selected.is_none() {
             self.selected = Some(key);
