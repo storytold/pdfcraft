@@ -770,18 +770,6 @@ pub(crate) enum FontId {
     Inline(u64),
 }
 
-/// The font object a [`super::TextLine`] starts in, for grouping the lines of one read by font.
-/// Two reads of one page number inline fonts differently, so it is no part of what a line is:
-/// two lines compare equal whatever it holds.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct LineFont(pub(crate) Option<FontId>);
-
-impl PartialEq for LineFont {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
 impl FontId {
     fn inline() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
