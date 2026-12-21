@@ -75,6 +75,14 @@ pub struct XfaEvent {
     pub keys: crate::Keys,
 }
 
+impl XfaEvent {
+    /// Both form:ready and layout:ready have the script-visible name `ready`. The internal
+    /// `layoutReady` activity still distinguishes their dispatch paths.
+    pub(crate) fn script_name(&self) -> &str {
+        if self.activity == "layoutReady" { "ready" } else { &self.activity }
+    }
+}
+
 /// About the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {

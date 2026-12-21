@@ -15,6 +15,7 @@ pub(super) mod format_text_ui;
 mod layers;
 pub(super) mod organize_panel;
 mod pages;
+pub(super) mod properties_panel;
 mod right;
 pub(super) mod search_ui;
 pub mod side_panels;
