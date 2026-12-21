@@ -186,6 +186,22 @@ fn validate_scripts_reject_with_rc_and_alert() {
 }
 
 #[test]
+fn af_merge_change_uses_utf16_selection_and_commit_state() {
+    let mut e = Event::field("Keystroke", "qty", "a𐐀bc");
+    e.change = "X".into();
+    e.will_commit = false;
+    let o = go("event.selStart=3; event.selEnd=4; AFMergeChange(event) + '|' + event.value", &e);
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("a𐐀Xc|a𐐀bc"));
+    assert_eq!(go("AFMergeChange(event)", &e).result.as_deref(), Some("Xa𐐀bc"));
+    assert_eq!(go("event.selEnd=3; event.change=''; AFMergeChange(event)", &e).result.as_deref(), Some("bc"));
+    e.will_commit = true;
+    assert_eq!(go("AFMergeChange(event)", &e).result.as_deref(), Some("a𐐀bc"));
+    let o = go("event.willCommit=false; event.selEnd=999; AFMergeChange(event)", &e);
+    assert!(o.error.as_deref().is_some_and(|s| s.contains("selection")));
+}
+
+#[test]
 fn keystroke_scripts_see_the_change() {
     let mut e = Event::field("Keystroke", "qty", "1");
     e.change = "x".into();
