@@ -158,25 +158,24 @@ fn has_smooth_grey_flux_collapse(samples: &[u8], row_len: usize, w: usize, h: us
     // Scale tile dimension to image resolution (~2.8 mm / ~8x8 px at 72 DPI) so 100-DPI small objects
     // are not diluted inside oversized fixed tiles.
     let tile_size = (w.min(h) / 75).clamp(MIN_TILE_SIZE, MAX_TILE_SIZE);
-    let th = h / tile_size;
-    let tw = w / tile_size;
+    let th = h.div_ceil(tile_size);
+    let tw = w.div_ceil(tile_size);
     if th == 0 || tw == 0 {
         return false;
     }
     let Some(grid_len) = th.checked_mul(tw) else { return false };
     let Some(row_stride_px) = w.checked_mul(n) else { return false };
 
-    let area = (tile_size * tile_size) as f64;
-    let grad_h_denom = (tile_size * tile_size.saturating_sub(1).max(1)) as f64;
-    let grad_v_denom = (tile_size.saturating_sub(1).max(1) * tile_size) as f64;
-
     let mut smooth_bad = vec![false; grid_len];
     let mut prev_row = [0u8; MAX_TILE_SIZE];
 
     for ty in 0..th {
         let y0 = ty * tile_size;
+        let tile_h = (h - y0).min(tile_size);
         for tx in 0..tw {
             let x0 = tx * tile_size;
+            let tile_w = (w - x0).min(tile_size);
+            let area = (tile_w * tile_h) as f64;
             let mut sum_lum = 0u32;
             let mut bright_after_t = 0u32;
             let mut paper_count = 0u32;
@@ -184,13 +183,13 @@ fn has_smooth_grey_flux_collapse(samples: &[u8], row_len: usize, w: usize, h: us
             let mut sum_gx = 0u32;
             let mut sum_gy = 0u32;
 
-            for dy in 0..tile_size {
+            for dy in 0..tile_h {
                 let Some(y_off) = (y0 + dy).checked_mul(row_len) else { return false };
                 let Some(row) = samples.get(y_off..).and_then(|s| s.get(..row_stride_px)) else {
                     return false;
                 };
                 let mut prev_x = 0u8;
-                for dx in 0..tile_size {
+                for dx in 0..tile_w {
                     let Some(lum) = sample_lum(row, x0 + dx, n) else { return false };
                     sum_lum += u32::from(lum);
                     if lum >= threshold {
@@ -220,9 +219,16 @@ fn has_smooth_grey_flux_collapse(samples: &[u8], row_len: usize, w: usize, h: us
             let mu_a = (f64::from(bright_after_t) * 255.0) / area;
             let bright_frac = f64::from(paper_count) / area;
             let mid_frac = f64::from(mid_count) / area;
-            let gx = f64::from(sum_gx) / grad_h_denom;
-            let gy = f64::from(sum_gy) / grad_v_denom;
-            let grad = 0.5 * (gx + gy);
+            let grad = match (tile_w > 1, tile_h > 1) {
+                (true, true) => {
+                    let gx = f64::from(sum_gx) / (tile_h * (tile_w - 1)) as f64;
+                    let gy = f64::from(sum_gy) / ((tile_h - 1) * tile_w) as f64;
+                    0.5 * (gx + gy)
+                }
+                (true, false) => f64::from(sum_gx) / (tile_w - 1) as f64,
+                (false, true) => f64::from(sum_gy) / (tile_h - 1) as f64,
+                (false, false) => 0.0,
+            };
 
             if (SMOOTH_GREY_MIN_MEAN..=SMOOTH_GREY_MAX_MEAN).contains(&mu_b)
                 && (mu_a - mu_b).abs() > MAX_TILE_FLUX_SHIFT
@@ -1137,5 +1143,72 @@ mod tests {
         let rep4 = adaptive_compress_scans(&mut doc4, AdaptiveCompressOptions::default()).unwrap();
         assert_eq!(rep4.compressed, 0);
         assert_eq!(rep4.skipped, 1);
+    }
+
+    #[test]
+    fn try_binarize_scan_preserves_smooth_grey_annotation_in_right_edge_remainder() {
+        let (w, h) = (646usize, 600usize);
+        let mut img = vec![250u8; w * h];
+        for y in 40..120 {
+            for x in 40..120 {
+                img[y * w + x] = 20;
+            }
+        }
+        assert!(try_binarize_scan(&img, w, w, h, 1).is_some(), "control text scan should binarize");
+
+        // Smooth grey annotation strictly inside the 6-px right remainder strip (x = 640..646).
+        for y in 100..160 {
+            for x in 640..w {
+                img[y * w + x] = 115;
+            }
+        }
+        assert!(try_binarize_scan(&img, w, w, h, 1).is_none(), "smooth grey annotation in right remainder strip must skip binarization");
+    }
+
+    #[test]
+    fn try_binarize_scan_preserves_smooth_grey_annotation_in_bottom_edge_remainder() {
+        let (w, h) = (600usize, 646usize);
+        let mut img = vec![250u8; w * h];
+        for y in 40..120 {
+            for x in 40..120 {
+                img[y * w + x] = 20;
+            }
+        }
+        assert!(try_binarize_scan(&img, w, w, h, 1).is_some(), "control text scan should binarize");
+
+        // Smooth grey annotation strictly inside the 6-px bottom remainder strip (y = 640..646).
+        for y in 640..h {
+            for x in 100..160 {
+                img[y * w + x] = 115;
+            }
+        }
+        assert!(try_binarize_scan(&img, w, w, h, 1).is_none(), "smooth grey annotation in bottom remainder strip must skip binarization");
+    }
+
+    #[test]
+    fn try_binarize_scan_handles_1px_remainder_edges_without_panic_or_false_positive() {
+        let (w, h) = (641usize, 601usize);
+        let mut clean = vec![250u8; w * h];
+        for y in 40..120 {
+            for x in 40..120 {
+                clean[y * w + x] = 20;
+            }
+        }
+        assert!(try_binarize_scan(&clean, w, w, h, 1).is_some(), "clean 1-px remainder scan should binarize");
+
+        let mut smooth_edge = clean.clone();
+        for y in 100..160 {
+            smooth_edge[y * w + 640] = 115;
+        }
+        assert!(try_binarize_scan(&smooth_edge, w, w, h, 1).is_none(), "smooth grey annotation in 1-px right remainder strip must skip binarization");
+
+        let mut high_grad_edge = clean;
+        for y in 100..160 {
+            high_grad_edge[y * w + 640] = if y % 2 == 0 { 80 } else { 170 };
+        }
+        assert!(
+            try_binarize_scan(&high_grad_edge, w, w, h, 1).is_some(),
+            "high-gradient 1-px remainder strip should not trigger a false-positive smooth-grey skip"
+        );
     }
 }
