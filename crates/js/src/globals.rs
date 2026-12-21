@@ -538,6 +538,24 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));
 
+    // Standard PDF font names exposed by the JavaScript font object (#8701).
+    let font = ObjectInitializer::new(ctx)
+        .property(js_string!("Times"), s("Times-Roman"), Attribute::READONLY)
+        .property(js_string!("TimesB"), s("Times-Bold"), Attribute::READONLY)
+        .property(js_string!("TimesI"), s("Times-Italic"), Attribute::READONLY)
+        .property(js_string!("TimesBI"), s("Times-BoldItalic"), Attribute::READONLY)
+        .property(js_string!("Helv"), s("Helvetica"), Attribute::READONLY)
+        .property(js_string!("HelvB"), s("Helvetica-Bold"), Attribute::READONLY)
+        .property(js_string!("HelvI"), s("Helvetica-Oblique"), Attribute::READONLY)
+        .property(js_string!("HelvBI"), s("Helvetica-BoldOblique"), Attribute::READONLY)
+        .property(js_string!("Cour"), s("Courier"), Attribute::READONLY)
+        .property(js_string!("CourB"), s("Courier-Bold"), Attribute::READONLY)
+        .property(js_string!("CourI"), s("Courier-Oblique"), Attribute::READONLY)
+        .property(js_string!("CourBI"), s("Courier-BoldOblique"), Attribute::READONLY)
+        .property(js_string!("Symbol"), s("Symbol"), Attribute::READONLY)
+        .property(js_string!("ZapfD"), s("ZapfDingbats"), Attribute::READONLY)
+        .build();
+    ctx.register_global_property(js_string!("font"), font, Attribute::CONFIGURABLE)?;
     let border = ObjectInitializer::new(ctx)
         .property(js_string!("s"), s("solid"), Attribute::all())
         .property(js_string!("d"), s("dashed"), Attribute::all())

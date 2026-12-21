@@ -98,6 +98,17 @@ fn nested_calculate_now_calls_cost_one_pass() {
 }
 
 #[test]
+fn scripts_can_choose_standard_font_names() {
+    let script = r#"
+        var face = getField("qty").value > 1 ? font.HelvB : font.Helv;
+        event.value = [face, font.TimesBI, font.CourI, font.Symbol, font.ZapfD].join("|");
+    "#;
+    let out = go(script, &Event::field("Calculate", "total", ""));
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, "Helvetica-Bold|Times-BoldItalic|Courier-Oblique|Symbol|ZapfDingbats");
+}
+
+#[test]
 fn calculate_scripts_read_fields_and_set_the_value() {
     let o = go("event.value = this.getField('price').value * getField('qty').value;", &Event::field("Calculate", "total", ""));
     assert_eq!(o.error, None);
