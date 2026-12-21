@@ -9,6 +9,8 @@ use super::{DataOp, DataPath, DataWriteOptions, Dict, Document, Encoding, HashMa
 pub struct DatasetsWrite {
     /// The datasets packet changed (a new revision of it was added to the document).
     pub written: bool,
+    /// Data paths actually removed in the saved rewrite, in operation order.
+    pub removed: Vec<DataPath>,
     /// Values that could not be written, and why.
     pub warnings: Vec<String>,
     /// The datasets stream written, when one was.
@@ -243,6 +245,7 @@ fn rewrite_with(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, opts: Dat
     let Some(mut acro) = doc.resolve(&acro_obj).as_dict().cloned() else { return Ok(report) };
     let Some(xfa) = acro.get(b"XFA").cloned() else { return Ok(report) };
     let warnings = &mut report.warnings;
+    let mut removed = Vec::new();
     match &*doc.resolve(&xfa) {
         Object::Array(items) => {
             let mut items = items.clone();
@@ -253,7 +256,7 @@ fn rewrite_with(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, opts: Dat
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, opts, warnings) else { return Ok(report) };
+                    let Some(t) = merge_all(&text, Within::Packet, ops, opts, warnings, &mut removed) else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -269,7 +272,8 @@ fn rewrite_with(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, opts: Dat
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), opts, warnings).unwrap_or(fresh);
+                    let text =
+                        merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), opts, warnings, &mut removed).unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -284,7 +288,7 @@ fn rewrite_with(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, opts: Dat
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, opts, warnings) else { return Ok(report) };
+            let Some(new) = merge_all(&text, Within::Xdp, ops, opts, warnings, &mut removed) else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }
@@ -299,6 +303,7 @@ fn rewrite_with(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, opts: Dat
         None => doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro)))?,
     }
     report.written = true;
+    report.removed = removed;
     Ok(report)
 }
 

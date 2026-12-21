@@ -65,13 +65,26 @@ pub struct Focus {
 #[derive(Clone, Debug, Default)]
 pub struct FormView {
     pub focus: Option<Focus>,
+    /// The widget of a draft left active by a split-pane scroll commit.
+    pub(crate) preserve_focus_widget: Option<ObjRef>,
     /// The draft whose edit is queued (`DocView::pending_edit`): if the field's format refuses
     /// the value, the editor reopens with it rather than losing the typing. A value the field's
     /// validate action rejects is dropped, and the field keeps its value.
     pub(crate) committed: Option<Focus>,
+    /// The typing of a field whose page scrolled out of view, committed in a slot of its own: the edit with the
+    /// draft it came from. It has its own undo step. Position-dependent edits run first so the field's
+    /// scripts cannot shift their targets before the pass uses them.
+    pub(crate) scroll_commit: Option<(Edit, Focus)>,
+    /// The draft (field name, object, widget, text) whose commit was refused after its page scrolled out of view. It
+    /// stays open and is not committed again (each try would say the refusal again) until its text changes or the
+    /// focus moves elsewhere: showing its page does not end the hold, or the user could not scroll away.
+    pub(crate) refused_off_screen: Option<(String, Option<ObjRef>, usize, String)>,
     /// The editor handed the keys on (Tab, Shift+Tab): the field the session moved to takes the key focus in the
     /// next pass, from its page part, as Tab onto the part would give it.
     pub(crate) refocus: bool,
+    /// The user chose a field tool: the typing queued on this tab is applied in this frame's edit path, but a refusal
+    /// is only said, not reopened. Read and cleared by the next apply.
+    pub(crate) settle_quietly: bool,
     /// Fields modified by the user whose appearance stream has not been rasterized by the render worker yet.
     /// Tracked as (field_name, page_index) so committed edits stay immediately visible without flicker.
     pub unbaked: HashSet<(String, usize)>,
@@ -94,6 +107,16 @@ pub struct FormView {
     /// trigger): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
     /// box's Mouse Up sees the value its click just stored (#247).
     pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
+}
+
+impl FormView {
+    /// Throw the typing away on purpose (Form ▸ Clear or a reset button): the open draft, and the
+    /// scroll-out commit and refusal hold that belong to it, so nothing queued is written back over the reset.
+    pub(crate) fn discard_typing(&mut self, covers: impl Fn(&str) -> bool) {
+        let _ = self.focus.take_if(|f| covers(&f.name));
+        let _ = self.scroll_commit.take_if(|(_, draft)| covers(&draft.name));
+        let _ = self.refused_off_screen.take_if(|(name, ..)| covers(name));
+    }
 }
 
 /// A form message for the app to show, with document data kept separate so the visible
@@ -208,6 +231,8 @@ fn editable_combo(f: &FormField) -> bool {
 
 /// The text a field's editor starts with: its value, or for a combo box the shown text of the
 /// option it picks (a free value typed into an editable one has no option, and shows as is).
+/// A multiline text value may break its lines with CR or CR LF, as the page appearance reads
+/// it; the editor breaks lines at LF only, so those become LF.
 pub(crate) fn draft_text(f: &FormField) -> String {
     let value = f.value.first().cloned().unwrap_or_default();
     if f.kind == FormFieldKind::Combo
@@ -215,7 +240,30 @@ pub(crate) fn draft_text(f: &FormField) -> String {
     {
         return shown.clone();
     }
+    if f.kind == FormFieldKind::Text && f.has(field_flags::MULTILINE) && value.contains('\r') {
+        return lf_breaks(&value).collect();
+    }
     value
+}
+
+/// The characters of `s` with each CR LF and lone CR read as LF.
+fn lf_breaks(s: &str) -> impl Iterator<Item = char> + '_ {
+    let mut chars = s.chars().peekable();
+    std::iter::from_fn(move || {
+        let c = chars.next()?;
+        if c == '\r' {
+            chars.next_if_eq(&'\n');
+            return Some('\n');
+        }
+        Some(c)
+    })
+}
+
+/// Whether `text` is the text a text field's editor opened with (`draft_text`), compared
+/// without building that text, since the dirty check runs on every UI pass.
+fn is_draft_text(f: &FormField, text: &str) -> bool {
+    let value = f.value.first().map(String::as_str).unwrap_or("");
+    value == text || (f.has(field_flags::MULTILINE) && value.contains('\r') && lf_breaks(value).eq(text.chars()))
 }
 
 impl Focus {
@@ -703,7 +751,9 @@ pub(crate) fn draft_edit(focus: &Focus, form: &[FormField]) -> Option<Edit> {
         return None;
     }
     let value = match f.kind {
-        FormFieldKind::Text if f.value.first().map(String::as_str).unwrap_or("") != focus.text => FieldValue::Text(focus.text.clone()),
+        // Against the text the editor opened with, so opening and leaving a field whose line
+        // breaks the editor normalised writes nothing.
+        FormFieldKind::Text if !is_draft_text(f, &focus.text) => FieldValue::Text(focus.text.clone()),
         // Typed into an editable combo box: a shown text picks its option, anything else is the
         // value itself (the engine maps it, and refuses free text when Edit is clear).
         FormFieldKind::Combo if editable_combo(f) && focus.text != draft_text(f) && f.value.first() != Some(&focus.text) => {
@@ -721,6 +771,15 @@ pub(crate) fn commit(session: &mut PageSession, form: &[FormField]) {
     if let Some(edit) = draft_edit(&focus, form) {
         session.pending_edit = Some(edit);
         session.forms.committed = Some(focus);
+    }
+}
+
+/// [`commit`] for a field whose page scrolled out of view: the edit goes in `forms.scroll_commit`, not over
+/// whatever edit the pass queued. Nothing is queued when the draft is the field's value already.
+pub(crate) fn commit_off_screen(session: &mut PageSession, form: &[FormField]) {
+    let Some(focus) = session.forms.focus.take() else { return };
+    if let Some(edit) = draft_edit(&focus, form) {
+        session.forms.scroll_commit = Some((edit, focus));
     }
 }
 
@@ -970,10 +1029,17 @@ fn tab_to_next_field(
                 .map(|xf| widget_rect(&xf, info, page, widget.rect))
                 .is_some_and(|rect| geo.viewport.contains(rect.min) && geo.viewport.contains(rect.max))
         {
-            session.pending_page = Some((page, Some(widget.rect.map(|coord| coord as f32))));
+            session.pending_page = Some(reveal_target(page, widget.rect));
         }
     }
     pending
+}
+
+/// What to show of a widget on `page`: its rectangle, or just the page when the rectangle is hostile (a coordinate that
+/// is not finite once narrowed to f32), which a file may carry. A point (no area) is kept: `reveal_rect` handles it.
+pub(crate) fn reveal_target(page: usize, rect: [f64; 4]) -> (usize, Option<[f32; 4]>) {
+    let narrowed = rect.map(|coord| coord as f32);
+    (page, narrowed.iter().all(|c| c.is_finite()).then_some(narrowed))
 }
 
 /// The arrows move to the group's next or previous button and select it, wrapping.
@@ -1006,6 +1072,7 @@ pub fn field_screen_rect(view: &DocView, info: &DocInfo, f: &FormField, widget: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use egui::pos2;
     use std::cell::Cell;
 
@@ -1045,6 +1112,59 @@ mod tests {
         combo.text = "Apple".into();
         refresh_draft(&mut combo, ("Apple", &["a".to_string()]), ("Banana".into(), &["b".to_string()]));
         assert_eq!((combo.text.as_str(), combo.picked.as_slice()), ("Banana", ["b".to_string()].as_slice()));
+    }
+
+    /// A multiline text field holding `value`, with one widget on page 0.
+    fn multiline(value: &str) -> FormField {
+        let obj = pdfcraft_cos::ObjRef::new(4, 0);
+        FormField {
+            name: "notes".into(),
+            obj,
+            kind: FormFieldKind::Text,
+            value: vec![value.into()],
+            default: Vec::new(),
+            flags: field_flags::MULTILINE,
+            max_len: None,
+            options: Vec::new(),
+            selected: Vec::new(),
+            single_value_is_array: false,
+            da: String::new(),
+            quadding: 0,
+            tooltip: None,
+            widgets: vec![pdfcraft_engine::FormWidget {
+                mouse_up_script: None,
+                mouse_down: false,
+                obj,
+                page: Some(0),
+                rect: [20.0, 20.0, 220.0, 120.0],
+                on_state: None,
+                state: None,
+                tab: 0,
+                locked: false,
+                hidden: false,
+                read_only: false,
+                rotation: 0,
+                caption: None,
+                list: None,
+                round: false,
+            }],
+            actions: Default::default(),
+            button: None,
+        }
+    }
+
+    /// A value whose lines break with CR or CR LF (as the page shows them) opens in the editor
+    /// with the same lines, and leaving it untouched writes nothing (#7677).
+    #[test]
+    fn the_editor_keeps_the_line_breaks_a_value_has_on_the_page() {
+        for value in ["one\rtwo\r\rfour", "one\r\ntwo\r\n\r\nfour", "one\ntwo\n\nfour"] {
+            let f = multiline(value);
+            let mut focus = open_focus(&f, 0);
+            assert_eq!(focus.text.split('\n').collect::<Vec<_>>(), ["one", "two", "", "four"], "{value:?}");
+            assert!(draft_edit(&focus, std::slice::from_ref(&f)).is_none(), "{value:?}: opening and leaving writes nothing");
+            focus.text.push_str("\nfive");
+            assert!(draft_edit(&focus, std::slice::from_ref(&f)).is_some(), "{value:?}: an edited draft is written");
+        }
     }
 
     #[test]
