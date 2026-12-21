@@ -33,6 +33,10 @@ pub const DISPLAY_NO_PRINT: i32 = 2;
 
 pub const DISPLAY_NO_VIEW: i32 = 3;
 
+/// JavaScript glyph-style keywords and their API property values.
+pub(crate) const CHECK_STYLES: [(&str, &str); 6] =
+    [("ch", "check"), ("ci", "circle"), ("cr", "cross"), ("di", "diamond"), ("sq", "square"), ("st", "star")];
+
 /// A field as scripts see it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldState {
@@ -69,6 +73,10 @@ pub struct FieldState {
     pub text_size: f64,
     pub line_width: f64,
     pub border_style: String,
+    /// Check box or radio-button mark, from the first widget.
+    pub check_style: Option<&'static str>,
+    pub check_style_mixed: bool,
+    pub check_style_written: bool,
     pub user_name: String,
     pub icon: Option<u64>,
     pub caption_mixed: bool,
@@ -108,6 +116,13 @@ impl FieldState {
             text_size: 0.0,
             line_width: 1.0,
             border_style: "solid".into(),
+            check_style: match kind {
+                FieldType::CheckBox => Some("check"),
+                FieldType::RadioButton => Some("circle"),
+                _ => None,
+            },
+            check_style_mixed: false,
+            check_style_written: false,
             user_name: String::new(),
             icon: None,
             caption_mixed: false,

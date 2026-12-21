@@ -212,6 +212,18 @@ impl CheckStyle {
     pub const ALL: [CheckStyle; 6] =
         [CheckStyle::Check, CheckStyle::Circle, CheckStyle::Cross, CheckStyle::Diamond, CheckStyle::Square, CheckStyle::Star];
 
+    /// The glyph name used by the document JavaScript `Field.style` property.
+    pub fn js_name(self) -> &'static str {
+        match self {
+            CheckStyle::Check => "check",
+            CheckStyle::Circle => "circle",
+            CheckStyle::Cross => "cross",
+            CheckStyle::Diamond => "diamond",
+            CheckStyle::Square => "square",
+            CheckStyle::Star => "star",
+        }
+    }
+
     pub(super) fn code(self) -> &'static str {
         match self {
             CheckStyle::Check => "4",
@@ -236,9 +248,10 @@ impl CheckStyle {
 
     /// A widget's style: its `/MK /CA`, else a check for check boxes and a circle for radios.
     pub(crate) fn of_widget(doc: &Document, wd: &Dict, kind: FieldKind) -> Self {
-        let mk = wd.get(b"MK").and_then(|m| doc.resolve(m).as_dict().cloned()).unwrap_or_default();
-        let ca = mk.get(b"CA").and_then(|c| doc.resolve(c).as_string().map(|s| s.to_text()));
-        CheckStyle::ALL.into_iter().find(|s| ca.as_deref() == Some(s.code())).unwrap_or(if kind == FieldKind::Radio {
+        let mk = wd.get(b"MK").map(|m| doc.resolve(m));
+        let ca = mk.as_ref().and_then(|m| m.as_dict()).and_then(|m| m.get(b"CA")).map(|c| doc.resolve(c));
+        let caption = ca.as_ref().and_then(|c| c.as_string());
+        CheckStyle::ALL.into_iter().find(|s| caption.is_some_and(|c| c.text_eq(s.code()))).unwrap_or(if kind == FieldKind::Radio {
             CheckStyle::Circle
         } else {
             CheckStyle::Check
@@ -248,8 +261,16 @@ impl CheckStyle {
 
 /// A check box's or radio button's style (from its first widget).
 pub fn check_style(doc: &Document, f: &Field) -> CheckStyle {
-    let wd = f.widgets.first().and_then(|w| doc.get(w.obj).as_dict().cloned()).unwrap_or_default();
-    CheckStyle::of_widget(doc, &wd, f.kind)
+    let wd = f.widgets.first().map(|w| doc.get(w.obj));
+    CheckStyle::of_widget(doc, wd.as_ref().and_then(|w| w.as_dict()).unwrap_or(&Dict::new()), f.kind)
+}
+
+/// Whether a field's other widgets have a different glyph from its first widget.
+pub fn check_style_is_mixed(doc: &Document, f: &Field, first: CheckStyle) -> bool {
+    f.widgets.iter().skip(1).any(|w| {
+        let wd = doc.get(w.obj);
+        CheckStyle::of_widget(doc, wd.as_dict().unwrap_or(&Dict::new()), f.kind) != first
+    })
 }
 
 fn rgb_of(doc: &Document, o: Option<&Object>) -> Option<[f64; 3]> {

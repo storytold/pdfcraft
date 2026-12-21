@@ -7608,6 +7608,92 @@ fn form_javascript_validates_calculates_and_formats() {
 }
 
 #[test]
+fn scripted_check_mark_style_updates_every_widget_and_round_trips() {
+    use pdfcraft_cos::{Dict, Object, PdfString};
+    let (mut original, id) = session_with(1);
+    for (name, kind, y) in [
+        (Some("check"), NewField::CheckBox, 220.0),
+        (None, NewField::Radio { group: Some("vote".into()), export: "A".into() }, 180.0),
+        (None, NewField::Radio { group: Some("vote".into()), export: "B".into() }, 140.0),
+        (Some("text"), NewField::Text { multiline: false }, 100.0),
+    ] {
+        original.apply(id, Edit::AddField { page: 0, rect: [20.0, y, 80.0, y + 22.0], kind, name: name.map(str::to_string) }).unwrap();
+    }
+    original.apply(id, Edit::SetFieldValue { name: "check".into(), value: FieldValue::Check(true) }).unwrap();
+    original.apply(id, Edit::SetFieldValue { name: "vote".into(), value: FieldValue::Radio(Some("A".into())) }).unwrap();
+    let mut cos = pdfcraft_cos::Document::open(original.save_bytes(id).unwrap()).unwrap();
+    let vote = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == "vote").unwrap();
+    assert_eq!(vote.widgets.len(), 2);
+    // Widget 0 is already a circle, widget 1 has a different mark and a fill colour.
+    for (w, code) in vote.widgets.iter().zip(["l", "8"]) {
+        let mut mk = Dict::new();
+        mk.set(b"CA".to_vec(), PdfString::text(code));
+        mk.set(b"BG".to_vec(), Object::Array([1, 0, 0].map(Object::Int).to_vec()));
+        cos.update_dict(w.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk))).unwrap();
+    }
+    let mut s = Session::new();
+    let id = s.open("styles.pdf", None, Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap()), None).unwrap();
+    let marks = |s: &Session, id: DocId, name: &str| {
+        let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+        let field = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == name).unwrap();
+        field
+            .widgets
+            .iter()
+            .map(|w| {
+                let widget = doc.get(w.obj);
+                let mk = doc.resolve(widget.as_dict().unwrap().get(b"MK").unwrap());
+                mk.as_dict().unwrap().get(b"CA").and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let values = |s: &Session| s.get(id).unwrap().form.iter().map(|f| (f.name.clone(), f.value.clone())).collect::<Vec<_>>();
+    let before = values(&s);
+    let result = s.run_javascript(id, "var c=getField('check'), v=getField('vote'); var old=c.style+'/'+v.style; c.style=style.cr; v.style=style.ci; old+'/'+c.style+'/'+v.style;", None).unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(result.result.as_deref(), Some("check/circle/cross/circle"));
+    assert_eq!(marks(&s, id, "vote"), [Some("l".into()), Some("l".into())]);
+    assert_eq!(marks(&s, id, "check"), [Some("8".into())]);
+    let updated = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let vote = pdfcraft_forms::fields(&updated).into_iter().find(|f| f.name == "vote").unwrap();
+    assert_eq!(pdfcraft_forms::look(&updated, &vote).fill, Some([1.0, 0.0, 0.0]));
+    assert_eq!(values(&s), before, "changing a glyph never changes which button is checked");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Run JavaScript"));
+    s.undo(id).unwrap();
+    assert_eq!(marks(&s, id, "vote"), [Some("l".into()), Some("8".into())]);
+    s.redo(id).unwrap();
+    let reopened = s.open("saved.pdf", None, s.save_bytes(id).unwrap(), None).unwrap();
+    assert_eq!(marks(&s, reopened, "vote"), [Some("l".into()), Some("l".into())]);
+    assert_eq!(marks(&s, reopened, "check"), [Some("8".into())]);
+    let invalid = s.run_javascript(id, "var caught=0; try { getField('check').style='unknown'; } catch(e) { caught++; } try { getField('text').style=style.ch; } catch(e) { caught++; } caught;", None).unwrap();
+    assert_eq!(invalid.result.as_deref(), Some("2"));
+    assert_eq!(marks(&s, id, "check"), [Some("8".into())]);
+    // The automatic validation callback uses the same property writeback and history.
+    s.apply(id, Edit::SetFieldScript { name: "text".into(), event: "validate".into(), script: Some("getField('check').style=style.di;".into()) })
+        .unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "text".into(), value: FieldValue::Text("typed".into()) }).unwrap();
+    assert_eq!(marks(&s, id, "check"), [Some("u".into())]);
+    s.undo(id).unwrap();
+    assert_eq!(marks(&s, id, "check"), [Some("8".into())]);
+
+    cos.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let restricted = s.open("fill-only.pdf", None, Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap()), None).unwrap();
+    assert!(s.get(restricted).unwrap().allows_form_filling() && !s.get(restricted).unwrap().allows_modification());
+    assert_eq!(
+        s.run_javascript(restricted, "getField('check').style=style.cr;", None).map(|_| ()),
+        Err(EditError::NotPermitted("changes to the document"))
+    );
+    assert!(!s.get(restricted).unwrap().dirty);
+}
+
+#[test]
 fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_properties() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

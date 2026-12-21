@@ -2,7 +2,7 @@ use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
     write_value,
 };
-use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
+use super::model::{CHECK_STYLES, DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
 
 macro_rules! getter {
@@ -159,6 +159,24 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
                 return Err(error("unsupported borderStyle"));
             }
             write(c, name, |f| f.border_style = v)?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
+    let check_style_get =
+        getter!(ctx, n, |f, _c| f.check_style.map(s).ok_or_else(|| error("style is only available on check boxes and radio buttons"))?);
+    let check_style_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if !matches!(kind_of(c, name)?, FieldType::CheckBox | FieldType::RadioButton) {
+                return Err(error("style is only available on check boxes and radio buttons"));
+            }
+            let value = text(&arg(args, 0), c)?;
+            let style =
+                CHECK_STYLES.iter().find_map(|(_, style)| (*style == value).then_some(*style)).ok_or_else(|| error("unsupported field style"))?;
+            write(c, name, |f| {
+                f.check_style = Some(style);
+                f.check_style_written = true;
+            })?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -382,6 +400,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("textSize"), Some(text_size_get), Some(text_size_set), rw)
         .accessor(js_string!("lineWidth"), Some(line_width_get), Some(line_width_set), rw)
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)
+        .accessor(js_string!("style"), Some(check_style_get), Some(check_style_set), rw)
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
