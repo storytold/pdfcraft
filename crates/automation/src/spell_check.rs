@@ -3,6 +3,7 @@ use crate::{Args, Automation, Result, failed};
 use pdfcraft_spell::Dictionary;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::path::Path;
 
 const DEFAULT_LIMIT: usize = 1000;
 const MAX_USER_WORDS: usize = 10_000;
@@ -12,6 +13,25 @@ const SUGGESTION_BUDGET: usize = 2_000_000;
 /// Largest word list read: room for [`pdfcraft_spell::MAX_WORDS`] words of ordinary length, so a
 /// larger file is refused before it is read rather than held and scanned in the request loop.
 const MAX_DICTIONARY_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Read a resolved word list of at most [`MAX_DICTIONARY_BYTES`]. Its size (from the file system) is
+/// checked first, and the read stops one byte past the cap, so a list that grows meanwhile, or a
+/// pipe, is never buffered beyond it.
+fn read_word_list(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let io = |e: std::io::Error| failed(format!("{}: {e}", path.display()));
+    let too_large = || failed(format!("the dictionary is larger than {} MiB", MAX_DICTIONARY_BYTES >> 20));
+    let file = std::fs::File::open(path).map_err(io)?;
+    if file.metadata().is_ok_and(|m| m.is_file() && m.len() > MAX_DICTIONARY_BYTES) {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_DICTIONARY_BYTES + 1).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
 
 impl Automation {
     pub(crate) fn spell_check_comments(&self, a: &Args) -> Result<Value> {
@@ -24,14 +44,7 @@ impl Automation {
         let path = self.resolve(a.str("dictionary")?, false)?;
         // The list's text is dropped once read, so it is not held beside the dictionary.
         let mut dictionary = {
-            let too_large = || failed(format!("the dictionary is larger than {} MiB", MAX_DICTIONARY_BYTES >> 20));
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_DICTIONARY_BYTES) {
-                return Err(too_large());
-            }
-            let bytes = crate::read_input(&path)?;
-            if bytes.len() as u64 > MAX_DICTIONARY_BYTES {
-                return Err(too_large());
-            }
+            let bytes = read_word_list(&path)?;
             let text = String::from_utf8(bytes).map_err(|_| failed("the dictionary is not UTF-8 text: give a word list with one word per line"))?;
             Dictionary::from_word_list(&text)
         };
@@ -80,5 +93,22 @@ impl Automation {
             "complete": complete, "suggestions_complete": suggested.values().all(Option::is_some),
             "dictionary_words": dictionary.len(), "dictionary_truncated": dictionary.truncated(), "rejected_words": rejected,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_list_past_the_cap_is_refused_and_one_at_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.txt");
+        std::fs::File::create(&big).unwrap().set_len(MAX_DICTIONARY_BYTES + 1).unwrap();
+        let err = read_word_list(&big).unwrap_err().to_string();
+        assert!(err.contains("larger than 128 MiB"), "{err}");
+        let small = dir.path().join("small.txt");
+        std::fs::write(&small, "word\n").unwrap();
+        assert_eq!(read_word_list(&small).unwrap(), b"word\n");
     }
 }
