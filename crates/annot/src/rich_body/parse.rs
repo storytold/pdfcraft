@@ -286,6 +286,13 @@ pub(super) fn parse_rich(rc: &str) -> Parsed {
             out.push(&look, text);
         }
         let after = rest.get(open + 1..).unwrap_or_default();
+        // A comment or processing instruction ends at its own terminator, whatever `>` or quote
+        // it holds.
+        if let Some((body, end)) = after.strip_prefix("!--").map(|b| (b, "-->")).or_else(|| after.strip_prefix('?').map(|b| (b, "?>"))) {
+            let Some(at) = body.find(end) else { break };
+            rest = body.get(at + end.len()..).unwrap_or_default();
+            continue;
+        }
         let Some(close) = tag_end(after) else { break };
         let tag = after.get(..close).unwrap_or_default();
         rest = after.get(close + 1..).unwrap_or_default();
