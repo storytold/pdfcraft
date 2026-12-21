@@ -607,6 +607,28 @@ fn count_turned_and_cropped_coordinates_match_the_rendering() {
 }
 
 #[test]
+fn count_stamp_without_a_usable_rectangle_keeps_an_editable_subject() {
+    use pdfcraft_engine::{Edit, Session};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = Automation::default().with_root(dir.path()).unwrap();
+    open_plan(
+        &mut a,
+        dir.path(),
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 180] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Stamp /Rect [70 40 70 54] /Name /PCCountCircle /Subj (Door) >>",
+        ],
+    );
+    let mut session = Session::default();
+    let id = session.open("Plan", None, std::fs::read(dir.path().join("plan.pdf")).unwrap().into(), None).unwrap();
+    session.apply(id, Edit::SetAnnotationInfo { page: 0, index: 0, author: None, subject: Some("Gate".into()), icon: None }).unwrap();
+    assert_eq!(session.get(id).unwrap().comment_props(0, 0).unwrap().subject, "Gate");
+}
+
+#[test]
 fn count_subject_can_only_change_via_a_type_edit() {
     use pdfcraft_engine::{DocId, Edit, Session};
 

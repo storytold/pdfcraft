@@ -129,7 +129,7 @@ fn first_array(doc: &Document, page: ObjRef, seen: &mut HashSet<ObjRef>) -> bool
     doc.get(page).as_dict().and_then(|d| d.reference(b"Annots")).is_none_or(|r| seen.insert(final_ref(doc, r)))
 }
 
-fn rectangle(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
+pub(crate) fn rectangle(doc: &Document, d: &Dict) -> Option<[f64; 4]> {
     let rect = doc.resolve(d.get(b"Rect")?);
     let [a, b, c, d] = rect.as_array()?.as_slice() else { return None };
     let number = |o| doc.resolve(o).as_f64().filter(|x| x.is_finite());
