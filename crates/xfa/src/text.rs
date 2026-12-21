@@ -1,9 +1,27 @@
 //! Text measurement and line breaking with the standard 14 fonts that stand in for the
 //! template's typefaces (no font programs are embedded in dynamic XFA forms, and none are
-//! bundled here). Thai is measured as the Thai face shapes it, as it is drawn.
+//! bundled here). Thai, and the letters WinAnsi lacks, are measured as the faces that draw them
+//! shape them ([`shaped_pieces`]).
 
 use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
-use pdfcraft_fonts::{Std14, shaped_text};
+use pdfcraft_fonts::Std14;
+use pdfcraft_fonts::shaped_text::{self, Piece};
+
+/// `text` split as the form's text is drawn: its Thai shaped from the Thai face, the Latin, Greek
+/// and Cyrillic letters WinAnsiEncoding lacks (`č`, `ř`, `ů`, `Ж`) shaped from the bundled Inter
+/// face, as form fields draw them, and the rest left to the standard font. `None` when it has
+/// nothing for those faces, or they can't shape it: the standard font then draws all of it and
+/// writes `?` for what it lacks. Without a Thai face the other letters are still drawn from Inter.
+pub fn shaped_pieces(text: &str) -> Option<Vec<Piece>> {
+    let thai = text.chars().any(shaped_text::is_thai);
+    let latin = text.chars().any(shaped_text::latin_fallback);
+    if !thai && !latin {
+        return None;
+    }
+    shaped_text::fallback_pieces(text, thai, latin)
+        .ok()
+        .or_else(|| if thai && latin { shaped_text::fallback_pieces(text, false, true).ok() } else { None })
+}
 
 /// The standard-14 family a typeface maps to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,12 +147,17 @@ impl Face {
 
     /// Advance of `s` at this face's size: the standard-14 font it is drawn in, at that font's
     /// own widths (ISO 32000-2 Annex D) and encoded as it is written, then the horizontal scale.
-    /// Thai is drawn shaped from the Thai face (see `pdf.rs`), so it is measured that way.
+    /// What [`shaped_pieces`] draws from other faces is measured as they shape it.
     pub fn width(&self, s: &str) -> f64 {
         #[cfg(test)]
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
         let std14 = self.family.std14(self.bold, self.italic);
-        shaped_text::thai_width(s, self.size, |t, size| std14.text_width(t, size)) * self.h_scale
+        let standard = |t: &str, size: f64| std14.text_width(t, size);
+        let width = match shaped_pieces(s) {
+            Some(pieces) => shaped_text::pieces_width(&pieces, self.size, 0.0, standard),
+            None => standard(s, self.size),
+        };
+        width * self.h_scale
     }
 }
 
