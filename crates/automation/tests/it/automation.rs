@@ -4176,6 +4176,67 @@ fn page_duplicate_at_inserts_the_copies_there() {
 }
 
 #[test]
+fn scaling_pages_to_a_size_through_tools() {
+    let dir = workdir("scale");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let width = |a: &mut Automation, page: u64| {
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": format!("Page {page}") }));
+        let r = found["matches"][0]["rects"][0].as_array().unwrap().clone();
+        r[2].as_f64().unwrap() - r[0].as_f64().unwrap()
+    };
+    let before = width(&mut a, 1);
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [1], "width": 400, "height": 600 }));
+    assert_eq!(r["page_sizes"][0], json!([400.0, 600.0]), "the page takes the size asked for");
+    assert_eq!(r["page_sizes"][1], json!([200.0, 300.0]), "other pages are untouched");
+    let notes = r["notes"].to_string();
+    assert!(notes.contains("escape the scaling") && notes.contains("Thumbnails"), "the limits are told: {notes}");
+    assert!(width(&mut a, 1) > before * 1.5, "the text grows with the page");
+    assert_eq!(page_text(&mut a, doc)[0], "Page 1");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert!((width(&mut a, 1) - before).abs() < 0.5, "undo puts it back");
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 600, "height": 400 }));
+    assert_eq!(r["page_sizes"][2], json!([400.0, 600.0]), "the size turns to the page's own orientation");
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "pages": [2], "width": 300, "height": 200, "orientation": "exact", "mode": "fill" }));
+    assert_eq!(r["page_sizes"][1], json!([300.0, 200.0]));
+    for bad in [
+        json!({ "doc": doc, "width": 0, "height": 100 }),
+        json!({ "doc": doc, "width": 100 }),
+        json!({ "doc": doc, "width": 100, "height": 100, "mode": "stretch" }),
+    ] {
+        assert!(matches!(a.call("page_scale", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+}
+
+/// A page with /UserUnit takes sizes past 14400 points, as the engine allows, and the result lists
+/// the repairs the scaling wrote (a geospatial measure left as it was).
+#[test]
+fn page_scale_takes_user_unit_sizes_and_returns_its_repairs() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-unit");
+    let mut d = Document::open(Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::page_at(&d, 0).unwrap().obj;
+    let mut geo = pdfcraft_cos::Dict::default();
+    geo.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+    geo.set(b"Subtype".to_vec(), Object::Name(b"GEO".to_vec()));
+    let mut vp = pdfcraft_cos::Dict::default();
+    vp.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+    vp.set(b"Measure".to_vec(), Object::Dict(geo));
+    d.update_dict(page, |p| {
+        p.set(b"UserUnit".to_vec(), Object::Real(2.0));
+        p.set(b"VP".to_vec(), Object::Array(vec![Object::Dict(vp)]));
+    })
+    .unwrap();
+    std::fs::write(dir.join("unit.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "unit.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "page_scale", json!({ "doc": doc, "width": 20000, "height": 20000, "orientation": "exact" }));
+    let repairs = r["repairs"].as_array().unwrap();
+    assert!(repairs.iter().any(|l| l.as_str().unwrap().contains("geospatial")), "{r}");
+}
+
+#[test]
 fn duplicate_before_runs_as_a_command_only_with_a_position() {
     let dir = workdir("duplicate-before-command");
     let mut a = auto(&dir);
@@ -5404,7 +5465,8 @@ fn superscript_and_subscript_through_tools() {
     let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
     let paragraph =
         |a: &mut Automation| ok(a, "text_paragraphs", json!({ "doc": doc, "page": 2 }))["paragraphs"][0]["text"].as_str().unwrap().to_string();
-    let script = |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range });
+    let script =
+        |script: &str, range: Value| json!({ "doc": doc, "page": 2, "paragraph": 1, "script": script, "range": range, "mode": "characters" });
     // "Page 2": the 2 is byte 5.
     let r = ok(&mut a, "text_script", script("superscript", json!([5, 6])));
     assert_eq!((r["script"].as_str(), r["paragraph"]["text"].as_str()), (Some("superscript"), Some("Page ²")), "{r}");
@@ -16793,7 +16855,7 @@ fn mixed_script_tools_normalize_but_undo_restores_the_exact_mixture() {
             |a: &mut Automation| ok(a, "text_paragraphs", json!({"doc":doc,"page":1}))["paragraphs"][0]["editor_text"].as_str().unwrap().to_owned();
         assert_eq!(paragraph(&mut a), mixed);
         let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
-        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script});
+        let args = json!({"doc":doc,"page":1,"paragraph":1,"script":script,"mode":"characters"});
         let once = ok(&mut a, "text_script", args.clone());
         assert_eq!(once["paragraph"]["text"], uniform);
         assert_eq!(paragraph(&mut a), uniform);
@@ -17679,4 +17741,69 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     let image_page = size(&mut a, doc_mixed, last);
     assert!(close(image_page, A4) || close(image_page, (A4.1, A4.0)), "the image page did go on the sheet: {image_page:?}");
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
+}
+
+/// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
+/// scale and the existing one that matches; reusing it points the scaled page there, a scale that
+/// doesn't match is refused, and one undo restores both pages.
+#[test]
+fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_full};
+    use std::sync::Arc;
+    let dir = workdir("scale-shared");
+    let mut d = Document::open(Arc::new(fixture(2))).unwrap();
+    let measure = |d: &mut Document, c: f64| {
+        let format = |u: &str, c: f64| {
+            let mut f = Dict::default();
+            f.set(b"U".to_vec(), pdfcraft_cos::PdfString::text(u));
+            f.set(b"C".to_vec(), Object::Real(c));
+            Object::Array(vec![Object::Dict(f)])
+        };
+        let mut m = Dict::default();
+        m.set(b"Type".to_vec(), Object::Name(b"Measure".to_vec()));
+        m.set(b"Subtype".to_vec(), Object::Name(b"RL".to_vec()));
+        m.set(b"X".to_vec(), format("ft", c));
+        m.set(b"D".to_vec(), format("ft", 1.0));
+        m.set(b"A".to_vec(), format("sq ft", 1.0));
+        d.add(Object::Dict(m))
+    };
+    let (shared, half, third) = (measure(&mut d, 1.0), measure(&mut d, 2.0), measure(&mut d, 3.0));
+    let vp = |m| {
+        let mut v = Dict::default();
+        v.set(b"BBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 100.into(), 100.into()]));
+        v.set(b"Measure".to_vec(), Object::Ref(m));
+        Object::Dict(v)
+    };
+    let (p1, p2) = (pdfcraft_model::page_at(&d, 0).unwrap().obj, pdfcraft_model::page_at(&d, 1).unwrap().obj);
+    d.update_dict(p1, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared)]))).unwrap();
+    d.update_dict(p2, |p| p.set(b"VP".to_vec(), Object::Array(vec![vp(shared), vp(half), vp(third)]))).unwrap();
+    std::fs::write(dir.join("shared.pdf"), write_full(&d, &SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "shared.pdf" }))["doc"].as_u64().unwrap();
+    // The fixture's pages are 200×300: halving the first.
+    let size = json!({ "doc": doc, "pages": [1], "width": 100, "height": 150 });
+    let listed = ok(&mut a, "page_scale_shared_measures", size.clone());
+    // Saving numbers the objects afresh, so the references are the ones the query gives.
+    assert_eq!(listed["count"], 1, "{listed}");
+    let found = &listed["shared"][0];
+    let (shared, half) = (found["measure"].clone(), found["matches"][0]["measure"].clone());
+    assert_eq!((&found["scaled_pages"], &found["kept_pages"], &found["scale"]), (&json!([1]), &json!([2]), &json!(0.5)));
+    assert_eq!(found["matches"].as_array().map(Vec::len), Some(1), "only the 1 pt = 2 ft scale matches: {listed}");
+    assert_eq!(found["matches"][0]["pages"], json!([2]));
+    let mut wrong = size.clone();
+    wrong["shared_measures"] = json!([{ "measure": shared, "use": shared }]);
+    assert!(a.call("page_scale", &wrong).is_err(), "a scale that doesn't match is refused");
+    for bad in [json!("copy"), json!([{ "measure": shared }]), json!([{ "measure": [1], "use": half }])] {
+        let mut call = size.clone();
+        call["shared_measures"] = bad.clone();
+        assert!(matches!(a.call("page_scale", &call), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    let mut reuse = size.clone();
+    reuse["shared_measures"] = json!([{ "measure": shared, "use": half }]);
+    ok(&mut a, "page_scale", reuse);
+    let after = ok(&mut a, "page_scale_shared_measures", json!({ "doc": doc, "pages": [1], "width": 50, "height": 75 }));
+    assert_eq!(after["shared"][0]["measure"], half, "the scaled page now uses the matching scale: {after}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    let undone = ok(&mut a, "page_scale_shared_measures", size);
+    assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }
