@@ -21,7 +21,7 @@ fn effect(ctx: &mut Context, e: XfaEffect) -> JsResult<()> {
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
     if ignored {
-        host(ctx)?.borrow_mut().print("PdfCraft ignores cDIPath and bAllowAuth in exportDataObject().".into());
+        host(ctx)?.borrow_mut().notice(crate::globals::IGNORED_OPTIONS);
     }
     effect(ctx, XfaEffect::OpenAttachment { name, open })?;
     Ok(JsValue::undefined())

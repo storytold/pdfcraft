@@ -2893,6 +2893,28 @@ mod data_objects {
         assert!(x.effects.contains(&XfaEffect::OpenAttachment { name: "a".into(), open: true }));
     }
 
+    /// Looking for the ignored options runs no Proxy trap, so a throwing `has` trap neither fails
+    /// the export nor is reported, and the notice leaves the attachment its share of the byte budget.
+    #[test]
+    fn ignored_option_notice_neither_runs_traps_nor_displaces_requests() {
+        let trap = "{has(){throw 1}, getOwnPropertyDescriptor(){throw 1}}";
+        let script = format!("this.exportDataObject(new Proxy({{cName:'a', nLaunch:2}}, {trap}))");
+        let o = go(&script, &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 1);
+        assert!(o.console.is_empty());
+        let fill = "var n = 'x'.repeat(4096); for (var i = 0; i < 8191; i++) this.exportDataObject(n); this.exportDataObject(n, null, false);";
+        let o = go(fill, &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests.len(), 8192);
+        assert_eq!(o.console.len(), 1);
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        let x = run_xfa(&fill.replace("this.", "event.target."), &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!(x.error, None);
+        assert_eq!(x.effects.iter().filter(|e| matches!(e, XfaEffect::OpenAttachment { .. })).count(), 8192);
+        assert_eq!(x.console.len(), 1);
+    }
+
     /// `exportDataObject`, as a document method or a bare global, asks to open the named attached
     /// file when `nLaunch` is 1 or 2 and to save it otherwise; without `cName` it is an error.
     #[test]
