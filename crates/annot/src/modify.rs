@@ -361,8 +361,14 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let TextStyle { face, size, .. } = text_style::text_style(&d, text_style::dr_face(doc, &d));
     let measure = |s: &str, size: f64| appearance::text_width_in(face, s, size);
     let pad = 2.0 + border_width_of(&d);
-    let rect = nums(b"Rect").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite()))?;
-    let rect = [rect[0], rect[1], rect[2], rect[3]];
+    // A turned text box fits its own box, as it reads; see `apply_text_box`.
+    let rect = match appearance::turned_box(&d) {
+        Some((_, own)) => own,
+        None => {
+            let rect = nums(b"Rect").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite()))?;
+            [rect[0], rect[1], rect[2], rect[3]]
+        }
+    };
     // A callout re-fits its text box (`/Rect` inset by `/RD`); the leader line keeps its place.
     // So does a text box inside an oval or a circle.
     let callout = d.contains(b"CL");
@@ -659,7 +665,7 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     };
     let popup = annot_dict(doc, r).reference(b"Popup");
     doc.update_dict(r, |d| {
-        for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
+        for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true), (b"PCBox", true)] {
             if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
                 d.set(k.to_vec(), v);
             }
@@ -727,10 +733,14 @@ pub fn set_rect(doc: &mut Document, page: usize, index: usize, rect: [f64; 4], m
 }
 
 /// A FreeText's text box: `/Rect` inset by `/RD` for a callout or a text box inside an oval or a
-/// circle, else `/Rect`. `None` when they can't be read.
+/// circle, else `/Rect`; for a turned one its own box (`/PCBox`) instead of `/Rect`, as it reads.
+/// `None` when they can't be read.
 pub(crate) fn text_box_of(d: &Dict) -> Option<[f64; 4]> {
     let nums = |key: &[u8]| -> Option<Vec<f64>> { d.get(key)?.as_array()?.iter().map(|o| o.as_f64()).collect() };
-    let rect = normalize(four(&nums(b"Rect")?)?);
+    let rect = match appearance::turned_box(d) {
+        Some((_, own)) => own,
+        None => normalize(four(&nums(b"Rect")?)?),
+    };
     if !d.contains(b"CL") && BorderShape::of(d) == BorderShape::Rectangle {
         return Some(rect);
     }
@@ -830,6 +840,7 @@ pub fn set_border_shape(doc: &mut Document, page: usize, index: usize, shape: Bo
         return Err(AnnotError::Invalid("only text boxes and typewriter text have a border shape".into()));
     }
     let tb = text_box_of(&d).ok_or_else(|| AnnotError::Invalid("the text box can't be read".into()))?;
+    let turned = appearance::turned_box(&d);
     let style = circle_text_style(doc, &d, shape);
     let tb = style.map_or(tb, |style| {
         let width = border_width_of(&d);
@@ -839,9 +850,129 @@ pub fn set_border_shape(doc: &mut Document, page: usize, index: usize, shape: Bo
     let before = d;
     doc.update_dict(r, |d| {
         shape_text_box(d, tb, shape, border_width_of(d), style);
+        keep_turn(d, turned);
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)
+}
+
+/// Turned box `d` (`turned`: its angle and own box before the change), whose `/Rect` was just set
+/// to its new own box as it reads (by [`shape_text_box`] or [`place_text_box`]): that box becomes
+/// its `/PCBox`, placed as [`turned_box_moved`] says, and `/Rect` its turned hull again.
+fn keep_turn(d: &mut Dict, turned: Option<(f64, [f64; 4])>) {
+    let Some((angle, old)) = turned else { return };
+    let rect: Option<Vec<f64>> = d.get(b"Rect").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect());
+    let Some(new) = rect.as_deref().and_then(four).map(normalize) else { return };
+    let own = turned_box_moved(old, new, angle);
+    d.set(b"PCBox".to_vec(), num_array(&own));
+    d.set(b"Rect".to_vec(), num_array(&appearance::turned_hull(own, angle)));
+}
+
+/// Where a turned box's own box goes when it becomes `b`, measured in the frame of its old box
+/// `old` (a text box grown at the bottom keeps its top edge there): so that what stays put in
+/// that frame stays put on the page, although the box now turns about `b`'s centre.
+fn turned_box_moved(old: [f64; 4], b: [f64; 4], angle: f64) -> [f64; 4] {
+    let (c, c2) = (appearance::centre(old), appearance::centre(b));
+    let delta = [c2[0] - c[0], c2[1] - c[1]];
+    let turned = appearance::transform(appearance::turn_matrix(angle, [0.0, 0.0]), delta);
+    let s = [turned[0] - delta[0], turned[1] - delta[1]];
+    [b[0] + s[0], b[1] + s[1], b[2] + s[0], b[3] + s[1]]
+}
+
+/// Whether [`rotate_annotation`] turns `d`: rectangles, ovals, text boxes and typewriter text that
+/// carry no leader line (`/CL`, whatever their `/IT`: such a text box's line would stay behind),
+/// lines, connected lines, polygons, clouds and drawings; not a measurement. The comment list
+/// reports it (`Summary::turnable`), so what offers a turn and what turns agree. A locked comment
+/// is turnable but refused, as every change to it is.
+pub fn turnable(d: &Dict) -> bool {
+    !d.contains(b"Measure")
+        && match d.name(b"Subtype") {
+            Some(b"Square" | b"Circle" | b"FreeText") => !d.contains(b"CL"),
+            Some(b"Line" | b"PolyLine" | b"Polygon" | b"Ink") => true,
+            _ => false,
+        }
+}
+
+/// An angle in degrees as -180 < a <= 180.
+fn half_turn(a: f64) -> f64 {
+    let a = a.rem_euclid(360.0);
+    if a > 180.0 { a - 360.0 } else { a }
+}
+
+/// Turn a comment by `degrees` counterclockwise about its middle, as it is displayed (a page's
+/// `/Rotate` turns everything alike). Lines, connected lines, polygons, clouds and drawings turn
+/// their points. Rectangles, ovals, text boxes and typewriter text keep their own box and an
+/// angle (see `appearance::turned_box`), which their appearance turns; turned back upright they
+/// lose both. Other comments, callouts and measurements can't be turned.
+pub fn rotate_annotation(doc: &mut Document, page: usize, index: usize, degrees: f64, meta: &Meta) -> Result<(), AnnotError> {
+    if !degrees.is_finite() {
+        return Err(AnnotError::Invalid("invalid angle".into()));
+    }
+    let (_, r) = annot_ref(doc, page, index)?;
+    unlocked(doc, r)?;
+    let d = annot_dict(doc, r);
+    if d.contains(b"Measure") {
+        return Err(AnnotError::Invalid("a measurement's points are where it measured".into()));
+    }
+    let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
+    let read = |o: &Object| -> Vec<[f64; 2]> {
+        let v: Vec<f64> = doc.resolve(o).as_array().map(|a| a.iter().filter_map(|x| doc.resolve(x).as_f64()).collect()).unwrap_or_default();
+        v.as_chunks::<2>().0.iter().map(|p| [p[0], p[1]]).collect()
+    };
+    let turn = |points: &[[f64; 2]], c: [f64; 2]| -> Vec<[f64; 2]> {
+        let m = appearance::turn_matrix(degrees, c);
+        points.iter().map(|p| appearance::transform(m, *p)).collect()
+    };
+    match subtype.as_str() {
+        "Line" | "PolyLine" | "Polygon" => {
+            let points = d.get(if subtype == "Line" { &b"L"[..] } else { b"Vertices" }).map(read).unwrap_or_default();
+            let c = bounds(points.iter().copied()).map(appearance::centre).ok_or_else(|| AnnotError::Invalid("the comment has no points".into()))?;
+            set_points(doc, page, index, &turn(&points, c), meta)
+        }
+        "Ink" => {
+            let strokes: Vec<Vec<[f64; 2]>> =
+                d.get(b"InkList").map(|l| doc.resolve(l)).and_then(|l| l.as_array().cloned()).unwrap_or_default().iter().map(read).collect();
+            let c = bounds(strokes.iter().flatten().copied())
+                .map(appearance::centre)
+                .ok_or_else(|| AnnotError::Invalid("the drawing has no strokes".into()))?;
+            let turned: Vec<Vec<[f64; 2]>> = strokes.iter().map(|s| turn(s, c)).collect();
+            let rect = rect_for(&Shape::Ink { strokes: turned.clone() }, &Style { width: border_width_of(&d), ..Style::default() })?;
+            let before = d;
+            doc.update_dict(r, |d| {
+                d.set(b"InkList".to_vec(), Object::Array(turned.iter().map(|s| num_array(&s.concat())).collect()));
+                d.set(b"Rect".to_vec(), num_array(&rect));
+                touch(d, meta);
+            })?;
+            redraw_or_restore(doc, r, before)
+        }
+        "Square" | "Circle" | "FreeText" if !d.contains(b"CL") => {
+            if subtype == "FreeText" {
+                refuse_foreign_text(doc, &d)?;
+            }
+            let rect: Vec<f64> = d.get(b"Rect").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+            let (old, own) = match appearance::turned_box(&d) {
+                Some(t) => t,
+                None => (0.0, four(&rect).map(normalize).filter(|b| finite(b)).ok_or_else(|| AnnotError::Invalid("invalid rectangle".into()))?),
+            };
+            let angle = half_turn(old + degrees);
+            let before = d;
+            doc.update_dict(r, |d| {
+                if angle.abs() < 1e-9 {
+                    d.remove(b"PCAngle");
+                    d.remove(b"PCBox");
+                    d.set(b"Rect".to_vec(), num_array(&own));
+                } else {
+                    d.set(b"PCAngle".to_vec(), Object::Real(angle));
+                    d.set(b"PCBox".to_vec(), num_array(&own));
+                    d.set(b"Rect".to_vec(), num_array(&appearance::turned_hull(own, angle)));
+                }
+                touch(d, meta);
+            })?;
+            redraw_or_restore(doc, r, before)
+        }
+        "FreeText" => Err(AnnotError::Invalid("callouts can't be turned".into())),
+        other => Err(AnnotError::Invalid(format!("{other} comments can't be turned"))),
+    }
 }
 
 /// At most this many points reshape a comment (a drawn polygon has a handful).
@@ -1103,6 +1234,9 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
     if !new_text {
         refuse_foreign_text(doc, &d)?;
     }
+    // A turned box gets `rect` (with an oval or a circle around it) as its own box, measured as it
+    // reads, and `/Rect` its turned hull ([`keep_turn`]).
+    let turned = appearance::turned_box(&d);
     // A callout's rectangle is its text box: `/Rect` grows to hold the leader line. A four-number
     // `/CL` (no knee) stays four numbers unless `lead` adds a knee.
     let old_line = callout_line(doc, &d);
@@ -1176,6 +1310,7 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
                 d.remove(b"RD");
             }
         }
+        keep_turn(d, turned);
         touch(d, meta);
     })?;
     let before = d;
@@ -1344,10 +1479,12 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
         (by != 0.0 && finite(&rect) && rect[2] - rect[0] >= 1.0 && rect[3] - rect[1] >= 1.0).then_some((rect, w.max(0.0)))
     });
     let circle_style = regrow.and_then(|_| circle_text_style(doc, &direct, shape));
+    let turned = appearance::turned_box(&d);
     let before = d;
     doc.update_dict(r, |d| {
         if let Some((rect, w)) = regrow {
             shape_text_box(d, rect, shape, w, circle_style);
+            keep_turn(d, turned);
         }
         if let Some(c) = color {
             if free_text {

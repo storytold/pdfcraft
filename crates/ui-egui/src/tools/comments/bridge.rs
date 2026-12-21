@@ -289,7 +289,7 @@ pub(super) fn marked(map: &PageMap<'_>, a: &Annotation, members: &[&Annotation],
     let measured = matches!(a.subtype.as_str(), "Line" | "PolyLine" | "Polygon") && a.intent.as_deref().is_some_and(|i| i.ends_with("Dimension"));
     let handle_rule = if measured {
         HandleRule::FixedPoints
-    } else if kind == AnnotationKind::Callout && a.text_box.is_none() {
+    } else if kind == AnnotationKind::Callout && a.text_box.is_none() || a.turn.is_some() {
         HandleRule::NoResize
     } else {
         HandleRule::Free

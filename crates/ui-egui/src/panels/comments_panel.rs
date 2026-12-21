@@ -504,6 +504,8 @@ mod tests {
             points: Vec::new(),
             text_box: None,
             popup: None,
+            turn: None,
+            turnable: false,
         }
     }
 
