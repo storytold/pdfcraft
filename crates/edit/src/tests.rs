@@ -19074,3 +19074,16 @@ fn editing_to_eacute_uses_the_fallback_when_only_mac_egrave_is_kept() {
     assert_eq!(lines[0].text, "Café");
     assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
 }
+
+#[test]
+fn editing_uses_the_fallback_when_no_code_finds_a_glyph_in_a_mac_roman_only_subset() {
+    // WinAnsi 0xBD is ½, which Mac Roman lacks; the (1, 0) table's one entry, Mac Roman 0xBD, is Ω.
+    // No code finds a glyph there, which doesn't show that the subset holds the glyph for A.
+    let mut doc = mac_only_mono_page(&[(0xBD, 0x1B)], "BT /F1 24 Tf 72 700 Td (\\275) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "A").unwrap();
+    assert!(edit.substituted.is_some(), "A must use the fallback font: {edit:?}");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "A");
+    assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}

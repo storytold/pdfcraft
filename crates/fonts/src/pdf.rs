@@ -500,7 +500,9 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, encoding: &HashMap<u32, String
         }
         // No usable cmap, or no code resolves in it: the renderer may still find the glyphs
         // another way (`post` names, code as glyph id), so the program says nothing about them.
-        if !resolved {
+        // A non-symbolic font's Mac Roman table counts even when no character resolves in it:
+        // the subset is taken to have none of the glyphs, and an edit sets new text in another font.
+        if !resolved && !remap_mac {
             continue;
         }
         return Some(bits);
