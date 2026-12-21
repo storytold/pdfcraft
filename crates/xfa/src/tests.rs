@@ -343,7 +343,7 @@ fn embedded_text_shows_each_instances_data() {
 </pageArea></pageSet>
 <subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
  <field name="amount" id="amount" presence="hidden" w="1in" h="0.2in"><ui><textEdit/></ui><value><text>none</text></value></field>
- <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/></ui><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
+ <field name="due" id="due" presence="hidden" w="1in" h="0.2in"><ui><dateTimeEdit/><picture>date{{DD/MM/YYYY}}</picture></ui><value><date>20261109</date></value><format><picture>date{{MM/DD/YYYY}}</picture></format></field>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
  <draw w="4in" h="0.3in"><value>{}</value></draw>
 </subform>
@@ -364,10 +364,16 @@ fn embedded_text_shows_each_instances_data() {
     let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
     let all: Vec<String> = form.pages.iter().flat_map(texts).collect();
     let joined = all.join(" | ");
-    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Picks A"] {
+    for want in ["Stamp Paid", "Amount 10", "Amount 20", "Amount none", "Due 11/04/2026", "Due 12/25/2026", "Due 11/09/2026", "Picks A"] {
         assert!(joined.contains(want), "{want} in {joined}");
     }
     assert!(joined.contains('B'), "both picks: {joined}");
+
+    // Without a datasets packet, every row shows the template's default through its display
+    // picture too.
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    let joined = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join(" | ");
+    assert_eq!(joined.matches("Due 11/09/2026").count(), 3, "{joined}");
 }
 
 #[test]

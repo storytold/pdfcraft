@@ -275,6 +275,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
+- **2026-12-20 (M12, #9686)** The Accessibility Checker scrolls through the summary, comparison and results so the last rule stays reachable in short windows.
+
 - **2026-12-16 (M3, #9227, #9220):** File > Exit no longer shows or binds Ctrl+Q on Windows, matching v0.22.0; macOS keeps Cmd+Q and Linux keeps Ctrl+Q. The tab strip's button reads "Open" (the translated File > Open label without its ellipsis); the File menu item keeps "Open…". Unit and UI regressions cover each platform's quit shortcut and the strip label; estimates unchanged.
 
 - **2026-11-04 (M7, #6145):** A paragraph holding a tab (a list's tab after its bullet, read back from its `/ActualText`) edits when it is rewritten run by run: the tab is written as a space, as the one-style rewrite writes it. Every edit of such a paragraph was refused with "the source font cannot show the replacement text", because the tab went to a substitute font that has no glyph for it either.
