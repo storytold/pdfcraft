@@ -148,18 +148,18 @@ impl PdfCraftApp {
         }
         let showing = front;
         let mut released = false;
-        let mut previous = None;
+        let mut previous: Option<egui::Rect> = None;
         for &id in &ids {
             self.select_window(id);
             let title = self.window_title.clone();
             let mut window = DocumentWindow::new(if title.is_empty() { "PdfCraft".to_owned() } else { title })
                 .id_salt(("pdfcraft.document", id))
                 .overlay(|overlay| overlay.size_limits(SizeLimits::at_least(egui::Vec2::from(crate::MIN_WINDOW_SIZE))));
-            if let Some(rect) = self.windows.placed.or_else(|| previous.map(|r: egui::Rect| DocumentWindow::cascaded(ui, r, r.size(), 24.0))) {
-                window = window.first_placed(rect);
-            } else {
-                window = window.first_placed(egui::Rect::from_min_size(egui::pos2(60.0, 60.0), egui::vec2(1440.0, 920.0)));
-            }
+            let rect = self.windows.placed.unwrap_or_else(|| match previous {
+                Some(r) => DocumentWindow::cascaded(ui, r, r.size(), 24.0),
+                None => egui::Rect::from_min_size(egui::pos2(60.0, 60.0), egui::vec2(1440.0, 920.0)),
+            });
+            window = window.first_placed(rect);
             if raise && id == front {
                 window = window.raise();
             }
@@ -188,7 +188,8 @@ impl PdfCraftApp {
             if out.placed.is_some() {
                 self.windows.placed = out.placed;
             }
-            previous = self.windows.placed.or(previous);
+            // The first native pass can precede the window manager reporting its frame.
+            previous = Some(self.windows.placed.unwrap_or(rect));
             if out.focused && !raise && !self.modal_open() {
                 front = id;
             }
@@ -314,7 +315,7 @@ mod tests {
             let id = viewport.ids.this;
             let mut info = egui::ViewportInfo { parent: Some(viewport.ids.parent), ..Default::default() };
             if viewport.ids.parent == egui::ViewportId::ROOT {
-                seen.borrow_mut().push(id);
+                seen.borrow_mut().push((id, viewport.builder.position));
                 if close.get() == Some(id) {
                     info.events.push(egui::ViewportEvent::Close);
                     close.set(None);
@@ -346,10 +347,11 @@ mod tests {
         };
         let open = frame();
         assert_eq!(open.len(), 2);
-        assert_ne!(open[0], open[1]);
-        closing.set(Some(open[0]));
+        assert_ne!(open[0].0, open[1].0);
+        assert_ne!(open[0].1, open[1].1);
+        closing.set(Some(open[0].0));
         frame();
-        assert_eq!(frame(), [open[1]]);
+        assert_eq!(frame().iter().map(|(id, _)| *id).collect::<Vec<_>>(), [open[1].0]);
         assert_eq!(app.views.len(), 1);
         assert_eq!(app.views[0].id, second);
     }
