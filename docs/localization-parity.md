@@ -99,7 +99,7 @@ help/docs polish: their script work is done, and each catalog lacks 46 strings o
 | Thai | `th` | 2,751 (95.0%) | partial | no |
 | Lao | `lo` | 2,504 (86.4%) | partial | no |
 
-**25 other languages** ship (36 catalogs plus English = **37** interface languages in Preferences).
+**26 other languages** ship (37 catalogs plus English = **38** interface languages in Preferences).
 Their presence does not imply a detailed linguistic or runtime review.
 Acrobat languages PdfCraft lacks: Danish, Dutch, Swedish. Vietnamese is shipped here but not by Acrobat.
 
