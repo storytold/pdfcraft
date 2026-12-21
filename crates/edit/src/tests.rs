@@ -11987,6 +11987,40 @@ fn formatting_visual_order_indic_text_is_refused() {
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("\u{0926}\u{093F}\u{0928}"), &style).is_err());
 }
 
+/// A paragraph in a font drawn in visual order whose lines differ in colour is refused, not
+/// written back in its first line's colour (#2509).
+#[test]
+fn rewriting_mixed_formatting_in_visual_order_indic_text_is_refused() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj 0 -14 Td 1 0 0 rg (MBN) Tj ET");
+    assert_eq!(text::text_blocks(&doc, 0).unwrap()[0].lines.len(), 2);
+    let before = page_content_bytes(&doc, 0);
+    let typed = "\u{0915}\u{093F}\u{0924}\u{093E}\u{092C}\n\u{0926}\u{093F}\u{0928}";
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &text::BlockStyle::default()).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+/// An inline font dictionary has the same identity on every read, and in a form that inherits the
+/// page's resources: lines of two reads compare equal, and the page's visual-order evidence reaches
+/// the form's line in that font (बढ़िया drawn ब ि ढ़ य ा, which also reads as text) (#2509).
+#[test]
+fn an_inline_font_is_one_font_across_reads_and_inheriting_forms() {
+    let [font, cmap] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 {font} >> /XObject << /X1 5 0 R >> >> >>"
+        ),
+        &stream("", "BT /F1 12 Tf 40 600 Td (BFGEA) Tj ET q 1 0 0 1 0 -100 cm /X1 Do Q"),
+        &stream("/Type /XObject /Subtype /Form /BBox [0 0 600 800]", "BT /F1 12 Tf 40 600 Td (ABCDE) Tj ET"),
+        &cmap,
+    ]);
+    assert_eq!(text::text_lines(&doc, 0).unwrap(), text::text_lines(&doc, 0).unwrap());
+    let reading: Vec<String> = text::reading_blocks(&doc, 0).unwrap().into_iter().map(|b| b.text).collect();
+    let reading = reading.join("\n");
+    assert!(reading.contains("\u{092C}\u{0922}\u{093C}\u{093F}\u{092F}\u{093E}"), "{reading:?}");
+}
+
 /// Lines of a paragraph drawn turned on the page (a landscape page drawn a quarter turn round)
 /// are separate rows, and adding a word keeps them apart (#1443).
 #[test]

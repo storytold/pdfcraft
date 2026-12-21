@@ -366,6 +366,13 @@ fn choose_rewrite_path(
             "formatting part of Indic text in a font drawn in visual order, or choosing a document font for it, isn't supported yet".into(),
         ));
     }
+    // Nor does it carry a paragraph's own mix of fonts, sizes or colours: each would take the first
+    // line's, so refuse rather than drop them.
+    if visual_indic && members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color) {
+        return Err(EditError::Invalid(
+            "editing a paragraph of mixed formatting with Indic text in a font drawn in visual order isn't supported yet".into(),
+        ));
+    }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
     if !upright && !style.ranges.is_empty() {

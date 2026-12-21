@@ -760,8 +760,9 @@ impl Carry {
 /// The advance is an error message when the font's writing mode can't be read.
 type CachedFont = (Rc<Metrics>, Option<String>, Result<Option<f64>, String>, FontId);
 
-/// Which font a run is drawn in: its indirect object, or, for a font dictionary written inline, the
-/// fonts built for one resource scope, numbered as built. Two scopes can each have an `/F1` with
+/// Which font a run is drawn in: its indirect object, or, for a font dictionary written inline, a
+/// hash of that dictionary as written, so every read of the page, and every scope that uses the
+/// same dictionary (a form that inherits the page's resources), gives it the same identity. Two scopes can each have an `/F1` with
 /// the same `/BaseFont` and different programs, so the resource name and `/BaseFont` don't tell
 /// fonts apart (#2509).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -771,9 +772,17 @@ pub(crate) enum FontId {
 }
 
 impl FontId {
-    fn inline() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        FontId::Inline(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    /// The identity of an inline font dictionary (or of a missing one, `None`).
+    fn inline(dict: Option<&Object>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut written = Vec::new();
+        if let Some(dict) = dict {
+            pdfcraft_cos::serialize(dict, &mut written);
+        }
+        // A fixed-key hasher: the same bytes give the same identity on every read.
+        let mut hasher = std::hash::DefaultHasher::new();
+        written.hash(&mut hasher);
+        FontId::Inline(hasher.finish())
     }
 }
 
@@ -1315,7 +1324,7 @@ pub(super) fn interpret(
                         let metrics = dict.as_ref().map_or_else(Metrics::fallback, |d| Metrics::from_dict(doc, d));
                         let vertical = dict.as_ref().map_or(Ok(None), |d| vertical_advance(doc, d).map_err(|e| e.to_string()));
                         let face = dict.filter(is_type3_fallback).map(|_| metrics.base_font.clone());
-                        let id = font.map_or_else(FontId::inline, FontId::Object);
+                        let id = font.map_or_else(|| FontId::inline(fonts_res.get(name)), FontId::Object);
                         let built: CachedFont = (Rc::new(metrics), face, vertical, id);
                         if let Some(r) = font {
                             by_font.insert(r, built.clone());
