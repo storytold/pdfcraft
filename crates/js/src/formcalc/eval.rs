@@ -221,21 +221,28 @@ impl Interp<'_> {
         Ok(self.to_str(&v))
     }
 
-    /// Every value the arguments hold, lists flattened, nulls left out.
-    pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
-        self.arg_values_keeping(args, false)
+    /// String argument with null kept distinct from a literal empty string.
+    pub(super) fn arg_str_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<String>> {
+        let v = self.arg(args, i)?;
+        Ok(if self.is_null(&v) { None } else { Some(self.to_str(&v)) })
     }
 
-    /// [`Self::arg_values`]; `objects` keeps form objects (fields, subforms) as themselves, so
-    /// `Count(row[*])` counts rows rather than filled-in values.
-    pub(super) fn arg_values_keeping(&mut self, args: &[Expr], objects: bool) -> R<Vec<Val>> {
+    /// Every value the arguments hold, lists flattened, nulls left out.
+    pub(super) fn arg_values(&mut self, args: &[Expr]) -> R<Vec<Val>> {
+        self.arg_values_keeping(args, false, false)
+    }
+
+    /// [`Self::arg_values`]; `objects` keeps form objects themselves (for Count), and `nulls`
+    /// preserves missing values and their positions (for NPV).
+    pub(super) fn arg_values_keeping(&mut self, args: &[Expr], objects: bool, nulls: bool) -> R<Vec<Val>> {
         let mut out = Vec::new();
         for a in args {
             let v = self.eval(a)?;
             let v = if objects { v } else { self.take(v)? };
             match v {
-                Val::List(items) => out.extend(items.into_iter().filter(|x| !matches!(x, Val::Null))),
-                Val::Null => {}
+                Val::List(items) if nulls && items.is_empty() => out.push(Val::Null),
+                Val::List(items) => out.extend(items.into_iter().filter(|x| nulls || !matches!(x, Val::Null))),
+                Val::Null if !nulls => {}
                 other => out.push(other),
             }
             if out.len() > MAX_LIST {
@@ -601,7 +608,7 @@ impl Interp<'_> {
                 Ok((Flow::Next, None))
             }
             Stmt::Foreach { var, list, body } => {
-                let items = self.arg_values_keeping(list, true)?;
+                let items = self.arg_values_keeping(list, true, false)?;
                 self.declare(var, Val::Null);
                 for it in items {
                     self.iterate()?;
