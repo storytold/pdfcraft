@@ -417,7 +417,9 @@ impl PageText {
         let to_x = head_x.unwrap_or((h.rect[0] + h.rect[2]) / 2.0);
         let a_x = (a.rect[0] + a.rect[2]) / 2.0;
         let from = spans.map_or(a_x, |((a0, a1), _)| if to_x >= a_x { a0 } else { a1 });
-        let strip = self.gutter_strip(from, to_x, top, bottom, a.rect[3] - a.rect[1]);
+        // With both ends in a table only its own cells tell: a caption across the gap beside them hides no gutter.
+        let own = members.clone().filter(|t| t.contains(&anchor) && t.contains(&head));
+        let strip = self.gutter_strip(from, to_x, top, bottom, a.rect[3] - a.rect[1], own.as_ref());
         let other_column = strip.is_some();
         if !strays && (one_row || !other_column) {
             return None;
@@ -427,7 +429,7 @@ impl PageText {
         // row shows too little of the columns, so a drag along one looks at the rows around it.
         let lh = a.rect[3] - a.rect[1];
         let (near_top, near_bottom) = if one_row { (top - lh * GUTTER_ROWS, bottom + lh * GUTTER_ROWS) } else { (top, bottom) };
-        let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh) } else { strip };
+        let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh, own.as_ref()) } else { strip };
         if let Some(strip) = strip
             && !table
             && self.running_text_beside(strip, from.min(to_x), from.max(to_x), near_top, near_bottom)
@@ -481,9 +483,9 @@ impl PageText {
             };
             self.glyphs.iter().zip(&self.line_of).enumerate().filter(|(_, gl)| wanted(*gl)).map(|(i, _)| i).collect()
         };
-        let picked: Vec<usize> = match members {
-            Some(t) if t.contains(&anchor) && t.contains(&head) => picked.into_iter().filter(|i| t.contains(i)).collect(),
-            _ => picked,
+        let picked: Vec<usize> = match own {
+            Some(t) => picked.into_iter().filter(|i| t.contains(i)).collect(),
+            None => picked,
         };
         // The same glyphs as reading order, in running text: its text is the better copy. In a
         // table (pieces side by side on a row) the rows give the copy its row-by-row order.
@@ -558,19 +560,20 @@ impl PageText {
     /// `x0` and `x1`, or beyond either when the strip reaches it (columns' baselines need not
     /// line up). The gap a justified line leaves between two words has only that line beyond it.
     fn gutter_between(&self, x0: f32, x1: f32, top: f32, bottom: f32, width: f32) -> bool {
-        self.gutter_strip(x0, x1, top, bottom, width).is_some()
+        self.gutter_strip(x0, x1, top, bottom, width, None).is_some()
     }
 
-    /// [`Self::gutter_between`]'s gutter, as its left and right edges.
-    fn gutter_strip(&self, x0: f32, x1: f32, top: f32, bottom: f32, width: f32) -> Option<(f32, f32)> {
+    /// [`Self::gutter_between`]'s gutter, as its left and right edges, among the glyphs `among` when given.
+    fn gutter_strip(&self, x0: f32, x1: f32, top: f32, bottom: f32, width: f32, among: Option<&std::ops::Range<usize>>) -> Option<(f32, f32)> {
         let (lo, hi) = (x0.min(x1), x0.max(x1));
         if !(hi - lo >= width && width > 0.0) {
             return None;
         }
         let centre = |g: &TextGlyph| (g.rect[1] + g.rect[3]) / 2.0;
         // The rows' glyphs as (centre, left, right), top to bottom.
+        let glyphs = among.map_or(Some(self.glyphs.as_slice()), |among| self.glyphs.get(among.clone()))?;
         let mut rows: Vec<(f32, f32, f32)> =
-            self.glyphs.iter().filter(|g| (top..=bottom).contains(&centre(g))).map(|g| (centre(g), g.rect[0], g.rect[2])).collect();
+            glyphs.iter().filter(|g| (top..=bottom).contains(&centre(g))).map(|g| (centre(g), g.rect[0], g.rect[2])).collect();
         rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Two lines of text on each side of the strip g0..g1: glyphs whose centres lie within half
         // a width of the previous one's (rows is sorted by centre) are on its line.
@@ -747,19 +750,37 @@ impl PageText {
         if vertical {
             return lines.iter().map(|(members, _)| piece(members)).collect::<Vec<_>>().join("\n");
         }
-        // Rows: a line joins the row whose first line its vertical centre falls within.
+        // Rows: cells the graph knows share a row exactly when it puts them on one, however far apart they sit on it;
+        // any other line joins the row whose first line its vertical centre falls within.
         let mut order: Vec<usize> = (0..lines.len()).collect();
         order.sort_by(|a, b| {
             let cy = |k: usize| lines.get(k).map_or(0.0, |(_, bb)| (bb[1] + bb[3]) / 2.0);
             cy(*a).total_cmp(&cy(*b))
         });
         let mut rows: Vec<(f32, f32, Vec<usize>)> = Vec::new();
+        // The rows of cells the graph knows, by its row, and the graph's row of the last of `rows`.
+        let mut known: HashMap<usize, usize> = HashMap::new();
+        let mut last_known: Option<usize> = None;
         for k in order {
-            let Some((_, bb)) = lines.get(k) else { continue };
+            let Some((glyphs, bb)) = lines.get(k) else { continue };
             let cy = (bb[1] + bb[3]) / 2.0;
+            let row = glyphs.iter().find_map(|&i| cell(i)).map(|(row, _)| row);
+            if let Some((_, _, members)) = row.and_then(|row| known.get(&row)).and_then(|&at| rows.get_mut(at)) {
+                members.push(k);
+                continue;
+            }
+            // The graph parts the rows of two known cells, and here `row` is not the last one's.
+            let parted = row.is_some() && last_known.is_some();
             match rows.last_mut() {
-                Some((top, bottom, members)) if cy >= *top && cy <= *bottom => members.push(k),
-                _ => rows.push((bb[1], bb[3], vec![k])),
+                Some((top, bottom, members)) if !parted && cy >= *top && cy <= *bottom => members.push(k),
+                _ => {
+                    rows.push((bb[1], bb[3], vec![k]));
+                    last_known = None;
+                }
+            }
+            if let Some(row) = row {
+                known.insert(row, rows.len().saturating_sub(1));
+                last_known = Some(row);
             }
         }
         let rtl = |members: &[usize]| members.iter().any(|&i| self.glyphs.get(i).is_some_and(|g| g.text.chars().any(is_rtl)));

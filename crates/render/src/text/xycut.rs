@@ -429,20 +429,20 @@ impl Cutter<'_> {
         rows
     }
 
-    /// The gutters in the text `sized` of size `h`, widest first: valleys no line runs through, at least [`GUTTER`]
-    /// heights wide, each with the top and bottom of the columns it parts.
-    fn gutters(&self, sized: &[usize], h: f32) -> Vec<((f32, f32), (f32, f32))> {
+    /// The gutters in the text `sized` of size `h` that `open` lets part columns, given each with the top and bottom of
+    /// those columns, widest first: valleys no line runs through, at least [`GUTTER`] heights wide.
+    fn gutters(&self, sized: &[usize], h: f32, open: impl Fn((f32, f32), (f32, f32)) -> bool) -> Vec<(f32, f32)> {
         if self.spent.get() > GUTTER_BUDGET {
             return Vec::new();
         }
         let rows = self.by_row(sized);
         let spans = || sized.iter().map(|&i| (self.items[i].bbox[0], self.items[i].bbox[2]));
-        let found = |valleys: Vec<(f32, f32)>| -> Vec<((f32, f32), (f32, f32))> {
+        let found = |valleys: Vec<(f32, f32)>| -> Vec<(f32, f32)> {
             valleys
                 .into_iter()
                 .filter(|v| v.1 - v.0 >= GUTTER * h)
                 .take(TRIES)
-                .filter_map(|v| self.is_gutter(&rows, v, h).map(|extent| (v, extent)))
+                .filter(|&v| self.is_gutter(&rows, v, h).is_some_and(|extent| open(v, extent)))
                 .collect()
         };
         let clear = found(valleys(spans().collect()));
@@ -450,7 +450,8 @@ impl Cutter<'_> {
             return clear;
         }
         // A caption or a line in the body's own size, too short to be cross-layout, may cross a gutter: a valley a
-        // few lines run through is a gutter too when running text stands on both sides of it.
+        // few lines run through is a gutter too when running text stands on both sides of it. Also when there are clear
+        // valleys but none of them is open: a page's columns part at the crossed one then.
         let mut crossed: Vec<(f32, f32)> = thin(spans(), CROSSED).into_iter().filter(|v| v.0.is_finite() && v.1.is_finite()).collect();
         crossed.sort_by(|a, b| (b.1 - b.0).total_cmp(&(a.1 - a.0)));
         found(crossed)
@@ -466,9 +467,7 @@ impl Cutter<'_> {
     /// The widest gutter in the text `sized` of size `h` of region `ink` that no item of the region spans, else the
     /// widest one. A valley of the text of one size that text of another fills ([`Cutter::occupied`]) is no gutter.
     fn gutter(&self, ink: &[usize], sized: &[usize], h: f32) -> Option<(f32, f32)> {
-        let open: Vec<(f32, f32)> =
-            self.gutters(sized, h).into_iter().filter(|&(v, extent)| !self.occupied(ink, v, extent, h)).map(|(v, _)| v).collect();
-        self.pick(ink, &open)
+        self.pick(ink, &self.gutters(sized, h, |v, extent| !self.occupied(ink, v, extent, h)))
     }
 
     /// Whether [`PROSE_LINES`] rows or more of the items `ink` lie inside the valley `(a, b)`, beside the columns it
@@ -521,13 +520,7 @@ impl Cutter<'_> {
             let tried = sizes.into_iter().filter(|&(n, ..)| n >= 2 * PROSE_LINES).take(SIZES);
             tried.flat_map(|(_, mid, low)| [Some(mid), ((mid - low).abs() > BODY_SIZE * mid).then_some(low)]).flatten().find_map(|s| {
                 let sized: Vec<usize> = ink.iter().copied().filter(|&i| !self.quoted[i] && (self.items[i].h - s).abs() <= BODY_SIZE * s).collect();
-                let clear: Vec<(f32, f32)> = self
-                    .gutters(&sized, s)
-                    .into_iter()
-                    .filter(|&(v, extent)| !self.straddled(body, v) && !self.occupied(ink, v, extent, s))
-                    .map(|(v, _)| v)
-                    .collect();
-                self.pick(ink, &clear)
+                self.pick(ink, &self.gutters(&sized, s, |v, extent| !self.straddled(body, v) && !self.occupied(ink, v, extent, s)))
             })
         })
     }

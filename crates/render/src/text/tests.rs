@@ -2007,6 +2007,22 @@ fn a_body_size_caption_across_a_narrow_gutter_keeps_the_columns_apart() {
     assert_eq!(text_lines(&layout(v)), expected);
 }
 
+/// The same caption beside a second gutter that a small-print inset stands in: the inset's gutter parts nothing, so the
+/// one the caption crosses still parts the first two columns.
+#[test]
+fn a_caption_across_one_gutter_and_an_inset_in_the_other_keep_the_columns_apart() {
+    let mut v = Vec::new();
+    let mut expected = Vec::new();
+    prose_columns(&mut v, &mut expected, "a", 100.0, 8, (&[40.0, 212.0, 424.0], 162.0), Some((3, 9.0, 95.0)));
+    for row in 0..6u8 {
+        set(&mut v, &format!("inset{row}"), 385.0, 104.0 + f32::from(row) * 12.0, 5.0);
+    }
+    let lines = text_lines(&layout(v));
+    for line in expected.iter().filter(|line| line.starts_with("ac0") || line.starts_with("ac1")) {
+        assert!(lines.contains(line), "{line} is a line of its own: {lines:?}");
+    }
+}
+
 /// `text` set from `x` on the baseline `base` in a `size` pt face half an em wide, spaces drawn as glyphs.
 fn set(v: &mut Vec<TextGlyph>, text: &str, x: f32, base: f32, size: f32) {
     for (i, c) in text.chars().enumerate() {
@@ -5273,12 +5289,15 @@ fn a_footer_whose_lines_line_up_in_cells_is_no_table() {
 }
 
 /// A model's region holds a line when it covers its ink: a line of letters with a space drawn between each two is
-/// sampled at its letters, not at its spaces only.
+/// sampled at its letters, not at its spaces, which it leaves out here.
 #[test]
 fn a_line_spaced_out_with_drawn_spaces_is_sampled_at_its_letters() {
     let mut line = Vec::new();
     set(&mut line, &" a".repeat(24), 40.0, 100.0, 10.0);
-    let t = page_of(vec![line]);
+    let mut t = page_of(vec![line]);
+    for blank in t.glyphs.iter_mut().filter(|g| g.text.trim().is_empty()) {
+        blank.quad = blank.quad.map(|[x, y]| [x, y + 100.0]);
+    }
     let quad = [[30.0, 85.0], [300.0, 85.0], [300.0, 105.0], [30.0, 105.0]];
     let fused = t.layout_graph_with_vision(&[crate::vision::VisionRegion { class: crate::vision::LayoutClass::Table, confidence: 0.95, quad }]);
     let kinds: Vec<RegionKind> = fused.lines().iter().map(|line| fused.regions()[line.region].kind).collect();
@@ -5311,6 +5330,24 @@ fn copy_parts_glyphs_by_their_known_cells_not_by_the_gap() {
     assert!(t.cell_text(&[0, 1], |_| None).contains('\t'), "geometry alone parts them");
     assert!(!t.cell_text(&[0, 1], |_| Some((0, 0))).contains('\t'), "one known cell keeps them together");
     assert!(t.cell_text(&[0, 1], |i| Some((0, i))).contains('\t'), "two known cells part them");
+}
+
+/// Cells the graph puts on one row copy to one line even where one sits higher than the other, and cells it puts on
+/// two rows copy to two lines even where a tall one reaches over the next row.
+#[test]
+fn copy_groups_known_cells_by_their_row_not_by_their_height() {
+    let page = |second: f32| {
+        let mut line = Vec::new();
+        set(&mut line, "a", 40.0, 100.0, 10.0);
+        set(&mut line, "b", 100.0, second, 10.0);
+        page_of(vec![line])
+    };
+    let raised = page(88.0);
+    assert!(raised.cell_text(&[0, 1], |_| None).contains('\n'), "geometry alone puts them on two rows");
+    assert_eq!(raised.cell_text(&[0, 1], |i| Some((0, i))), "a\tb");
+    let level = page(100.0);
+    assert_eq!(level.cell_text(&[0, 1], |_| None), "a\tb", "geometry alone puts them on one row");
+    assert_eq!(level.cell_text(&[0, 1], |i| Some((i, 0))), "a\nb");
 }
 
 /// A long schedule of two columns, figures in its first rows and text in the rest, is too few figures to be a table
@@ -5347,6 +5384,49 @@ fn a_long_two_column_schedule_of_too_few_figures_is_scanned_once() {
         assert!(scanned < 3 * 6000, "drift {drift}, set apart {set_apart}, tail {tail}: {scanned} rows scanned for 6000 lines");
         assert!(graph.tables().is_empty());
     }
+}
+
+/// Two model tables a row apart at the end of a long schedule: a scan from any row holds the first of them when it
+/// reaches the second, so the schedule is still scanned once, not once from each of its rows.
+#[test]
+fn a_long_schedule_ending_in_two_model_tables_is_scanned_once() {
+    let rows = 6000;
+    let t = page_of(two_cell_rows(rows, |row| row >= 2000));
+    let table = crate::vision::LayoutClass::Table;
+    super::graph::TABLE_ROWS_SCANNED.with(|c| c.set(0));
+    t.layout_graph_with_vision(&[over_rows(table, rows - 3..rows - 2), over_rows(table, rows - 1..rows)]);
+    let scanned = super::graph::TABLE_ROWS_SCANNED.with(std::cell::Cell::get);
+    assert!(scanned < 6 * rows, "{scanned} rows scanned for {rows} lines");
+}
+
+/// A table only the model sees may be stored column by column. A caption across the gap between its columns, no part of
+/// the table, doesn't hide that gap: a drag from its top right cell to its bottom left one takes the rows between.
+#[test]
+fn a_caption_across_a_model_tables_gap_does_not_hide_its_rows() {
+    let mut lines = Vec::new();
+    for (x, cell) in [(40.0, "Left"), (200.0, "Right")] {
+        for row in 0..3u8 {
+            let mut line = Vec::new();
+            set(&mut line, &format!("{cell} {row}"), x, 100.0 + f32::from(row) * 14.0, 10.0);
+            lines.push(line);
+        }
+    }
+    let mut caption = Vec::new();
+    set(&mut caption, &"caption ".repeat(20), 100.0, 114.0, 10.0);
+    lines.push(caption);
+    let t = page_of(lines);
+    let quad = [[30.0, 85.0], [300.0, 85.0], [300.0, 135.0], [30.0, 135.0]];
+    let region = crate::vision::VisionRegion { class: crate::vision::LayoutClass::Table, confidence: 0.95, quad };
+    let layout = selection::SelectionLayout::from_graph(&t, t.layout_graph_with_vision(&[region]));
+    let anchor = t.find("Right 0").first().map(|r| r.start).expect("the top right cell");
+    let head = t.find("Left 2").first().map(|r| r.end - 1).expect("the bottom left cell");
+    assert!(layout.is_table_at(anchor) && layout.is_table_at(head));
+    let g = &t.glyphs[head];
+    let at = [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0];
+    let (_, selected) = layout.drag(&t, anchor, at, None).expect("a selection");
+    let text = layout.text(&t, &selected);
+    assert!(text.contains("Left 1") && text.contains("Right 1"), "the row between: {text:?}");
+    assert!(!text.contains("caption"), "{text:?}");
 }
 
 /// Lines of a column of running text with a margin note read between two of them are one flow: a drag down the

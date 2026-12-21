@@ -221,9 +221,8 @@ impl PageLayout {
             // starts a table whose cells the lines do show (which may run on past the model's rows), so that table
             // keeps its cells.
             if let Some(z) = zone(line).filter(|z| matches!(z.kind, RegionKind::Table | RegionKind::Contents)) {
-                let run = (line..layout.lines.len()).find(|&l| zone(l) != Some(z)).unwrap_or(layout.lines.len());
                 let mut end = line + 1;
-                while end < run {
+                while end < layout.lines.len() && zone(end) == Some(z) {
                     if end >= no_table_before {
                         match repeated_cells(&analysed, &layout.lines, end, zone) {
                             Scan::Table(..) => break,
@@ -586,10 +585,13 @@ fn repeated_cells(analysed: &[Option<Cells>], lines: &[LayoutLine], first: usize
         return Scan::None;
     }
     // A scan from a later row then takes the same rows up to the line that stopped this one, and that line too if it
-    // lines up with the later row's cells (and its zone lets it): the scans from the rows before the first such row
-    // are this one's tails.
+    // lines up with the later row's cells (and its zone lets it, and it isn't of another model table than one the later
+    // scan holds by then): the scans from the rows before the first such row are this one's tails.
     let reach = stop.map_or(end, |(index, row)| {
-        (first + 1..end)
+        let other_table = model_table(zone(index)).is_some_and(|id| table.is_some_and(|t| t != id));
+        // The run holds one model table at most: a scan from any row up to the last of its rows holds it too.
+        let holding = other_table.then(|| (first..end).rfind(|&l| model_table(zone(l)).is_some())).flatten();
+        (holding.map_or(first, |l| l.max(first)) + 1..end)
             .find(|&start| analysed.get(start).and_then(Option::as_ref).is_some_and(|c| aligned(index, row, c) && fits(start, index)))
             .unwrap_or(end)
     });

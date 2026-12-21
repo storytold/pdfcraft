@@ -12001,5 +12001,10 @@ fn the_layout_detector_raster_uses_no_installed_font() {
         provider.0.into_inner().unwrap_or_default()
     };
     let (screen, output) = (ink(RenderConfig::default().on_screen()), ink(RenderConfig::default()));
-    assert_eq!(screen, output, "the detector sees what output draws");
+    // What output draws, from a render that isn't the detector's.
+    let request = RenderRequest { scale: crate::vision::MAX_RASTER_SIDE as f32 / 120.0, ..RenderRequest::default() };
+    let page = PageRenderer::new(bytes.clone(), RenderConfig::default()).render(request);
+    let rgb = crate::vision::opaque_rgb(page.width, page.height, &page.rgba).expect("an output raster");
+    let drawn = rgb.as_chunks::<3>().0.iter().filter(|c| c[0] < 128).count();
+    assert_eq!((screen, output), (drawn, drawn), "the detector sees what output draws");
 }
