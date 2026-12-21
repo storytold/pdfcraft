@@ -256,6 +256,16 @@ fn widget_rect_reads_and_writes_a_four_number_array() {
 }
 
 #[test]
+fn button_layout_constants_are_available_to_scripts() {
+    let script = "position.overlay = 9; [position.textOnly, position.iconOnly, position.iconTextV, position.textIconV, position.iconTextH, position.textIconH, position.overlay,
+        scaleHow.proportional, scaleHow.anamorphic,
+        scaleWhen.always, scaleWhen.never, scaleWhen.tooBig, scaleWhen.tooSmall].join(',')";
+    let o = go(script, &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("0,1,2,3,4,5,6,0,1,0,1,2,3"));
+}
+
+#[test]
 fn choice_and_check_box_object_model() {
     let o = go(
         "var s = getField('size'); event.value = [s.numItems, s.getItemAt(2, false), s.currentValueIndices, s.valueAsString, \
