@@ -3,6 +3,7 @@
 //! Geometry follows the automation convention: points from the top-left of the displayed page,
 //! y down. It is converted to PDF user space (crop box, `/Rotate`) here.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use pdfcraft_engine::{
@@ -207,6 +208,8 @@ impl Automation {
                 members.entry((p.page, p.index)).or_default().push(m);
             }
         }
+        // Every body this call lists shares one allowance of rich text (`LIST_RICH_TEXT_BYTES`).
+        let bodies = RefCell::new((pdfcraft_annot::BodyReader::new(LIST_RICH_TEXT_BYTES), 0usize));
         let view = |c: &Annotation| -> Value {
             let group: Vec<Value> = members
                 .get(&(c.page, c.index))
@@ -234,6 +237,16 @@ impl Automation {
                 && let Some(shape) = doc.comment_props(c.page, c.index).and_then(|p| p.border_shape).filter(|s| *s != BorderShape::Rectangle)
             {
                 v["border_shape"] = json!(shape.name().to_ascii_lowercase());
+            }
+            // Formatting inside the body, as comment_edit's `body` takes it (including replies).
+            let mut bodies = bodies.borrow_mut();
+            match doc.comment_rich_body(&mut bodies.0, c.page, c.index) {
+                pdfcraft_annot::Body::Formatted(runs) => v["body"] = runs.iter().map(run_view).collect(),
+                pdfcraft_annot::Body::Unread => {
+                    v["body_skipped"] = json!(true);
+                    bodies.1 += 1;
+                }
+                pdfcraft_annot::Body::Plain => {}
             }
             // How opaque it is drawn: as a whole, or its fill and text each at their own.
             // Not for replies, which are drawn with the comment they answer.
@@ -307,7 +320,12 @@ impl Automation {
                 v
             })
             .collect();
-        Ok(json!({ "count": roots.len(), "comments": roots }))
+        let mut out = json!({ "count": roots.len(), "comments": roots });
+        let skipped = bodies.borrow().1;
+        if skipped > 0 {
+            out["bodies_skipped"] = json!(skipped);
+        }
+        Ok(out)
     }
 
     /// The text area `find` (the first hit on the page, every one with `all`) or `quads` (page
@@ -789,6 +807,12 @@ impl Automation {
         if let Some(text) = a.opt_str("contents")? {
             edits.push(Edit::SetAnnotationContents { page, index, text: text.to_string() });
         }
+        if let Some(body) = a.get("body") {
+            if !edits.is_empty() {
+                return Err(ToolError::InvalidArgs("pass contents or body, not both: body sets the text as well as its formatting".into()));
+            }
+            edits.push(Edit::SetAnnotationRichContents { page, index, runs: body_runs(body)? });
+        }
         let (color, opacity, width) = (a.color("color")?, a.opt_num("opacity")?, a.opt_num("width")?);
         if let Some(o) = opacity.filter(|&o| !(0.0..=1.0).contains(&o)) {
             return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));
@@ -851,7 +875,7 @@ impl Automation {
         }
         if edits.is_empty() {
             return Err(ToolError::InvalidArgs(
-                "nothing to change: pass contents, color, opacity, fill_opacity, text_opacity, width, fill, border_color, border_shape, font_size, rect, move, points, find or quads".into(),
+                "nothing to change: pass contents, body, color, opacity, fill_opacity, text_opacity, width, fill, border_color, border_shape, font_size, rect, move, points, find or quads".into(),
             ));
         }
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Edit comment".into(), edits } };
@@ -969,6 +993,90 @@ fn border_shape(a: &Args) -> Result<Option<BorderShape>> {
     a.opt_str("border_shape")?
         .map(|s| BorderShape::parse(s).ok_or_else(|| ToolError::InvalidArgs(format!("unknown border_shape {s:?}: rectangle, oval or circle"))))
         .transpose()
+}
+
+/// The properties a run of `comment_edit`'s `body` takes.
+const RUN_KEYS: [&str; 7] = ["text", "bold", "italic", "underline", "script", "color", "size"];
+
+/// The most rich text one `comment_list` call reads across all its comments' bodies. Past it the
+/// rest are marked `body_skipped`, so a file of many large bodies, or of comments sharing one
+/// large `/RC` stream, cannot hold up the plain listing.
+const LIST_RICH_TEXT_BYTES: usize = 16 << 20;
+
+/// The formatted runs of `comment_edit`'s `body`: `[{text, bold?, italic?, underline?, script?, color?, size?}, …]`.
+fn body_runs(body: &Value) -> Result<Vec<pdfcraft_annot::Run>> {
+    let wrong = |what: &str| {
+        ToolError::InvalidArgs(format!(
+            "body must be an array of runs {{text, bold, italic, underline, script (normal, super, sub), color, size}}: {what}"
+        ))
+    };
+    let items = body.as_array().ok_or_else(|| wrong("not an array"))?;
+    items
+        .iter()
+        .map(|item| {
+            let keys = item.as_object().ok_or_else(|| wrong("every run is an object"))?.keys();
+            if let Some(key) = keys.into_iter().find(|k| !RUN_KEYS.contains(&k.as_str())) {
+                return Err(wrong(&format!("unknown run property {key:?}")));
+            }
+            let flag = |key: &str| match item.get(key) {
+                None | Some(Value::Null) => Ok(false),
+                Some(v) => v.as_bool().ok_or_else(|| wrong(&format!("{key} is true or false"))),
+            };
+            let text = item.get("text").and_then(Value::as_str).ok_or_else(|| wrong("every run needs a text string"))?;
+            let script = match item.get("script") {
+                None | Some(Value::Null) => pdfcraft_annot::Script::Normal,
+                Some(v) => match v.as_str() {
+                    Some("normal") => pdfcraft_annot::Script::Normal,
+                    Some("super") => pdfcraft_annot::Script::Super,
+                    Some("sub") => pdfcraft_annot::Script::Sub,
+                    Some(other) => return Err(wrong(&format!("script {other:?} is normal, super or sub"))),
+                    None => return Err(wrong("script is normal, super or sub")),
+                },
+            };
+            let color = match item.get("color") {
+                None | Some(Value::Null) => None,
+                Some(v) => {
+                    let s = v.as_str().ok_or_else(|| wrong("color is a hex string or colour name"))?;
+                    Some(parse_color(s)?.map(f64::from))
+                }
+            };
+            let size = match item.get("size") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_f64().ok_or_else(|| wrong("size is a number of points"))?),
+            };
+            Ok(pdfcraft_annot::Run {
+                text: text.to_string(),
+                bold: flag("bold")?,
+                italic: flag("italic")?,
+                underline: flag("underline")?,
+                script,
+                color,
+                size,
+            })
+        })
+        .collect()
+}
+
+/// A run as `comment_list` reports it: only what is set.
+fn run_view(run: &pdfcraft_annot::Run) -> Value {
+    let mut v = json!({ "text": run.text });
+    for (key, on) in [("bold", run.bold), ("italic", run.italic), ("underline", run.underline)] {
+        if on {
+            v[key] = json!(true);
+        }
+    }
+    match run.script {
+        pdfcraft_annot::Script::Normal => {}
+        pdfcraft_annot::Script::Super => v["script"] = json!("super"),
+        pdfcraft_annot::Script::Sub => v["script"] = json!("sub"),
+    }
+    if let Some(color) = run.color {
+        v["color"] = json!(hex(color.map(|c| c as f32)));
+    }
+    if let Some(size) = run.size {
+        v["size"] = json!(size);
+    }
+    v
 }
 
 #[cfg(test)]

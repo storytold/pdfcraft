@@ -6481,6 +6481,7 @@ dependencies = [
  "craft-prc",
  "craft-wordmodel",
  "flate2",
+ "pdfcraft-annot",
  "pdfcraft-cos",
  "pdfcraft-engine",
  "pdfcraft-fonts",

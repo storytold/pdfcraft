@@ -17389,6 +17389,76 @@ fn grouped_existing_thai_body_edits_saves_reopens_and_undo_restores_original_gly
     assert_eq!(ok(&mut a, "content_list", json!({"doc":reopened}))["count"], 0, "editing existing text must not create Add Text objects");
 }
 
+#[test]
+fn a_comment_body_takes_formatting_through_the_tools_and_keeps_it_when_saved() {
+    let dir = workdir("comment-body-formatting");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "note", "at": [20, 20], "contents": "Check", "author": "Ada" }));
+    let listed = ok(&mut a, "comment_list", json!({"doc": doc}));
+    assert!(listed["comments"][0].get("body").is_none());
+    let body = json!([
+        { "text": "Bold", "bold": true, "color": "#FF0000", "size": 18 },
+        { "text": " and " },
+        { "text": "slanted", "italic": true, "underline": true },
+        { "text": "2", "script": "super" },
+    ]);
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": 1, "body": body }));
+    ok(&mut a, "doc_save", json!({"doc": doc, "path": "body.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path": "body.pdf"}))["doc"].as_u64().unwrap();
+    let comment = &ok(&mut a, "comment_list", json!({"doc": reopened}))["comments"][0];
+    assert_eq!(comment["contents"], "Bold and slanted2");
+    assert_eq!(comment["body"][0], json!({ "text": "Bold", "bold": true, "color": "#FF0000", "size": 18.0 }));
+    assert_eq!(comment["body"][2], json!({ "text": "slanted", "italic": true, "underline": true }));
+    assert_eq!(comment["body"][3], json!({ "text": "2", "script": "super" }));
+    for bad in [
+        json!([{ "text": "x", "script": "up" }]),
+        json!([{ "text": "x", "script": 3 }]),
+        json!([{ "text": "x", "color": false }]),
+        json!([{ "text": "x", "size": 0 }]),
+        json!("x"),
+        json!([{ "bold": true }]),
+        json!(["x"]),
+    ] {
+        assert!(a.call("comment_edit", &json!({ "doc": reopened, "page": 1, "index": 1, "body": bad })).is_err());
+    }
+    // A misspelt property fails loudly instead of dropping the formatting it meant.
+    let misspelt = err(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "body": [{ "text": "x", "italics": true }] }));
+    assert!(misspelt.to_string().contains("italics"), "{misspelt}");
+    // `contents` and `body` both set the text, so one call takes only one of them.
+    let both = err(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "contents": "other", "body": [{ "text": "x" }] }));
+    assert!(both.to_string().contains("not both"), "{both}");
+    assert_eq!(ok(&mut a, "comment_list", json!({"doc": reopened}))["comments"][0]["contents"], "Bold and slanted2");
+    // Missing or null script/color keep the defaults; only a wrong type is refused.
+    ok(&mut a, "comment_edit", json!({ "doc": reopened, "page": 1, "index": 1, "body": [{ "text": "plain", "script": null, "color": null }] }));
+    assert_eq!(ok(&mut a, "comment_list", json!({"doc": reopened}))["comments"][0]["contents"], "plain");
+    // Replies keep the same body round-trip as top-level comments, including entities before CJK.
+    ok(&mut a, "comment_reply", json!({ "doc": reopened, "page": 1, "index": 1, "text": "ok", "author": "Bob" }));
+    let listed = ok(&mut a, "comment_list", json!({"doc": reopened}));
+    let reply_id = listed["comments"][0]["replies"][0]["id"].as_str().unwrap().to_string();
+    let reply_body = json!([{ "text": "&日本語", "italic": true }, { "text": "<日本語", "bold": true }]);
+    ok(&mut a, "comment_edit", json!({ "doc": reopened, "id": reply_id, "body": reply_body }));
+    let listed = ok(&mut a, "comment_list", json!({"doc": reopened}));
+    assert_eq!(listed["comments"][0]["replies"][0]["body"], reply_body);
+    assert_eq!(listed["comments"][0]["replies"][0]["contents"], "&日本語<日本語");
+}
+
+#[test]
+fn a_text_box_lists_no_comment_body_and_keeps_its_contents_and_text_box_properties() {
+    let dir = workdir("text-box-no-body");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "a.pdf"}))["doc"].as_u64().unwrap();
+    let args = json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [10, 200, 190, 240], "contents": "Hello", "border_shape": "oval" });
+    ok(&mut a, "comment_add", args);
+    let listed = &ok(&mut a, "comment_list", json!({"doc": doc}))["comments"][0];
+    // Its own rich text matches its contents, but comment_edit's `body` refuses a text box.
+    assert!(listed.get("body").is_none(), "{listed}");
+    assert_eq!(listed["contents"], "Hello");
+    assert_eq!(listed["border_shape"], "oval");
+    let refused = err(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": 1, "body": [{ "text": "x" }] }));
+    assert!(refused.to_string().contains("text box"), "{refused}");
+}
+
 /// Encrypted with revision 4, whose crypt filter names AESV3 with a 16-byte key: it opens, but a
 /// rewrite can't be read again (empty user password, owner password "o"). `pad` zeros in an array
 /// on the page make the file larger than its rewrite, which packs the page into a compressed

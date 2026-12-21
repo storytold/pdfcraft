@@ -845,6 +845,11 @@ impl Document {
         self.editor.as_ref().and_then(|e| pdfcraft_annot::props(&e.cos, page, index))
     }
 
+    /// The formatted body of a comment (#3737), read within `reader`'s allowance.
+    pub fn comment_rich_body(&self, reader: &mut pdfcraft_annot::BodyReader, page: usize, index: usize) -> pdfcraft_annot::Body {
+        self.editor.as_ref().and_then(|e| reader.read(&e.cos, page, index).ok()).unwrap_or(pdfcraft_annot::Body::Plain)
+    }
+
     /// A form field's Appearance-tab look (borders, colours, font).
     pub fn field_look(&self, name: &str) -> Option<pdfcraft_forms::Look> {
         let e = self.editor.as_ref()?;

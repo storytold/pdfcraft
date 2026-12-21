@@ -6259,3 +6259,454 @@ endstream",
     assert!(list(&doc, 0)[0].contains(b"AAPL:AKExtras"));
     assert!(doc.repair_log().is_empty(), "{:?}", doc.repair_log());
 }
+
+fn formatted_runs() -> Vec<Run> {
+    vec![
+        Run { bold: true, color: Some([1.0, 0.0, 0.0]), size: Some(18.0), ..Run::plain("Heading\n") },
+        Run::plain("Plain & <safe> "),
+        Run { italic: true, underline: true, ..Run::plain("slanted") },
+        Run { script: Script::Super, ..Run::plain("2") },
+        Run { script: Script::Sub, ..Run::plain("i") },
+    ]
+}
+
+#[test]
+fn a_comment_body_keeps_bold_colour_size_italic_underline_and_scripts_after_saving() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    set_rich_contents(&mut doc, 0, note, &formatted_runs(), &meta("n")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[note];
+    assert_eq!(d.get(b"Contents").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("Heading\nPlain & <safe> slanted2i"));
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(formatted_runs()));
+}
+
+#[test]
+fn a_comment_body_refuses_what_it_cannot_hold_and_stays_as_it_was() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    for size in [0.0, 401.0, f64::NAN, f64::INFINITY] {
+        let runs = [Run { size: Some(size), ..Run::plain("x") }];
+        assert!(matches!(set_rich_contents(&mut doc, 0, note, &runs, &meta("n")), Err(AnnotError::Invalid(_))), "{size}");
+    }
+    let many = vec![Run::plain("x"); MAX_BODY_RUNS + 1];
+    assert!(set_rich_contents(&mut doc, 0, note, &many, &meta("n")).is_err());
+    let long = [Run::plain(&"x".repeat(MAX_BODY_CHARS + 1))];
+    assert!(set_rich_contents(&mut doc, 0, note, &long, &meta("n")).is_err());
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None);
+    assert_eq!(list(&doc, 0)[note].get(b"Contents").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("hello"));
+}
+
+#[test]
+fn a_body_of_the_most_runs_reads_back_when_its_last_run_spans_lines() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    // Alternating looks keep every run apart; the last one's line break is written as a new paragraph.
+    let mut runs: Vec<Run> = (0..MAX_BODY_RUNS - 1).map(|i| Run { bold: i % 2 == 0, ..Run::plain("x") }).collect();
+    runs.push(Run { bold: MAX_BODY_RUNS % 2 == 1, ..Run::plain("last\nline") });
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(runs));
+    // One look change more than a body may hold is still refused on reading.
+    let spans: String = (0..=MAX_BODY_RUNS).map(|i| if i % 2 == 0 { "<b>x</b>" } else { "x" }).collect();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    doc.update_dict(r, |d| {
+        d.set(b"Contents".to_vec(), PdfString::text(&"x".repeat(MAX_BODY_RUNS + 1)));
+        d.set(b"RC".to_vec(), PdfString::text(&format!("<body><p>{spans}</p></body>")));
+    })
+    .unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None);
+}
+
+#[test]
+fn a_text_box_keeps_its_own_rich_text_and_plain_edits_drop_a_bodys_formatting() {
+    let mut doc = fixture();
+    let style = Style { color: [0.0, 0.0, 0.0], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+    let shape = Shape::TextBox { rect: [50.0, 600.0, 200.0, 640.0], font_size: 12.0 };
+    let boxed = add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: "box".into(), author: "Ada".into() }, &meta("t")).unwrap();
+    assert!(matches!(set_rich_contents(&mut doc, 0, boxed, &[Run::plain("x")], &meta("t")), Err(AnnotError::Unsupported(_))));
+
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    set_rich_contents(&mut doc, 0, note, &[Run { bold: true, ..Run::plain("b") }], &meta("n")).unwrap();
+    set_contents(&mut doc, 0, note, "plain again", &meta("n")).unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None);
+}
+
+#[test]
+fn a_hostile_rc_is_read_without_panicking() {
+    for rc in ["<", "<p", "<span style=\"font-size:9999pt;color:#zz\">x</span>", "&#xFFFFFFFF;&#1114112;&", "</p></p></b>", "<b><b><i>é</"] {
+        let mut doc = fixture();
+        let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        doc.update_dict(r, |d| d.set(b"RC".to_vec(), PdfString::text(rc))).unwrap();
+        let _ = rich_contents(&doc, 0, note).unwrap();
+    }
+}
+
+#[test]
+fn a_comment_body_keeps_a_leading_newline_in_its_formatting() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let runs = [Run { bold: true, ..Run::plain("\nA") }];
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(runs.to_vec()));
+}
+
+#[test]
+fn a_comment_body_refuses_markup_that_would_not_fit_back_in() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    // Many short bold lines stay under the character limit but inflate past the /RC byte bound.
+    let text = "x\n".repeat(50_000);
+    let runs = [Run { bold: true, ..Run::plain(&text) }];
+    assert!(matches!(set_rich_contents(&mut doc, 0, note, &runs, &meta("n")), Err(AnnotError::Invalid(_))));
+    assert_eq!(list(&doc, 0)[note].get(b"Contents").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("hello"));
+}
+
+#[test]
+fn a_hostile_rc_of_bare_ampersands_stays_readable() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let rc = format!("<?xml version=\"1.0\"?><body><p>{}</p></body>", "&".repeat(100_000));
+    let plain = "&".repeat(100_000);
+    doc.update_dict(r, |d| {
+        d.set(b"Contents".to_vec(), PdfString::text(&plain));
+        d.set(b"RC".to_vec(), PdfString::text(&rc));
+    })
+    .unwrap();
+    // Must finish promptly: entity search is bounded, so this is not quadratic in the ampersands.
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run::plain(&plain)]));
+}
+
+#[test]
+fn an_overlong_rich_text_node_is_refused_entirely() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let plain = "x".repeat(MAX_BODY_CHARS + 1);
+    let rc = format!("<?xml version=\"1.0\"?><body><p>{plain}</p></body>");
+    doc.update_dict(r, |d| {
+        d.set(b"Contents".to_vec(), PdfString::text(&plain));
+        d.set(b"RC".to_vec(), PdfString::text(&rc));
+    })
+    .unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None);
+}
+
+#[test]
+fn a_comment_body_keeps_entities_before_non_ascii_text() {
+    // Entity names are short ASCII, but the 11-byte scan window can land inside a following
+    // CJK character; flooring that window must still decode the entity.
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let reply = add_reply(&mut doc, 0, note, "r", "Bob", &meta("r")).unwrap();
+    for (index, text) in [(note, "&日本語"), (note, "<日本語"), (note, ">日本語"), (note, "\"日本語"), (reply, "&日本語"), (reply, "<日本語")]
+    {
+        let runs = [Run { bold: true, ..Run::plain(text) }];
+        set_rich_contents(&mut doc, 0, index, &runs, &meta("e")).unwrap();
+        assert_eq!(rich_contents(&doc, 0, index).unwrap(), Some(runs.to_vec()), "{text}");
+    }
+    // Numeric references (hex and decimal) before non-ASCII must decode the same way.
+    for (entity, plain) in [("&#x65E5;日本語", "日日本語"), ("&#26085;日本語", "日日本語"), ("&apos;日本語", "'日本語")] {
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        let rc = format!("<?xml version=\"1.0\"?><body><p><span style=\"font-weight:bold\">{entity}</span></p></body>");
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(plain));
+            d.set(b"RC".to_vec(), PdfString::text(&rc));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain(plain) }]), "{entity}");
+    }
+}
+
+#[test]
+fn a_comment_body_reads_a_style_in_single_quotes_or_with_space_around_the_equals_sign() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let bold = Some(vec![Run { bold: true, ..Run::plain("x") }]);
+    for (span, expected) in [
+        ("<span style='font-weight:bold'>x</span>", bold.clone()),
+        ("<span style = \"font-weight:bold\">x</span>", bold.clone()),
+        ("<span dir=\"ltr\" style= 'font-weight:bold'>x</span>", bold),
+        // Only a whole attribute name is the style.
+        ("<span data-style=\"font-weight:bold\">x</span>", Some(vec![Run::plain("x")])),
+    ] {
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text("x"));
+            d.set(b"RC".to_vec(), PdfString::text(&format!("<body><p>{span}</p></body>")));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), expected, "{span}");
+    }
+}
+
+#[test]
+fn a_comment_body_reads_back_when_a_line_break_is_split_between_two_runs() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    // A CR ending one run and an LF starting the next are one line break, like CRLF inside a run.
+    for runs in [
+        vec![Run { bold: true, ..Run::plain("a\r") }, Run::plain("\nb")],
+        vec![Run { bold: true, ..Run::plain("a\r") }, Run::plain(""), Run::plain("\nb")],
+        vec![Run { bold: true, ..Run::plain("a\r\n") }, Run::plain("b")],
+        vec![Run { bold: true, ..Run::plain("a\n") }, Run::plain("\nb")],
+    ] {
+        set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+        let read = rich_contents(&doc, 0, note).unwrap().unwrap_or_else(|| panic!("{runs:?} must read back"));
+        let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
+        let lines = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+        assert_eq!(read.iter().map(|run| run.text.as_str()).collect::<String>(), lines(&plain), "{runs:?}");
+    }
+}
+
+#[test]
+fn a_text_box_with_matching_rich_text_has_no_formatted_body() {
+    let mut doc = fixture();
+    let style = Style { color: [0.0, 0.0, 0.0], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+    let shape = Shape::TextBox { rect: [50.0, 600.0, 200.0, 640.0], font_size: 12.0 };
+    let boxed = add_annotation(&mut doc, &NewAnnotation { page: 0, shape, style, contents: "box".into(), author: "Ada".into() }, &meta("t")).unwrap();
+    assert!(list(&doc, 0)[boxed].get(b"RC").is_some(), "a text box writes its own rich text");
+    assert_eq!(rich_contents(&doc, 0, boxed).unwrap(), None);
+}
+
+#[test]
+fn a_comment_body_reads_rgb_colours_and_baseline_offsets_in_points() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    for (style, expected) in [
+        ("color:rgb(255, 0, 0)", Run { color: Some([1.0, 0.0, 0.0]), ..Run::plain("x") }),
+        ("color:rgb(255,0)", Run::plain("x")),
+        ("vertical-align:+4pt", Run { script: Script::Super, ..Run::plain("x") }),
+        ("vertical-align:-3pt", Run { script: Script::Sub, ..Run::plain("x") }),
+        ("vertical-align:0pt", Run::plain("x")),
+    ] {
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text("x"));
+            d.set(b"RC".to_vec(), PdfString::text(&format!("<body><p><span style=\"{style}\">x</span></p></body>")));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![expected]), "{style}");
+    }
+}
+
+#[test]
+fn a_comment_body_reads_rich_text_kept_in_a_stream() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let rc = "<?xml version=\"1.0\"?><body><p><b>bold</b> plain</p></body>";
+    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), rc.as_bytes())));
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    doc.update_dict(r, |d| {
+        d.set(b"Contents".to_vec(), PdfString::text("bold plain"));
+        d.set(b"RC".to_vec(), Object::Ref(stream));
+    })
+    .unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain("bold") }, Run::plain(" plain")]));
+}
+
+#[test]
+fn an_oversized_rich_text_is_refused_before_it_is_read() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    // The body ends early; only an empty tag's padding, which adds no text, makes it oversized.
+    let rc = |pad: usize| format!("<body><p><b>bold</b></p></body><br class=\"{}\"/>", "x".repeat(pad));
+    // Past MAX_RC_BYTES but within what a stream may decode to: refused whole, not read in part.
+    for (pad, readable) in [(16, true), (3 << 19, false), (3 << 20, false)] {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text("bold"));
+            d.set(b"RC".to_vec(), PdfString::text(&rc(pad)));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap().is_some(), readable, "string padded by {pad}");
+        let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), rc(pad).as_bytes())));
+        doc.update_dict(r, |d| d.set(b"RC".to_vec(), Object::Ref(stream))).unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap().is_some(), readable, "stream padded by {pad}");
+    }
+}
+
+#[test]
+fn a_comment_body_leaves_out_of_its_rich_text_what_xml_cannot_hold_and_still_reads_back() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let runs = [Run { bold: true, ..Run::plain("a\u{1}b\u{ffff}") }, Run::plain("\u{b}c")];
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let d = crate::lookup::annot_dict(&doc, r);
+    let rc = d.get(b"RC").and_then(Object::as_string).unwrap().to_text();
+    assert!(!rc.contains(['\u{1}', '\u{b}', '\u{ffff}']), "{rc:?}");
+    assert!(d.get(b"Contents").and_then(Object::as_string).unwrap().to_text().contains('\u{1}'));
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain("ab") }, Run::plain("c")]));
+}
+
+#[test]
+fn a_comment_body_without_text_clears_the_comment_like_empty_contents() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    set_rich_contents(&mut doc, 0, note, &[Run { bold: true, ..Run::plain("b") }], &meta("n")).unwrap();
+    for body in [&[][..], &[Run { bold: true, ..Run::plain("") }][..]] {
+        set_rich_contents(&mut doc, 0, note, body, &meta("n")).unwrap();
+        let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+        let d = crate::lookup::annot_dict(&doc, r);
+        assert!(d.get(b"Contents").is_none() && d.get(b"RC").is_none(), "{body:?}");
+    }
+}
+
+#[test]
+fn a_comment_body_keeps_its_spacing_and_scripts_where_xfa_rich_text_readers_look() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let runs = [Run { bold: true, ..Run::plain("A  B") }, Run { script: Script::Super, size: Some(18.0), ..Run::plain("2") }];
+    set_rich_contents(&mut doc, 0, note, &runs, &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let rc = crate::lookup::annot_dict(&doc, r).get(b"RC").and_then(Object::as_string).unwrap().to_text();
+    // XFA rich text collapses repeated spaces unless they are a space run, and takes no
+    // font size inside a superscript or subscript.
+    assert!(rc.contains("xfa-spacerun:yes") && !rc.contains("A  B"), "{rc}");
+    assert!(!rc.contains("<sup><span"), "{rc}");
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(runs.to_vec()));
+}
+
+#[test]
+fn a_comment_body_matches_contents_whose_spaces_xfa_would_show_the_same() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    for (rc, contents) in
+        [("<body><p><b>A  B</b></p></body>", "A B"), ("<body><p><b>A<span style=\"xfa-spacerun:yes\">&#160; </span>B</b></p></body>", "A  B")]
+    {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(contents));
+            d.set(b"RC".to_vec(), PdfString::text(rc));
+        })
+        .unwrap();
+        let runs = rich_contents(&doc, 0, note).unwrap();
+        assert!(runs.as_ref().is_some_and(|runs| runs.iter().all(|run| run.bold)), "{rc}");
+        // A space run's no-break space reads as the space it stands for.
+        let text: String = runs.into_iter().flatten().map(|run| run.text).collect();
+        assert!(!text.contains('\u{a0}'), "{text:?}");
+    }
+}
+
+#[test]
+fn a_comment_body_whose_space_run_contents_no_longer_has_is_stale() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    set_rich_contents(&mut doc, 0, note, &[Run { bold: true, ..Run::plain("A  B") }], &meta("n")).unwrap();
+    assert!(rich_contents(&doc, 0, note).unwrap().is_some());
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    doc.update_dict(r, |d| d.set(b"Contents".to_vec(), PdfString::text("A B"))).unwrap();
+    assert_eq!(rich_contents(&doc, 0, note).unwrap(), None, "the space run shows two spaces, /Contents one");
+}
+
+#[test]
+fn a_space_before_a_space_run_counts_once_more_in_contents() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    let rc = "<body><p>A <span style=\"xfa-spacerun:yes\"> </span>B</p></body>";
+    for (contents, current) in [("A  B", true), ("A B", false)] {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(contents));
+            d.set(b"RC".to_vec(), PdfString::text(rc));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap().is_some(), current, "{contents:?}: a plain space and a space run show two");
+    }
+}
+
+#[test]
+fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_break() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+    for (rc, contents) in [
+        ("<body><p><span style=\"font-weight:bold\" title=\"a>b\">x</span></p></body>", "x"),
+        ("<body><p><b>a<br></br>b</b></p></body>", "a\nb"),
+        // A comment or processing instruction ends at its own terminator, not at a `>` inside it.
+        ("<?xml version=\"1.0\"?><body><!-- x > y \" --><p><?pi a > b ' ?><b>x</b></p></body>", "x"),
+        // A CDATA section is text as written, `>` and `&` included.
+        ("<body><p><b>a<![CDATA[>&amp;<]]>b</b></p></body>", "a>&amp;<b"),
+    ] {
+        doc.update_dict(r, |d| {
+            d.set(b"Contents".to_vec(), PdfString::text(contents));
+            d.set(b"RC".to_vec(), PdfString::text(rc));
+        })
+        .unwrap();
+        assert_eq!(rich_contents(&doc, 0, note).unwrap(), Some(vec![Run { bold: true, ..Run::plain(contents) }]), "{rc}");
+    }
+}
+
+/// A refused body leaves an inline comment inline: `/Annots` changes only once the body is valid.
+#[test]
+fn a_refused_comment_body_leaves_an_inline_comment_as_it_was() {
+    let mut doc = fixture();
+    let page = page_refs(&doc).unwrap()[0];
+    let square = annots(&doc, page);
+    assert!(matches!(square[..], [Object::Dict(_)]));
+    let too_big = [Run { size: Some(1e9), ..Run::plain("x") }];
+    assert!(matches!(set_rich_contents(&mut doc, 0, 0, &too_big, &meta("n")), Err(AnnotError::Invalid(_))));
+    assert_eq!(annots(&doc, page), square);
+    set_rich_contents(&mut doc, 0, 0, &[Run::plain("x")], &meta("n")).unwrap();
+    assert!(matches!(annots(&doc, page)[..], [Object::Ref(_)]));
+
+    let mut text_box = square[0].as_dict().unwrap().clone();
+    text_box.set(b"Subtype".to_vec(), Object::Name(b"FreeText".to_vec()));
+    let boxed = vec![Object::Dict(text_box)];
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(boxed.clone()))).unwrap();
+    assert!(matches!(set_rich_contents(&mut doc, 0, 0, &[Run::plain("x")], &meta("n")), Err(AnnotError::Unsupported(_))));
+    assert_eq!(annots(&doc, page), boxed);
+}
+
+/// Reading the bodies of a page's comments one after another copies the page's `/Annots` once.
+#[test]
+fn a_body_reader_copies_a_page_annotation_list_once() {
+    let mut doc = fixture();
+    let notes: Vec<usize> = (0..200)
+        .map(|i| add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, f64::from(i)], icon: NoteIcon::Comment }), &meta("n")).unwrap())
+        .collect();
+    let elsewhere = add_annotation(&mut doc, &new(1, Shape::Note { at: [100.0, 700.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let pages = page_refs(&doc).unwrap();
+    let on_first = annots(&doc, pages[0]).len();
+    let listed = on_first + annots(&doc, pages[1]).len();
+    let mut reader = BodyReader::new(1 << 20);
+    ANNOTS_ENTRIES_COPIED.with(|c| c.set(0));
+    // A reply on another page between the comments of the first, as a listing can meet one.
+    for (i, &note) in notes.iter().enumerate() {
+        assert_eq!(reader.read(&doc, 0, note).unwrap(), Body::Plain);
+        if i % 50 == 0 {
+            assert_eq!(reader.read(&doc, 1, elsewhere).unwrap(), Body::Plain);
+        }
+    }
+    assert_eq!(ANNOTS_ENTRIES_COPIED.with(std::cell::Cell::get), listed);
+    assert!(matches!(reader.read(&doc, 0, on_first), Err(AnnotError::NoSuchAnnotation { .. })));
+    assert!(matches!(reader.read(&doc, 99, 0), Err(AnnotError::NoSuchPage(99))));
+}
+
+#[test]
+fn comments_sharing_one_rich_text_stream_are_read_within_one_allowance() {
+    let mut doc = fixture();
+    let rc = format!("<body><p><b>{}</b></p></body>", "x".repeat(1000));
+    let stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), rc.as_bytes())));
+    let notes: Vec<usize> = (0..3)
+        .map(|i| {
+            let note =
+                add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 700.0 - 30.0 * f64::from(i)], icon: NoteIcon::Comment }), &meta("n"))
+                    .unwrap();
+            let (_, r) = annot_ref(&mut doc, 0, note).unwrap();
+            doc.update_dict(r, |d| {
+                d.set(b"Contents".to_vec(), PdfString::text(&"x".repeat(1000)));
+                d.set(b"RC".to_vec(), Object::Ref(stream));
+            })
+            .unwrap();
+            note
+        })
+        .collect();
+    // Enough for two reads of the shared stream, not three: each comment's read is charged.
+    let mut reader = BodyReader::new(2 * rc.len() + rc.len() / 2);
+    let bodies: Vec<Body> = notes.iter().map(|&note| reader.read(&doc, 0, note).unwrap()).collect();
+    assert!(matches!(bodies[..], [Body::Formatted(_), Body::Formatted(_), Body::Unread]), "{bodies:?}");
+    assert!(notes.iter().all(|&note| rich_contents(&doc, 0, note).unwrap().is_some()), "one comment alone is always read");
+}
