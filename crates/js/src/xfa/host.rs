@@ -96,6 +96,7 @@ pub(crate) struct XHost {
     barrier: usize,
     alerts: usize,
     dropped_effects: usize,
+    dropped_reset_names: usize,
     clipped_values: usize,
     dropped_alerts: usize,
     dropped_console: usize,
@@ -149,6 +150,7 @@ impl XHost {
             barrier: 0,
             alerts: 0,
             dropped_effects: 0,
+            dropped_reset_names: 0,
             clipped_values: 0,
             dropped_alerts: 0,
             dropped_console: 0,
@@ -249,7 +251,16 @@ impl XHost {
             XfaEffect::MessageBox(m) => XfaEffect::MessageBox(Message { text: clip(m.text), title: m.title.map(clip), ..m }),
             XfaEffect::LaunchUrl(u) => XfaEffect::LaunchUrl(clip(u)),
             XfaEffect::SetFocus(s) => XfaEffect::SetFocus(clip(s)),
-            XfaEffect::ResetData(names) => XfaEffect::ResetData(names.into_iter().map(clip).collect()),
+            XfaEffect::ResetData(mut names) => {
+                if names.len() > MAX_EFFECTS {
+                    self.dropped_reset_names = self.dropped_reset_names.saturating_add(names.len() - MAX_EFFECTS);
+                    names.truncate(MAX_EFFECTS);
+                }
+                for n in &mut names {
+                    *n = clip(std::mem::take(n));
+                }
+                XfaEffect::ResetData(names)
+            }
             XfaEffect::SetValue { som, value } => {
                 let (value, cut) = clip_value(value);
                 if cut {
@@ -309,6 +320,9 @@ impl XHost {
         let mut out = Vec::new();
         if self.dropped_effects > 0 {
             out.push(format!("the script made more than {MAX_EFFECTS} changes; {} more were left out", self.dropped_effects));
+        }
+        if self.dropped_reset_names > 0 {
+            out.push(format!("the script passed more than {MAX_EFFECTS} field names to resetData; {} more were left out", self.dropped_reset_names));
         }
         if self.dropped_alerts > 0 {
             out.push(format!("the script showed more than {MAX_ALERTS} messages; {} more were left out", self.dropped_alerts));
