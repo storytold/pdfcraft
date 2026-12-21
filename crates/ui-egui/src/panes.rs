@@ -546,6 +546,7 @@ fn main_pane(app: &mut PdfCraftApp, main: Option<usize>, ui: &mut egui::Ui) {
     match main {
         None if app.combine_showing() => crate::combine_ui::page(app, ui),
         None => crate::home::show(app, ui),
+        Some(index) if crate::overlay_ui::shown_for(app, index) => crate::overlay_ui::area(app, ui),
         Some(index) => match crate::compare_ui::side_by_side(app, index) {
             Some((old, new)) => crate::compare_ui::compare_area(app, old, new, ui),
             None => crate::canvas::document_area(app, index, ui),

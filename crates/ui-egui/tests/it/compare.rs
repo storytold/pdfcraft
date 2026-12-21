@@ -391,3 +391,131 @@ fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
     let c = app.compare.as_ref().unwrap();
     assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
 }
+
+/// The overlay of the comparison, if it is on: (old page, new page).
+fn overlay_pages(h: &Harness<'_, PdfCraftApp>) -> Option<(usize, usize)> {
+    h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).map(|o| (o.old_page, o.new_page))
+}
+
+/// Overlay: the Compare panel draws the old page over the new in place of the page area, the
+/// render arrives from its thread, and Side by side takes the overlay away again.
+#[test]
+fn the_overlay_renders_in_place_of_the_page_and_gives_way_to_side_by_side() {
+    let (v1, v2) = text_and_visual_versions();
+    let mut h = compared(v1, v2);
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert!(overlay_pages(&h).is_some(), "the overlay is on");
+    let rendered = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).and_then(|o| o.rendered());
+    // The render comes from a thread once the view has settled.
+    for _ in 0..200 {
+        if rendered(&h).is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+    }
+    assert!(rendered(&h).is_some_and(|[w, hh]| w > 100 && hh > 100), "a render shows: {:?}", rendered(&h));
+    let _ = h.get_by_label_contains("Overlay of the old and new drawings");
+
+    h.get_by_label("Side by side").click();
+    h.run_steps(3);
+    assert!(overlay_pages(&h).is_none(), "side by side takes the overlay away");
+}
+
+/// Two six-page versions, compared ("Old page n" against "New page n").
+fn six_page_comparison() -> Harness<'static, PdfCraftApp> {
+    let pages = |prefix: &str| {
+        let mut s = Session::new();
+        let bytes = s.create_blank(300.0, 400.0, 6).unwrap();
+        let id = s.open("p.pdf", None, bytes, None).unwrap();
+        for page in 0..6 {
+            let text = pdfcraft_engine::AddedText { text: format!("{prefix} {}", page + 1), rect: [20.0, 300.0, 280.0, 340.0], ..Default::default() };
+            s.apply(id, pdfcraft_engine::Edit::AddText { page, text }).unwrap();
+        }
+        s.save_bytes(id).unwrap().to_vec()
+    };
+    compared(pages("Old page"), pages("New page"))
+}
+
+/// The overlay turns both pages together: a wheel notch once the sheet's edge is in view (at the
+/// fitted zoom, at once), Page Down and Page Up, and the arrows over the view.
+#[test]
+fn the_overlay_turns_both_pages_with_the_wheel_keys_and_arrows() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((0, 0)));
+    let view = h.get_by_label_contains("Overlay of the old and new drawings").rect();
+    h.hover_at(view.center());
+    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -120.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(3);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "the wheel down turns both pages");
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "Page Down");
+    h.key_press(egui::Key::PageUp);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "Page Up");
+    h.get_by_label("Next page pair").click();
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((2, 2)), "the arrow over the view");
+    h.get_by_label("Previous page pair").click();
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((1, 1)));
+    assert!(h.query_by_label_contains("drawings, Page 2 of 6").is_some(), "the view's name says the page");
+}
+
+/// With the view focused, + zooms in and - out, by keyboard alone, the arrows pan without taking
+/// the keyboard away from the view, and Page Down still turns the pages.
+#[test]
+fn the_focused_overlay_zooms_and_pans_by_keyboard() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let zoom = |h: &Harness<'_, PdfCraftApp>| h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).and_then(|o| o.zoom()).unwrap();
+    h.get_by_label_contains("Overlay of the old and new drawings").focus();
+    h.run_steps(2);
+    let fitted = zoom(&h);
+    h.key_press(egui::Key::Plus);
+    h.run_steps(2);
+    assert!(zoom(&h) > fitted, "+ zooms in");
+    h.key_press(egui::Key::ArrowRight);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    h.key_press(egui::Key::Minus);
+    h.key_press(egui::Key::Minus);
+    h.run_steps(2);
+    assert!(zoom(&h) < fitted, "- zooms out, the view still focused after the arrows");
+    h.key_press(egui::Key::PageDown);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h), Some((1, 1)), "Page Down turns the pages with the view focused");
+}
+
+/// The overlay and the new file's tab show the same page: a page change on the tab (its page box
+/// and arrows beside the view) turns the overlay, and a turn of the overlay moves the tab.
+#[test]
+fn the_overlay_and_the_page_box_beside_it_follow_each_other() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(3);
+    let new_tab = {
+        let s = h.state();
+        let new = s.compare.as_ref().unwrap().new;
+        s.views.iter().position(|v| v.id == new).unwrap()
+    };
+    h.state_mut().views[new_tab].go_to_page(3);
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h).map(|p| p.1), Some(3), "the tab's page turns the overlay");
+    h.get_by_label("Previous page pair").click();
+    h.run_steps(2);
+    assert_eq!(overlay_pages(&h).map(|p| p.1), Some(2));
+    assert_eq!(h.state().views[new_tab].view.current, 2, "and the overlay's turn moves the tab");
+}

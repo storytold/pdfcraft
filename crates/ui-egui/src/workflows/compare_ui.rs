@@ -51,6 +51,12 @@ pub struct CompareState {
     /// differences (counted, never listed) are shaded (Acrobat's Filter).
     pub show_text: bool,
     pub show_visual: bool,
+    /// Overlay: the old file's page drawn over the new one's, each in its own colour, in place of
+    /// the page area. Takes the place of side by side while it is on.
+    pub overlay: Option<crate::overlay_ui::OverlayView>,
+    /// How many pages each file has.
+    pub old_pages: usize,
+    pub new_pages: usize,
 }
 
 /// Visual differences are shaded orange.
@@ -63,7 +69,13 @@ pub enum PanelAction {
     Report,
     Clear,
     SideBySide(bool),
-    Show { text: bool, visual: bool },
+    /// Show the overlay in place of the page area.
+    Overlay,
+    OverlayDo(crate::overlay_ui::OverlayAction),
+    Show {
+        text: bool,
+        visual: bool,
+    },
 }
 
 pub fn colour(kind: Kind) -> Color32 {
@@ -217,11 +229,28 @@ pub(crate) fn panel(ui: &mut egui::Ui, state: &Option<CompareState>, id: DocId) 
                 action = Some(PanelAction::Show { text, visual });
             }
         });
-        let entries = [Entry::new(true, tl!("Side by side").to_string()), Entry::new(false, tl!("New file only").to_string())];
-        let mut side = s.side_by_side;
-        Segmented::new(tl!("Layout").to_string(), Bind::bound(&mut side), &entries).show(ui);
-        if side != s.side_by_side {
-            action = Some(PanelAction::SideBySide(side));
+        // Side by side, the overlay, or the new file alone.
+        let entries = [
+            Entry::new(0u8, tl!("Side by side").to_string()),
+            Entry::new(1u8, tl!("Overlay").to_string()),
+            Entry::new(2u8, tl!("New file only").to_string()),
+        ];
+        let layout = if s.overlay.is_some() {
+            1
+        } else if s.side_by_side {
+            0
+        } else {
+            2
+        };
+        let mut picked = layout;
+        Segmented::new(tl!("Layout").to_string(), Bind::bound(&mut picked), &entries).show(ui);
+        if picked != layout {
+            action = Some(if picked == 1 { PanelAction::Overlay } else { PanelAction::SideBySide(picked == 0) });
+        }
+        if let Some(ov) = &s.overlay
+            && let Some(a) = crate::overlay_ui::panel_section(ui, ov, [s.old_pages, s.new_pages])
+        {
+            action = Some(PanelAction::OverlayDo(a));
         }
         Row::new().show(ui, |ui, _| {
             if Button::new(tl!("Mark as comments").to_string()).show(ui).clicked() {
@@ -305,6 +334,9 @@ impl PdfCraftApp {
                     views: Default::default(),
                     show_text: true,
                     show_visual: true,
+                    overlay: None,
+                    old_pages,
+                    new_pages: self.session.get(new).map_or(0, |d| d.info.pages.len()),
                 });
                 self.shade_compare(i);
                 self.set_right(Some(RightPanel::Compare));
@@ -342,6 +374,20 @@ impl PdfCraftApp {
             }
             PanelAction::SideBySide(on) => {
                 s.side_by_side = on;
+                s.overlay = None;
+            }
+            PanelAction::Overlay => {
+                if s.overlay.is_none() {
+                    // The page in view first, on both sides.
+                    let page = self.views.get(index).map_or(0, |v| v.view.current);
+                    let old_page = page.min(s.old_pages.saturating_sub(1));
+                    s.overlay = Some(crate::overlay_ui::OverlayView::of_pages(old_page, page));
+                }
+            }
+            PanelAction::OverlayDo(a) => {
+                if let Some(ov) = s.overlay.as_mut() {
+                    ov.act(a);
+                }
             }
             PanelAction::Show { text, visual } => {
                 s.show_text = text;
