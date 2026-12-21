@@ -425,6 +425,27 @@ fn repeated_document_references_cannot_expand_past_the_page_limit() {
     assert!(error.contains("too many fixed pages"), "{error}");
 }
 
+/// A document the sequence names many times is parsed once, also when it has no pages for the page limit to count.
+#[test]
+fn a_document_referenced_many_times_is_read_once() {
+    let mut out = PackageOut::default();
+    let mut root = RelsOut::default();
+    root.add("fixedrepresentation", "FixedDocumentSequence.fdseq", false);
+    out.rels("", &root);
+    let references = "<DocumentReference Source=\"/Documents/1/FixedDocument.fdoc\"/>".repeat(500);
+    out.xml_part(
+        "FixedDocumentSequence.fdseq",
+        SEQUENCE,
+        format!(r##"<FixedDocumentSequence xmlns="http://schemas.microsoft.com/xps/2005/06">{references}</FixedDocumentSequence>"##).into_bytes(),
+    );
+    out.xml_part("Documents/1/FixedDocument.fdoc", DOCUMENT, br##"<FixedDocument xmlns="http://schemas.microsoft.com/xps/2005/06"/>"##.to_vec());
+    let bytes = out.finish().unwrap();
+    let before = super::DOCUMENTS_READ.with(std::cell::Cell::get);
+    // It has no page to import, whatever that ends in.
+    let _ = xps_to_pdf("empty.oxps", &bytes);
+    assert_eq!(super::DOCUMENTS_READ.with(std::cell::Cell::get) - before, 1, "one document, one read");
+}
+
 #[test]
 fn an_image_brush_transform_property_element_is_applied() {
     let mut img = craft_image_codecs::Image::from_u8(4, 2, craft_image_codecs::ChannelLayout::Rgb, vec![200; 24]).unwrap();
@@ -464,6 +485,41 @@ fn sibling_resource_references_are_not_counted_as_nesting() {
         craft_xml::parse(br##"<PathGeometry xmlns="http://schemas.microsoft.com/xps/2005/06" Figures="{StaticResource Loop}" />"##).unwrap();
     let mut resolve = |key: &str| (key == "Loop").then(|| looping.clone());
     assert!(Geometry::from_data(Some(&looping), None, &mut resolve).is_err());
+}
+
+/// Groups that each refer several times to the next one multiply at every level: a short chain, well inside the nesting
+/// limit, is refused by the work it asks for, without doing that work.
+#[test]
+fn geometry_resources_that_multiply_are_refused() {
+    const LEVELS: usize = 12;
+    let parse = |xml: &str| craft_xml::parse(xml.replacen('>', r##" xmlns="http://schemas.microsoft.com/xps/2005/06">"##, 1).as_bytes()).unwrap();
+    let mut resources: Vec<craft_xml::El> = (1..=LEVELS)
+        .map(|next| {
+            parse(&format!("<GeometryGroup>{}</GeometryGroup>", format!(r##"<PathGeometry Figures="{{StaticResource {next}}}" />"##).repeat(2)))
+        })
+        .collect();
+    let dot = parse(r##"<PathGeometry><PathFigure StartPoint="0,0"><PolyLineSegment Points="1,0 1,1" /></PathFigure></PathGeometry>"##);
+    resources.push(dot);
+    let first = parse(r##"<PathGeometry Figures="{StaticResource 0}"></PathGeometry>"##);
+    let read = |resources: &[craft_xml::El]| {
+        let mut lookups = 0usize;
+        let geometry = Geometry::from_data(Some(&first), None, &mut |key: &str| {
+            lookups += 1;
+            resources.get(key.parse::<usize>().ok()?).cloned()
+        });
+        (geometry, lookups)
+    };
+    // Twelve levels of two are 4,096 figures, which draw.
+    let (drawn, _) = read(&resources);
+    assert_eq!(drawn.unwrap().figures.len(), 1 << LEVELS);
+    // A hundred references a level would be 100^12.
+    for (i, group) in resources.iter_mut().take(LEVELS).enumerate() {
+        let child = format!(r##"<PathGeometry Figures="{{StaticResource {}}}" />"##, i + 1);
+        *group = parse(&format!("<GeometryGroup>{}</GeometryGroup>", child.repeat(100)));
+    }
+    let (refused, lookups) = read(&resources);
+    assert!(refused.is_err(), "refused after {lookups} lookups");
+    assert!(lookups < 100usize.pow(4), "the refusal comes early: {lookups} lookups");
 }
 
 #[test]

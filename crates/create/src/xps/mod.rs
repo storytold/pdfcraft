@@ -16,6 +16,9 @@ mod page;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use craft_opc::{Limits, Package};
 use craft_xml::{El, Options};
 use pdfcraft_cos::Document;
@@ -80,25 +83,50 @@ fn fixed_pages(package: &Package) -> Result<Vec<String>, String> {
         return Err(format!("{sequence}: expected a FixedDocumentSequence, found <{}>", xml.local()));
     }
     let mut pages = Vec::new();
+    // Each document's page parts, read once however often the sequence names it: parsing it again for every reference
+    // would let a small package with one large document cost work without end, even when it has no pages to count.
+    let mut documents: HashMap<String, Vec<String>> = HashMap::new();
     for reference in xml.children("DocumentReference") {
         let source = reference.attr("Source").ok_or_else(|| format!("{sequence}: a DocumentReference has no Source"))?;
         let document = resolve_part(package, &sequence, source);
-        let xml = package
-            .xml(&document, &Options::local())
-            .map_err(|e| format!("{document}: {e}"))?
-            .ok_or_else(|| format!("{document}: the document is missing from the package"))?;
-        if xml.local() != "FixedDocument" {
-            return Err(format!("{document}: expected a FixedDocument, found <{}>", xml.local()));
-        }
-        for content in xml.children("PageContent") {
-            let source = content.attr("Source").ok_or_else(|| format!("{document}: a PageContent has no Source"))?;
-            if pages.len() >= MAX_PAGES {
-                return Err(format!("{sequence}: too many fixed pages (over {MAX_PAGES})"));
+        let contents = match documents.entry(document) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(new) => {
+                let contents = document_pages(package, new.key())?;
+                new.insert(contents)
             }
-            pages.push(resolve_part(package, &document, source));
+        };
+        if contents.len() > MAX_PAGES.saturating_sub(pages.len()) {
+            return Err(format!("{sequence}: too many fixed pages (over {MAX_PAGES})"));
         }
+        pages.extend_from_slice(contents);
     }
     Ok(pages)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The fixed documents this thread has parsed.
+    static DOCUMENTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The page parts of the FixedDocument part `document`, in order.
+fn document_pages(package: &Package, document: &str) -> Result<Vec<String>, String> {
+    #[cfg(test)]
+    DOCUMENTS_READ.with(|n| n.set(n.get() + 1));
+    let xml = package
+        .xml(document, &Options::local())
+        .map_err(|e| format!("{document}: {e}"))?
+        .ok_or_else(|| format!("{document}: the document is missing from the package"))?;
+    if xml.local() != "FixedDocument" {
+        return Err(format!("{document}: expected a FixedDocument, found <{}>", xml.local()));
+    }
+    xml.children("PageContent")
+        .map(|content| {
+            let source = content.attr("Source").ok_or_else(|| format!("{document}: a PageContent has no Source"))?;
+            Ok(resolve_part(package, document, source))
+        })
+        .collect()
 }
 
 /// The FixedDocumentSequence part: the package's fixed-representation relationship, or the one

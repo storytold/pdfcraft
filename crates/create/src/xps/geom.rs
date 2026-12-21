@@ -171,18 +171,26 @@ impl Geometry {
     /// `GeometryGroup`, an abbreviated geometry string, or a `{StaticResource}` reference
     /// resolved by `resolve`.
     pub fn from_data(el: Option<&El>, value: Option<&str>, resolve: &mut dyn FnMut(&str) -> Option<El>) -> Result<Geometry, String> {
-        Geometry::from_data_at(el, value, resolve, 0)
+        Geometry::from_data_at(el, value, resolve, 0, &mut Budget(MAX_GEOMETRY_WORK))
     }
 
     /// [`Geometry::from_data`] inside `depth` resource references: a reference past
     /// [`MAX_RESOURCE_DEPTH`] is refused (a resource that refers to itself), however many
-    /// siblings each make one.
-    fn from_data_at(el: Option<&El>, value: Option<&str>, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize) -> Result<Geometry, String> {
+    /// siblings each make one. `budget` is shared by the whole geometry: groups whose siblings
+    /// refer to further groups multiply at every level, long before they are deep.
+    fn from_data_at(
+        el: Option<&El>,
+        value: Option<&str>,
+        resolve: &mut dyn FnMut(&str) -> Option<El>,
+        depth: usize,
+        budget: &mut Budget,
+    ) -> Result<Geometry, String> {
+        budget.spend(depth, 1)?;
         if let Some(value) = value {
             return match resource_key(value) {
                 Some(key) => {
                     let el = resolve_nested(key, resolve, depth)?;
-                    Geometry::from_data_at(Some(&el), None, resolve, depth + 1)
+                    Geometry::from_data_at(Some(&el), None, resolve, depth + 1, budget)
                 }
                 None => parse_abbreviated(value),
             };
@@ -191,7 +199,7 @@ impl Geometry {
             return Ok(Geometry::default());
         };
         match el.local() {
-            "PathGeometry" => parse_path_geometry(el, resolve, depth),
+            "PathGeometry" => parse_path_geometry(el, resolve, depth, budget),
             "RectangleGeometry" => parse_rectangle(el),
             "EllipseGeometry" => {
                 let center = el.attr("Center").map(Point::parse).transpose()?.unwrap_or_default();
@@ -211,7 +219,7 @@ impl Geometry {
                 let fill_rule = el.attr("FillRule").map(FillRule::parse).transpose()?.unwrap_or_default();
                 let mut figures = Vec::new();
                 for child in el.elements().filter(|e| e.local().ends_with("Geometry") || e.local() == "GeometryGroup") {
-                    figures.extend(Geometry::from_data_at(Some(child), None, resolve, depth)?.figures);
+                    figures.extend(Geometry::from_data_at(Some(child), None, resolve, depth, budget)?.figures);
                 }
                 let mut geometry = Geometry { figures, fill_rule };
                 if let Some(transform) = el.attr("Transform") {
@@ -352,6 +360,30 @@ pub fn resource_key(value: &str) -> Option<&str> {
 /// How deep geometry resources may refer to one another.
 const MAX_RESOURCE_DEPTH: usize = 16;
 
+/// The most work the resource references of one geometry may ask for: the elements, figures and
+/// segments they reach, each counted every time a reference repeats it.
+const MAX_GEOMETRY_WORK: usize = 1_000_000;
+
+/// What is left of [`MAX_GEOMETRY_WORK`].
+struct Budget(usize);
+
+impl Budget {
+    /// Count `work` done inside `depth` references. What the page writes out itself (`depth` 0) is
+    /// as long as its source and isn't counted.
+    fn spend(&mut self, depth: usize, work: usize) -> Result<(), String> {
+        if depth == 0 {
+            return Ok(());
+        }
+        self.0 = self.0.checked_sub(work).ok_or("the geometry's resources repeat too many figures")?;
+        Ok(())
+    }
+}
+
+/// The figures and segments of `figures`, as [`Budget`] counts them.
+fn work_of(figures: &[Figure]) -> usize {
+    figures.iter().map(|figure| 1 + figure.segments.len()).sum()
+}
+
 /// The geometry resource `key`, looked up from inside `depth` other references.
 fn resolve_nested(key: &str, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize) -> Result<El, String> {
     if depth >= MAX_RESOURCE_DEPTH {
@@ -362,19 +394,25 @@ fn resolve_nested(key: &str, resolve: &mut dyn FnMut(&str) -> Option<El>, depth:
 
 /// `<PathGeometry>`: its `Figures` attribute or `<PathFigure>` children, `FillRule` and
 /// `Transform` (§11.2.1.1).
-fn parse_path_geometry(el: &El, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize) -> Result<Geometry, String> {
+fn parse_path_geometry(el: &El, resolve: &mut dyn FnMut(&str) -> Option<El>, depth: usize, budget: &mut Budget) -> Result<Geometry, String> {
     let mut geometry = if let Some(figures) = el.attr("Figures") {
         match resource_key(figures) {
             Some(key) => {
                 let target = resolve_nested(key, resolve, depth)?;
-                Geometry::from_data_at(Some(&target), None, resolve, depth + 1)?
+                Geometry::from_data_at(Some(&target), None, resolve, depth + 1, budget)?
             }
-            None => parse_figures(figures)?,
+            None => {
+                let geometry = parse_figures(figures)?;
+                budget.spend(depth, work_of(&geometry.figures))?;
+                geometry
+            }
         }
     } else {
         let mut geometry = Geometry::default();
         for child in el.children("PathFigure") {
-            geometry.figures.push(parse_figure(child)?);
+            let figure = parse_figure(child)?;
+            budget.spend(depth, work_of(std::slice::from_ref(&figure)))?;
+            geometry.figures.push(figure);
         }
         geometry
     };
