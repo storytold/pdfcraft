@@ -6639,6 +6639,27 @@ fn a_comment_body_reads_markup_with_a_quoted_angle_bracket_or_a_closing_line_bre
     }
 }
 
+/// A refused body leaves an inline comment inline: `/Annots` changes only once the body is valid.
+#[test]
+fn a_refused_comment_body_leaves_an_inline_comment_as_it_was() {
+    let mut doc = fixture();
+    let page = page_refs(&doc).unwrap()[0];
+    let square = annots(&doc, page);
+    assert!(matches!(square[..], [Object::Dict(_)]));
+    let too_big = [Run { size: Some(1e9), ..Run::plain("x") }];
+    assert!(matches!(set_rich_contents(&mut doc, 0, 0, &too_big, &meta("n")), Err(AnnotError::Invalid(_))));
+    assert_eq!(annots(&doc, page), square);
+    set_rich_contents(&mut doc, 0, 0, &[Run::plain("x")], &meta("n")).unwrap();
+    assert!(matches!(annots(&doc, page)[..], [Object::Ref(_)]));
+
+    let mut text_box = square[0].as_dict().unwrap().clone();
+    text_box.set(b"Subtype".to_vec(), Object::Name(b"FreeText".to_vec()));
+    let boxed = vec![Object::Dict(text_box)];
+    doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(boxed.clone()))).unwrap();
+    assert!(matches!(set_rich_contents(&mut doc, 0, 0, &[Run::plain("x")], &meta("n")), Err(AnnotError::Unsupported(_))));
+    assert_eq!(annots(&doc, page), boxed);
+}
+
 /// Reading the bodies of a page's comments one after another copies the page's `/Annots` once.
 #[test]
 fn a_body_reader_copies_a_page_annotation_list_once() {

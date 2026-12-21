@@ -8,7 +8,7 @@
 
 mod parse;
 
-use super::lookup::{annot_dict, annot_ref, annots, is_comment_dict, page_refs};
+use super::lookup::{annot_ref, annots, is_comment_dict, page_refs};
 use super::modify::touch;
 use super::types::{Meta, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString};
@@ -69,11 +69,18 @@ impl Run {
 /// text box, and for a body that is too long or has a size outside `SIZE_RANGE` (the comment is
 /// left as it is).
 pub fn set_rich_contents(doc: &mut Document, page: usize, index: usize, runs: &[Run], meta: &Meta) -> Result<(), AnnotError> {
-    let (_, r) = annot_ref(doc, page, index)?;
-    if annot_dict(doc, r).name(b"Subtype") == Some(b"FreeText") {
+    // Everything that can be refused is checked before `annot_ref`, which rewrites `/Annots` to
+    // make an inline comment an object of its own.
+    let entry = BodyReader::new(0).entry(doc, page, index)?;
+    let is_text_box = match doc.resolve(&entry).as_dict() {
+        Some(d) if is_comment_dict(d) => d.name(b"Subtype") == Some(b"FreeText"),
+        _ => return Err(AnnotError::NoSuchAnnotation { page, index }),
+    };
+    if is_text_box {
         return Err(AnnotError::Unsupported("text box".into()));
     }
     let rc = rich_string(runs)?;
+    let (_, r) = annot_ref(doc, page, index)?;
     let plain: String = runs.iter().map(|run| run.text.as_str()).collect();
     doc.update_dict(r, |d| {
         if plain.is_empty() {
