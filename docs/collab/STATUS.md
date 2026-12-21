@@ -8175,3 +8175,27 @@ under stable 1.99.x. Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land
 (both OPEN); the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `760c0e2c3` merged (2026-12-21)
+
+`origin/main` moved 56 commits past `215ac07d8` to `760c0e2c3` (58 files +1764/−235:
+forms/JS/XFA scripts, editing/save, redact, sign, packaging nightly policy, docs and
+parity). `merge-tree` rc 1: `.github/workflows/nightly.yml` (modify/delete, removed in
+truth) and `.github/workflows/release.yml` (content). Resolved to the fork-base
+`.github` tree (`22148f65f`) — no `nightly.yml`, truth `release.yml`; the rest
+auto-merged (`Cargo.lock` only gained two upstream dep edges, `getrandom`/`js-sys`).
+Merged `--no-ff` as `37af3cb15` (`collab/integration`) and `19df106b8` (#9753 head,
+`feat/collab-adapter-projection`); both trees match (`b3f271463`), 0 behind; `.github`,
+`Cargo.toml` and pins (upstream `3d597d24`, `craft-live` `83724dbd`, `craft-crdt`
+`c87184c6`) untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `37af3cb15`: `cargo xtask ci` 10/11 — fmt, pdf-deps,
+cli-no-default-features, layers 41, wasm (33 crates), i18n-report, license-check, deny and
+parity green; nextest 11141 run, 11141 passed (8 slow), 33 skipped, 0 failed; the one red
+is the known host-env upstream `crates/render` `src/text/layout.rs:291` clippy under stable
+1.99.x (line identical in `origin/main`). Both branches pushed to the fork; #9753/#9770
+MERGEABLE.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
