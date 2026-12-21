@@ -286,4 +286,62 @@ mod tests {
         app.open_bytes(&ctx, "third.pdf", None, FORM.to_vec()).unwrap();
         assert_eq!(app.views[2].pane.window, 0);
     }
+
+    #[test]
+    fn each_document_window_has_its_own_viewport_and_closes_independently() {
+        use craft::host::target::ShellInfo;
+        use craft::ui::shell::embed;
+        use craft::window::system::FakeSystem;
+        use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let spec = craft::ui::InstallSpec::new(ShellInfo::default(), Arc::new(FakeSystem::new())).windowless_root();
+        embed::install(&ctx, spec, &crate::fonts::ui_fonts(crate::i18n::Lang::EN)).unwrap();
+        let children = Rc::new(RefCell::new(Vec::new()));
+        let seen = children.clone();
+        let closing = Rc::new(std::cell::Cell::new(None));
+        let close = closing.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+            let id = viewport.ids.this;
+            let mut info = egui::ViewportInfo { parent: Some(viewport.ids.parent), ..Default::default() };
+            if viewport.ids.parent == egui::ViewportId::ROOT {
+                seen.borrow_mut().push(id);
+                if close.get() == Some(id) {
+                    info.events.push(egui::ViewportEvent::Close);
+                    close.set(None);
+                }
+            }
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            input.viewports.insert(id, info);
+            let _ = ctx.run_ui(input, viewport.viewport_ui_cb);
+        });
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.windows.enabled = true;
+        app.windows.open_separately = true;
+        for name in ["one.pdf", "two.pdf"] {
+            app.open_bytes(&ctx, name, None, FORM.to_vec()).unwrap();
+        }
+        let second = app.views[1].id;
+        let mut frame = || {
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                children.borrow_mut().clear();
+                embed::logic(ui.ctx(), || embed::CloseDecision::Close);
+                app.show_document_windows(ui);
+            });
+            children.take()
+        };
+        let open = frame();
+        assert_eq!(open.len(), 2);
+        assert_ne!(open[0], open[1]);
+        closing.set(Some(open[0]));
+        frame();
+        assert_eq!(frame(), [open[1]]);
+        assert_eq!(app.views.len(), 1);
+        assert_eq!(app.views[0].id, second);
+    }
 }
