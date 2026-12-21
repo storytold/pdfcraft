@@ -890,9 +890,33 @@ fn only_fonts_something_draws_with_are_checked() {
     let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
     assert_eq!(found.object, Some(12));
     // And one of the default resources themselves, where an appearance names them as its own.
-    f.extra[3] = stream("/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources 11 0 R", b"BT /Helv 9 Tf (A) Tj ET");
+    let names_them = stream("/Type /XObject /Subtype /Form /BBox [0 0 20 10] /Resources 11 0 R", b"BT /Helv 9 Tf (A) Tj ET");
+    f.extra[3] = names_them.clone();
     let found = only(&f, "pdfx.fonts", "The font {} isn't embedded");
     assert_eq!(found.object, Some(12));
+    // A form nothing draws doesn't make them more than a palette.
+    f.page = String::new();
+    f.extra = vec![b"<< /Font << /Helv 12 0 R >> >>".to_vec(), f.extra[1].clone(), names_them];
+    clean(&f);
+}
+
+/// Resources that lead back to themselves, through a reference to the dictionary, to one of its
+/// lists or to a soft mask, are followed once.
+#[test]
+fn resources_that_name_themselves_are_verified() {
+    for (resources, other) in [
+        ("<< /ExtGState << /GS << /Resources 12 0 R >> >> >>", "null"),
+        ("<< /Font << /T3 << /Type /Font /Subtype /Type3 /Resources 12 0 R >> >> >>", "null"),
+        ("<< /Font 13 0 R >>", "<< /T3 << /Type /Font /Subtype /Type3 /Resources << /Font 13 0 R >> >> >>"),
+        ("<< /ExtGState << /GS << /SMask 13 0 R >> >> >>", "<< /G << /Resources << /ExtGState << /GS << /SMask 13 0 R >> >> >> >> >>"),
+    ] {
+        let mut f = Fixture::new(Level::X4);
+        f.resources = "/XObject << /Fm0 11 0 R >>".into();
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources 12 0 R", b"1 0 0 rg 0 0 1 1 re f");
+        f.extra = vec![form, resources.into(), other.into()];
+        let found = findings(&f.doc(), Level::X4);
+        assert!(found.iter().any(|f| f.rule == "pdfx.colour" && f.object == Some(11)), "{resources}: {found:#?}");
+    }
 }
 
 #[test]
@@ -1029,6 +1053,23 @@ fn device_colour_is_checked_where_it_is_drawn() {
         f.extra = vec![rgb_profile(), stream("", b""), form];
         let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
         assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(13)));
+        // So is the RGB of a Type3 font only a graphics state selects.
+        f.resources = "/ExtGState << /GS << /Font [11 0 R 12] >> >>".into();
+        f.content = "BT /GS gs (A) Tj ET".into();
+        let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 \
+                    /Widths [1000] /Encoding << /Differences [65 /a] >> /CharProcs << /a 12 0 R >> /Resources << >> >>";
+        f.extra = vec![font.into(), stream("", b"1000 0 d0 1 0 0 rg 0 0 500 500 re f")];
+        let found = only(&f, "pdfx.colour", "Content uses {} colour, which doesn't match the output intent's colour space");
+        assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(11)));
+        // The spaces a resource dictionary lists count where the pages can draw with it, and only there.
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources 11 0 R", b"0 0 1 1 re f");
+        f.resources = String::new();
+        f.content = "0 g".into();
+        f.extra = vec![b"<< /ColorSpace << /CS0 /DeviceRGB >> >>".to_vec(), form];
+        clean(&f);
+        f.resources = "/XObject << /Fm0 12 0 R >>".into();
+        let found = only(&f, "pdfx.colour", "{} colour doesn't match the output intent's colour space");
+        assert_eq!((found.value.as_deref(), found.object), (Some("DeviceRGB"), Some(11)));
     }
 }
 

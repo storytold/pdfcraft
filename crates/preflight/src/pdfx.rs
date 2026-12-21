@@ -270,13 +270,14 @@ pub fn verify(doc: &Document, level: Level) -> Vec<Finding> {
     let intent = output_intent(doc, level, &mut f);
     page_boxes(doc, &pages, &mut f);
     annotations(doc, &pages, &mut f);
-    fonts(doc, &objs, &mut f);
+    let drawn = Drawn::of(doc, &pages);
+    fonts(doc, &objs, &drawn, &mut f);
     streams(doc, level, &objs, &mut f);
     actions(doc, &pages, &objs, &mut f);
     if !level.is_x4() {
         transparency(doc, &objs, &mut f);
     }
-    colour(doc, level, &objs, &pages, intent, &mut f);
+    colour(doc, level, &objs, &pages, &drawn, intent, &mut f);
     f.done()
 }
 
@@ -666,13 +667,12 @@ fn annotations(doc: &Document, pages: &[pdfcraft_model::Page], f: &mut Findings)
 /// Every font the document draws with embedded (CGATS notes 2.18), as PDF/A's check decides
 /// it: the fonts the resources of pages, forms, patterns, Type3 fonts and appearances list. The
 /// interactive form's default resources (`/DR`) are a palette for filling fields in, and a font
-/// nothing lists is never drawn, so neither is checked. A page or an appearance may name the same
-/// dictionary as its own `/Resources`, and then it is no palette only.
-fn fonts(doc: &Document, objs: &[(ObjRef, Arc<Object>)], f: &mut Findings) {
+/// nothing lists is never drawn, so neither is checked. A page or something it draws may name the
+/// same dictionary as its own `/Resources`, and then it is no palette only.
+fn fonts(doc: &Document, objs: &[(ObjRef, Arc<Object>)], drawn: &Drawn, f: &mut Findings) {
     let form = super::catalog(doc).get(b"AcroForm").map(|a| doc.resolve(a));
     let palette = form.as_deref().and_then(Object::as_dict).and_then(|a| a.get(b"DR")).and_then(Object::as_ref);
-    let palette =
-        palette.filter(|dr| !objs.iter().any(|(_, o)| super::dict_of(o).and_then(|d| d.get(b"Resources")).and_then(Object::as_ref) == Some(*dr)));
+    let palette = palette.filter(|dr| !drawn.resources.contains(dr));
     let mut checked = HashSet::new();
     for (r, o) in objs {
         if Some(*r) == palette {
@@ -974,59 +974,90 @@ struct ContentScope {
     defaults: Defaults,
 }
 
-/// What the pages can draw with: every object their resources and their annotations' appearances
-/// list, and the resources of those in turn (forms, patterns, Type3 fonts and soft masks' groups).
-fn reachable(doc: &Document, pages: &[pdfcraft_model::Page]) -> HashSet<ObjRef> {
-    let mut seen = HashSet::new();
-    let mut open: Vec<Arc<Object>> = Vec::new();
-    for page in pages {
-        open.push(Arc::new(Object::Dict(page.dict.clone())));
-        let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
-        for annot in &annots {
-            let Some(ap) = doc.resolve(annot).as_dict().and_then(|d| d.get(b"AP")).map(|ap| doc.resolve(ap)) else { continue };
-            for (_, look) in ap.as_dict().into_iter().flat_map(Dict::iter) {
-                reach(doc, look, &mut seen, &mut open);
-                // An appearance per state is a dictionary of them.
-                if let Object::Dict(states) = &*doc.resolve(look) {
-                    states.iter().for_each(|(_, state)| reach(doc, state, &mut seen, &mut open));
-                }
-            }
-        }
-    }
-    while let Some(o) = open.pop() {
-        let Some(resources) = super::dict_of(&o).and_then(|d| d.get(b"Resources")).map(|r| doc.resolve(r)) else { continue };
-        let Some(resources) = resources.as_dict() else { continue };
-        for key in [&b"XObject"[..], b"Pattern", b"Font", b"ExtGState"] {
-            let Some(list) = resources.get(key).map(|l| doc.resolve(l)) else { continue };
-            for (_, entry) in list.as_dict().into_iter().flat_map(Dict::iter) {
-                reach(doc, entry, &mut seen, &mut open);
-                let entry = doc.resolve(entry);
-                let mask = entry.as_dict().and_then(|g| g.get(b"SMask")).map(|m| doc.resolve(m));
-                if let Some(group) = mask.as_deref().and_then(Object::as_dict).and_then(|m| m.get(b"G")) {
-                    reach(doc, group, &mut seen, &mut open);
-                }
-            }
-        }
-    }
-    seen
+/// What the pages can draw with.
+#[derive(Default)]
+struct Drawn {
+    /// Every object the pages' resources and their annotations' appearances list, and the resources
+    /// of those in turn (forms, patterns, Type3 fonts, and graphics states' fonts and soft masks).
+    objects: HashSet<ObjRef>,
+    /// The resource dictionaries, held by reference, that those and the pages name.
+    resources: HashSet<ObjRef>,
 }
 
-/// Note the object `entry` refers to as drawn, to be looked into once.
-fn reach(doc: &Document, entry: &Object, seen: &mut HashSet<ObjRef>, open: &mut Vec<Arc<Object>>) {
-    if entry.as_ref().is_none_or(|r| seen.insert(r)) {
-        open.push(doc.resolve(entry));
+impl Drawn {
+    fn of(doc: &Document, pages: &[pdfcraft_model::Page]) -> Drawn {
+        let mut drawn = Drawn::default();
+        let mut open: Vec<Arc<Object>> = Vec::new();
+        for page in pages {
+            open.push(Arc::new(Object::Dict(page.dict.clone())));
+            let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+            for annot in &annots {
+                let Some(ap) = doc.resolve(annot).as_dict().and_then(|d| d.get(b"AP")).map(|ap| doc.resolve(ap)) else { continue };
+                for (_, look) in ap.as_dict().into_iter().flat_map(Dict::iter) {
+                    drawn.reach(doc, look, &mut open);
+                    // An appearance per state is a dictionary of them.
+                    if let Object::Dict(states) = &*doc.resolve(look) {
+                        states.iter().for_each(|(_, state)| drawn.reach(doc, state, &mut open));
+                    }
+                }
+            }
+        }
+        // Every reference is followed once in each role, so resources that lead back to themselves end.
+        let mut lists = HashSet::new();
+        while let Some(o) = open.pop() {
+            let Some(named) = super::dict_of(&o).and_then(|d| d.get(b"Resources")) else { continue };
+            if named.as_ref().is_some_and(|r| !drawn.resources.insert(r)) {
+                continue;
+            }
+            let resources = doc.resolve(named);
+            let Some(resources) = resources.as_dict() else { continue };
+            for key in [&b"XObject"[..], b"Pattern", b"Font", b"ExtGState"] {
+                let Some(list) = resources.get(key).filter(|l| l.as_ref().is_none_or(|r| lists.insert((key, r)))) else { continue };
+                for (_, entry) in doc.resolve(list).as_dict().into_iter().flat_map(Dict::iter) {
+                    // Only a font can be written in place and have resources; the rest are streams.
+                    if key == b"Font" && entry.as_ref().is_none() {
+                        open.push(Arc::new(entry.clone()));
+                    }
+                    drawn.reach(doc, entry, &mut open);
+                    if key != b"ExtGState" {
+                        continue;
+                    }
+                    let state = doc.resolve(entry);
+                    let Some(state) = state.as_dict() else { continue };
+                    if let Some(font) = state.get(b"Font").map(|f| doc.resolve(f))
+                        && let Some(font) = font.as_array().and_then(|f| f.first())
+                    {
+                        drawn.reach(doc, font, &mut open);
+                    }
+                    if let Some(mask) = state.get(b"SMask").map(|m| doc.resolve(m))
+                        && let Some(group) = mask.as_dict().and_then(|m| m.get(b"G"))
+                    {
+                        drawn.reach(doc, group, &mut open);
+                    }
+                }
+            }
+        }
+        drawn
+    }
+
+    /// Note the object `entry` refers to as drawn, to be looked into once.
+    fn reach(&mut self, doc: &Document, entry: &Object, open: &mut Vec<Arc<Object>>) {
+        if entry.as_ref().is_some_and(|r| self.objects.insert(r)) {
+            open.push(doc.resolve(entry));
+        }
     }
 }
 
 /// Device colour content operators set where it is drawn: on each page, and in each form, tiling
-/// pattern and Type3 font the pages can draw with ([`reachable`]), with the `Default` spaces that
+/// pattern and Type3 font the pages can draw with ([`Drawn`]), with the `Default` spaces that
 /// apply there (its own resources', or for one without, those of the resource dictionaries that
 /// draw it). Also whether some of that content couldn't be read.
 fn content_scopes(
     doc: &Document,
     objs: &[(ObjRef, Arc<Object>)],
     pages: &[pdfcraft_model::Page],
-    drawn: &HashMap<ObjRef, Defaults>,
+    drawn: &Drawn,
+    under: &HashMap<ObjRef, Defaults>,
 ) -> (Vec<ContentScope>, bool) {
     let mut budget = pdfcraft_cos::DecodeBudget::new(super::MAX_COLOUR_DECODED, usize::MAX);
     let mut incomplete = false;
@@ -1054,10 +1085,9 @@ fn content_scopes(
         read(&contents, &mut used);
         out.push(ContentScope { at: page.obj, page: Some(i), used, defaults: own(&page.dict).unwrap_or_default() });
     }
-    let reachable = reachable(doc, pages);
-    for (r, o) in objs.iter().filter(|(r, _)| reachable.contains(r)) {
+    for (r, o) in objs.iter().filter(|(r, _)| drawn.objects.contains(r)) {
         let Some(d) = super::dict_of(o) else { continue };
-        let defaults = || own(d).or_else(|| drawn.get(r).copied()).unwrap_or_default();
+        let defaults = || own(d).or_else(|| under.get(r).copied()).unwrap_or_default();
         let mut used = super::DeviceColour::default();
         if matches!(&**o, Object::Stream(_)) && (d.name(b"Subtype") == Some(b"Form") || d.int(b"PatternType") == Some(1)) {
             read(&[*r], &mut used);
@@ -1076,12 +1106,14 @@ fn content_scopes(
 }
 
 /// The colour spaces the document defines: images' and shadings' own, and every space a resource
-/// dictionary lists (listed counts as used, whether or not content selects it).
+/// dictionary lists (listed counts as used, whether or not content selects it). With `drawn`, only
+/// the resource dictionaries the pages can draw with.
 fn defined_spaces(
     doc: &Document,
     objs: &[(ObjRef, Arc<Object>)],
     pages: &[pdfcraft_model::Page],
-    drawn: &HashMap<ObjRef, Defaults>,
+    drawn: Option<&Drawn>,
+    under: &HashMap<ObjRef, Defaults>,
 ) -> Vec<SpaceUse> {
     let page_of: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut uses = Vec::new();
@@ -1104,8 +1136,14 @@ fn defined_spaces(
         own.sort_unstable();
         own.dedup();
         let page = page_of.get(r).copied();
-        let where_drawn = drawn.get(r).copied().unwrap_or_default();
+        let where_drawn = under.get(r).copied().unwrap_or_default();
         uses.extend(own.into_iter().map(|family| SpaceUse { family, at: *r, page, local: where_drawn }));
+        // A page tree node's resources are those of the pages under it.
+        if let Some(drawn) = drawn
+            && !(page.is_some() || drawn.objects.contains(r) || drawn.resources.contains(r) || d.name(b"Type") == Some(b"Pages"))
+        {
+            continue;
+        }
         // The spaces a resource dictionary lists, under its own `Default` spaces.
         let mut found = Vec::new();
         let mut local = Defaults::default();
@@ -1141,14 +1179,22 @@ fn defined_spaces(
 /// PDF/X-1a: CMYK, gray and spot colour only (CGATS notes 3.1.1, 3.3). PDF/X-3 and -4: device
 /// colour in the output intent's colour space, or DeviceGray under a CMYK one, unless a `Default`
 /// space maps it; device-independent colour needs the output intent to embed its profile (5.1).
-fn colour(doc: &Document, level: Level, objs: &[(ObjRef, Arc<Object>)], pages: &[pdfcraft_model::Page], intent: Option<Intent>, f: &mut Findings) {
-    let drawn = drawn_under(doc, objs);
-    let uses = defined_spaces(doc, objs, pages, &drawn);
+fn colour(
+    doc: &Document,
+    level: Level,
+    objs: &[(ObjRef, Arc<Object>)],
+    pages: &[pdfcraft_model::Page],
+    drawn: &Drawn,
+    intent: Option<Intent>,
+    f: &mut Findings,
+) {
     // PDF/X-1a forbids RGB wherever it is; the later levels check each place content draws.
+    let under = drawn_under(doc, objs);
+    let uses = defined_spaces(doc, objs, pages, (!level.cmyk_only()).then_some(drawn), &under);
     let (content, scopes) = if level.cmyk_only() {
         (super::uses_device_colour(doc, objs), Vec::new())
     } else {
-        let (scopes, incomplete) = content_scopes(doc, objs, pages, &drawn);
+        let (scopes, incomplete) = content_scopes(doc, objs, pages, drawn, &under);
         (super::DeviceColour { incomplete, ..Default::default() }, scopes)
     };
     // Content that couldn't be read may use colour nothing below saw.
