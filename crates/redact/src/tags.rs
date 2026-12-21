@@ -147,13 +147,31 @@ pub(crate) fn touched(doc: &Document, resources: &Dict, before: &[u8], after: &[
     (changed, empty)
 }
 
+/// Whether `a` and `b` read the same object: they are equal, or they give one number under two
+/// generations the document accepts for it. In a repaired file whose cross-reference row and object
+/// header give different generations, cos reads the object under either (#1143), so the structure
+/// tree may name a page or form under the one the redaction didn't use. A generation the document
+/// doesn't accept reads as null and names nothing.
+fn same_object(doc: &Document, a: ObjRef, b: ObjRef) -> bool {
+    a == b
+        || (a.num == b.num && {
+            let accepted = doc.accepted_generations(a.num);
+            accepted.contains(&a.generation) && accepted.contains(&b.generation)
+        })
+}
+
 fn mcid_of(doc: &Document, o: &Object, page: Option<ObjRef>, target: ObjRef, stream: Option<(ObjRef, ObjRef)>) -> Option<i64> {
+    let on_target = |pg: Option<ObjRef>| pg.is_some_and(|p| same_object(doc, p, target));
     match &*doc.resolve(o) {
-        Object::Int(n) if page == Some(target) && stream.is_none() => Some(*n),
+        Object::Int(n) if on_target(page) && stream.is_none() => Some(*n),
         Object::Dict(m) if m.name(b"Type") == Some(b"MCR") => {
             let pg = m.get(b"Pg").and_then(Object::as_ref).or(page);
-            let stm = m.get(b"Stm").and_then(Object::as_ref);
-            (pg == Some(target) && stm == stream.map(|s| s.0)).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
+            let in_stream = match (m.get(b"Stm").and_then(Object::as_ref), stream) {
+                (None, None) => true,
+                (Some(stm), Some((original, _))) => same_object(doc, stm, original),
+                _ => false,
+            };
+            (on_target(pg) && in_stream).then(|| m.get(b"MCID").and_then(|id| doc.resolve(id).as_int())).flatten()
         }
         _ => None,
     }
@@ -207,7 +225,11 @@ pub(crate) fn clean_within(
     let touches = |doc: &Document, x: &Object, pg: Option<ObjRef>| {
         mcid_of(doc, x, pg, page, stream).is_some_and(|m| stream.is_some() || changed.contains(&m) || empty.contains(&m))
     };
+    let mut steps = 0usize;
     while let Some((k, pg, above)) = todo.pop() {
+        if over_budget(&mut steps, todo.len(), limit) {
+            return Err(RedactError::Tags);
+        }
         match k {
             Object::Array(a) => todo.extend(a.into_iter().map(|x| (x, pg, above))),
             // A number or name tree node written in place.
@@ -277,16 +299,20 @@ pub(crate) fn clean_within(
                 continue;
             }
             if let Some((original, replacement)) = stream.filter(|_| mcid.is_some()) {
+                // Whether the MCR's `/StmOwn` names the original form, under either generation.
+                let owned = |doc: &Document, m: &Dict| m.get(b"StmOwn").and_then(Object::as_ref).is_some_and(|o| same_object(doc, o, original));
                 if let Some(reference) = kid.as_ref() {
+                    let own = doc.get(reference).as_dict().is_some_and(|m| owned(doc, m));
                     doc.update_dict(reference, |m| {
                         m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                        if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                        if own {
                             m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                         }
                     })?;
                 } else if let Object::Dict(m) = &mut kid {
+                    let own = owned(doc, m);
                     m.set(b"Stm".to_vec(), Object::Ref(replacement));
-                    if m.get(b"StmOwn").and_then(Object::as_ref) == Some(original) {
+                    if own {
                         m.set(b"StmOwn".to_vec(), Object::Ref(replacement));
                     }
                 }
@@ -318,7 +344,7 @@ pub(crate) fn clean_within(
 /// Where the walk reached an object from: the nearest element above it that is an object of its
 /// own, and whether an element written in place between them carries a description (which only
 /// rewriting the object holding it could remove).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct Above {
     element: Option<ObjRef>,
     described_in_place: bool,
@@ -340,8 +366,22 @@ impl Above {
 /// The title (`/T`) is included, as producers often fill it with the element's text.
 const DESCRIPTIONS: [&[u8]; 4] = [b"Alt", b"ActualText", b"T", b"E"];
 
+/// Charges one step of a structure-tree walk visiting at most `limit` references. Kids are queued
+/// for every element that lists them, and an indirect `/K` array shared by many elements is
+/// listed again for each, so the steps and the queue are bounded too, not only the distinct
+/// references: past either the cleanup can't be shown complete, and is refused.
+fn over_budget(steps: &mut usize, pending: usize, limit: usize) -> bool {
+    *steps += 1;
+    *steps > limit.saturating_mul(STEPS_PER_REFERENCE) || pending > limit.saturating_mul(STEPS_PER_REFERENCE)
+}
+
+/// Work items a walk may spend per reference it may visit: elements, their marked-content kids and
+/// the tree nodes between them, with room to spare for real trees.
+const STEPS_PER_REFERENCE: usize = 8;
+
 /// Each element's parents as the walk found them: through `/K`, which `/P` may not agree with.
-struct Parents(HashMap<ObjRef, Vec<Above>>);
+/// A parent listing the element many times (a shared `/K` array of repeats) is held once.
+struct Parents(HashMap<ObjRef, HashSet<Above>>);
 
 impl Parents {
     fn new() -> Self {
@@ -350,7 +390,7 @@ impl Parents {
 
     fn record(&mut self, r: ObjRef, above: Above) {
         if above.element.is_some() || above.described_in_place {
-            self.0.entry(r).or_default().push(above);
+            self.0.entry(r).or_default().insert(above);
         }
     }
 }
@@ -488,7 +528,11 @@ pub(crate) fn drop_object_refs_within(doc: &mut Document, gone: &HashSet<ObjRef>
     let mut seen = HashSet::new();
     let mut parents = Parents::new();
     let mut hits: Vec<ObjRef> = Vec::new();
+    let mut steps = 0usize;
     while let Some((k, above)) = todo.pop() {
+        if over_budget(&mut steps, todo.len(), limit) {
+            return Err(RedactError::Tags);
+        }
         match k {
             Object::Array(a) => todo.extend(a.into_iter().map(|x| (x, above))),
             // A structure element written in place: its kids are followed; one that tags a
