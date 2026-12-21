@@ -9,7 +9,7 @@
 
 use pdfcraft_render::TextGlyph;
 use pdfcraft_render::text::layout;
-use std::{hint::black_box, time::Instant};
+use std::{hint::black_box, process::ExitCode, time::Instant};
 
 const SCENARIOS: [&str; 6] =
     ["in order", "words last to first", "bold words drawn last", "line glyphs shuffled", "table by columns", "superscripts drawn last"];
@@ -102,11 +102,22 @@ fn scenario(name: &str, lines: usize) -> Vec<TextGlyph> {
     }
 }
 
-fn main() {
+fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (scales, names) = args.split_at(args.iter().position(|a| a == "--").unwrap_or(args.len()));
-    let scales: Vec<usize> = if scales.is_empty() { vec![2, 8] } else { scales.iter().filter_map(|s| s.parse().ok()).collect() };
     let names: Vec<&str> = names.iter().skip(1).map(String::as_str).collect();
+    if let Some(unknown) = names.iter().find(|n| !SCENARIOS.contains(n)) {
+        eprintln!("unknown scenario {unknown:?}; the scenarios are {SCENARIOS:?}");
+        return ExitCode::FAILURE;
+    }
+    let scales = match scales.iter().map(|s| s.parse().map_err(|_| s)).collect::<Result<Vec<usize>, _>>() {
+        Ok(scales) if !scales.is_empty() => scales,
+        Ok(_) => vec![2, 8],
+        Err(bad) => {
+            eprintln!("{bad:?} is not a scale (a whole number); scenario names go after `--`");
+            return ExitCode::FAILURE;
+        }
+    };
     for name in SCENARIOS.into_iter().filter(|n| names.is_empty() || names.contains(n)) {
         for &scale in &scales {
             let glyphs = scenario(name, 10 * scale);
@@ -125,4 +136,5 @@ fn main() {
             }
         }
     }
+    ExitCode::SUCCESS
 }
