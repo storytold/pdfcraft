@@ -286,6 +286,13 @@ pub(super) fn parse_rich(rc: &str) -> Parsed {
             out.push(&look, text);
         }
         let after = rest.get(open + 1..).unwrap_or_default();
+        // A CDATA section is text as written, up to its own terminator.
+        if let Some(body) = after.strip_prefix("![CDATA[") {
+            let Some(at) = body.find("]]>") else { break };
+            out.push(&look, body.get(..at).unwrap_or_default().to_string());
+            rest = body.get(at + 3..).unwrap_or_default();
+            continue;
+        }
         // A comment or processing instruction ends at its own terminator, whatever `>` or quote
         // it holds.
         if let Some((body, end)) = after.strip_prefix("!--").map(|b| (b, "-->")).or_else(|| after.strip_prefix('?').map(|b| (b, "?>"))) {
