@@ -338,3 +338,32 @@ fn a_type3_font_without_resources_an_extgstate_selects_after_a_surplus_operand_k
     let r = apply(&mut doc, None).unwrap();
     assert_eq!((r.paths_removed, r.patterns_removed), (1, 0));
 }
+
+/// A colour operator between a path's construction and its paint is read by renderers as the
+/// colour the paint uses. It must not end the path early: the path stayed in the stream, under
+/// the mark, and the paint after it filled it.
+#[test]
+fn a_colour_operator_inside_a_path_does_not_keep_the_path() {
+    for colour in ["1 0 0 rg", "0 g", "0 0 0 1 k", "/DeviceRGB cs 1 0 0 sc", "0 0 1 RG", "/P1 scn"] {
+        let content = format!("100 100 m 160 100 l 160 120 l 100 120 l h {colour} f");
+        let mut doc = one_page(content.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[90.0, 95.0, 170.0, 125.0]], "");
+        let r = apply(&mut doc, None).unwrap();
+        assert_eq!(r.paths_removed, 1, "{colour}");
+        let c = content_of(&doc);
+        assert!(!c.contains("160 100 l") && !c.contains("160 120 l"), "{colour}: {c}");
+    }
+}
+
+/// Painting inside a path is not valid content; when the open path sits under a mark, the page
+/// is refused instead of the path being written out.
+#[test]
+fn a_path_left_open_under_a_mark_by_other_content_refuses_the_page() {
+    let mut doc = one_page(b"100 100 m 160 100 l 160 120 l 100 120 l h BT ET f", "", vec![]);
+    mark(&mut doc, 0, &[[90.0, 95.0, 170.0, 125.0]], "");
+    assert!(apply(&mut doc, None).is_err());
+}
+
+fn content_of(doc: &Document) -> String {
+    content(doc, 0)
+}

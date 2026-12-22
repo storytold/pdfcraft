@@ -640,8 +640,28 @@ impl Walk {
             self.pending.push(op);
             return;
         }
+        if !self.path.is_empty() && matches!(o, b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" | b"cs" | b"CS" | b"sc" | b"SC" | b"scn" | b"SCN") {
+            // Renderers read a colour operator inside a path as the colour of the paint that ends
+            // it. Ending the path here wrote it out and left the paint without one to remove.
+            self.colour_state(&op);
+            self.pending.push(op);
+            return;
+        }
         if !self.path.is_empty() {
-            // A path not ended by a painting operator: pass it through.
+            // A path not ended by a painting operator: pass it through, unless it lies under a
+            // mark, whose paint after it would then draw what the mark covers.
+            if let Some(b) = self.path_box {
+                let b = self.stroke_box(b);
+                if scope.hits(b) {
+                    if scope.mode == Mode::Apply {
+                        self.out.error.get_or_insert_with(|| {
+                            RedactError::Refused("a path under a mark is left open by other content, so its paint can't be followed".into())
+                        });
+                    } else {
+                        self.out.residue += 1;
+                    }
+                }
+            }
             piece.ops.append(&mut self.path);
             piece.ops.append(&mut self.pending);
             self.path_box = None;
@@ -680,6 +700,20 @@ impl Walk {
             b"Do" => self.draw_xobject(doc, scope, resources, op, piece),
             // `/Name scn` selects a pattern as the fill colour; numbers select a plain colour
             // and clear it. `cs` with a space other than /Pattern clears it too.
+            b"scn" | b"SCN" | b"cs" | b"CS" | b"g" | b"rg" | b"k" | b"G" | b"RG" | b"K" => {
+                self.colour_state(&op);
+                Some(op)
+            }
+            _ => Some(op),
+        };
+        piece.ops.extend(kept);
+    }
+
+    /// Follows a colour operator: `/Name scn` selects a pattern as the fill colour; numbers select
+    /// a plain colour and clear it. `cs` with a space other than /Pattern clears it too.
+    fn colour_state(&mut self, op: &Op) {
+        let o = op.op.as_slice();
+        match o {
             b"scn" | b"SCN" => {
                 let fill = o == b"scn";
                 let picked = op.operands.last().and_then(Object::as_name).map(<[u8]>::to_vec);
@@ -691,7 +725,6 @@ impl Walk {
                 } else {
                     self.gs.stroke_pattern = picked;
                 }
-                Some(op)
             }
             b"cs" | b"CS" => {
                 // A Pattern space is told by the name `/Pattern` alone: one named through the
@@ -706,19 +739,11 @@ impl Walk {
                         self.gs.stroke_pattern = None;
                     }
                 }
-                Some(op)
             }
-            b"g" | b"rg" | b"k" => {
-                self.gs.fill_pattern = None;
-                Some(op)
-            }
-            b"G" | b"RG" | b"K" => {
-                self.gs.stroke_pattern = None;
-                Some(op)
-            }
-            _ => Some(op),
-        };
-        piece.ops.extend(kept);
+            b"g" | b"rg" | b"k" => self.gs.fill_pattern = None,
+            b"G" | b"RG" | b"K" => self.gs.stroke_pattern = None,
+            _ => {}
+        }
     }
 
     /// Path construction: collects the operator and grows the path's bounding box.
