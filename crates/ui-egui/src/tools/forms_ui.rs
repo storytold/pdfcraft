@@ -603,8 +603,6 @@ fn clicked(
         FormFieldKind::Text => {
             let scripts = doc.widget_scripts(w.obj, pdfcraft_engine::FieldTrigger::MouseUp);
             if !scripts.is_empty() {
-                // Close the editor so the scripts can replace its value without a stale draft.
-                commit(session, form);
                 session.forms.mouse_up = Some((f.name.clone(), pdfcraft_engine::js::field_object_id(f.obj), scripts));
             }
         }

@@ -34,9 +34,9 @@ enum Asked {
 
 pub(crate) struct Pending {
     run: PendingScript,
-    /// The document in front when the script started: its own, or one that a script before it in a text field's Mouse
-    /// Up chain opened (#8685).
-    front: Option<DocId>,
+    /// The document that may be in front instead of the script's own while it runs: one that an earlier script of a text
+    /// field's Mouse Up chain opened (#8685). For every other script, its own.
+    front: DocId,
     reply: Option<Sender<Option<String>>>,
     dialog: Option<DialogId>,
     asked: Option<Asked>,
@@ -46,10 +46,6 @@ pub(crate) struct Pending {
     /// What runs once the script has finished (#8685); dropped with a run that is discarded,
     /// times out or stops.
     then: Option<ScriptThen>,
-    /// The field being edited when the script started, with the editor text and value it had
-    /// then: once the script has run, an editor nobody has typed in since shows what the script
-    /// wrote there, as [`crate::forms_ui::refresh_draft`] does after other scripts.
-    edited: Option<(crate::forms_ui::Focus, String, Vec<String>)>,
 }
 
 /// What runs once a script started on a worker has finished: the rest of a text field's Mouse Up
@@ -319,21 +315,20 @@ fn reply_to_prompt(ctx: &egui::Context, pending: &mut Pending, answer: Option<St
 impl PdfCraftApp {
     /// Start one explicit button interaction with captured document/view state and leave egui responsive.
     pub(crate) fn start_ui_script(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>) {
-        self.start_ui_script_then(id, script, field, identity, None);
-    }
-    /// [`Self::start_ui_script`], and `then` once the script has finished (#8685).
-    pub(crate) fn start_ui_script_then(&mut self, id: DocId, script: &str, field: Option<&str>, identity: Option<u64>, then: Option<ScriptThen>) {
-        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity), then);
+        self.start_script_with(id, |s| s.start_javascript_target(id, script, field, identity), id, None);
     }
     /// Start link `index` on page `page`'s JavaScript action (0-based) as a button's runs: its
     /// menus and questions are asked without blocking the window (#2081).
     pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
-        self.start_script_with(id, |s| s.start_link_javascript(id, page, index), None);
+        self.start_script_with(id, |s| s.start_link_javascript(id, page, index), id, None);
     }
-    fn start_script_with(
+    /// Start a script of document `id` with `start`, behind `front` if that is another document ([`Pending::front`]),
+    /// and run `then` once it has finished.
+    pub(crate) fn start_script_with(
         &mut self,
         id: DocId,
         start: impl FnOnce(&mut pdfcraft_engine::Session) -> Result<PendingScript, pdfcraft_engine::EditError>,
+        front: DocId,
         then: Option<ScriptThen>,
     ) {
         if self.script_pending.is_some() {
@@ -342,17 +337,10 @@ impl PdfCraftApp {
         }
         let Some(view) = self.views.iter().find(|v| v.id == id) else { return };
         let (zoom, page, highlight) = (view.zoom(), view.current(), view.session.highlight_fields);
-        // Read now, not when the script has run: typing made meanwhile would match then.
-        let edited = view.session.forms.focus.as_ref().and_then(|e| {
-            let f = crate::forms_ui::focused_field(e, &self.session.get(id)?.form)?;
-            Some((e.clone(), crate::forms_ui::draft_text(f), f.value.clone()))
-        });
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
-        let front = self.active_ids().map(|(_, id)| id);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending =
-                    Some(Pending { run, front, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then, edited });
+                self.script_pending = Some(Pending { run, front, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, then });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -399,7 +387,7 @@ impl PdfCraftApp {
         let Some(mut pending) = self.script_pending.take() else { return };
         // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
         let xfa = pending.run.is_xfa();
-        let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id || Some(id) == pending.front)
+        let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id || id == pending.front)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
                     && (c.old == pending.run.id || c.new == pending.run.id)
@@ -452,22 +440,18 @@ impl PdfCraftApp {
                 Ok(InteractiveEvent::Complete(out)) => {
                     let id = pending.run.id;
                     let then = pending.then.take();
-                    let edited = pending.edited.take();
+                    let before = self.session.get(id).map(|d| d.form.clone());
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
                             if let Some(i) = self.views.iter().position(|v| v.id == id)
                                 && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                             {
                                 self.views[i].document_changed(ctx, &info);
-                                // Left stale, the editor's text would go back into the field at the
-                                // next commit, and a script `then` starts commits first (#8685).
-                                if let Some((was, text, value)) = &edited
-                                    && let Some(draft) = self.views[i].session.forms.focus.as_mut()
-                                    && (&draft.name, draft.obj, draft.widget) == (&was.name, was.obj, was.widget)
-                                    && let Some(f) = self.session.get(id).and_then(|d| crate::forms_ui::focused_field(draft, &d.form))
-                                {
-                                    crate::forms_ui::refresh_draft(draft, (text, value), (crate::forms_ui::draft_text(f), &f.value));
-                                }
+                            }
+                            // Left stale, an open editor's text would go back into its field at the
+                            // next commit, and a script `then` starts commits first (#8685).
+                            if let (Some(before), Some(doc)) = (before, self.session.get(id)) {
+                                crate::editing::refresh_open_form_drafts(&mut self.views, id, &before, &doc.form);
                             }
                             let mut out = click_output(out);
                             // What the click's changes set off (calculations, validations) is part of the same
@@ -717,10 +701,11 @@ mod review13_ui_tests {
     }
     /// A script that writes the field being edited shows there when nobody has typed in its
     /// editor since the script started; typing made while it ran stays, to be committed (#8685).
+    /// The editor may be in split view's second pane, or open while the script runs.
     #[test]
     fn a_script_writing_the_field_being_edited_refreshes_its_editor_but_keeps_typing() {
         let ctx = &egui::Context::default();
-        for typed in [false, true] {
+        for (split, late, typed) in [(false, false, false), (false, false, true), (true, false, false), (false, true, false)] {
             let (mut app, id) = app(ctx);
             let field = pdfcraft_engine::Edit::AddField {
                 page: 0,
@@ -729,10 +714,18 @@ mod review13_ui_tests {
                 name: Some("t".into()),
             };
             app.session.apply(id, field).unwrap();
-            let i = app.views.iter().position(|v| v.id == id).unwrap();
+            if split {
+                app.split_tab(ctx, 0, false);
+            }
+            let i = app.active.unwrap();
             let f = app.session.get(id).unwrap().form.iter().find(|f| f.name == "t").unwrap().clone();
-            app.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(&f, 0));
+            if !late {
+                app.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(&f, 0));
+            }
             app.start_ui_script(id, "getField('t').value = 'new';", None, None);
+            if late {
+                app.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(&f, 0));
+            }
             if typed {
                 app.views[i].session.forms.focus.as_mut().unwrap().text = "mine".into();
             }
@@ -745,7 +738,7 @@ mod review13_ui_tests {
             let value = app.session.get(id).unwrap().form.iter().find(|f| f.name == "t").unwrap().value.clone();
             assert_eq!(value, ["new"], "the script ran");
             let shown = app.views[i].session.forms.focus.as_ref().unwrap().text.clone();
-            assert_eq!(shown, if typed { "mine" } else { "new" });
+            assert_eq!(shown, if typed { "mine" } else { "new" }, "split view {split}, opened while the script ran {late}");
         }
     }
 }
@@ -819,5 +812,30 @@ mod link_script_tests {
         let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
         assert_eq!(log, ["aLink"]);
         assert!(app.pending_remote_link.as_ref().is_some_and(|p| p.path.ends_with("other.pdf")), "openDoc waits for consent");
+    }
+
+    /// A link's or a button's script for a document that isn't in front changes nothing. Only the rest of a text
+    /// field's Mouse Up scripts goes on there, behind a document that one of them opened (#8685).
+    #[test]
+    fn a_script_of_a_document_behind_another_is_dropped() {
+        let ctx = &egui::Context::default();
+        for link in [true, false] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.open_bytes(ctx, "behind.pdf", None, linked("getField\\('log'\\).value = 'ran';")).unwrap();
+            let id = app.active_ids().unwrap().1;
+            let front = app.session.create_blank(200.0, 300.0, 1).unwrap();
+            app.open_bytes(ctx, "front.pdf", None, front.to_vec()).unwrap();
+            if link {
+                app.run_link_script(ctx, id, 0, 0);
+            } else {
+                app.run_button_script(ctx, id, "log", "getField('log').value = 'ran';");
+            }
+            let deadline = Instant::now() + Duration::from_secs(12);
+            while app.script_pending.is_some() && Instant::now() < deadline {
+                app.poll_script_dialog(ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.session.get(id).unwrap().form[0].value.concat().is_empty(), "a link's script: {link}");
+        }
     }
 }

@@ -418,9 +418,12 @@ impl PdfCraftApp {
         if self.modal_open() {
             return;
         }
-        // So did the rest of a text field's Mouse Up scripts, held by the Print dialog (#8685).
-        if let Some((id, field, identity, scripts)) = self.mouse_up_waiting.take() {
-            self.run_mouse_up_scripts(ctx, id, &field, identity, scripts);
+        // So did the rest of a text field's Mouse Up scripts, held by the Print dialog (#8685). Another document in
+        // front by now ends them, as it ends a script that runs.
+        if let Some((id, field, identity, scripts, front)) = self.mouse_up_waiting.take()
+            && self.active_ids().is_some_and(|(_, now)| now == id || now == front)
+        {
+            self.run_mouse_up_scripts(ctx, id, &field, identity, scripts, front);
             // What they started or opened is seen to on the next frame, which no input may bring.
             frame::request_repaint_after(ctx, 0.0);
             return;
@@ -529,22 +532,16 @@ impl PdfCraftApp {
     /// Mouse Up chain starts with (#8685).
     #[cfg(any(target_arch = "wasm32", test))]
     fn run_script_here(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
-        let before: Option<(String, Vec<String>)> =
-            self.views.iter().find(|v| v.id == id).and_then(|v| v.session.forms.focus.as_ref()).and_then(|e| {
-                crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
-            });
+        let before = self.session.get(id).map(|d| d.form.clone());
         match self.session.run_javascript_target(id, script, Some(field), identity) {
             Ok(o) => {
                 if let Some(i) = self.views.iter().position(|v| v.id == id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                 {
                     self.views[i].document_changed(ctx, &info);
-                    if let Some(before) = &before
-                        && let Some(draft) = self.views[i].session.forms.focus.as_mut()
-                        && let Some(f) = self.session.get(id).and_then(|d| crate::forms_ui::focused_field(draft, &d.form))
-                    {
-                        crate::forms_ui::refresh_draft(draft, (&before.0, &before.1), (crate::forms_ui::draft_text(f), &f.value));
-                    }
+                }
+                if let (Some(before), Some(doc)) = (before, self.session.get(id)) {
+                    crate::editing::refresh_open_form_drafts(&mut self.views, id, &before, &doc.form);
                 }
                 let mut out = JsOutput {
                     alerts: o.alerts,
@@ -564,13 +561,18 @@ impl PdfCraftApp {
     /// its Mouse Up action's, then that of each action chained after it, as its Mouse Up event
     /// runs them. Each runs as a push button's script does, so its questions are asked, and the
     /// next waits for it, and for the Print dialog when it asked for that. When it opened another
-    /// document, the next runs behind that one. Nothing follows a script that doesn't start (the
-    /// typing was refused, another script is active, JavaScript is off) or whose run is dropped.
-    pub(crate) fn run_mouse_up_scripts(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>) {
+    /// document, the next runs behind that one: `front`, which is `id` itself for the click. Nothing
+    /// follows a script that doesn't start (the typing was refused, another script is active,
+    /// JavaScript is off) or whose run is dropped.
+    pub(crate) fn run_mouse_up_scripts(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: u64, scripts: Vec<String>, front: DocId) {
         // The Print dialog shows and prints the active document, as it is, until it closes. These scripts could open
         // another or change this one, so they wait, as a page's actions do under a dialog (`script_tick`).
-        if self.dialogs.is_open::<HostedPrint>() {
-            self.mouse_up_waiting = Some((id, field.to_owned(), identity, scripts));
+        let wait = self.dialogs.is_open::<HostedPrint>();
+        // A Reload pressed while the script before ran comes first. It drops them when it replaces the document.
+        #[cfg(not(target_arch = "wasm32"))]
+        let wait = wait || self.reload_request == Some(id);
+        if wait {
+            self.mouse_up_waiting = Some((id, field.to_owned(), identity, scripts, front));
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -583,9 +585,12 @@ impl PdfCraftApp {
             let rest: Vec<String> = scripts.collect();
             let then = (!rest.is_empty()).then(|| -> crate::script_dialog::ScriptThen {
                 let field = field.to_owned();
-                Box::new(move |app: &mut PdfCraftApp, ctx: &egui::Context| app.run_mouse_up_scripts(ctx, id, &field, identity, rest))
+                Box::new(move |app: &mut PdfCraftApp, ctx: &egui::Context| {
+                    let front = app.active_ids().map_or(id, |(_, front)| front);
+                    app.run_mouse_up_scripts(ctx, id, &field, identity, rest, front);
+                })
             });
-            self.start_ui_script_then(id, &script, Some(field), Some(identity), then);
+            self.start_script_with(id, |s| s.start_javascript_target(id, &script, Some(field), Some(identity)), front, then);
         }
         #[cfg(target_arch = "wasm32")]
         self.run_mouse_up_scripts_here(ctx, id, field, identity, scripts);
@@ -608,7 +613,8 @@ impl PdfCraftApp {
                 return;
             }
             if self.dialogs.is_open::<HostedPrint>() {
-                return self.run_mouse_up_scripts(ctx, id, field, identity, scripts.collect());
+                let front = self.active_ids().map_or(id, |(_, front)| front);
+                return self.run_mouse_up_scripts(ctx, id, field, identity, scripts.collect(), front);
             }
         }
     }
@@ -962,7 +968,7 @@ mod script_here_tests {
         if here {
             app.run_mouse_up_scripts_here(&ctx, id, "t", identity, scripts);
         } else {
-            app.run_mouse_up_scripts(&ctx, id, "t", identity, scripts);
+            app.run_mouse_up_scripts(&ctx, id, "t", identity, scripts, id);
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         while !app.dialogs.is_open::<HostedPrint>() && Instant::now() < deadline {
@@ -1016,7 +1022,7 @@ mod script_here_tests {
             type_in(&mut app, 0, "typed");
             app.run_mouse_up_scripts_here(&ctx, id, "t", identity, scripts);
         } else {
-            app.run_mouse_up_scripts(&ctx, id, "t", identity, scripts);
+            app.run_mouse_up_scripts(&ctx, id, "t", identity, scripts, id);
             // Typed while the first script runs.
             type_in(&mut app, 0, "typed");
             let deadline = Instant::now() + Duration::from_secs(30);

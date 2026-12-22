@@ -33,7 +33,10 @@ impl PdfCraftApp {
     /// taken once from where they wait, so a second pass in a frame finds only what arrived since
     /// the first.
     pub(crate) fn watch_files(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.reload_request.take() {
+        // The Reload waits for a script that runs: the engine would refuse it (#8685).
+        if self.script_pending.is_none()
+            && let Some(id) = self.reload_request.take()
+        {
             self.reload_from_disk(ctx, id);
         }
         // Every open document with a file, while the preference is on. Turning it off stops the
@@ -139,7 +142,7 @@ impl PdfCraftApp {
                 // signature placed since the last save is left to ask about locking (#2149).
                 self.forget_recovery(id);
                 self.placed_signatures.remove(&id);
-                // The scripts that wait for the Print dialog are the old version's (#8685).
+                // The scripts that wait for the Print dialog, or for this reload, are the old version's (#8685).
                 let _ = self.mouse_up_waiting.take_if(|(waiting, ..)| *waiting == id);
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
@@ -365,17 +368,18 @@ mod tests {
         session.save_bytes(id).unwrap().to_vec()
     }
 
-    /// The app with [`form`] open at `path` and the Print dialog open, which the first script of a click on `t` asked
-    /// for. The click's other script, which writes `t`, waits for the dialog.
-    fn printing_from_a_chain(path: &str) -> Rig {
+    /// The app with [`form`] open at `path` and a dialog open, which `first`, the first script of a click on `t`, asked
+    /// for. The click's other script, which writes `t` and a line in the console, waits for the dialog.
+    fn asking_from_a_chain(path: &str, first: &str) -> Rig {
         let mut r = Rig::new(path);
         let ctx = r.h.ctx.clone();
         let app = r.app();
         app.printer_source = Some(Arc::new(Vec::new));
         let id = app.views[0].id;
         let identity = pdfcraft_engine::js::field_object_id(app.session.get(id).unwrap().form[0].obj);
-        app.run_mouse_up_scripts(&ctx, id, "t", identity, vec!["this.print();".into(), "getField('t').value = 'script';".into()]);
-        r.until(|app| app.dialogs.is_open::<HostedPrint>());
+        let next = "getField('t').value = 'script'; console.println('the next script ran');";
+        app.run_mouse_up_scripts(&ctx, id, "t", identity, vec![first.into(), next.into()], id);
+        r.until(PdfCraftApp::modal_open);
         r
     }
 
@@ -394,7 +398,7 @@ mod tests {
     fn a_replaced_document_drops_the_scripts_that_wait_for_the_print_dialog() {
         for reload in [true, false] {
             let (_dir, path) = TempDir::new("waiting-scripts", &form("saved"));
-            let mut r = printing_from_a_chain(&path);
+            let mut r = asking_from_a_chain(&path, "this.print();");
             if reload {
                 std::fs::write(&path, form("new version")).unwrap();
                 let id = r.app().views[0].id;
@@ -414,11 +418,45 @@ mod tests {
     #[test]
     fn a_version_found_under_the_print_dialog_waits_for_the_scripts_too() {
         let (_dir, path) = TempDir::new("waiting-version", &form("saved"));
-        let mut r = printing_from_a_chain(&path);
+        let mut r = asking_from_a_chain(&path, "this.print();");
         rebuild(&path, &form("new version"), 1);
         r.steps(4);
         close_print(&mut r);
         assert_eq!(r.doc().form[0].value, ["script"]);
         assert!(r.app().views[0].disk_changed, "the script changed the document, so the new version is offered");
+    }
+
+    /// A Reload pressed while a script of a click runs, here one that asks something, comes after that script and before
+    /// the click's next one, which then runs only when the file can't be loaded (#8685).
+    #[test]
+    fn a_reload_pressed_while_a_script_runs_comes_before_the_next_one() {
+        for (file, value) in [(form("new version"), "new version"), (b"not a PDF".to_vec(), "script")] {
+            let (_dir, path) = TempDir::new("reload-pressed", &form("saved"));
+            let mut r = asking_from_a_chain(&path, "app.alert('Wait');");
+            std::fs::write(&path, file).unwrap();
+            let id = r.app().views[0].id;
+            r.app().reload_request = Some(id);
+            r.steps(1);
+            let (ctx, question) = (r.h.ctx.clone(), r.app().dialogs.open_dialogs()[0].id);
+            assert!(r.app().dialogs.cancel_by_id(&ctx, question));
+            r.until(|app| app.script_pending.is_none() && app.mouse_up_waiting.is_none());
+            assert_eq!(r.doc().form[0].value, [value]);
+            assert_eq!(r.app().js_console.log.is_empty(), value == "new version", "whether the next script ran");
+        }
+    }
+
+    /// A file opened under the Print dialog comes to the front when the dialog closes. That ends the scripts that wait,
+    /// as it ends one that runs (#8685).
+    #[test]
+    fn a_file_opened_under_the_print_dialog_ends_the_scripts_that_wait() {
+        let (_dir, path) = TempDir::new("waiting-open", &form("saved"));
+        let (_other_dir, other) = TempDir::new("opened-meanwhile", &fixture(1));
+        let mut r = asking_from_a_chain(&path, "this.print();");
+        r.app().open_path(&other);
+        r.steps(2);
+        assert_eq!(r.app().active, Some(0), "the file waits for the dialog");
+        close_print(&mut r);
+        assert_eq!(r.app().active, Some(1));
+        assert_eq!(r.doc().form[0].value, ["saved"]);
     }
 }

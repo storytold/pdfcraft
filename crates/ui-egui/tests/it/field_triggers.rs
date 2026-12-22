@@ -108,6 +108,22 @@ fn a_check_box_mouse_up_script_sees_the_value_its_click_stored() {
     assert!(field(h.state(), "note").widgets[0].hidden, "hidden again");
 }
 
+/// With JavaScript off, a click on a text field that has a Mouse Up script only opens it for typing (#8685).
+#[test]
+fn a_click_only_opens_a_text_field_with_javascript_off() {
+    let mut h = harness();
+    h.state_mut().session.set_javascript(false);
+    let hot = centre(&h, "hot");
+    h.hover_at(hot);
+    h.run_steps(1);
+    h.drag_at(hot);
+    h.run_steps(1);
+    h.drop_at(hot);
+    h.run_steps(3);
+    assert!(h.state().views[0].session.forms.focus.is_some(), "its editor stays open");
+    assert_eq!(crate::support::shown_notice(&h), None);
+}
+
 /// A push button with only a mouse-down action (`/AA /D`, as the LaTeX `animate` package's
 /// controls have) takes the press and runs it as Mouse Down, once per click (#4751).
 #[test]
