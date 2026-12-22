@@ -5,11 +5,11 @@ use std::sync::{Arc, OnceLock};
 use pdfcraft_cos::{SaveOptions, write_incremental};
 use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
 
-use crate::history::{Editor, Keys, TextBlocksCache};
+use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
 use crate::{
-    AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config, guard,
-    info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, signatures_of, xfa, xfa_layout,
-    xfa_values_from_datasets,
+    AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
+    editor_signatures, guard, info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, xfa,
+    xfa_layout, xfa_values_from_datasets,
 };
 
 /// Immutable session state needed while a document is prepared away from its owning thread.
@@ -32,11 +32,15 @@ struct DocumentOpenData<'a> {
     name: String,
     path: Option<String>,
     bytes: Arc<Vec<u8>>,
+    /// The file as read, before opening appended any revision in memory (see `Editor::file`).
+    file: Arc<Vec<u8>>,
     info: DocInfo,
     structure: Result<Result<pdfcraft_cos::Document, pdfcraft_cos::CosError>, Box<dyn std::any::Any + Send>>,
     render_password: Option<String>,
     password: Option<&'a str>,
     xfa: Option<XfaLayout>,
+    /// The file as read, when opening appended revisions to it ([`crate::history::AsOpened`]).
+    as_opened: Option<AsOpened>,
 }
 
 impl OpenContext {
@@ -120,6 +124,7 @@ impl Session {
         bytes: Arc<Vec<u8>>,
         password: Option<&str>,
     ) -> Result<PreparedDocument, OpenError> {
+        let file = bytes.clone();
         let cos = std::panic::catch_unwind(|| pdfcraft_cos::Document::open_with_password(bytes.clone(), password));
         // The renderer authenticates on its own. It cannot use the owner password of R2–R4
         // files, so give it the user password that owner authentication recovers.
@@ -151,6 +156,11 @@ impl Session {
                 }
             }
             Ok((new_bytes, new_info, new_cos))
+        };
+        // The file as read, for its signatures: opening an XFA form may append revisions below.
+        let as_read = match (&info.xfa, &cos) {
+            (Some(_), Ok(Ok(c))) => Some(AsOpened { cos: c.clone(), bytes: bytes.clone() }),
+            _ => None,
         };
         let (bytes, info, cos, xfa) = match (info.xfa, cos) {
             (Some(pdfcraft_render::Xfa::Dynamic), Ok(Ok(cos))) if pdfcraft_xfa::existing_layout(&cos).is_none() => {
@@ -225,6 +235,9 @@ impl Session {
                             ran_away: false,
                             highlight: context.highlight,
                             time_scale: context.xfa_time_scale,
+                            answers: Default::default(),
+                            relaid: false,
+                            instances_removed: &mut Vec::new(),
                         };
                         let changes = xfa::on_open(&mut work, &tpl, &mut run);
                         if run.ran_away {
@@ -285,8 +298,11 @@ impl Session {
         };
         // XFA notes survive the document being re-read after edits.
         let xfa_warnings: Vec<String> = if info.xfa.is_some() { info.warnings.clone() } else { Vec::new() };
-        let mut document =
-            Self::build_document(context, DocumentOpenData { name, path, bytes, info, structure: cos, render_password, password, xfa });
+        let as_opened = as_read.filter(|o| !Arc::ptr_eq(&o.bytes, &bytes));
+        let mut document = Self::build_document(
+            context,
+            DocumentOpenData { name, path, bytes, file, info, structure: cos, render_password, password, xfa, as_opened },
+        );
         // A script that ran away on open turns the form's scripts off for this document.
         document.xfa_template = if ran_away { None } else { xfa_template };
         document.js_output.append(script_output);
@@ -298,9 +314,9 @@ impl Session {
         Ok(PreparedDocument { document })
     }
 
-    /// The last step of opening: build the document record and register it.
+    /// Build a document record; `commit_open` later registers the prepared document in the session.
     fn build_document(context: &OpenContext, data: DocumentOpenData<'_>) -> Document {
-        let DocumentOpenData { name, path, bytes, mut info, structure: cos, render_password, password, xfa } = data;
+        let DocumentOpenData { name, path, bytes, file, mut info, structure: cos, render_password, password, xfa, as_opened } = data;
         let mut config = RenderConfig { password: render_password.as_deref().map(Arc::from), ..Default::default() };
         let (mut editor, read_only_reason) = match cos {
             Ok(Ok(cos)) => {
@@ -310,14 +326,18 @@ impl Session {
                     Some(Editor {
                         cos,
                         saved,
+                        file,
                         saved_keys: keys.clone(),
                         unsaved_file: false,
                         undo: Vec::new(),
                         redo: Vec::new(),
+                        redaction_lineage: Arc::new(Vec::new()),
+                        saved_redaction_lineage: Arc::new(Vec::new()),
                         keys,
                         appearances: AppearanceCache::default(),
                         field_appearances: pdfcraft_forms::FieldAppearanceCache::default(),
                         text_blocks: TextBlocksCache::default(),
+                        as_opened,
                     }),
                     None,
                 )
@@ -326,7 +346,13 @@ impl Session {
             Err(_) => (None, Some("the document structure could not be read for editing".into())),
         };
         let sig_cache = Arc::new(pdfcraft_sign::DigestCache::default());
-        let mut signatures = editor.as_ref().map(|e| signatures_of(&e.cos, &bytes, &context.trust, &sig_cache)).unwrap_or_default();
+        let mut signatures = editor.as_ref().map(|e| editor_signatures(e, &bytes, &context.trust, &sig_cache)).unwrap_or_default();
+        // Only a signed file needs keeping as it was read.
+        if !signatures.iter().any(|s| s.signed)
+            && let Some(e) = editor.as_mut()
+        {
+            e.as_opened = None;
+        }
         // The inspection reads only `/Info`; a file stating its title or author only in XMP still
         // shows them (#2373).
         if let Some(e) = &editor {
@@ -370,7 +396,10 @@ impl Session {
             password: render_password,
             dirty: false,
             generation: 0,
-            snapshot_generation: 0,
+            xfa_removal_epoch: 0,
+            xfa_recent_removals: Default::default(),
+            content_generation: 0,
+            reload_generation: 0,
             read_only_reason,
             form: Arc::new(form),
             marker_scan: OnceLock::new(),
@@ -390,9 +419,11 @@ impl Session {
             xfa_template: None,
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
+            xfa_ran_away: Default::default(),
             fonts_stale: false,
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
+            alpha: Default::default(),
         }
     }
 }
