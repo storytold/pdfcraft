@@ -59,12 +59,12 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .start(
             Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
             |_| None,
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
         .end(
             Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End),
             |_| None,
-            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
         .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
         .show(ui, app);
