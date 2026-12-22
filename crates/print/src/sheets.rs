@@ -152,14 +152,46 @@ pub struct SheetText {
     pub at: (f64, f64),
     /// Font size in points.
     pub size: f64,
-    /// Printable ASCII, so a standard 14 font draws it; anything else prints as `?`.
+    /// What a standard 14 font in WinAnsi draws (ASCII, Latin-1 and the common typographic marks);
+    /// any other character prints as `?`.
     pub text: String,
 }
 
+/// The English wording of a poster tile label, and the fallback when a translation is empty.
+pub const POSTER_LABEL_ENGLISH: &str = "Page {page}: row {row} of {rows}, column {column} of {columns}";
+
 /// The label of tile (`row`, `column`), both 0-based, of a `rows` × `columns` poster of page
-/// `page` (0-based): where the sheet goes when the poster is put together.
-pub fn poster_tile_label(page: usize, row: usize, column: usize, rows: usize, columns: usize) -> String {
-    format!("Page {}: row {} of {rows}, column {} of {columns}", page.saturating_add(1), row.saturating_add(1), column.saturating_add(1))
+/// `page` (0-based): where the sheet goes when the poster is put together. `template` is the
+/// wording, with `{page}`, `{row}`, `{rows}`, `{column}` and `{columns}` filled in, in any order;
+/// empty means [`POSTER_LABEL_ENGLISH`].
+pub fn poster_tile_label(template: &str, page: usize, row: usize, column: usize, rows: usize, columns: usize) -> String {
+    let template = if template.trim().is_empty() { POSTER_LABEL_ENGLISH } else { template };
+    let values = [
+        ("{page}", page.saturating_add(1)),
+        ("{row}", row.saturating_add(1)),
+        ("{rows}", rows),
+        ("{column}", column.saturating_add(1)),
+        ("{columns}", columns),
+    ];
+    // One pass, so a number is never mistaken for a later placeholder.
+    let mut out = String::with_capacity(template.len() + 8);
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        match values.iter().find(|(key, _)| rest.starts_with(key)) {
+            Some((key, value)) => {
+                out.push_str(&value.to_string());
+                rest = &rest[key.len()..];
+            }
+            None => {
+                out.push('{');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// How far a poster label sits from the corners' cut marks and the tile's edge, in points.
@@ -174,7 +206,7 @@ const MIN_LABEL_SIZE: f64 = 3.0;
 /// than make up for `m` and `w`).
 fn label_size(text: &str, width: f64) -> Option<f64> {
     let room = width - 2.0 * MARGIN - 2.0 * LABEL_GAP;
-    let wide = 0.6 * text.len() as f64;
+    let wide = 0.6 * text.chars().count() as f64;
     let size = if wide > 0.0 { (room / wide).min(7.0) } else { 7.0 };
     (size >= MIN_LABEL_SIZE).then_some(size)
 }
@@ -461,7 +493,7 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                             // In the top margin, clear of the corners' cut marks, which run up
                             // the margin only at the tile's left and right edges.
                             let shown = settings.label_pages.get(p).copied().unwrap_or(p);
-                            let text = poster_tile_label(shown, ty, tx, ny, nx);
+                            let text = poster_tile_label(&settings.label_template, shown, ty, tx, ny, nx);
                             if let Some(font_size) = label_size(&text, size.0) {
                                 let at = (MARGIN + LABEL_GAP, size.1 - MARGIN + LABEL_GAP);
                                 sheet.texts.push(SheetText { at, size: font_size, text });

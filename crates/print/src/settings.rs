@@ -189,6 +189,10 @@ pub struct Settings {
     /// for a document made of some other document's pages (the pictures of Print as image). Empty
     /// means the document's own numbering; a page past the end keeps its own number.
     pub label_pages: Vec<usize>,
+    /// The wording of a poster tile label, with `{page}`, `{row}`, `{rows}`, `{column}` and
+    /// `{columns}` where the numbers go (see [`poster_tile_label`](crate::poster_tile_label)); the
+    /// host passes its translation. Empty means [`POSTER_LABEL_ENGLISH`](crate::POSTER_LABEL_ENGLISH).
+    pub label_template: String,
 }
 
 /// How pages are rendered when printing as image.
@@ -238,6 +242,7 @@ impl Default for Settings {
             crops: Vec::new(),
             area: None,
             label_pages: Vec::new(),
+            label_template: String::new(),
         }
     }
 }

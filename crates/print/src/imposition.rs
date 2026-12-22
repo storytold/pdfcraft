@@ -16,8 +16,27 @@ fn n(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
-/// `text` as the body of a PDF literal string: printable ASCII kept with `(`, `)` and `\`
-/// escaped, anything else `?` (sheet text is drawn in a standard 14 font).
+/// The WinAnsi code of `ch` outside printable ASCII: Latin-1 as itself, and the typographic marks
+/// WinAnsi puts at 0x80 to 0x9F. `None` for anything the encoding lacks.
+fn win_ansi(ch: char) -> Option<u8> {
+    match ch {
+        '\u{A0}'..='\u{FF}' => u8::try_from(u32::from(ch)).ok(),
+        '\u{20AC}' => Some(0x80),
+        '\u{2026}' => Some(0x85),
+        '\u{2018}' => Some(0x91),
+        '\u{2019}' => Some(0x92),
+        '\u{201C}' => Some(0x93),
+        '\u{201D}' => Some(0x94),
+        '\u{2022}' => Some(0x95),
+        '\u{2013}' => Some(0x96),
+        '\u{2014}' => Some(0x97),
+        _ => None,
+    }
+}
+
+/// `text` as the body of a PDF literal string in WinAnsi, kept 7-bit: printable ASCII with `(`,
+/// `)` and `\` escaped, other WinAnsi characters as octal escapes, anything else `?` (sheet text
+/// is drawn in a standard 14 font, so a script it lacks cannot print).
 pub(crate) fn literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -27,7 +46,10 @@ pub(crate) fn literal(text: &str) -> String {
                 out.push(ch);
             }
             ' '..='~' => out.push(ch),
-            _ => out.push('?'),
+            _ => match win_ansi(ch) {
+                Some(code) => out.push_str(&format!("\\{code:03o}")),
+                None => out.push('?'),
+            },
         }
     }
     out

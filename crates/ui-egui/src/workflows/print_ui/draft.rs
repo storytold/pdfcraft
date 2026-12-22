@@ -474,6 +474,7 @@ impl PrintDraft {
                 crops: Vec::new(),
                 area: Some(area),
                 label_pages: Vec::new(),
+                label_template: String::new(),
             });
         }
         if self.cut_and_stack() && matches!(self.chosen_duplex(), Some(spool::Duplex::LongEdge | spool::Duplex::ShortEdge)) {
@@ -524,6 +525,7 @@ impl PrintDraft {
             crops: self.crops.clone(),
             area: None,
             label_pages: Vec::new(),
+            label_template: tl!("Page {page}: row {row} of {rows}, column {column} of {columns}").to_owned(),
         })
     }
 

@@ -83,5 +83,28 @@ fn read_back_labels(settings: &Settings) {
 
 #[test]
 fn label_text_is_escaped_for_a_literal_string() {
-    assert_eq!(crate::imposition::literal(r"a (b) \c é"), r"a \(b\) \\c ?");
+    assert_eq!(crate::imposition::literal(r"a (b) \c é"), r"a \(b\) \\c \351");
+    assert_eq!(crate::imposition::literal("€ – ß 日"), r"\200 \226 \337 ?");
+}
+
+const GERMAN: &str = "Seite {page}: Zeile {row} von {rows}, Spalte {column} von {columns} (Größe für Käse)";
+
+#[test]
+fn a_label_takes_its_wording_from_the_template() {
+    assert_eq!(poster_tile_label("", 1, 0, 2, 3, 4), "Page 2: row 1 of 3, column 3 of 4", "no template: English");
+    assert_eq!(
+        poster_tile_label("  ", 0, 0, 0, 1, 1),
+        POSTER_LABEL_ENGLISH.replace("{page}", "1").replace("{row}", "1").replace("{rows}", "1").replace("{column}", "1").replace("{columns}", "1")
+    );
+    assert_eq!(poster_tile_label("{column}/{columns} {row}/{rows} p{page} {x}", 0, 1, 2, 5, 6), "3/6 2/5 p1 {x}", "any order, unknown braces kept");
+    let sheets = layout(&[(200.0, 300.0)], &Settings { label_template: GERMAN.into(), ..poster(vec![0], true) }).unwrap();
+    assert_eq!(sheets[1].texts[0].text, "Seite 1: Zeile 1 von 2, Spalte 2 von 2 (Größe für Käse)", "the preview's sheets carry the same text");
+}
+
+#[test]
+fn accented_labels_print_and_read_back() {
+    let settings = Settings { label_template: GERMAN.into(), ..poster(vec![0], true) };
+    let sheets = layout(&[(200.0, 300.0)], &settings).unwrap();
+    assert!(sheets.iter().all(|s| s.texts[0].text.contains("Größe für Käse")));
+    read_back_labels(&settings);
 }
