@@ -524,6 +524,49 @@ fn mcr_pg_supplies_the_page_for_form_bounds_and_page_named_properties() {
     }
 }
 
+/// A form without `/Resources` takes those of the form drawing it, through any number of such
+/// forms, so its `BDC` can name a property list only the outer form has (#10770).
+#[test]
+fn a_nested_form_takes_the_property_lists_of_the_form_drawing_it() {
+    let form = |extra: &str, content: &str| {
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 60 60] {extra} /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    let make = || {
+        build(&[
+            (1, "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 3 0 R /MarkInfo << /Marked true >> >>".into()),
+            (2, "<< /Type /Pages /Kids [10 0 R] /Count 1 >>".into()),
+            (3, "<< /Type /StructTreeRoot /K 4 0 R /ParentTree 5 0 R >>".into()),
+            (4, "<< /Type /StructElem /S /Document /P 3 0 R /K [20 0 R 22 0 R] >>".into()),
+            (5, "<< /Nums [0 [20 0 R] 1 [22 0 R]] >>".into()),
+            // The page gives the name another meaning, which the outer form's own list replaces.
+            (
+                10,
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /StructParents 0 \
+                 /Resources << /XObject << /Outer 13 0 R >> /Properties << /Pr0 << /MCID 7 >> >> >> >>"
+                    .into(),
+            ),
+            (11, format!("<< /Length {} >>\nstream\n{PAGE} /Outer Do\nendstream", PAGE.len() + 10)),
+            (12, form("/StructParents 1", "/Figure /Pr0 BDC 0 0 60 60 re f EMC")),
+            (13, form("/Resources << /XObject << /Middle 14 0 R /Inner 12 0 R >> /Properties << /Pr0 << /MCID 0 >> >> >>", "/Middle Do")),
+            (14, form("", "/Inner Do")),
+            (20, "<< /Type /StructElem /S /Figure /P 4 0 R /Pg 10 0 R /K 0 /Alt (Page figure) >>".into()),
+            (22, "<< /Type /StructElem /S /Figure /P 4 0 R /Pg 10 0 R /K << /Type /MCR /Stm 12 0 R /MCID 0 >> /Alt (Form figure) >>".into()),
+        ])
+    };
+    let assert_artifact = |doc: &Document| {
+        let content = String::from_utf8(decoded(doc, &Object::Ref(FORM_OBJ))).expect("text");
+        assert!(content.contains("/Artifact BMC") && !content.contains("/Pr0"), "{content}");
+        assert_eq!(figures(doc).iter().map(|f| f.obj).collect::<Vec<_>>(), [PAGE_FIGURE]);
+        assert_eq!(parent_tree(doc)[3], Object::Array(vec![Object::Null]));
+    };
+    let mut doc = make();
+    mark_decorative(&mut doc, FORM_FIGURE).expect("decorative");
+    assert_artifact(&doc);
+    let mut doc = make();
+    mark_tag_artifact(&mut doc, FORM_FIGURE).expect("artifact");
+    assert_artifact(&doc);
+}
+
 /// When a tag spans multiple pages and a later page is missing the requested MCID or has a damaged
 /// stream, neither `mark_tag_artifact` nor `mark_decorative` modifies earlier pages.
 #[test]
