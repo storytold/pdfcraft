@@ -14,7 +14,7 @@ list `text_paragraphs` and call `text_edit`.
 This edits existing glyph operators; it adds neither a cover rectangle nor an Add Text box.
 Preparation refuses knockout/blended groups, groups that blend in a colour space other than
 the page group's (DeviceRGB on a page that names none), forms whose default
-colour spaces differ from the page's, tagged forms, forms drawn inside text objects or
+colour space for a device space they may paint in differs from the page's, tagged forms, forms drawn inside text objects or
 unfinished paths, groups whose nested content can't be checked and unreadable content. Forms
 that draw only images or vector artwork are left grouped. Decoding is capped at 16 MiB, 64
 placements and eight expansion levels per page; text grouped deeper is reported. Unsupported
