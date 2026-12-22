@@ -10301,6 +10301,21 @@ fn a_range_weight_without_a_family_keeps_the_source_family_or_is_refused() {
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
     let lines = text::text_lines(&reopen(&doc), 0).unwrap();
     assert!(lines.iter().any(|line| line.text == "Orig" && line.base_font == "Helvetica-Bold"), "{lines:?}");
+    // A name that only contains a family name is another typeface, so it is refused too.
+    for look_alike in ["HelveticaNeue", "ArialNarrow", "TimesTen-Roman", "CourierPrime"] {
+        let mut doc = styled_text_page(look_alike);
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed) else {
+            panic!("{look_alike} is not a standard family and is refused");
+        };
+        assert!(message.contains(look_alike), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before);
+    }
+    // The usual spellings of the standard families are kept.
+    for spelling in ["ABCDEF+Arial-BoldMT", "TimesNewRomanPSMT", "Times-Roman", "CourierNewPS-ItalicMT"] {
+        let mut doc = styled_text_page(spelling);
+        text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
+    }
     // A subset tag is not part of the family: `MONOAA+Arial` is Arial, not a monospaced hint.
     let mut doc = styled_text_page("MONOAA+Arial");
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &guessed).unwrap();
@@ -10750,22 +10765,22 @@ fn an_unknown_resource_is_named_as_such_when_a_range_asks_for_a_face() {
     }
 }
 
-/// #7275 review: the generated fallback glyphs are upright, so a range that asks for italic on a
-/// character only they have is refused; the bundled Latin face does have a bold.
+/// #7275 review: the generated fallback glyphs are upright, so a range without a font that asks for
+/// italic on a character only they have is refused; the bundled Latin face does have a bold.
 #[test]
 fn a_range_italic_that_the_fallback_glyphs_cannot_draw_is_refused() {
     let style = |range| BlockStyle { ranges: vec![range], ..Default::default() };
-    let named = RangeStyle { family: Some((Family::Helvetica, false, true)), ..weight_range(None, None, None) };
-    for refused in [weight_range(None, Some(true), None), named] {
-        let mut doc = styled_text_page("Helvetica");
-        let before = page_content_bytes(&doc, 0);
-        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(refused)) else {
-            panic!("an upright fallback glyph must not stand in for italic");
-        };
-        assert!(message.contains("italic") && message.contains("U+049B"), "{message}");
-        assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
-    }
-    for kept in [weight_range(Some(true), None, None), weight_range(None, Some(false), None)] {
+    let refused = weight_range(None, Some(true), None);
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(refused)) else {
+        panic!("an upright fallback glyph must not stand in for italic");
+    };
+    assert!(message.contains("italic") && message.contains("U+049B"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+    // A range that names a font keeps drawing the fallback glyphs, as it did before.
+    let named = |bold, italic| RangeStyle { family: Some((Family::Helvetica, bold, italic)), ..weight_range(None, None, None) };
+    for kept in [weight_range(Some(true), None, None), weight_range(None, Some(false), None), named(false, true), named(true, true)] {
         let mut doc = styled_text_page("Helvetica");
         text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style(kept)).unwrap();
     }

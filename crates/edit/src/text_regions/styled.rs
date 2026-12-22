@@ -327,10 +327,11 @@ impl FallbackBuilder {
             index
         };
         let group = self.groups.get_mut(group_index).ok_or_else(|| EditError::Invalid("the fallback face is missing".into()))?;
-        // The generated fonts are upright, and not every face has a bold: what a range asks of a
-        // visible character and they can't draw is refused, not dropped (#7275).
-        if let Some(range) = range.filter(|_| !ch.is_whitespace()) {
-            let (bold, italic) = range.family.map_or((range.bold == Some(true), range.italic == Some(true)), |(_, b, i)| (b, i));
+        // The generated fonts are upright, and not every face has a bold: what a range that sets
+        // bold or italic without a font asks of a visible character and they can't draw is
+        // refused, not dropped (#7275). A range that names a font draws as it always did.
+        if let Some(range) = range.filter(|range| range.family.is_none() && !ch.is_whitespace()) {
+            let (bold, italic) = (range.bold == Some(true), range.italic == Some(true));
             let lost = if italic { Some("italic") } else { (bold && !group.face.style.contains("Bold")).then_some("bold") };
             if let Some(lost) = lost {
                 return Err(EditError::Invalid(format!(
@@ -892,17 +893,36 @@ fn wrap_styled_rows(
 }
 
 /// The standard family a `/BaseFont` name really names, when it names one or an accepted alias of
-/// one (`Arial` for Helvetica, `TimesNewRoman` for Times). [`source_family`] only guesses from the
-/// name, so "Georgia" is a serif hint for Times and Symbol is none of the three.
+/// one (`Arial` for Helvetica, `TimesNewRoman` for Times, `CourierNew` for Courier). The whole
+/// name, less its subset tag, must be the family and at most style words (`Bold`, `Italic`,
+/// `Oblique`, `Regular`, `Roman`) and the `MT`/`PS` foundry suffixes: [`source_family`] only guesses
+/// from the name, so "Georgia" is a serif hint for Times and Symbol is none of the three, and a
+/// look-alike such as `HelveticaNeue` or `ArialNarrow` is a different typeface that merely contains
+/// a family name.
 fn named_family(base_font: &str) -> Option<crate::added::Family> {
-    use pdfcraft_fonts::{Std14, Std14Match};
-    let (face, Std14Match::Alias) = Std14::recognise(base_font)? else { return None };
-    Some(match face {
-        Std14::Helvetica | Std14::HelveticaBold | Std14::HelveticaOblique | Std14::HelveticaBoldOblique => crate::added::Family::Helvetica,
-        Std14::TimesRoman | Std14::TimesBold | Std14::TimesItalic | Std14::TimesBoldItalic => crate::added::Family::Times,
-        Std14::Courier | Std14::CourierBold | Std14::CourierOblique | Std14::CourierBoldOblique => crate::added::Family::Courier,
-        Std14::Symbol | Std14::ZapfDingbats => return None,
-    })
+    use crate::added::Family;
+    let name = base_font.rsplit('+').next().unwrap_or(base_font);
+    let flat: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    let (family, mut rest) = [
+        ("helvetica", Family::Helvetica),
+        ("arial", Family::Helvetica),
+        ("timesnewroman", Family::Times),
+        ("times", Family::Times),
+        ("couriernew", Family::Courier),
+        ("courier", Family::Courier),
+    ]
+    .into_iter()
+    .find_map(|(stem, family)| flat.strip_prefix(stem).map(|rest| (family, rest)))?;
+    'words: while !rest.is_empty() {
+        for word in ["bold", "italic", "oblique", "regular", "roman", "psmt", "mt", "ps"] {
+            if let Some(after) = rest.strip_prefix(word) {
+                rest = after;
+                continue 'words;
+            }
+        }
+        return None;
+    }
+    Some(family)
 }
 
 fn apply_range_styles<'a>(
