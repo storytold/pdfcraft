@@ -350,6 +350,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
+    crate::globals::install_offline_services(ctx)?;
     // Unqualified names: the current node's children, its siblings, then each ancestor's
     // children, the nearest first. Instance managers as `_name`.
     let scopes: Vec<usize> = {
