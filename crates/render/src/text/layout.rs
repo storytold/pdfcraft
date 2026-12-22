@@ -493,13 +493,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
     // subscript segments to the closest host line segment they sit on.
     let mut merged = true;
+    // Right-to-left segments keep the row merge: block order reads columns left first. Kept in
+    // step with `segs` across passes: a merged segment is right-to-left if either part was.
+    let mut rtl: Vec<bool> = segs.iter().map(|s| s.has_rtl(&glyphs)).collect();
     while merged {
         merged = false;
         // Neighbours are found on first use in a pass and kept for the rest of it; a pass that
         // merges ends, so no cached index outlives the segment list it was built from.
         let mut columns: Vec<Option<Vec<usize>>> = vec![None; segs.len()];
-        // Right-to-left segments keep the row merge: block order reads columns left first.
-        let rtl: Vec<bool> = segs.iter().map(|s| s.has_rtl(&glyphs)).collect();
         'outer: for a in 0..segs.len() {
             for b in 0..segs.len() {
                 if a == b {
@@ -507,15 +508,23 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 }
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
+                // The cheap same-baseline test comes first: a pair that fails it never merges, so
+                // it is skipped without the O(N) neighbour scans of `stacked_in_columns`.
+                let same_baseline = (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && sa.barcode == sb.barcode;
+                if !same_baseline {
+                    continue;
+                }
                 let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
                 // Two lines of prose in neighbouring columns do not merge across their gutter,
                 // however narrow it is (#9148); a row of one-line cells still does.
-                let stacked = gap < h * 1.2 && sa.barcode == sb.barcode && !rtl[a] && !rtl[b] && stacked_in_columns(&segs, &mut columns, a, b);
-                let joined = ((gap < h * 1.2 && !stacked) || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
+                let near = gap < h * 1.2;
+                let stacked = near && !rtl[a] && !rtl[b] && stacked_in_columns(&segs, &mut columns, a, b);
+                if (near && !stacked) || sa.padded_towards(sb, h) {
                     let sb = segs.remove(b);
+                    let rb = rtl.remove(b);
                     let a = if b < a { a - 1 } else { a };
                     segs[a].merge(sb);
+                    rtl[a] |= rb;
                     merged = true;
                     break 'outer;
                 }
@@ -542,8 +551,10 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                     .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
                 if let Some(a) = best_host {
                     let sb = segs.remove(b);
+                    let rb = rtl.remove(b);
                     let a = if b < a { a - 1 } else { a };
                     segs[a].attach(sb);
+                    rtl[a] |= rb;
                     merged = true;
                 } else {
                     b += 1;

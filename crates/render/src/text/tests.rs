@@ -2223,6 +2223,30 @@ fn merging_many_words_on_one_line_stays_bounded() {
     assert!(text.starts_with("w0w1w2w3") && text.len() == 3000, "{} chars", text.len());
 }
 
+/// A segment that never merges (a lone heading) must not pay neighbour scans against every
+/// segment on other baselines: the same-baseline test comes before `stacked_in_columns`, so
+/// only pairs that could merge are scanned.
+#[test]
+fn merging_fragments_on_several_lines_stays_bounded() {
+    let mut v = Vec::new();
+    // One segment alone on its baseline: it never merges with anything.
+    v.push(em_box("H", 10.0, 10.0, 40.0, 20.0));
+    // Three lines of 100 out-of-order fragments each: every pass merges one pair.
+    for line in 0..3u32 {
+        let y = 60.0 + line as f32 * 30.0;
+        for i in (0..100u32).rev() {
+            let x = 10.0 + i as f32 * 36.0;
+            v.push(em_box(&format!("w{}", i % 10), x, y, x + 30.0, y + 10.0));
+        }
+    }
+    let before = super::layout::neighbour_scans();
+    let text = layout(v).plain_text();
+    let scans = super::layout::neighbour_scans() - before;
+    // Two scans per merge at most; the lone heading must cost none against other baselines.
+    assert!(scans <= 2 * 350, "{scans} neighbour scans");
+    assert!(text.contains('H') && text.contains("w0"), "{}", text.len());
+}
+
 /// Two cells two heights apart (closer than [`CELL_GAP`]) copy the same whichever is drawn first:
 /// drawn left to right they were always one run, and the right cell drawn first now joins it too.
 #[test]
