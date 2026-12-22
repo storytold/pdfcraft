@@ -476,12 +476,14 @@ pub(crate) fn new_text_style(style: &AddedText, paragraphs: &[TextBlock], crop: 
 }
 
 /// Whether user-space rectangles `a` and `b` overlap (corners in either order). Text the page
-/// lists outside its crop box is not shown, so it is not text near a click.
+/// lists outside its crop box is not shown, so it is not text near a click. A side of `a` with
+/// no length (glyphs that don't advance) meets `b` on `b`'s edges too.
 fn meets(a: [f64; 4], b: [f64; 4]) -> bool {
     let span = |lo: f64, hi: f64| (lo.min(hi), lo.max(hi));
     let ((ax0, ax1), (ay0, ay1)) = (span(a[0], a[2]), span(a[1], a[3]));
     let ((bx0, bx1), (by0, by1)) = (span(b[0], b[2]), span(b[1], b[3]));
-    ax0 < bx1 && bx0 < ax1 && ay0 < by1 && by0 < ay1
+    let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| if a0 < a1 { a0 < b1 && b0 < a1 } else { b0 <= a0 && a0 <= b1 };
+    overlap(ax0, ax1, bx0, bx1) && overlap(ay0, ay1, by0, by1)
 }
 
 fn on_page(added: &[Added], page: usize) -> Vec<(usize, &Added)> {
@@ -2104,5 +2106,21 @@ mod tests {
         // Touching only along an edge shows nothing; a box that has no extent yet lies inside.
         assert!(!meets([0.0, 0.0, 100.0, 50.0], [100.0, 0.0, 200.0, 50.0]));
         assert!(meets([150.0, 20.0, 150.0, 40.0], [100.0, 0.0, 200.0, 50.0]));
+    }
+
+    #[test]
+    fn text_whose_glyphs_do_not_advance_on_a_crop_box_edge_is_shown() {
+        // Glyphs that don't advance give a paragraph a box of no width: upright on the crop box's
+        // left edge, or turned a quarter on its bottom edge. Either is nearer the click than the
+        // text inside, so its look is the one taken.
+        let crop = [100.0, 100.0, 300.0, 300.0];
+        for rect in [[100.0, 150.0, 100.0, 160.0], [150.0, 100.0, 160.0, 100.0]] {
+            let mut edge = paragraph("On the edge", "Courier", 9.0, [0.0; 3]);
+            edge.rect = rect;
+            let mut inside = paragraph("Inside", "Times-Roman", 11.0, [0.0; 3]);
+            inside.rect = [150.0, 250.0, 250.0, 260.0];
+            let t = new_text_style(&default_style(), &[inside, edge], crop, |b| if b.text == "Inside" { 20.0 } else { 1.0 });
+            assert_eq!((t.family, t.size), (FontFamily::Courier, 9.0), "text of no width on the edge counts: {rect:?}");
+        }
     }
 }
