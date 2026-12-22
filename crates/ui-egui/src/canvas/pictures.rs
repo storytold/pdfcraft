@@ -57,8 +57,12 @@ type Region = (u32, Option<[u32; 4]>);
 /// How long after a Busy fallback its picture is asked for again, when no other tile of the page drew.
 const RETRY_AFTER: Duration = Duration::from_millis(500);
 
-/// Busy retries one page gets before it is left as drawn, until its view is reset.
+/// Busy retries one page gets at [`RETRY_AFTER`]; after them it is asked for at [`SLOW_RETRY_AFTER`], so a slot
+/// that frees late still gets its picture drawn separated.
 const MAX_BUSY_RETRIES: u32 = 20;
+
+/// The wait between Busy retries once a page has used up [`MAX_BUSY_RETRIES`].
+const SLOW_RETRY_AFTER: Duration = Duration::from_secs(5);
 
 /// A fallback note: the render that reported it (by serial), the region it covered and why.
 struct PreviewNote {
@@ -74,16 +78,19 @@ fn is_busy(warning: RenderWarning) -> bool {
 }
 
 impl Reports {
-    /// Asks for `page`'s pictures again after a Busy fallback; `false` once it has had its share.
+    /// Asks for `page`'s pictures again after a Busy fallback.
     fn retry_busy(&mut self, page: usize) -> bool {
         let n = self.busy_retries.entry(page).or_insert(0);
-        if *n >= MAX_BUSY_RETRIES {
-            return false;
-        }
-        *n += 1;
+        *n = n.saturating_add(1);
         let r = self.redraws.entry(page).or_insert(0);
         *r = r.wrapping_add(1);
         true
+    }
+
+    /// How long a new Busy fallback of `page` waits before it is asked for again: short while the page has
+    /// retries left, long after.
+    fn busy_wait(&self, page: usize) -> Duration {
+        if self.busy_retries.get(&page).copied().unwrap_or(0) >= MAX_BUSY_RETRIES { SLOW_RETRY_AFTER } else { RETRY_AFTER }
     }
 }
 
@@ -104,7 +111,7 @@ struct Reports {
     /// The same per picture (page and tile region): a fallback is reported per request, so a draw speaks
     /// only for the region it covered.
     region_drawn: HashMap<(usize, Region), u64>,
-    /// Per page, the Busy retries asked for since it last had none waiting: capped at [`MAX_BUSY_RETRIES`].
+    /// Per page, the Busy retries asked for since it last had none waiting: after [`MAX_BUSY_RETRIES`] they come at [`SLOW_RETRY_AFTER`].
     busy_retries: HashMap<usize, u32>,
     /// Per page, how many times a drawn preview took an earlier fallback's note away. The
     /// pictures of the page's other tiles are versioned by it, so a tile that fell back is
@@ -338,6 +345,7 @@ impl PageReports {
                 // Pictures of its own kind at an older zoom are not on screen any more; the other kind's stay.
                 r.region_drawn.retain(|(p, other), at| *p != page || other.0 == region.0 || other.1.is_some() != tiled || *at > serial);
             }
+            let wait = r.busy_wait(page);
             let notes = r.preview_off.entry(page).or_default();
             // A draw ends the older notes of its own picture kind only: a tile never retires the whole page's note.
             notes.retain(|n| n.serial > serial || (n.region != region && (off.is_some() || n.region.0 == region.0 || n.region.1.is_some() != tiled)));
@@ -348,7 +356,7 @@ impl PageReports {
                 }
             }
             if let Some(warning) = off.filter(|_| !notes.iter().any(|n| n.region == region && n.serial > serial)) {
-                let retry_at = (busy && !redraw).then(|| Instant::now().checked_add(RETRY_AFTER).unwrap_or_else(Instant::now));
+                let retry_at = (busy && !redraw).then(|| Instant::now().checked_add(wait).unwrap_or_else(Instant::now));
                 notes.push(PreviewNote { serial, region, warning, retry_at });
             }
             let any_busy = notes.iter().any(|n| is_busy(n.warning));
@@ -939,10 +947,11 @@ mod tests {
         assert_eq!(reports.warned_pages(), vec![(0, vec![busy()])]);
     }
 
-    /// A page whose every tile found the slots busy, with none drawn, is asked for again after a wait,
-    /// and not forever.
+    /// A page whose every tile found the slots busy, with none drawn, is asked for again after a wait; once
+    /// its quick retries are spent it is asked for at a slower pace, never given up on, so a slot that
+    /// frees late still gets the page drawn separated.
     #[test]
-    fn a_page_that_found_every_slot_busy_is_asked_for_again_later() {
+    fn a_page_that_found_every_slot_busy_is_still_asked_for_after_its_quick_retries() {
         let mut session = Session::new();
         let blank = session.create_blank(200.0, 200.0, 1).expect("blank");
         let id = session.open_new("blank.pdf", blank).expect("opens");
@@ -964,8 +973,11 @@ mod tests {
         }
         let capped = pages.revision(&0usize, &request);
         reports.at(0, (0, None)).preview(Some(busy()));
-        reports.retry_due(now + RETRY_AFTER * 200);
-        assert_eq!(pages.revision(&0usize, &request), capped, "a page stays as drawn after its share of retries");
+        let slow = reports.retry_due(now + RETRY_AFTER).expect("a retry is waiting");
+        assert!(slow > RETRY_AFTER, "past its share the wait is longer");
+        assert_eq!(pages.revision(&0usize, &request), capped);
+        assert_eq!(reports.retry_due(now + SLOW_RETRY_AFTER * 2), Some(Duration::ZERO), "but it is still asked for");
+        assert_ne!(pages.revision(&0usize, &request), capped, "so a slot that frees late gets its picture");
     }
 
     /// Fallbacks that would only repeat do not make the page draw again, or a page that is
