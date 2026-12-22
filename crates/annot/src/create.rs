@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use super::draw::draw_appearance;
-use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
+use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref, page_refs};
 use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
     FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
@@ -318,6 +320,54 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
 /// Add a comment; returns its index in the page's `/Annots`.
 pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
     let page = page_ref(doc, new.page)?;
+    let (r, popup) = create_annotation(doc, new, meta, page)?;
+    let mut list = annots(doc, page);
+    let index = list.len();
+    list.push(Object::Ref(r));
+    add_popup(doc, r, popup, &mut list)?;
+    change_annots(doc, page, list)?;
+    Ok(index)
+}
+
+/// Add several comments as [`add_annotation`] adds each, in order, with `metas[i]` for `news[i]`.
+/// The page list is resolved once and each page's `/Annots` is read and written once, so many
+/// comments (a bulk redaction mark, a comparison) cost work in their number, not in their number
+/// times the page count and the annotations already on the page. Returns each comment's index in
+/// its page's `/Annots`. On an error the document may hold the comments made before it, as a
+/// failed batch of single additions does; callers apply it to a copy.
+pub fn add_annotations(doc: &mut Document, news: &[NewAnnotation], metas: &[Meta]) -> Result<Vec<usize>, AnnotError> {
+    if news.len() != metas.len() {
+        return Err(AnnotError::Invalid("a meta for each comment".into()));
+    }
+    let pages = page_refs(doc)?;
+    let mut lists: HashMap<ObjRef, Vec<Object>> = HashMap::new();
+    let mut order: Vec<ObjRef> = Vec::new();
+    let mut indices = Vec::with_capacity(news.len());
+    for (new, meta) in news.iter().zip(metas) {
+        let page = pages.get(new.page).copied().ok_or(AnnotError::NoSuchPage(new.page))?;
+        let (r, popup) = create_annotation(doc, new, meta, page)?;
+        let list = match lists.entry(page) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                order.push(page);
+                e.insert(annots(doc, page))
+            }
+        };
+        indices.push(list.len());
+        list.push(Object::Ref(r));
+        add_popup(doc, r, popup, list)?;
+    }
+    for page in order {
+        if let Some(list) = lists.remove(&page) {
+            change_annots(doc, page, list)?;
+        }
+    }
+    Ok(indices)
+}
+
+/// The comment object for `new` on `page`, added to `doc` with its appearance but not yet listed in
+/// the page's `/Annots`, and the rectangle of the pop-up it wants.
+fn create_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta, page: ObjRef) -> Result<(ObjRef, Option<[f64; 4]>), AnnotError> {
     let style = &new.style;
     validate_style(style)?;
     let rect = rect_for(&new.shape, style)?;
@@ -518,12 +568,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     refuse_undrawable_thai(d.name(b"Subtype") == Some(b"FreeText"), &new.contents)?;
     let r = doc.add(Object::Dict(d.clone()));
     draw_appearance(doc, r)?;
-    let mut list = annots(doc, page);
-    let index = list.len();
-    list.push(Object::Ref(r));
-    add_popup(doc, r, popup, &mut list)?;
-    change_annots(doc, page, list)?;
-    Ok(index)
+    Ok((r, popup))
 }
 
 /// A file specification holding `data` as an embedded file stream named `name` (§7.11.4).

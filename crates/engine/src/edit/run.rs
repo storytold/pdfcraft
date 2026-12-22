@@ -1404,7 +1404,29 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     let deferred = cx.defer_reset_callbacks;
-    for (index, e) in edits.iter().enumerate() {
+    let mut index = 0;
+    while index < edits.len() {
+        // A run of comment additions is added together: each addition alone would walk the whole
+        // page tree and copy its page's comment list again, which many marks turn quadratic.
+        let run = edits[index..].iter().take_while(|e| matches!(e, Edit::AddAnnotation(_))).count();
+        if run > 1 {
+            let news: Vec<&pdfcraft_annot::NewAnnotation> =
+                edits[index..index + run].iter().filter_map(|e| if let Edit::AddAnnotation(a) = e { Some(a) } else { None }).collect();
+            let metas: Vec<_> = news.iter().map(|_| cx.meta()).collect();
+            let news: Vec<pdfcraft_annot::NewAnnotation> = news.into_iter().cloned().collect();
+            pdfcraft_annot::add_annotations(doc, &news, &metas)?;
+            if let Some(js) = cx.js.as_mut() {
+                if js.refused.is_some() {
+                    break;
+                }
+                for e in &edits[index..index + run] {
+                    js.refresh_after_batch_edit(doc, e);
+                }
+            }
+            index += run;
+            continue;
+        }
+        let e = &edits[index];
         cx.defer_reset_callbacks = script_writeback[index];
         let result = run_edit(doc, e, cx);
         cx.defer_reset_callbacks = deferred;
@@ -1415,6 +1437,7 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
             }
             js.refresh_after_batch_edit(doc, e);
         }
+        index += 1;
     }
     Ok(())
 }

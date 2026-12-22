@@ -607,6 +607,16 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// Many extractions from one document (a page per file, size estimates): the document's page
+    /// tree is walked once here, not once per extraction. Refused like [`Self::extract`].
+    pub fn extractor(&self, id: DocId) -> Result<PageExtractor<'_>, EditError> {
+        let src = self.cos(id)?;
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::NotPermitted("extracting pages"));
+        }
+        Ok(PageExtractor { session: self, src, source: pdfcraft_organize::SourcePages::new(src)? })
+    }
+
     /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page
     /// clipboard), authenticated with `password` if encrypted and enforcing document assembly
     /// permissions.
@@ -622,11 +632,19 @@ impl Session {
         if src.permissions().is_some_and(|p| !p.extract_pages()) {
             return Err(EditError::NotPermitted("splitting the document"));
         }
-        let n = pdfcraft_organize::page_count(src)?;
-        pdfcraft_organize::split_ranges(n, by)
+        self.split_from(src, &pdfcraft_organize::SourcePages::new(src)?, by)
+    }
+
+    fn split_from(
+        &self,
+        src: &pdfcraft_cos::Document,
+        source: &pdfcraft_organize::SourcePages,
+        by: &pdfcraft_organize::SplitBy,
+    ) -> Result<Vec<SplitPart>, EditError> {
+        pdfcraft_organize::split_ranges(source.len(), by)
             .into_iter()
             .map(|r| {
-                let doc = pdfcraft_organize::extract_pages(src, &r.clone().collect::<Vec<_>>())?;
+                let doc = pdfcraft_organize::extract_pages_from(src, source, &r.clone().collect::<Vec<_>>())?;
                 Ok((r.start + 1, r.end, self.write_new(&doc)?))
             })
             .collect()
@@ -640,18 +658,18 @@ impl Session {
         if src.permissions().is_some_and(|p| !p.extract_pages()) {
             return Err(EditError::NotPermitted("splitting the document"));
         }
-        let n = pdfcraft_organize::page_count(src)?;
+        let source = pdfcraft_organize::SourcePages::new(src)?;
         let mut cuts = Vec::new();
         let mut used = 0usize;
-        for p in 0..n {
-            let size = self.write_unchecked(&pdfcraft_organize::extract_pages(src, &[p])?)?.len();
+        for p in 0..source.len() {
+            let size = self.write_unchecked(&pdfcraft_organize::extract_pages_from(src, &source, &[p])?)?.len();
             if used > 0 && used + size > max_bytes {
                 cuts.push(p);
                 used = 0;
             }
             used += size;
         }
-        self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
+        self.split_from(src, &source, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
     /// The document's object model, for copying its pages out: refused when its page tree is not
@@ -678,5 +696,20 @@ impl Session {
         let opts = SaveOptions { mod_date: self.now().map(pdfcraft_cos::pdf_date), ..SaveOptions::default() };
         let doc = writable(doc)?;
         write_full(&doc, &opts).map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
+    }
+}
+
+/// Extractions from one document that share one walk of its page tree ([`Session::extractor`]).
+pub struct PageExtractor<'a> {
+    session: &'a Session,
+    src: &'a pdfcraft_cos::Document,
+    source: pdfcraft_organize::SourcePages,
+}
+
+impl PageExtractor<'_> {
+    /// [`Session::extract`] for these `pages`.
+    pub fn extract(&self, pages: &[usize]) -> Result<Arc<Vec<u8>>, EditError> {
+        let out = pdfcraft_organize::extract_pages_from(self.src, &self.source, pages)?;
+        self.session.write_new(&out)
     }
 }

@@ -111,7 +111,7 @@ pub(super) struct OutlineNode {
 
 /// The bookmarks of `src`, with destinations mapped through `pages` (source page to copied page). They
 /// are read while `src` is at hand, so the source itself need not be kept.
-pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> Vec<OutlineNode> {
+pub(super) fn source_outline(src: &Document, total: Option<usize>, pages: HashMap<ObjRef, ObjRef>) -> Vec<OutlineNode> {
     let first = src
         .root()
         .and_then(|r| src.get(r).as_dict().cloned())
@@ -119,7 +119,7 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
         .and_then(|o| o.as_dict().and_then(|d| d.reference(b"First")));
     // Alias keys name one copy by several generations: count the copies, not the keys.
     let copied = pages.values().collect::<HashSet<_>>().len();
-    let whole = crate::page_count(src).is_ok_and(|n| copied >= n);
+    let whole = total.is_some_and(|n| copied >= n);
     let mapper = Copier::new(src, HashMap::new(), pages);
     let mut budget = 10_000usize;
     let outline = outline_level(&mapper, first, 0, &mut budget);
@@ -356,7 +356,7 @@ mod tests {
             "/GoTo",
             "1",
         ]);
-        let nodes = source_outline(&src, HashMap::from([(ObjRef::new(3, 0), ObjRef::new(3, 0))]));
+        let nodes = source_outline(&src, Some(1), HashMap::from([(ObjRef::new(3, 0), ObjRef::new(3, 0))]));
         assert_eq!(nodes.len(), 1);
         assert!(nodes[0].dest.is_some());
         assert!(nodes[0].open);

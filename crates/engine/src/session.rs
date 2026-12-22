@@ -23,6 +23,7 @@ mod editing;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use editing::{BegunEdit, run_checked_edit};
 mod files;
+pub use files::PageExtractor;
 mod save;
 mod view;
 
