@@ -66,17 +66,7 @@ fn craft_i18n() -> String {
     for (code, shared, app) in entries {
         // `{:?}` escapes the path (Windows backslashes) as a Rust string literal.
         let shared = shared.map_or_else(|| "\"\"".to_string(), |p| format!("include_str!({p:?})"));
-        // Include a hash of the catalog content to force recompile when it changes.
-        let app_hash = std::fs::read(&app)
-            .ok()
-            .map(|b| {
-                use std::hash::{Hash, Hasher};
-                let mut h = std::collections::hash_map::DefaultHasher::new();
-                b.hash(&mut h);
-                format!(" // catalog-hash:{:x}", h.finish())
-            })
-            .unwrap_or_default();
-        let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),{app_hash}");
+        let _ = writeln!(o, "    ({code:?}, {shared}, include_str!({app:?})),");
     }
     o.push_str("];\n");
     o
