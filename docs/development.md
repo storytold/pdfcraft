@@ -3,6 +3,52 @@
 Working instructions for agents and contributors are in `AGENTS.md` and `CLAUDE.md`. This page
 collects what the desktop app reads from its environment and where it writes its diagnostics.
 
+## Development profile
+
+Ordinary `cargo build`, `cargo run` and `cargo test` compile PdfCraft's own crates at
+`opt-level = 0`, so they build faster, and dependencies at `opt-level = 2`. The release profile is
+separate and unaffected.
+
+The cost is run time: page rendering, layout and text editing are in PdfCraft's own crates, so a
+debug build of the desktop app and the tests run slower than at `opt-level = 1`. To use the app, or
+to judge its speed, run `cargo run --release -p pdfcraft`. To build all of PdfCraft's crates at
+`opt-level = 1` without editing `Cargo.toml`, set `CARGO_PROFILE_DEV_OPT_LEVEL=1`.
+
+Four crates stay at `opt-level = 1`, each through its own `[profile.dev.package.<crate>]` entry:
+
+| Crate | Why |
+|---|---|
+| `pdfcraft-js` | Scripts run on threads with a fixed stack, which unoptimised code overflows |
+| `pdfcraft-organize` | Its deep-recursion import tests run on a 512 KiB stack, which unoptimised code overflows |
+| `pdfcraft-fonts` | Two hostile-input tests of `pdfcraft-edit` exceed their 30 s limit without it |
+| `pdfcraft-edit` | One of those two tests can still exceed the limit with `pdfcraft-fonts` alone; a borderline case |
+
+The last two were measured in December 2026 on a shared Linux machine (Xeon Gold 6152, 11 build jobs,
+11 test threads, Rust 1.100) with `cargo test -p pdfcraft-fonts -p pdfcraft-edit`. Each of three rounds
+built every arm with dependencies already compiled and PdfCraft's crates cleaned. Times are medians:
+
+| Crates at `opt-level = 1` | Test build, wall | Test build, CPU | Test run, wall | Rounds that passed |
+|---|---|---|---|---|
+| Neither | 46 s | 124 s | 47 s | 0 of 3 |
+| `pdfcraft-fonts` | 43 s | 191 s | 35 s | 2 of 3 |
+| Both | 88 s | 421 s | 40 s | 3 of 3 |
+
+The tests that failed are `form_xobjects_that_fan_out_stop_at_the_visit_budget` and
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so`. The machine was busy with other work, which
+moves the wall times, so the two tests were also run with all the arms started together, six times:
+without the `pdfcraft-fonts` entry the first took 3.9 to 4.9 times the CPU time, and without the
+`pdfcraft-edit` entry 1.2 to 1.35 times. The second test is close to its limit even with both
+entries: under that load it failed five of the six runs.
+
+To repeat the comparison, override an entry on the command line; `0` is the level without it:
+
+```sh
+cargo clean --workspace
+cargo test -p pdfcraft-fonts -p pdfcraft-edit --no-fail-fast \
+  --config 'profile.dev.package.pdfcraft-fonts.opt-level=0' \
+  --config 'profile.dev.package.pdfcraft-edit.opt-level=0'
+```
+
 ## Low-disk Cargo profile
 
 When local build storage is constrained, select the opt-in `low-disk` profile explicitly:
