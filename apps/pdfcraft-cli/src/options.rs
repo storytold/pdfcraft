@@ -27,6 +27,21 @@ pub(crate) fn value_of_flag<'a>(command: &str, args: &'a [String], specs: &[Opti
     Ok(result)
 }
 
+/// Whether `name` appears as an option token in `args` (skipping values of `takes_value` options).
+pub(crate) fn has_flag(args: &[String], specs: &[OptionSpec], name: &str) -> bool {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        if a == name {
+            return true;
+        }
+        match specs.iter().find(|spec| spec.name == a.as_str()) {
+            Some(spec) if spec.takes_value => i += 2,
+            _ => i += 1,
+        }
+    }
+    false
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct OptionSpec {
     pub(crate) name: &'static str,
@@ -139,6 +154,14 @@ pub(crate) const RUN_OPTIONS: &[OptionSpec] = &[
     OptionSpec { name: "--script", takes_value: true },
     OptionSpec { name: "--out", takes_value: true },
     OptionSpec { name: "--report", takes_value: false },
+];
+
+pub(crate) const ADAPTIVE_COMPRESS_OPTIONS: &[OptionSpec] = &[
+    OptionSpec { name: "--out", takes_value: true },
+    OptionSpec { name: "--password", takes_value: true },
+    OptionSpec { name: "--no-binarize", takes_value: false },
+    OptionSpec { name: "--max-pixels", takes_value: true },
+    OptionSpec { name: "--json", takes_value: false },
 ];
 
 pub(crate) const UI_OPTIONS: &[OptionSpec] = &[
