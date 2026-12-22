@@ -218,20 +218,20 @@ Hours are calibrated as in [Effort and calibration](docs/target-app-parity.md#ef
 
 | Area | Breadth (measured) | Ready (estimated) | Remaining (h) |
 |---|---|---|---|
-| A Core model and fidelity | 76.8% | 70% | 25–45 |
-| B View and navigation | 62.5% | 55% | 110–190 |
-| C Content editing | 53.3% | 30% | 100–180 |
-| D Organize pages | 61.2% | 70% | 12–25 |
-| E Comments and review | 77.7% | 70% | 12–25 |
-| F Forms and JavaScript | 78.5% | 65% | 40–75 |
-| G Protect, redact, sanitize | 58.5% | 55% | 15–30 |
-| H Digital signatures | 62.2% | 45% | 40–70 |
-| I Scan and OCR | 23.1% | 15% | 40–75 |
-| J Create and export | 39.7% | 25% | 55–100 |
+| A Core model and fidelity | 79.2% | 70% | 25–45 |
+| B View and navigation | 69.8% | 55% | 110–190 |
+| C Content editing | 64.3% | 30% | 100–180 |
+| D Organize pages | 74.7% | 70% | 12–25 |
+| E Comments and review | 83.1% | 70% | 12–25 |
+| F Forms and JavaScript | 81.9% | 65% | 40–75 |
+| G Protect, redact, sanitize | 62.8% | 55% | 15–30 |
+| H Digital signatures | 64.4% | 45% | 40–70 |
+| I Scan and OCR | 44.2% | 15% | 40–75 |
+| J Create and export | 42.9% | 25% | 55–100 |
 | K Optimize and standards | 45.7% | 20% | 65–115 |
-| L Print | 39.7% | 35% | 30–55 |
-| M Accessibility | 63.1% | 30% | 40–70 |
-| N Automation, preferences, misc | 30.0% | 35% | 25–45 |
+| L Print | 59.5% | 35% | 30–55 |
+| M Accessibility | 71.8% | 30% | 40–70 |
+| N Automation, preferences, misc | 34.9% | 35% | 25–45 |
 
 What's strong and missing in each: [target-app-parity.md](docs/target-app-parity.md#by-feature-area).
 
@@ -277,7 +277,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 | 8 | 1.0 polish: performance, right-to-left, missing languages, keyboard-only (M14) | 55–95 |
 
 ## Progress log
-- **2026-12-22 (M11, PDF/E-1 verification):** `pdfe_verify` performs read-only checks of header offset (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams absence in xref-listed streams (6.7, excluding objects absent from the xref under 6.4). It reports partial coverage and per-check statuses including `unavailable`, never global conformance. Remaining clauses, lexical string and physical stream-length checks, GUI, conversion and PDF/VT stay open. Readiness estimates unchanged.
+- **2026-12-22 (M11, PDF/E-1 verification):** `pdfe_verify` performs read-only checks of a %PDF- header at byte offset 0 (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams/FDecodeParms absence in original-xref-listed streams (6.7, excluding objects absent from every original xref under 6.4; a reconstructed xref makes stream coverage unavailable). It reports partial coverage and per-check statuses including `unavailable`, never global conformance. Remaining clauses, lexical string and physical stream-length checks, GUI, conversion and PDF/VT stay open. Readiness estimates unchanged.
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
 - **2026-12-21 (M12, #8333)** Direct FormCalc descendant steps count matches among siblings of the first match.

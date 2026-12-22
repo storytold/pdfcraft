@@ -51,7 +51,7 @@ DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list
 {"doc":1}
 ```
 
-`pdfe_verify` is read-only and returns `profile: "PDF/E-1"`, `coverage: "partial"`, three per-check results and clause-linked violations. It checks header offset, the two non-empty trailer ID strings and forbidden external-file keys on xref-listed streams. `unavailable` means a check could not be observed completely. No `compliant` verdict is returned.
+`pdfe_verify` is read-only and returns `profile: "PDF/E-1"`, `coverage: "partial"`, three per-check results and clause-linked violations. It checks that `%PDF-` starts at byte offset 0, the two non-empty trailer ID strings, and the absence of `F`, `FFilter`, `FDecodeParams` and `FDecodeParms` on original-xref-listed streams. Objects absent from every original xref are excluded under 6.4. A reconstructed xref makes stream coverage `unavailable`, as does an unreadable object. No `compliant` verdict is returned.
 
 For the CLI, save these steps as `steps.json`:
 

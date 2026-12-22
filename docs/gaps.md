@@ -228,11 +228,13 @@ update the numbers.
   PDF/E conversion; PDF/VT; output-intent choice; transparency flattening.
 - **Evidence:** Preflight features and the remaining standards features are planned; `optimize.pdfa-validate`,
   `optimize.pdfa-convert` partial (2b/3b structural rules; CMYK documents get no output intent).
-  `optimize.pdfe` is partial: read-only `pdfe_verify` checks header offset (6.1), two non-empty
-  trailer ID strings (6.2), and F/FFilter/FDecodeParams absence in xref-listed streams (6.7,
-  excluding objects absent from the xref under 6.4). Coverage is partial, each check has a status
-  including `unavailable`, and no global conformance verdict is returned. Full PDF/E verification,
-  conversion and GUI remain missing. Acrobat ships hundreds of built-in Preflight profiles.
+  `optimize.pdfe` is partial: read-only `pdfe_verify` checks that `%PDF-` starts at byte offset 0
+  (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams/FDecodeParms absence
+  in original-xref-listed streams (6.7, excluding objects absent from every original xref under
+  6.4). A reconstructed xref makes stream coverage `unavailable`, as do unreadable objects.
+  Coverage is partial, each check has a status, and no global conformance verdict is returned.
+  Full PDF/E verification, conversion and GUI remain missing. Acrobat ships hundreds of built-in
+  Preflight profiles.
 - **Impact:** blocks print shops, archives and accessibility compliance work.
 - **Estimate:** 65–115 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
 

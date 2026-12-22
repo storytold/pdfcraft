@@ -123,7 +123,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 | PDF/A-4, 4e, 4f | verify, convert | none | |
 | PDF/X-1a, X-3, X-4 (ISO 15930) | verify, convert | **partial**: PDF/X declarations are carried through Combine and can be removed (`standards_remove_id`, which matches the `pdfxid:` prefix only); no verifier, no converter | |
 | PDF/UA-1, PDF/UA-2 (ISO 14289) | verify (Preflight), checker | Accessibility Checker (32 rules, Acrobat's own), no PDF/UA verification | |
-| PDF/E-1 (ISO 24517-1) | verify, convert | **partial**: read-only checks of header offset (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams absence in xref-listed streams (6.7, excluding objects absent from the xref under 6.4); partial coverage and per-check statuses including `unavailable`; no global conformance verdict or conversion | |
+| PDF/E-1 (ISO 24517-1) | verify, convert | **partial**: read-only checks of a %PDF- header at byte offset 0 (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams/FDecodeParms absence in original-xref-listed streams (6.7, excluding objects absent from every original xref under 6.4; a reconstructed xref makes stream coverage unavailable); partial coverage and per-check statuses including `unavailable`; no global conformance verdict or conversion | |
 | PDF/VT | verify, convert | none | |
 | Preflight (profiles, fixups, reports) | hundreds of profiles | none | |
 | Factur-X / ZUGFeRD (e-invoice in PDF/A-3) | Preflight checks | none | |
