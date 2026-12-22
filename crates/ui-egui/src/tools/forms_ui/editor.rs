@@ -76,7 +76,7 @@ impl FieldLayout {
             LayoutJob::simple_singleline(shown.clone(), font_id, Color32::BLACK)
         };
         job.keep_trailing_whitespace = true;
-        let (align, factor) = match f.quadding {
+        let (align, factor) = match super::field_alignment(f.quadding, &shown) {
             1 => (Align::Center, 0.5),
             2 => (Align::Max, 1.0),
             _ => (Align::Min, 0.0),
@@ -115,9 +115,16 @@ impl FieldLayout {
             let width = galley.rect.width();
             let caret_at = galley.pos_from_cursor(CCursor::new(caret.min(count)));
             if multiline {
+                // Centred and right-aligned rows extend leftwards from the layout origin.
+                origin.x += inner_w * factor;
                 origin.y -= (caret_at.max.y - inner_h).max(0.0);
             } else {
                 origin.x += ((inner_w - width) * factor).max(0.0) - (caret_at.max.x - inner_w).max(0.0);
+            }
+            // A leading Thaana letter or vowel can extend past the last advance. Keep its
+            // ink inside the field and move the hit targets with it, including at high zoom.
+            if align == Align::Max && pdfcraft_fonts::thaana_rtl(&shown) && galley.mesh_bounds.width() <= inner_w {
+                origin.x = origin.x.min(upright.right() - 3.0 * geo.zoom - galley.mesh_bounds.right());
             }
         }
         Self { frame: geo.frame, galley, rows, row_height, origin, cell, font, shown }
@@ -176,9 +183,17 @@ impl FieldLayout {
             if from >= to {
                 continue;
             }
-            let (x0, x1) = (self.x_of(from, index), self.x_of(to, index));
             let (y0, y1) = (self.origin.y + row.top, self.origin.y + row.top + self.row_height);
-            quads.push([pos2(x0, y0), pos2(x1, y0), pos2(x1, y1), pos2(x0, y1)]);
+            let quad = |x0, x1| [pos2(x0, y0), pos2(x1, y0), pos2(x1, y1), pos2(x0, y1)];
+            if self.cell.is_none()
+                && let Some(placed) = self.galley.rows.get(index)
+            {
+                let span = CharIndex(from - row.chars.start)..CharIndex(to - row.chars.start);
+                let x = self.origin.x + placed.pos.x;
+                quads.extend(placed.x_ranges(span).into_iter().map(|r| quad(x + r.min, x + r.max)));
+            } else {
+                quads.push(quad(self.x_of(from, index), self.x_of(to, index)));
+            }
         }
         quads
     }
@@ -289,16 +304,23 @@ impl TextEditorHost for FieldHost<'_> {
                 .enumerate()
                 .map(|(index, row)| {
                     let line: String = text.get(row.chars.clone()).unwrap_or_default().iter().collect();
-                    let start = laid.x_of(row.chars.start, index);
-                    let xs: Vec<f32> = row.chars.clone().chain([row.chars.end]).map(|at| laid.x_of(at, index)).collect();
-                    let positions = xs.iter().take(row.chars.len()).map(|x| view.doc_len(x - start) as f32).collect();
-                    let widths = xs.windows(2).map(|pair| view.doc_len(pair[1] - pair[0]) as f32).collect();
+                    let (start, end, runs) = if laid.cell.is_none()
+                        && let Some(placed) = laid.galley.rows.get(index)
+                    {
+                        let x = laid.origin.x + placed.pos.x;
+                        (x, x + placed.size.x, caret_rows::host_runs(&line, placed, view.doc_len(1.0) as f32))
+                    } else {
+                        let start = laid.x_of(row.chars.start, index);
+                        let xs: Vec<f32> = row.chars.clone().chain([row.chars.end]).map(|at| laid.x_of(at, index)).collect();
+                        let positions = xs.iter().take(row.chars.len()).map(|x| view.doc_len(x - start) as f32).collect();
+                        let widths = xs.windows(2).map(|pair| view.doc_len(pair[1] - pair[0]) as f32).collect();
+                        (start, laid.x_of(row.chars.end, index), vec![HostRun::new(0..line.len(), false, positions, widths)])
+                    };
                     let (top, bottom) = (laid.origin.y + row.top, laid.origin.y + row.top + laid.row_height);
-                    let corners = [pos2(start, top), pos2(laid.x_of(row.chars.end, index), bottom)].map(|p| Self::doc(laid, view, p));
+                    let corners = [pos2(start, top), pos2(end, bottom)].map(|p| Self::doc(laid, view, p));
                     let rect = Rect::from_two_pos(pos2(corners[0].x as f32, corners[0].y as f32), pos2(corners[1].x as f32, corners[1].y as f32));
                     let baseline = Self::doc(laid, view, pos2(start, top + laid.row_height * 0.8)).y as f32;
-                    let run = HostRun::new(0..line.len(), false, positions, widths);
-                    HostLine::new(line, row.chars.clone(), rect, baseline, vec![run])
+                    HostLine::new(line, row.chars.clone(), rect, baseline, runs)
                 })
                 .collect()
         })

@@ -1897,3 +1897,36 @@ fn escape_closing_a_dialog_over_added_text_being_typed_keeps_the_typing() {
     let added = added(&h).iter().any(|a| matches!(&a.content, pdfcraft_engine::AddedContent::Text(t) if t.text.contains("Reviewed")));
     assert!(open || added, "the typing stays");
 }
+
+#[test]
+fn dhivehi_add_text_grows_left_and_keeps_the_number_on_reopen() {
+    if !pdfcraft_fonts::faruma_available() {
+        return;
+    }
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    let p = at(&h, 245.0, 250.0);
+    click(&mut h, p);
+    let text = "ނަން 1234567 އެވެ.";
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(3);
+    let draft = h.state().views[0].session.content.draft.as_ref().unwrap();
+    assert!(draft.rect[0] < 245.0 && (draft.rect[2] - 245.0).abs() < 1.0);
+    assert_eq!(h.get_by_label("Added text").value().as_deref(), Some(text), "a short line fits before saving");
+    let ink_right = h
+        .output()
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x + t.galley.mesh_bounds.right()),
+            _ => None,
+        })
+        .expect("the typed line is visible");
+    assert!((ink_right - p.x).abs() < 12.0, "the text, as well as its box, starts at the click");
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    let saved = h.state().session.save_bytes(h.state().views[0].id).unwrap();
+    let reopened = harness_bytes(saved.as_ref().clone());
+    assert_eq!(texts(&reopened), [text]);
+}

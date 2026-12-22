@@ -3,7 +3,27 @@
 
 use std::ops::Range;
 
-use craft::text::ui::editor::CaretAffinity;
+use craft::text::ui::editor::{CaretAffinity, HostRun};
+
+/// The editor needs each directional run in logical order, with advances in document units.
+/// Adjacent logical carets can be on opposite sides of a number in a right-to-left line.
+pub(crate) fn host_runs(text: &str, row: &egui::epaint::text::Row, scale: f32) -> Vec<HostRun> {
+    let mut runs: Vec<HostRun> = Vec::new();
+    for ((byte, c), glyph) in text.char_indices().zip(&row.glyphs) {
+        if runs.last().is_none_or(|run| run.rtl != glyph.is_rtl()) {
+            runs.push(HostRun::new(byte..byte, glyph.is_rtl(), Vec::new(), Vec::new()));
+        }
+        if let Some(run) = runs.last_mut() {
+            run.bytes.end = byte + c.len_utf8();
+            run.positions.push(glyph.pos.x * scale);
+            run.widths.push(glyph.advance_width * scale);
+        }
+    }
+    if runs.is_empty() {
+        runs.push(HostRun::new(0..0, false, Vec::new(), Vec::new()));
+    }
+    runs
+}
 
 /// The row holding char `at`, from each row's chars (line breaks excluded). At a soft wrap two rows
 /// share (one ends where the next starts), `Upstream` names the row the wrap ends and `Downstream`

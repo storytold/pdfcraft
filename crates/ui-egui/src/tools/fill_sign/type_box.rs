@@ -4,9 +4,7 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::PageBody;
-use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
-};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, TextEditor, TextEditorHost, TextReplacement, TextSelection};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::FocusRequest;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, vec2};
@@ -174,22 +172,7 @@ impl TextEditorHost for TypeBoxHost<'_> {
                 let galley = self.galley(&text);
                 let top = self.origin.y + i as f32 * h;
                 let rect = Rect::from_min_size(Pos2::new(self.origin.x + self.offset(&galley), top), vec2(galley.size().x, h));
-                let mut runs: Vec<HostRun> = Vec::new();
-                if let Some(row) = galley.rows.first() {
-                    for ((byte, c), glyph) in text.char_indices().zip(&row.glyphs) {
-                        if runs.last().is_none_or(|run| run.rtl != glyph.is_rtl()) {
-                            runs.push(HostRun::new(byte..byte, glyph.is_rtl(), Vec::new(), Vec::new()));
-                        }
-                        if let Some(run) = runs.last_mut() {
-                            run.bytes.end = byte + c.len_utf8();
-                            run.positions.push(row.pos.x + glyph.pos.x);
-                            run.widths.push(glyph.advance_width);
-                        }
-                    }
-                }
-                if runs.is_empty() {
-                    runs.push(HostRun::new(0..0, false, Vec::new(), Vec::new()));
-                }
+                let runs = galley.rows.first().map(|row| crate::tools::caret_rows::host_runs(&text, row, 1.0)).unwrap_or_default();
                 HostLine::new(text, chars, rect, top + size, runs)
             })
             .collect()

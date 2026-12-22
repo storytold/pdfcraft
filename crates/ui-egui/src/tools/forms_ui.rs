@@ -888,6 +888,11 @@ pub fn field_screen_font(painter: &egui::Painter, f: &FormField, w: &FormWidget,
     if font.is_nan() { 3.0 } else { font.clamp(3.0, MAX_SCREEN_FONT) }
 }
 
+/// Match the saved appearance. Keep an explicit centre, otherwise start Dhivehi at the right edge.
+fn field_alignment(quadding: i64, shown: &str) -> i64 {
+    if quadding != 1 && pdfcraft_fonts::thaana_rtl(shown) { 2 } else { quadding }
+}
+
 fn paint_unbaked_widget(
     draw: &Draw<'_>,
     painter: &egui::Painter,
@@ -909,7 +914,7 @@ fn paint_unbaked_widget(
                 let p = painter.with_clip_rect(r);
                 // Laid out upright in the frame's box, then turned onto the field (#4296).
                 let b = frame.upright;
-                let (align, pos) = match f.quadding {
+                let (align, pos) = match field_alignment(f.quadding, &display_text) {
                     1 => (egui::Align2::CENTER_TOP, egui::pos2(b.center().x, b.min.y + 1.0)),
                     2 => (egui::Align2::RIGHT_TOP, egui::pos2(b.max.x - 3.0, b.min.y + 1.0)),
                     _ => (egui::Align2::LEFT_TOP, egui::pos2(b.min.x + 3.0, b.min.y + 1.0)),
@@ -918,7 +923,11 @@ fn paint_unbaked_widget(
                 // At the width the size was fitted to: the box less 3 pt each side, scaled.
                 let wrap = if f.has(field_flags::MULTILINE) { (b.width() - 6.0 * zoom).max(1.0) } else { f32::INFINITY };
                 let galley = p.layout(display_text, egui::FontId::proportional(font_size), Color32::BLACK, wrap);
-                frame.paint_galley(&p, align.anchor_size(pos, galley.size()).min, galley, Color32::BLACK);
+                let mut origin = align.anchor_size(pos, galley.size()).min;
+                if align == egui::Align2::RIGHT_TOP && pdfcraft_fonts::thaana_rtl(galley.text()) {
+                    origin.x = origin.x.min(pos.x - galley.mesh_bounds.right());
+                }
+                frame.paint_galley(&p, origin, galley, Color32::BLACK);
             }
         }
         FormFieldKind::List => {
