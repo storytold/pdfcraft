@@ -241,9 +241,13 @@ pub(crate) fn pass(app: &mut PdfCraftApp) {
 fn write_result(files: &dyn Files, dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     // Anything at the path (a file, a folder, a link, even a dangling one, or a file that cannot be
     // read) is taken: existence is not tested by reading, which would miss all but a readable
-    // file and let the write go through a link.
+    // file and let the write go through a link. The file service answers for what it holds (the
+    // host's own file system or a scripted one); the link test covers what it does not see.
     #[cfg(not(target_arch = "wasm32"))]
-    let taken = |n: &str| !matches!(std::fs::symlink_metadata(dir.join(n)), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let taken = |n: &str| {
+        let path = dir.join(n);
+        files.exists(&path) || !matches!(std::fs::symlink_metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    };
     #[cfg(target_arch = "wasm32")]
     let taken = |n: &str| files.read(&dir.join(n)).is_ok();
     let unique = unique_file_name(name, CopyNumbering::Parenthesized, taken);
