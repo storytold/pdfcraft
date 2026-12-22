@@ -222,7 +222,11 @@ struct PendingOpen {
 #[cfg(not(target_arch = "wasm32"))]
 struct PendingDestination {
     doc: DocId,
+    /// This request's lookup, so an earlier one for the same document can't answer it.
+    lookup: u64,
     name: String,
+    /// A script asked for it (`this.gotoNamedDest`): a name not found is said on the console.
+    script: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -533,10 +537,14 @@ pub struct PdfCraftApp {
     /// Named destinations being looked up off the UI thread: reading a large document's name tree
     /// takes a noticeable moment.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) named_destinations: Queue<DocId, Option<(usize, pdfcraft_render::DestView)>>,
+    /// Keyed by document and lookup (`PendingDestination::lookup`).
+    pub(crate) named_destinations: Queue<(DocId, u64), Option<(usize, pdfcraft_render::DestView)>>,
     /// The documents a lookup in `named_destinations` is for, and the name asked.
     #[cfg(not(target_arch = "wasm32"))]
     pending_destinations: Vec<PendingDestination>,
+    /// The last lookup number given to a `PendingDestination`.
+    #[cfg(not(target_arch = "wasm32"))]
+    destination_lookups: u64,
     #[cfg(not(target_arch = "wasm32"))]
     opening_notice: Option<OpeningNotice>,
     #[cfg(not(target_arch = "wasm32"))]

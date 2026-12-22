@@ -80,14 +80,22 @@ fn an_open_action_chain_runs_in_order_and_a_cycle_runs_each_action_once() {
 }
 
 /// What an open action asks for that needs a click (a URL, printing) is dropped; a page
-/// change it asks for is kept.
+/// change it asks for is kept, by number, by name or as a point (#8697).
 #[test]
 fn an_open_action_may_not_open_a_url_or_print() {
-    let bytes = form("/OpenAction << /S /JavaScript /JS (app.launchURL\\('https://example.com'\\); this.print\\(\\); this.pageNum = 0;) >>", &[]);
+    let bytes = form(
+        "/OpenAction << /S /JavaScript /JS (app.launchURL\\('https://example.com'\\); this.print\\(\\); this.pageNum = 0; this.gotoNamedDest\\('start'\\); this.scroll\\(0, 400\\);) >>",
+        &[],
+    );
     let mut s = Session::new();
     let id = s.open("asks.pdf", None, Arc::new(bytes), None).unwrap();
     let out = s.take_js_output(id);
-    assert_eq!(out.requests, [crate::js::Request::GoToPage(0)], "{out:?}");
+    use crate::js::Request;
+    assert_eq!(
+        out.requests,
+        [Request::GoToPage(0), Request::GoToNamedDest("start".into()), Request::Scroll { page: 0, x: 0.0, y: 400.0 }],
+        "{out:?}"
+    );
 }
 
 /// With JavaScript off the open action doesn't run.

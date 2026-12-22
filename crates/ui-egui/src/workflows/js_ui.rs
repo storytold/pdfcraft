@@ -181,9 +181,33 @@ impl PdfCraftApp {
                         self.open_print();
                     }
                 }
+                // A later move wins over a named destination this run is still looking up.
                 Request::GoToPage(p) => {
                     if let Some(i) = view {
+                        self.drop_pending_destination(id);
                         self.views[i].go_to_page(p);
+                    }
+                }
+                Request::GoToNamedDest(name) => {
+                    if let Some(i) = view {
+                        self.script_named_destination(i, name);
+                    }
+                }
+                Request::Scroll { page, x, y } => {
+                    if let Some(i) = view {
+                        self.drop_pending_destination(id);
+                        if let Some(doc) = self.session.get(id) {
+                            // A finite point too large for `f32` stays finite, so the page edge clamps it.
+                            let narrow = |v: f64| v.clamp(-f64::from(f32::MAX), f64::from(f32::MAX)) as f32;
+                            let (x, y) = (narrow(x), narrow(y));
+                            self.views[i].reveal_rect(page, [x, y, x, y], &doc.info);
+                        }
+                    }
+                }
+                Request::ViewHistory { forward } => {
+                    if let Some(i) = view {
+                        self.drop_pending_destination(id);
+                        self.views[i].view_history(forward);
                     }
                 }
                 Request::OpenDoc(path) => self.request_script_document(id, &path),
@@ -264,10 +288,15 @@ impl PdfCraftApp {
             && let Some((wi, widget)) = f.widgets.iter().enumerate().find(|(_, w)| !w.hidden && w.page.is_some())
         {
             let page = widget.page.unwrap_or(0);
-            if self.views[i].page_screen_rect(page).is_none() {
+            let focus = crate::forms_ui::open_focus(f, wi);
+            // A move this run asked for shows another page on the next pass, whatever the last one drew.
+            let moving_away = self.views[i].view.go_to.is_some_and(|to| to.page() != page);
+            if moving_away || self.views[i].page_screen_rect(page).is_none() {
+                // Like the moves above, this wins over a named destination still being looked up.
+                self.drop_pending_destination(id);
                 self.views[i].go_to_page(page);
             }
-            self.views[i].session.forms.focus = Some(crate::forms_ui::open_focus(f, wi));
+            self.views[i].session.forms.focus = Some(focus);
         }
     }
 
