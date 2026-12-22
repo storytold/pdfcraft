@@ -550,8 +550,8 @@ fn stamp_turn(d: &Dict) -> i64 {
     d.get(b"PCStampRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
 }
 
-/// The page `/Rotate` a text box's or Fill & Sign text's lines are turned back by
-/// (`/PCTextRotate`, written when it is added to a turned page).
+/// The page `/Rotate` the lines of a text box or Fill & Sign text, or a measurement's label, are
+/// turned back by (`/PCTextRotate`, written when it is added to a turned page).
 pub(crate) fn text_turn(d: &Dict) -> i64 {
     d.get(b"PCTextRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
 }
@@ -962,10 +962,21 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
-            let x = (context.rect[0] + context.rect[2] - text_width(&value, size)) * 0.5;
-            let y = context.rect[3] - 12.0;
+            // Centred along the top of the box as the page is displayed: `right` and `up` are the
+            // displayed directions in the page's own space, and `top` is that edge's middle.
+            let [x0, y0, x1, y1] = context.rect;
+            let (mid_x, mid_y) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            let (right, up, top) = match text_turn(context.dict) {
+                90 => ((0.0, 1.0), (-1.0, 0.0), (x0, mid_y)),
+                180 => ((-1.0, 0.0), (0.0, -1.0), (mid_x, y0)),
+                270 => ((0.0, -1.0), (1.0, 0.0), (x1, mid_y)),
+                _ => ((1.0, 0.0), (0.0, 1.0), (mid_x, y1)),
+            };
+            let half = text_width(&value, size) * 0.5;
+            let (x, y) = (top.0 - right.0 * half - up.0 * 12.0, top.1 - right.1 * half - up.1 * 12.0);
             let col = context.stroke.unwrap_or([0.0, 0.47, 0.84]);
-            out.extend(format!("{}BT /Helv {} Tf {} {} Td ", rg(col), n(size), n(x), n(y)).bytes());
+            let m = [right.0, right.1, up.0, up.1, x, y].map(n).join(" ");
+            out.extend(format!("{}BT /Helv {} Tf {m} Tm ", rg(col), n(size)).bytes());
             // WinAnsi bytes (e.g. 0xB2 for "²") go into the stream as-is, not through UTF-8.
             out.extend(literal(&win_ansi(&value)));
             out.extend_from_slice(b" Tj ET\n");
