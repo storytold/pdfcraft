@@ -70,6 +70,17 @@ impl Host {
         }
     }
 
+    /// A fixed notice from the host itself, kept in the console without a charge to the run's byte
+    /// budget, so it cannot displace a request or text a script's own calls would have kept; only
+    /// the console's line limit applies.
+    pub(crate) fn notice(&mut self, m: &'static str) {
+        if self.console.len() >= xfa::MAX_CONSOLE {
+            self.dropped = self.dropped.saturating_add(1);
+        } else {
+            self.console.push(m.into());
+        }
+    }
+
     /// Record `r`, its names and URLs cut to a message's length, up to [`xfa::MAX_EFFECTS`]
     /// requests and the run's byte budget.
     pub(crate) fn request(&mut self, r: Request) -> bool {
