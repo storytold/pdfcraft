@@ -1078,6 +1078,25 @@ fn a_toolbar_dragged_while_the_window_controls_are_hidden_stays_where_it_was_put
     assert!((after.left() - dragged.left()).abs() < 1.0, "the toolbar dragged to {dragged:?} moved to {after:?} once the controls came back");
 }
 
+/// In a short window the navigation controls must scroll independently of the document (#9685).
+#[test]
+fn navigation_rail_scrolls_to_both_ends_in_a_short_window() {
+    let mut h = tools_dock(360.0);
+    let dock = tools_dock_rect(&h);
+    let page = h.get_by_label("Current page").rect();
+    assert!(page.top() >= dock.top() && page.bottom() <= dock.bottom() && page.height() > 0.0, "page field {page:?} outside {dock:?}");
+    let over = egui::pos2(page.center().x, dock.center().y);
+    let last = "Show navigation controls at the Top";
+    let before = h.get_by_label(last).rect();
+    wheel_down_tools(&mut h, over, dock.height() * 2.0);
+    let after = h.get_by_label(last).rect();
+    assert!(after.top() >= dock.top() && after.bottom() <= dock.bottom() && after.height() > 0.0, "last button {after:?} outside {dock:?}");
+    assert!(before.height() < 1.0 || after.top() < before.top(), "wheel did not move the rail");
+    wheel_down_tools(&mut h, over, -dock.height() * 2.0);
+    let back = h.get_by_label("Current page").rect();
+    assert!(back.top() >= dock.top() && back.bottom() <= dock.bottom() && back.height() > 0.0, "cannot return to the page field: {back:?}");
+}
+
 /// The view controls (page number, page stepping, zoom) can sit in a bar above the document instead of the rail
 /// (#5240): the rail's button and Preferences move them, the choice persists, and the controls stay reachable in
 /// either place.
