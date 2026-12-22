@@ -33,6 +33,8 @@ pub enum Clip {
         rgba: Vec<u8>,
     },
     Text(String),
+    /// Copied files, which make no document here. They are still newer than pages copied before them.
+    Files(Vec<std::path::PathBuf>),
 }
 
 pub(crate) const MAX_IMAGE_SIDE: usize = 16384;
@@ -166,7 +168,7 @@ impl PdfCraftApp {
         Ok(())
     }
 
-    /// The system clipboard's text when it has any, else its image: Create ▸ Clipboard takes what the user copied last,
+    /// The system clipboard's text when it has any, else its image, else its files: Create ▸ Clipboard takes what the user copied last,
     /// and a cached image never hides newer text.
     pub(crate) fn read_clipboard(&mut self) -> Option<Clip> {
         if let Ok(Some(flavor)) = self.clipboard.read(&[TEXT])
@@ -175,8 +177,10 @@ impl PdfCraftApp {
         {
             return Some(Clip::Text(text));
         }
-        let image = self.clipboard.read_image().ok().flatten()?;
-        Some(Clip::Image { width: image.width as usize, height: image.height as usize, rgba: image.rgba })
+        if let Ok(Some(image)) = self.clipboard.read_image() {
+            return Some(Clip::Image { width: image.width as usize, height: image.height as usize, rgba: image.rgba });
+        }
+        self.clipboard.read_files().ok().flatten().filter(|files| !files.is_empty()).map(Clip::Files)
     }
 
     /// Create ▸ Clipboard: a new document from copied pages, or from the image (one page, its
@@ -200,12 +204,12 @@ impl PdfCraftApp {
             sys_clip.or_else(|| self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()))
         };
         match clip {
+            Some(Clip::Files(_)) | None => self.notify_tr("The clipboard has no image or text"),
             Some(c) => {
                 if let Err(e) = self.create_from_clip(c) {
                     self.notify_fmt("Couldn't create a PDF: {e}", &[("e", &e.to_string())]);
                 }
             }
-            None => self.notify_tr("The clipboard has no image or text"),
         }
     }
 
@@ -217,6 +221,7 @@ impl PdfCraftApp {
                 self.session.create_from_images(&[("Clipboard.png".into(), png)])
             }
             Clip::Text(t) => self.session.create_from_text("Clipboard", &t),
+            Clip::Files(_) => return Err(tl!("The clipboard has no image or text").to_string()),
         };
         created.map_err(|e| e.to_string()).and_then(|bytes| self.open_new_document("Clipboard.pdf", bytes))
     }

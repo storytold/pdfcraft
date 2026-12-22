@@ -162,7 +162,7 @@ fn delete_pages(view: &mut crate::DocView, n: usize, generation: u64) {
 #[cfg(test)]
 mod tests {
     use crate::PdfCraftApp;
-    use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+    use craft::platform::clipboard::{Clipboard, Flavor, MemoryClipboard};
 
     #[test]
     fn copied_page_creates_new_pdf_from_clipboard() -> Result<(), Box<dyn std::error::Error>> {
@@ -211,6 +211,12 @@ mod tests {
         assert_eq!(app.views.len(), 5);
         let again_doc = app.session.get(app.views[4].id).ok_or("missing recopied text PDF")?;
         assert!((again_doc.info.pages[0].width - 612.0).abs() < 0.5, "text copied again is newer than the pages");
+
+        // Copied files are newer than the pages too, though no PDF is made from them (#10032).
+        let picture = std::env::temp_dir().join("picture.png");
+        let _ = app.clipboard.write(&[Flavor::files(&[picture])])?;
+        assert!(app.execute(&ctx, "create.clipboard"));
+        assert_eq!(app.views.len(), 5, "the pages copied before the file open no PDF");
 
         // Authenticated snapshots preserve credentials and enforce assembly permissions.
         let _ = app.clipboard.write(&[])?;
