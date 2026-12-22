@@ -256,7 +256,7 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
         params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
-    if let Some((failed_printer, error)) = &d.compat_recovery {
+    if let Some((_, failed_printer, error)) = &d.compat_recovery {
         params.push(note(
             "note.compat_recovery",
             crate::i18n::fmt(
@@ -274,7 +274,8 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
                 Some(lbl(tl!("Save Print as image compatibility mode for this printer without resending the job"))),
             )],
         ));
-    } else if d.printer_uses_compat_as_image() {
+    }
+    if d.printer_uses_compat_as_image() {
         params.push(note("note.compat_mode", tl!("Compatibility mode is on for this printer: Print as image. Turn it off under Advanced.")));
     }
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only

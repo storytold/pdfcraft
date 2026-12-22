@@ -169,8 +169,8 @@ pub struct PrintDraft {
     /// Settings for this draft only, never persisted with printer setups.
     pub driver_settings: Option<PrivateDriverSettings>,
     /// Compatibility recovery offered after a Windows print job fails with an interface/DXGI error
-    /// (#8527): `(printer_name, error_message)`. Never triggers a silent retry.
-    pub compat_recovery: Option<(String, String)>,
+    /// (#8527): `(job_ticket, printer_name, error_message)`. Never triggers a silent retry.
+    pub compat_recovery: Option<(u64, String, String)>,
     pub show_driver_options: bool,
     /// Why the printer's preferences window didn't open (Windows).
     pub driver_error: Option<String>,

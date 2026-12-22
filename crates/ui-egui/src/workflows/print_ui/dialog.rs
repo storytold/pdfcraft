@@ -351,7 +351,7 @@ impl PdfCraftApp {
 
         let d = &mut self.print_draft;
         if let Some(target_printer) = action.strip_prefix(body::COMPAT_ACTION_PREFIX) {
-            if d.compat_recovery.as_ref().is_some_and(|(p, _)| p == target_printer) {
+            if d.compat_recovery.as_ref().is_some_and(|(_, p, _)| p == target_printer) {
                 d.compat_recovery = None;
                 d.remember_compat_as_image(target_printer);
             }

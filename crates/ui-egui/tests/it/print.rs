@@ -2150,7 +2150,7 @@ fn compat_recovery_saves_as_image_for_failed_printer_without_retrying() {
     h.run_print();
     assert_eq!(calls.lock().unwrap().as_slice(), ["Shared"], "job failed once without retrying");
     assert_eq!(
-        h.state().print_draft.compat_recovery.as_ref().map(|(p, _)| p.as_str()),
+        h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()),
         Some("Shared"),
         "localized 0x80004005 error triggers compatibility recovery"
     );
@@ -2265,7 +2265,7 @@ fn compat_recovery_preserves_last_printer_recency_and_layout() {
     h.settle();
     h.ok();
     h.run_print();
-    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(p, _)| p.as_str()), Some("Shared"));
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Shared"));
 
     h.reopen();
     h.pick(Some("Local"));
@@ -2289,7 +2289,15 @@ fn compat_recovery_preserves_last_printer_recency_and_layout() {
     h.pick(Some("Shared"));
     h.settle();
     assert!(h.state().print_draft.effective_as_image());
+    assert!(h.has_note("note.compat_mode"));
     assert!(!h.state().print_draft.reverse, "Shared must not inherit Local's reverse setting");
+
+    // If another printer fails later while Shared is selected, Shared's compat_mode notice remains visible.
+    h.state_mut().print_draft.compat_recovery = Some((99, "Local".into(), "0x80004005".into()));
+    h.settle();
+    assert!(h.has_note("note.compat_recovery"));
+    assert!(h.has_note("note.compat_mode"), "compat_mode notice remains visible alongside another printer's recovery");
+    h.state_mut().print_draft.compat_recovery = None;
 
     // Restarting still preselects Local as the most recent printer, while remembering Shared's compat mode.
     let mut r = harness_restarted(h.state().settings_snapshot());
@@ -2358,20 +2366,20 @@ fn stale_compat_recovery_action_is_ignored_when_newer_failure_replaces_it() {
     h.settle();
     h.ok();
     h.run_print();
-    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(p, _)| p.as_str()), Some("Shared"));
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Shared"));
 
     h.reopen();
     h.pick(Some("Local"));
     h.settle();
     h.ok();
     h.run_print();
-    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(p, _)| p.as_str()), Some("Local"));
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Local"));
 
     // Firing the stale action for Shared must be ignored and leave Local's recovery intact.
     h.reopen();
     h.settle();
     h.action("compat.as_image:Shared");
     h.settle();
-    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(p, _)| p.as_str()), Some("Local"));
+    assert_eq!(h.state().print_draft.compat_recovery.as_ref().map(|(_, p, _)| p.as_str()), Some("Local"));
     assert!(h.state().print_draft.compat_as_image_printers.is_empty());
 }

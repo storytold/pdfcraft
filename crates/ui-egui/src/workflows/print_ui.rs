@@ -457,7 +457,7 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result);
+            self.report_print_job(finished.ticket, &finished.printer, done.result);
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -532,10 +532,10 @@ impl PdfCraftApp {
     }
 
     /// Report the outcome of a finished print job to the user.
-    fn report_print_job(&mut self, printer: &str, result: Result<String, String>) {
+    fn report_print_job(&mut self, ticket: u64, printer: &str, result: Result<String, String>) {
         match result {
             Ok(msg) => {
-                if self.print_draft.compat_recovery.as_ref().is_some_and(|(p, _)| p == printer) {
+                if self.print_draft.compat_recovery.as_ref().is_some_and(|(failed_ticket, p, _)| p == printer && ticket >= *failed_ticket) {
                     self.print_draft.compat_recovery = None;
                 }
                 if msg.is_empty() {
@@ -545,7 +545,9 @@ impl PdfCraftApp {
                 }
             }
             Err(e) if !printer.is_empty() && Self::is_compat_print_error(&e) => {
-                self.print_draft.compat_recovery = Some((printer.to_string(), e.clone()));
+                if self.print_draft.compat_recovery.as_ref().is_none_or(|(prev_ticket, _, _)| ticket >= *prev_ticket) {
+                    self.print_draft.compat_recovery = Some((ticket, printer.to_string(), e.clone()));
+                }
                 self.notify_fmt(
                     "Couldn't print to {printer} ({error}). Open Print to switch to Print as image for this printer.",
                     &[("printer", printer), ("error", &e)],
@@ -654,7 +656,7 @@ impl PdfCraftApp {
     #[cfg(target_arch = "wasm32")]
     fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        self.report_print_job(&printer, Ok(msg));
+        self.report_print_job(0, &printer, Ok(msg));
         Ok(PrintStart::Sent)
     }
 
