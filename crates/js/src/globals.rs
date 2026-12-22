@@ -249,9 +249,12 @@ pub(crate) fn menu_item(name: &str) -> Option<Request> {
 }
 
 /// `app.execMenuItem(name)`: queues the request [`menu_item`] gives for the name (Save opens
-/// Save As too); an unknown name does nothing.
+/// Save As too). ActualSize uses the same live zoom setter as Doc.zoom.
 fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let item = text(&arg(args, 0), ctx)?;
+    if item == "ActualSize" {
+        return zoom_set(&JsValue::undefined(), &[JsValue::from(100.0)], ctx);
+    }
     if let Some(r) = menu_item(&item) {
         host(ctx)?.borrow_mut().request(r);
     }
