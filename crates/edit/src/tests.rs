@@ -11699,7 +11699,7 @@ fn subset_indic_font_without_legacy_name_keeps_logical_text() {
 /// conjunct glyphs each map to the text they stand for (#2509).
 ///
 /// Devanagari: A ब, B ि, C ढ़, D य, E ा, F क, G त, H ध, I म, J र् (reph), K क्ष, L ी, M द, N न,
-/// O त् (half form), P क्त, Q ् (virama), R र; from a range, S क ऻ and T क़.
+/// O त् (half form), P क्त, Q ् (virama), R र, and the comma ।; from a range, S क ऻ and T क़.
 /// Gujarati: a ક, b િ, c ત, d ા, e બ, f ધ, g મ, h ર્ (reph), i ક્ષ.
 fn shaped_indic_page(base_font: &str, content: &str) -> Document {
     let [font, cmap] = shaped_indic_font(base_font, 6);
@@ -11717,7 +11717,7 @@ fn shaped_indic_page(base_font: &str, content: &str) -> Document {
 fn shaped_indic_font(base_font: &str, to_unicode: usize) -> [String; 2] {
     let map: [(u8, &str); 29] = [
         (b' ', " "),
-        (b',', ","),
+        (b',', "\u{0964}"),
         (b'A', "\u{092C}"),
         (b'B', "\u{093F}"),
         (b'C', "\u{0922}\u{093C}"),
@@ -11967,10 +11967,10 @@ fn a_joined_line_keeps_each_fonts_own_order() {
         assert_eq!(lines, [badhiya, din]);
     }
 
-    // F1 draws only the comma of a word in F2: that shows nothing about F1.
+    // F1 draws only the danda (।) of a word in F2: that shows nothing about F1.
     let doc = page("BT /F2 12 Tf 40 500 Td (BFGEA) Tj /F1 12 Tf (,) Tj ET BT /F1 12 Tf 40 400 Td (MBN) Tj ET");
     for lines in read(&doc) {
-        assert_eq!(lines, [format!("{kitab},").as_str(), din]);
+        assert_eq!(lines, [format!("{kitab}\u{0964}").as_str(), din]);
     }
 
     // One word in two fonts, and F2's own line that shows nothing by itself.

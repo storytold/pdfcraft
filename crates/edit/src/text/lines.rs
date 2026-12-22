@@ -645,6 +645,9 @@ impl RunFont {
 /// The words of `text`, each with the whitespace after it and the fonts its Indic letters are drawn
 /// in (not a font that only draws its punctuation).
 fn words_and_fonts<'a>(text: &'a str, fonts: &'a [RunFont]) -> impl Iterator<Item = (&'a str, &'a str, Vec<&'a Option<FontId>>)> {
+    // Vowel signs are alphabetic, nuktas and viramas aren't; dandas and digits are no letters.
+    let letter =
+        |c: char| matches!(c, '\u{0900}'..='\u{0D7F}') && (c.is_alphabetic() || crate::indic::is_indic_nukta(c) || crate::indic::is_indic_virama(c));
     let mut at = 0;
     text.split_inclusive(char::is_whitespace).map(move |piece| {
         let (word, gap) = piece.split_at(piece.trim_end().len());
@@ -656,7 +659,7 @@ fn words_and_fonts<'a>(text: &'a str, fonts: &'a [RunFont]) -> impl Iterator<Ite
             let run = fonts.get(i)?;
             let run_end = fonts.get(i + 1).map_or(end, |next| next.start.min(end));
             let drawn = text.get(run.start.max(start)..run_end)?;
-            drawn.chars().any(|c| matches!(c, '\u{0900}'..='\u{0D7F}')).then_some(&run.font)
+            drawn.chars().any(letter).then_some(&run.font)
         });
         (word, gap, used.collect())
     })
