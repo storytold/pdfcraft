@@ -8384,3 +8384,30 @@ branches pushed to the fork; `#9753`/`#9770` MERGEABLE.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
 the local page-room slice 1.37–1.43 is closed.
+
+## Acceptance refresh against truth `4714bf0d69` (2026-12-22)
+
+Re-checked `docs/collab/acceptance.md` and `TASK.md` §1–8, criteria 1–11 and §9
+against truth `collab/integration` `4714bf0d69` = upstream-ready
+`feat/collab-adapter-projection` `46fd6d15c9` (trees `ec47c3241e`, code
+`2af2262620`/`3e0c6f2ced`, 0 behind `origin/main` `088fc25146`). All clauses
+remain covered by named tests; the `e7dd8d92c4`/`2af2262620` room-save
+wall-clock helper added 20 lines at the top of
+`crates/collab-adapter/src/tests.rs`, so all 88 test-line citations were shifted
+by 20 to the truth tree. PR `#9753`/`#9770` OPEN and mergeable (`mergeable=true`,
+`mergeable_state=unstable` via the API on 2026-12-22; `#9753` head tree equals
+the truth tree). `.github` (fork base), `Cargo.toml`/`Cargo.lock` and pins
+(upstream `3d597d24`, `craft-live` `83724dbd`, `craft-crdt` `c87184c6`) are
+untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `3e0c6f2ced`/`2af2262620`: `cargo xtask ci`
+10/11 — fmt, pdf-deps, cli-no-default-features, test, i18n-report, layers 41,
+wasm (33 crates), license-check, deny and parity green; nextest 11216 run,
+11216 passed (8 slow), 33 skipped, 0 failed; the one red is the known host-env
+upstream `crates/render` `src/text/layout.rs:291` clippy under stable 1.99.x
+(identical in `origin/main`). Both docs commits pushed to the fork;
+`#9753`/`#9770` MERGEABLE.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
