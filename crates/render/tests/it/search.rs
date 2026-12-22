@@ -726,6 +726,33 @@ fn a_selected_cjk_phrase_refinds_its_glyphs_only_joining_actual_wraps() {
     }
 }
 
+/// The word gap before a separate variation selector is a space in the search text even
+/// though the selector is not a base character of its own.
+#[test]
+fn selecting_across_a_word_gap_before_a_selector_keeps_the_next_line_separate() {
+    for selector in ["\u{FE00}", "\u{E0100}"] {
+        let text = laid_out(&[(10.0, 10.0, "ABCD葛"), (65.0, 10.0, selector), (10.0, 25.0, "飾区")], 10.0);
+        assert!(text.space_before[5]);
+        for (range, left) in [(0..8, format!("ABCD葛 {selector}")), (5..8, selector.to_string())] {
+            let query = text.text_for_find_above(range.clone(), f32::INFINITY);
+            assert_eq!(query, format!("{left} 飾区"));
+            assert_eq!(text.find(&query), vec![range]);
+        }
+    }
+}
+
+/// A selector on a line of its own can inherit the base of a preceding soft-hyphen wrap.
+#[test]
+fn a_selected_selector_only_line_carries_a_soft_wrapped_base() {
+    let text = laid_out(&[(10.0, 10.0, "葛\u{AD}"), (10.0, 25.0, "\u{E0100}"), (10.0, 40.0, "飾")], 10.0);
+    assert_eq!(text.text_of(0..4), "葛\u{AD}\n\u{E0100}\n飾");
+    for (range, expected) in [(0..4, "葛\u{AD}\u{E0100}飾"), (2..4, "\u{E0100}飾")] {
+        let query = text.text_for_find_above(range.clone(), f32::INFINITY);
+        assert_eq!(query, expected);
+        assert_eq!(text.find(&query), vec![range]);
+    }
+}
+
 /// A wrapped line is near the one before: a block far down the page keeps its word break.
 #[test]
 fn a_line_end_does_not_join_a_block_far_below() {

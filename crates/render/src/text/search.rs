@@ -176,19 +176,29 @@ fn divides(page: &PageText, texts: &[String], i: usize) -> bool {
         && texts.get(next).and_then(|t| t.chars().find(|&c| !is_invisible(c))).is_some_and(char::is_alphabetic)
 }
 
-/// A soft hyphen marks a divided word (ISO 32000-2 §14.8.2.3). Chinese and Japanese lines
-/// can also run on without a space, but only where the positions show an actual wrap.
-fn line_runs_on(page: &PageText, i: usize, last_base: Option<char>) -> bool {
-    last_on_line_before(page, i, |c| c == '\u{AD}' || !is_invisible(c)) == Some('\u{AD}')
-        || (last_base.is_some_and(unspaced) && first_visible(page, i).is_some_and(unspaced) && wraps(page, i))
+/// Whether this physical line break is a divided word or a wrapped CJK line. Keep the base
+/// lazy: a soft hyphen runs on regardless of the character before it.
+fn line_runs_on(page: &PageText, i: usize, last_base: impl FnOnce() -> Option<char>) -> bool {
+    last_kept(page, i) == Some('\u{AD}') || (last_base().is_some_and(unspaced) && first_visible(page, i).is_some_and(unspaced) && wraps(page, i))
 }
 
-/// The search gap at a physical line break of the selection. A trailing variation selector
-/// picks the preceding glyph; it stays in the query but does not decide whether the lines join.
+/// For a selected line end, recover the base the page search has seen, even if the selection
+/// starts on a variation selector. Selectors and invisible glyphs don't replace the base but
+/// an inferred word gap before them does. A line of only those glyphs cannot start a CJK wrap;
+/// it carries the preceding base only across a soft hyphen.
 pub(super) fn selection_line_gap(page: &PageText, i: usize) -> bool {
-    // The selection may start on the selector itself, with its base outside the selection.
-    let base = last_on_line_before(page, i, |c| !is_invisible(c) && !is_variation_selector(c));
-    page.space_before.get(i) == Some(&true) || !line_runs_on(page, i, base)
+    page.space_before.get(i) == Some(&true)
+        || !line_runs_on(page, i, || {
+            for k in (0..i).rev() {
+                if let Some(c) = page.glyphs.get(k)?.text.chars().rev().find(|&c| !is_invisible(c) && !is_variation_selector(c)) {
+                    return Some(c);
+                }
+                if page.space_before.get(k) == Some(&true) || (breaks_before(page, k) && last_kept(page, k) != Some('\u{AD}')) {
+                    return Some(' ');
+                }
+            }
+            None
+        })
 }
 
 /// The page's characters in one `reading`, each with the glyph it came from, and whether a
@@ -206,7 +216,7 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
         let line_break = breaks_before(page, i);
         // A visible hyphen between letters joins its lines only in the corresponding readings.
         let after_divide = reading != Hyphen::Written && i.checked_sub(1).and_then(|p| divided.get(p)).copied().unwrap_or(false);
-        let gap = page.space_before.get(i).copied().unwrap_or(false) || (line_break && !(after_divide || line_runs_on(page, i, last_base)));
+        let gap = page.space_before.get(i).copied().unwrap_or(false) || (line_break && !(after_divide || line_runs_on(page, i, || last_base)));
         if i > 0 && gap && chars.last().is_some_and(|c| c.0 != ' ') {
             chars.push((' ', i));
             last_base = Some(' ');
@@ -306,9 +316,10 @@ fn is_variation_selector(c: char) -> bool {
     matches!(c as u32, 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
 }
 
-/// The last character to keep on the line that glyph `i - 1` ends. Looks no further back
-/// than the start of that line.
-fn last_on_line_before(page: &PageText, i: usize, keep: impl Fn(char) -> bool) -> Option<char> {
+/// The last character before glyph `i` on the line that glyph `i - 1` ends, other than the
+/// invisible characters find skips; a soft hyphen counts, since it marks a divided word. Looks
+/// back no further than that line's start, so each line is read once.
+fn last_kept(page: &PageText, i: usize) -> Option<char> {
     let end = i.checked_sub(1)?;
     let line = page.line_of.get(end)?;
     (0..=end)
@@ -316,7 +327,7 @@ fn last_on_line_before(page: &PageText, i: usize, keep: impl Fn(char) -> bool) -
         .take_while(|&k| page.line_of.get(k) == Some(line))
         .filter_map(|k| page.glyphs.get(k))
         .flat_map(|g| g.text.chars().rev())
-        .find(|&c| keep(c))
+        .find(|&c| c == '\u{AD}' || !is_invisible(c))
 }
 
 /// Whether `c` is set solid, with no spaces between words, in text that a line break may divide
