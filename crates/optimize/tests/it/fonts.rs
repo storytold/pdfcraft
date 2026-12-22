@@ -309,10 +309,20 @@ fn a_descendant_written_in_its_type_0_font_counts() {
 
 #[test]
 fn a_to_unicode_no_reader_uses_counts_as_none() {
-    for map in [Object::Null, Object::name("Identity-H")] {
+    let mut damaged = Stream::flate(Dict::new(), b"1 beginbfchar <41> <0041> endbfchar");
+    damaged.raw = damaged.raw[..damaged.raw.len() / 2].to_vec().into();
+    let maps = [
+        Object::Null,
+        Object::name("Identity-H"),
+        Object::Stream(Stream::flate(Dict::new(), b"")),
+        Object::Stream(Stream::flate(Dict::new(), b"begincmap endcmap")),
+        Object::Stream(damaged),
+    ];
+    for map in maps {
         let (doc, file) = document(|doc, file| {
             let f = truetype(doc, file, false);
-            doc.update_dict(f, |d| d.set(b"ToUnicode".to_vec(), map.clone())).unwrap();
+            let entry = if let Object::Stream(_) = &map { Object::Ref(doc.add(map.clone())) } else { map.clone() };
+            doc.update_dict(f, |d| d.set(b"ToUnicode".to_vec(), entry)).unwrap();
             vec![f]
         });
         assert!(!trims_the_maps(doc, file), "{map:?}");

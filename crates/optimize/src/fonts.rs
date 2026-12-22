@@ -18,6 +18,9 @@ use crate::{OptimizeError, Report, Settings, Stage};
 /// The largest font program read: well past any real font (a full CJK face is about 20 MB).
 const MAX_FONT_BYTES: usize = 64 * 1024 * 1024;
 
+/// The largest `/ToUnicode` map read, as `pdfcraft_fonts` reads them.
+const MAX_MAP_BYTES: usize = 16 * 1024 * 1024;
+
 /// Slim the embedded TrueType fonts of `doc` when `settings` ask for it, counting them in `report`.
 pub(crate) fn run(
     doc: &mut Document,
@@ -117,11 +120,14 @@ fn each_dict(obj: &Object, f: &mut impl FnMut(&Dict, bool)) {
     }
 }
 
-/// Whether `font` has a `/ToUnicode` readers use: a stream, or, for a composite font, one of the
-/// identity names (as `pdfcraft_fonts` reads them).
+/// Whether `font` has a `/ToUnicode` readers use: a stream that decodes and maps something, or, for
+/// a composite font, one of the identity names (as `pdfcraft_fonts` reads them).
 fn has_map(doc: &Document, font: &Dict, composite: bool) -> bool {
     match font.get(b"ToUnicode").map(|t| doc.resolve(t)).as_deref() {
-        Some(Object::Stream(_)) => true,
+        Some(Object::Stream(s)) => doc
+            .with_direct_parms(s)
+            .decoded_strict_within(MAX_MAP_BYTES)
+            .is_ok_and(|map| [&b"beginbfchar"[..], b"beginbfrange"].iter().any(|op| map.windows(op.len()).any(|w| w == *op))),
         Some(Object::Name(n)) => composite && matches!(n.as_slice(), b"Identity-H" | b"Identity-V"),
         _ => false,
     }

@@ -86,7 +86,7 @@ fn sfnt_version(data: &[u8]) -> Option<u32> {
     (v == 0x0001_0000 || v == u32::from_be_bytes(*b"true")).then_some(v)
 }
 
-/// The tables of `data` by tag, each within the file and apart from the others, so together no longer
+/// The tables of `data` by tag, each within the file, past its directory and apart from the others, so together no longer
 /// than it; `None` for anything malformed, a tag twice among them.
 fn read_tables(data: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
     sfnt_version(data)?;
@@ -95,7 +95,8 @@ fn read_tables(data: &[u8]) -> Option<BTreeMap<[u8; 4], &[u8]>> {
         return None;
     }
     let mut tables = BTreeMap::new();
-    let mut ranges = Vec::with_capacity(n);
+    let mut ranges = Vec::with_capacity(n.checked_add(1)?);
+    ranges.push((0, 12usize.checked_add(n.checked_mul(16)?)?));
     for i in 0..n {
         let rec = 12usize.checked_add(i.checked_mul(16)?)?;
         let tag: [u8; 4] = data.get(rec..rec.checked_add(4)?)?.try_into().ok()?;
@@ -604,6 +605,13 @@ mod tests {
         for at in [at, at + 200] {
             f[12 + 16 + 8..12 + 16 + 12].copy_from_slice(&at.to_be_bytes());
             assert_eq!(slim(&f, false), None);
+        }
+        // Then the file's own header and directory.
+        for at in [0u32, 12 + 3 * 16 - 1] {
+            let mut f = font(&[(b"GSUB", vec![7; 400]), (b"head", vec![0; 54]), (b"prep", vec![1; 4])]);
+            assert!(slim(&f, false).is_some());
+            f[12 + 2 * 16 + 8..12 + 2 * 16 + 12].copy_from_slice(&at.to_be_bytes());
+            assert_eq!(slim(&f, false), None, "a table at {at}");
         }
     }
 
