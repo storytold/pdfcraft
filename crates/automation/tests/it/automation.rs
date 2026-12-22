@@ -6851,7 +6851,14 @@ fn rotating_a_field_through_tools() {
     assert!(turned.iter().zip(&before).all(|(t, b)| (t - b).abs() < 0.2), "the field moved: {before:?} -> {turned:?}");
     assert_eq!(ok(&mut a, "edit_undo", json!({ "doc": doc }))["undone"], "Change field properties");
     let (rot, back) = rect_of(&mut a);
-    assert_eq!((rot, back), (0, before));
+    assert_eq!((rot, back), (0, before.clone()));
+    let scripted = ok(&mut a, "js_run", json!({"doc":doc,"script":"var f=getField('City'); f.rotation=270; f.rotation;"}));
+    assert!(scripted["error"].is_null(), "{scripted}");
+    assert_eq!(scripted["result"], "270");
+    let (rot, after) = rect_of(&mut a);
+    assert_eq!((rot, after), (270, before.clone()));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(rect_of(&mut a), (0, before));
 }
 
 /// A table of text fields through the tool: laid out from the top of the page as displayed, named

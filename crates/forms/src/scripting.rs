@@ -52,6 +52,8 @@ pub struct FieldChange {
     pub text_color: Option<Vec<String>>,
     pub fill_color: Option<Vec<String>>,
     pub rect: Option<[f64; 4]>,
+    /// Counterclockwise appearance rotation for all widgets of the field.
+    pub rotation: Option<i64>,
     pub stroke_color: Option<Vec<String>>,
     pub text_size: Option<f64>,
     pub line_width: Option<f64>,
@@ -372,7 +374,7 @@ pub(crate) fn apply_changes(
                 .transpose()?,
             ..Default::default()
         };
-        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() || c.rotation.is_some() {
             crate::author::set_props_object(
                 doc,
                 &c.name,
@@ -381,6 +383,7 @@ pub(crate) fn apply_changes(
                     appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
                     font_size: c.text_size,
                     tooltip: c.user_name.clone(),
+                    rotation_all: c.rotation,
                     ..Default::default()
                 },
             )?;

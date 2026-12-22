@@ -174,9 +174,7 @@ fn set_props_target(doc: &mut Document, name: &str, object: Option<ObjRef>, prop
         return invalid("give a field caption or a widget caption, not both");
     }
     // Validated before anything is written, so a refused rotation leaves the document unchanged.
-    if let Some(rotation) = props.rotation {
-        check_rotation(&f, name, rotation)?;
-    }
+    check_rotation(&f, name, props)?;
     // A locked field only takes unlocking (Acrobat greys its properties out).
     if f.locked() && props.locked != Some(false) && *props != (FieldProps { locked: props.locked, ..FieldProps::default() }) {
         return invalid(format!("{name} is locked: unlock it first"));
@@ -565,15 +563,37 @@ fn scroll_list(doc: &mut Document, field: ObjRef, list_picked: Option<(Vec<usize
     Ok(())
 }
 
-/// Whether `set_props` can turn widget `wi` of `f` to `rot`: 0, 90, 180 or 270 degrees, of a
-/// widget the field has.
-fn check_rotation(f: &Field, name: &str, (wi, rot): (usize, i64)) -> Result<(), FormError> {
+/// Validate a rotation of one widget or all widgets before editing the field.
+fn check_rotation(f: &Field, name: &str, props: &FieldProps) -> Result<(), FormError> {
+    if props.rotation.is_some() && props.rotation_all.is_some() {
+        return invalid("give a field rotation or a widget rotation, not both");
+    }
+    let Some((wi, rot)) = props.rotation.or(props.rotation_all.map(|rotation| (0, rotation))) else { return Ok(()) };
     if !matches!(rot, 0 | 90 | 180 | 270) {
         return invalid("rotation must be 0, 90, 180 or 270 degrees");
     }
     if f.widgets.get(wi).is_none() {
         return invalid(format!("{name} has no widget {}", wi.saturating_add(1)));
     }
+    Ok(())
+}
+
+/// Change only the rotation entry, keeping other appearance characteristics and leaving shared
+/// `/MK` dictionaries of outside widgets alone.
+fn set_widget_rotation(doc: &mut Document, widget: ObjRef, rotation: i64) -> Result<(), FormError> {
+    let mut mk = doc.get(widget).as_dict().and_then(|d| d.get(b"MK").map(|m| doc.resolve(m).as_dict().cloned())).flatten().unwrap_or_default();
+    if rotation == 0 {
+        mk.remove(b"R");
+    } else {
+        mk.set(b"R".to_vec(), Object::Int(rotation));
+    }
+    doc.update_dict(widget, |d| {
+        if mk.is_empty() {
+            d.remove(b"MK");
+        } else {
+            d.set(b"MK".to_vec(), Object::Dict(mk));
+        }
+    })?;
     Ok(())
 }
 
@@ -593,22 +613,14 @@ fn apply_late_widget_props(doc: &mut Document, f: &Field, props: &FieldProps, ne
     }
     // Only `/MK /R` changes: the widget stays where it is on the page, and the redraw below lays
     // its content out along the turned direction inside the same rectangle.
-    if let Some((wi, rot)) = props.rotation
+    if let Some(rotation) = props.rotation_all {
+        for w in &f.widgets {
+            set_widget_rotation(doc, w.obj, rotation)?;
+        }
+    } else if let Some((wi, rotation)) = props.rotation
         && let Some(w) = f.widgets.get(wi)
     {
-        let mut mk = doc.get(w.obj).as_dict().and_then(|d| d.get(b"MK").map(|m| doc.resolve(m).as_dict().cloned())).flatten().unwrap_or_default();
-        if rot == 0 {
-            mk.remove(b"R");
-        } else {
-            mk.set(b"R".to_vec(), Object::Int(rot));
-        }
-        doc.update_dict(w.obj, |d| {
-            if mk.is_empty() {
-                d.remove(b"MK");
-            } else {
-                d.set(b"MK".to_vec(), Object::Dict(mk));
-            }
-        })?;
+        set_widget_rotation(doc, w.obj, rotation)?;
     }
     if let Some((wi, caption)) = &props.caption
         && let Some(w) = f.widgets.get(*wi)

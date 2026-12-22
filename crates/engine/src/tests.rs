@@ -7630,6 +7630,103 @@ fn form_javascript_validates_calculates_and_formats() {
 }
 
 #[test]
+fn javascript_field_rotation_updates_all_widgets_and_their_appearances() {
+    let (mut original, original_id) = session_with(2);
+    original
+        .apply(
+            original_id,
+            Edit::AddField { page: 0, rect: [20.0, 40.0, 120.0, 66.0], kind: NewField::Text { multiline: false }, name: Some("amount".into()) },
+        )
+        .unwrap();
+    original.apply(original_id, Edit::SetFieldValue { name: "amount".into(), value: FieldValue::Text("42".into()) }).unwrap();
+    original.apply(original_id, Edit::DuplicateField { name: "amount".into(), pages: vec![1] }).unwrap();
+    original
+        .apply(
+            original_id,
+            Edit::SetFieldProps { name: "amount".into(), props: Box::new(FieldProps { rotation: Some((0, 90)), ..Default::default() }) },
+        )
+        .unwrap();
+    let mut s = Session::new();
+    let id = s.open("mixed.pdf", None, original.save_bytes(original_id).unwrap(), None).unwrap();
+    let widgets = |s: &Session, id: DocId| s.get(id).unwrap().form.iter().find(|f| f.name == "amount").unwrap().widgets.clone();
+    let rotations = |s: &Session, id| widgets(s, id).iter().map(|w| w.rotation).collect::<Vec<_>>();
+    let before = widgets(&s, id);
+    assert_eq!(rotations(&s, id), [90, 0]);
+    let out = s.run_javascript(id, "var f=getField('amount'); var old=f.rotation; f.rotation=90; old+'/'+f.rotation;", None).unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("90/90"));
+    assert_eq!(rotations(&s, id), [90, 90], "an assignment equal to the first widget still rotates the second");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Run JavaScript"));
+    s.undo(id).unwrap();
+    assert_eq!(rotations(&s, id), [90, 0]);
+    s.redo(id).unwrap();
+    let out = s.run_javascript(id, "var f=getField('amount'); f.rotation=270; f.rotation;", None).unwrap();
+    assert_eq!(out.result.as_deref(), Some("270"));
+    let bytes = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(Arc::clone(&bytes)).unwrap();
+    let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == "amount").unwrap();
+    assert_eq!(field.value, ["42"]);
+    for (widget, old) in field.widgets.iter().zip(&before) {
+        assert_eq!(widget.rotation, 270);
+        assert_eq!(widget.rect, old.rect, "rotation changes content, not field placement");
+        let object = cos.get(widget.obj);
+        let ap = cos.resolve(object.as_dict().unwrap().get(b"AP").unwrap());
+        let normal = cos.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+        let pdfcraft_cos::Object::Stream(stream) = &*normal else { panic!("missing widget appearance") };
+        let bbox = stream.dict.get(b"BBox").unwrap().as_array().unwrap();
+        assert!(bbox[2].as_f64().unwrap() < bbox[3].as_f64().unwrap(), "turning a wide widget uses a tall appearance box");
+        let matrix = stream.dict.get(b"Matrix").unwrap().as_array().unwrap();
+        assert!(matrix[1].as_f64().unwrap() < 0.0 && matrix[2].as_f64().unwrap() > 0.0, "270° matrix {matrix:?}");
+    }
+    let reopened = s.open("roundtrip.pdf", None, bytes, None).unwrap();
+    assert_eq!(rotations(&s, reopened), [270, 270]);
+    let invalid = s
+        .run_javascript(
+            id,
+            "var f=getField('amount'), n=0; for(var v of [-90,45,90.5,Infinity,NaN]) { try { f.rotation=v; } catch(e) { n++; } } n;",
+            None,
+        )
+        .unwrap();
+    assert_eq!(invalid.result.as_deref(), Some("5"));
+    assert_eq!(rotations(&s, id), [270, 270]);
+    s.run_javascript(id, "getField('amount').rotation=0;", None).unwrap();
+    assert_eq!(rotations(&s, id), [0, 0]);
+}
+
+#[test]
+fn javascript_field_rotation_in_validation_and_console_permissions() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(id, Edit::SetFieldScript { name: "price".into(), event: "validate".into(), script: Some("getField('qty').rotation=180;".into()) })
+        .unwrap();
+    let rotation = |s: &Session, id: DocId| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().widgets[0].rotation;
+    s.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("17".into()) }).unwrap();
+    assert_eq!(rotation(&s, id), 180);
+    s.undo(id).unwrap();
+    assert_eq!(rotation(&s, id), 0);
+
+    let mut protected = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
+    protected
+        .set_encryption(&pdfcraft_cos::NewEncryption {
+            algorithm: pdfcraft_cos::Algorithm::Aes256,
+            user_password: "",
+            owner_password: "owner",
+            permissions: -1 ^ 0b1000,
+            encrypt_metadata: true,
+            seed: [7; 32],
+        })
+        .unwrap();
+    let restricted = s.open("fill-only.pdf", None, Arc::new(pdfcraft_cos::write_full(&protected, &Default::default()).unwrap()), None).unwrap();
+    assert!(s.get(restricted).unwrap().allows_form_filling() && !s.get(restricted).unwrap().allows_modification());
+    assert_eq!(
+        s.run_javascript(restricted, "getField('qty').rotation=90;", None).map(|_| ()),
+        Err(EditError::NotPermitted("changes to the document"))
+    );
+    assert_eq!(rotation(&s, restricted), 0);
+    assert!(!s.get(restricted).unwrap().dirty);
+}
+
+#[test]
 fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_properties() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

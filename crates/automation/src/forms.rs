@@ -741,6 +741,7 @@ impl Automation {
                     out
                 }
             },
+            rotation_all: None,
             rotation: match a.opt_int("rotation")? {
                 None => None,
                 Some(r @ (0 | 90 | 180 | 270)) => Some((0, r)),

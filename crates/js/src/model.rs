@@ -63,6 +63,11 @@ pub struct FieldState {
     /// A setter ran, even if its text equals widget 0: other widgets may differ.
     pub caption_written: bool,
     pub rect: Option<[f64; 4]>,
+    /// Appearance rotation of the first widget, independent of the page rotation.
+    pub widget_rotation: Option<i64>,
+    /// An equal assignment must still reach other widgets when their rotations differ.
+    pub rotation_mixed: bool,
+    pub rotation_written: bool,
     pub page_rotation: i64,
     pub page_crop: [f64; 4],
     pub stroke_color: Option<std::sync::Arc<[String]>>,
@@ -102,6 +107,9 @@ impl FieldState {
             caption: None,
             caption_written: false,
             rect: None,
+            widget_rotation: None,
+            rotation_mixed: false,
+            rotation_written: false,
             page_rotation: 0,
             page_crop: [0.0; 4],
             stroke_color: None,
