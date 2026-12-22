@@ -598,6 +598,27 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
     }
+    // Older forms read text metadata directly on the Doc. The Doc is also the
+    // script global, so an assignment must still be able to define a local override.
+    for key in ["title", "author", "subject", "keywords", "creator", "producer"] {
+        let getter = function(
+            ctx,
+            NativeFunction::from_copy_closure(move |_, _, c| {
+                let shared = host(c)?;
+                let h = shared.borrow();
+                Ok(h.doc.info.iter().rev().find(|(name, _)| name.eq_ignore_ascii_case(key)).map_or_else(JsValue::undefined, |(_, value)| s(value)))
+            }),
+        );
+        let setter = function(
+            ctx,
+            NativeFunction::from_copy_closure(move |receiver, args, c| {
+                let target = receiver.as_object().ok_or_else(|| error("document text property needs an object"))?;
+                target.create_data_property_or_throw(JsString::from(key), arg(args, 0), c)?;
+                Ok(JsValue::undefined())
+            }),
+        );
+        global.define_property_or_throw(JsString::from(key), PropertyDescriptor::builder().get(getter).set(setter).configurable(true), ctx)?;
+    }
     // `this.templates`: every page template, as Template objects (#1429).
     let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
     let templates: Vec<JsValue> = names.iter().map(|n| template_object(ctx, n).into()).collect();
