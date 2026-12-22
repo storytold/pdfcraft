@@ -283,6 +283,7 @@ pub(crate) fn run_in_context(
         current_event: JsValue::undefined(),
         reset_calls: setup.reset_calls,
         reset_limit_exceeded: false,
+        document_script_writes: 0,
         kept: 0,
         retained: 0,
         dropped: 0,

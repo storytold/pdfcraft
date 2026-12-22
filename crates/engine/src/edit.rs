@@ -504,6 +504,10 @@ pub enum Edit {
         name: String,
         script: Option<String>,
     },
+    /// Add or replace named document JavaScripts together, from a single script invocation.
+    SetDocumentScripts {
+        scripts: Vec<(String, String)>,
+    },
     /// Field Properties ▸ a custom script: set or remove field `name`'s JavaScript for `event`
     /// (keystroke, format, validate, calculate or mouse_up).
     SetFieldScript {

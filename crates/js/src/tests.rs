@@ -618,6 +618,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         current_event: JsValue::undefined(),
         reset_calls: 0,
         reset_limit_exceeded: false,
+        document_script_writes: 0,
         kept: 0,
         retained: 0,
         dropped: 0,

@@ -218,8 +218,12 @@ impl PdfCraftApp {
                 Request::Highlight(on) => self.script_highlight(id, on),
                 Request::Focus(name) => self.focus_script_field(id, view, &name, None),
                 Request::FocusField { name, object_id } => self.focus_script_field(id, view, &name, Some(object_id)),
-                // The engine applies these with the script's other changes (resets, templates).
-                Request::Beep | Request::Reset(_) | Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => {}
+                // The engine applies these with the script's other changes (resets, templates, document scripts).
+                Request::Beep
+                | Request::Reset(_)
+                | Request::SpawnTemplate { .. }
+                | Request::SetTemplateHidden { .. }
+                | Request::AddDocumentScript { .. } => {}
             }
         }
         self.show_script_messages(alerts);

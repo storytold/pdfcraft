@@ -60,6 +60,24 @@ fn value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn console_adds_a_document_script_for_the_next_run() {
+    let mut h = harness();
+    assert!(h.execute("tools.js_console"));
+    h.run_steps(2);
+    h.state_mut().js_console.input = "this.addScript('greetingHelper', 'function greetingHelper() { return 23; }');".into();
+    h.get_by_label("Run").click();
+    h.run_steps(3);
+    let app = h.state();
+    let id = app.active_ids().unwrap().1;
+    assert!(app.session.get(id).unwrap().document_scripts().iter().any(|(name, _)| name == "greetingHelper"));
+    h.state_mut().js_console.input = "greetingHelper()".into();
+    h.run_steps(2);
+    h.get_by_label("Run").click();
+    h.run_steps(3);
+    assert!(h.state().js_console.log.contains(&"23".to_string()));
+}
+
+#[test]
 fn console_runs_scripts_against_the_document() {
     let mut h = harness();
     assert!(h.execute("tools.js_console"));
