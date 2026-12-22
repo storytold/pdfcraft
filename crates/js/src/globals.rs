@@ -300,6 +300,32 @@ fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     Ok(JsArray::from_iter(rotated.into_iter().map(JsValue::from), ctx).into())
 }
 
+/// Return the displayed label for a 0-based page, defaulting to page 0.
+fn get_page_label(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let v = arg(args, 0);
+    let page = if v.is_undefined() {
+        0
+    } else {
+        if !v.is_number() {
+            return Err(error("getPageLabel page must be a non-negative in-range integer"));
+        }
+        let number = v.to_number(ctx)?;
+        if !number.is_finite() || number < 0.0 || number.fract() != 0.0 || number >= usize::MAX as f64 {
+            return Err(error("getPageLabel page must be a non-negative in-range integer"));
+        }
+        number as usize
+    };
+    let h = host(ctx)?.borrow();
+    if page >= h.doc.num_pages {
+        return Err(error("getPageLabel page is outside the document"));
+    }
+    let label = match &h.doc.page_labels {
+        Some(source) => source.label(page).map_err(|why| error(format!("getPageLabel: {why}")))?,
+        None => (page + 1).to_string(),
+    };
+    Ok(s(&label))
+}
+
 /// Write a bounded line to the script console.
 fn println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let m = text_line(&arg(args, 0), ctx)?;
@@ -545,7 +571,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -554,6 +580,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
+        ("getPageLabel", 1, NativeFunction::from_fn_ptr(get_page_label)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
