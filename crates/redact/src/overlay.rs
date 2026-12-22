@@ -2,6 +2,8 @@
 
 use std::borrow::Cow;
 
+use pdfcraft_content::Matrix;
+
 use super::{Mark, RedactError};
 
 /// Shared by every selected page, including fills, text and PDF operators.
@@ -42,7 +44,9 @@ fn repeat_line(text: &str, across: f64, down: f64, remaining: usize) -> Result<(
     Ok((line, down))
 }
 
-pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>, RedactError> {
+/// The boxes and overlay text of one page's `marks`. `rotation` is that page's `/Rotate`: the text
+/// is laid out in each box as displayed, so it reads upright.
+pub(super) fn content(marks: &[&Mark], rotation: i64, remaining: &mut usize) -> Result<Vec<u8>, RedactError> {
     let n = |v: f64| {
         let s = format!("{:.3}", v);
         s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -81,7 +85,11 @@ pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>,
         let width = move |s: &str, size: f64| face.text_width(s, size);
         let [cr, cg, cb] = look.color.map(|v| v.clamp(0.0, 1.0));
         for r in &m.rects {
-            let (w, h) = (r[2] - r[0], r[3] - r[1]);
+            // From the box as displayed, its origin at the bottom left, to user space.
+            let shown = Matrix(pdfcraft_model::view_matrix_for(rotation, *r));
+            let [a, b, c2, d, ..] = shown.0.map(n);
+            let (bw, bh) = (r[2] - r[0], r[3] - r[1]);
+            let (w, h) = if rotation % 180 == 0 { (bw, bh) } else { (bh, bw) };
             let mut size = if look.size > 0.0 { look.size } else { (h * 0.7).min(12.0) };
             let tw = width(&m.overlay, size);
             if look.size <= 0.0 && tw > w - 2.0 && tw > 0.0 {
@@ -106,18 +114,19 @@ pub(super) fn content(marks: &[&Mark], remaining: &mut usize) -> Result<Vec<u8>,
             }
             let lw = width(&line, size);
             let x = match look.align {
-                0 => r[0] + 1.0,
-                2 => r[2] - 1.0 - lw,
-                _ => r[0] + (w - lw) / 2.0,
+                0 => 1.0,
+                2 => w - 1.0 - lw,
+                _ => (w - lw) / 2.0,
             };
             let block = count as f64 * size * 1.2;
-            let mut y = r[1] + (h + block) / 2.0 - size * 0.95;
-            if !lw.is_finite() || !x.is_finite() || !y.is_finite() {
-                return Err(RedactError::OverlayLimit);
-            }
-            c.push(format!("q {} {} {} {} re W n BT {} {} {} rg /{res} {} Tf ", n(r[0]), n(r[1]), n(w), n(h), n(cr), n(cg), n(cb), n(size)))?;
+            let mut y = (h + block) / 2.0 - size * 0.95;
+            c.push(format!("q {} {} {} {} re W n BT {} {} {} rg /{res} {} Tf ", n(r[0]), n(r[1]), n(bw), n(bh), n(cr), n(cg), n(cb), n(size)))?;
             for _ in 0..count {
-                c.push(format!("1 0 0 1 {} {} Tm ", n(x), n(y)))?;
+                let (tx, ty) = shown.apply(x, y);
+                if !tx.is_finite() || !ty.is_finite() {
+                    return Err(RedactError::OverlayLimit);
+                }
+                c.push(format!("{a} {b} {c2} {d} {} {} Tm ", n(tx), n(ty)))?;
                 c.push(&encoded)?;
                 c.push(b" Tj ")?;
                 y -= size * 1.2;
