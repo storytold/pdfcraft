@@ -188,6 +188,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetDocumentScript { .. }
         | Edit::SetFieldScript { .. }
         | Edit::RemoveStandardId { .. }
+        | Edit::UnembedFonts { .. }
         | Edit::EditTextLine { .. }
         | Edit::EditTextBlock { .. }
         | Edit::PrepareText { .. }
@@ -393,6 +394,9 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// What [`Edit::UnembedFonts`] did to each font, for
+    /// [`Session::unembed_fonts`](crate::Session::unembed_fonts).
+    pub(crate) unembedded: Option<pdfcraft_optimize::unembed::Plan>,
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
@@ -452,6 +456,7 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            unembedded: None,
             permissions: None,
         }
     }
@@ -671,6 +676,26 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
         js.invalidate_calculations();
         js.invalidate_field_snapshots();
     }
+}
+
+/// Unembed fonts; an error when a name matches no font or nothing can be unembedded. The programs
+/// go only on a full rewrite, so the document asks for one.
+fn unembed_fonts(
+    doc: &mut pdfcraft_cos::Document,
+    fonts: &Option<Vec<String>>,
+    keep_subset_tag: bool,
+) -> Result<pdfcraft_optimize::unembed::Plan, EditError> {
+    let request = pdfcraft_optimize::unembed::Request { fonts: fonts.clone(), keep_subset_tag };
+    // One pass plans and edits; the caller discards the copy when this refuses.
+    let done = pdfcraft_optimize::unembed::unembed(doc, &request).map_err(|e| EditError::Invalid(e.to_string()))?;
+    if !done.unmatched.is_empty() {
+        return Err(EditError::Invalid(format!("no font is named {}", done.unmatched.join(", "))));
+    }
+    if done.unembedded() == 0 {
+        return Err(EditError::Invalid("no font can be unembedded".into()));
+    }
+    doc.require_full_save();
+    Ok(done)
 }
 
 /// Perform an edit on a working copy (the caller discards it on error).
@@ -1107,6 +1132,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_preflight::convert(doc, *level).map_err(|e| EditError::Invalid(e.to_string()))?;
         }
         Edit::RemoveStandardId { standard } => pdfcraft_organize::remove_standard_id(doc, *standard)?,
+        Edit::UnembedFonts { fonts, keep_subset_tag } => cx.unembedded = Some(unembed_fonts(doc, fonts, *keep_subset_tag)?),
         Edit::SetDocumentScript { name, script } => pdfcraft_forms::set_document_script(doc, name, script.as_deref())?,
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;

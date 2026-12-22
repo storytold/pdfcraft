@@ -18534,3 +18534,15 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+/// A dry run of Unembed fonts on a read-only document is refused as the edit is, not answered
+/// with an empty plan that reads as "nothing to do".
+#[test]
+fn planning_unembed_fonts_on_a_read_only_document_is_refused() {
+    let (mut s, id) = session_with(1);
+    let request = pdfcraft_optimize::unembed::Request::default();
+    assert!(s.get(id).expect("open").unembed_fonts_plan(&request).is_ok());
+    s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
+    let planned = s.get(id).expect("open").unembed_fonts_plan(&request);
+    assert!(matches!(planned, Err(EditError::ReadOnly(_))), "{planned:?}");
+}
