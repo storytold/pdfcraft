@@ -85,7 +85,10 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
         dark
     } else {
         let light = average(ink.get(ink.len() - count..).unwrap_or_default());
-        if luma(&light) - paper_luma >= MIN_CONTRAST { light } else { [0.0; 3] }
+        let contrast = luma(&light) - paper_luma;
+        // A reflection can brighten an otherwise faded word. Use the light sample only
+        // when it also stands out more than the existing black fallback (luma zero).
+        if contrast >= MIN_CONTRAST && contrast > paper_luma { light } else { [0.0; 3] }
     };
     Some((paper, ink))
 }
