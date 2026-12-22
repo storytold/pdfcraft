@@ -351,3 +351,20 @@ fn a_break_target_is_read_from_the_element_its_mode_is() {
     assert!((x - 0.5 * 72.0).abs() < 0.01, "fb starts the new page's first column: {x}");
     assert!(form.warnings.is_empty(), "{:?}", form.warnings);
 }
+
+/// Replacing the empty first page gives back the text its master's widgets held: two 600 KB
+/// master tooltips, one replacing the other, stay within the 1 MiB test budget.
+#[test]
+fn replacing_an_empty_page_releases_its_master_widget_text() {
+    let master = |name: &str| {
+        format!(
+            r#"<field name="{name}" x="0.1in" y="0.1in" w="1in" h="0.3in"><ui><textEdit/></ui><assist><toolTip>{}</toolTip></assist></field>"#,
+            "tip ".repeat(150_000)
+        )
+    };
+    let xml = form(&format!(r#"<subform name="b" layout="tb"><breakBefore targetType="pageArea" target="Other"/>{}</subform>"#, field("fb")), "")
+        .replace(r#"<pageArea name="Body">"#, &format!(r#"<pageArea name="Body">{}"#, master("mb")))
+        .replace(r#"<pageArea name="Other">"#, &format!(r#"<pageArea name="Other">{}"#, master("mo")));
+    let form = layout_xml(&xml).unwrap_or_else(|e| panic!("only the replacement master's text is kept: {e:?}"));
+    assert_eq!(form.pages.len(), 1, "{:?}", names(&form));
+}
