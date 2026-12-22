@@ -290,9 +290,9 @@ fn paint_outline(draw: &Draw<'_>, outline: &O, rotation: u16, at: &dyn Fn([f64; 
         Some(color) => draw.stroke(&shape, width, color),
         None => draw.stroke(&shape, width, fallback),
     };
+    let at = |point| at(outline.point_on(point, rotation));
     match outline {
-        O::Rect { rect, round, no_rotate, color } => {
-            let rect = if *no_rotate { pdfcraft_render::upright_rect(*rect, rotation) } else { *rect };
+        O::Rect { rect, round, color, .. } => {
             let r = Rect::from_two_pos(at([rect[0], rect[1]]), at([rect[2], rect[3]]));
             if *round {
                 let (c, rx, ry) = (r.center(), r.width() / 2.0, r.height() / 2.0);
@@ -303,17 +303,17 @@ fn paint_outline(draw: &Draw<'_>, outline: &O, rotation: u16, at: &dyn Fn([f64; 
                 stroke(PaintShape::Polygon(rect_corners(r)), color);
             }
         }
-        O::Line { points, color } => stroke(PaintShape::Path(points.iter().map(|p| at(*p)).collect()), color),
-        O::Poly { points, closed, color } => {
+        O::Line { points, color, .. } => stroke(PaintShape::Path(points.iter().map(|p| at(*p)).collect()), color),
+        O::Poly { points, closed, color, .. } => {
             let points = points.iter().map(|p| at(*p)).collect();
             stroke(if *closed { PaintShape::Polygon(points) } else { PaintShape::Path(points) }, color);
         }
-        O::Ink { strokes, color } => {
+        O::Ink { strokes, color, .. } => {
             for s in strokes {
                 stroke(PaintShape::Path(s.iter().map(|p| at(*p)).collect()), color);
             }
         }
-        O::Quads { quads, color } => {
+        O::Quads { quads, color, .. } => {
             for q in quads {
                 // Upper left, upper right, lower right, lower left: a closed shape in that order.
                 stroke(PaintShape::Polygon(vec![at([q[0], q[1]]), at([q[2], q[3]]), at([q[6], q[7]]), at([q[4], q[5]])]), color);

@@ -5000,7 +5000,7 @@ fn copied_comments_paste_into_another_document() {
 #[test]
 fn pasted_comment_preview_and_placement_follow_the_destination_page_rotation() {
     for (degrees, note_bounds) in
-        [(0, [20.0, 30.0, 40.0, 42.0]), (90, [20.0, 42.0, 32.0, 62.0]), (180, [0.0, 42.0, 20.0, 54.0]), (270, [8.0, 22.0, 20.0, 42.0])]
+        [(0, [20.0, 22.0, 40.0, 42.0]), (90, [20.0, 42.0, 40.0, 62.0]), (180, [0.0, 42.0, 20.0, 62.0]), (270, [0.0, 22.0, 20.0, 42.0])]
     {
         let mut h = visible_page_harness(move |app| {
             if degrees != 0 {
@@ -5023,9 +5023,11 @@ fn pasted_comment_preview_and_placement_follow_the_destination_page_rotation() {
                 [pdfcraft_engine::CommentOutline::Rect { no_rotate, .. }] if *no_rotate == (tag == "text")
             ));
 
-            let check_placement = |h: &Harness<'static, PdfCraftApp>, point: [f32; 2]| {
+            let check_placement = |h: &Harness<'static, PdfCraftApp>, before: &[Annotation], point: [f32; 2]| {
                 let annotations = comments(h);
-                let annotation = annotations.last().expect("the pasted comment");
+                assert_eq!(annotations.len(), before.len() + 1, "each paste adds one comment");
+                let annotation = annotations.iter().find(|a| !before.iter().any(|b| b.name == a.name)).expect("the newly named pasted comment");
+                assert!(annotation.name.is_some());
                 assert_eq!(annotation.no_rotate, tag == "text");
                 let [x0, y0, x1, y1] = annotation.shown_rect(page.rotation);
                 let [bx0, by0, bx1, by1] = expected_bounds.map(|v| v as f32);
@@ -5033,16 +5035,18 @@ fn pasted_comment_preview_and_placement_follow_the_destination_page_rotation() {
                 let expected = [point[0], point[1], bx1 - bx0, by1 - by0];
                 assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.1), "{degrees}° {tag}: {actual:?} vs {expected:?}");
             };
+            let before_click = comments(&h);
             let point = [115.0, 100.0];
             let [x, y] = page.user_to_view(point[0], point[1]);
             let screen = h.state().views[0].page_screen_rect(0).expect("page on screen");
             click(&mut h, screen.min + egui::vec2(x * screen.width() / page.width, y * screen.height() / page.height));
             assert!(h.state().views[0].session.comments.paste.is_none());
-            check_placement(&h, point);
+            check_placement(&h, &before_click, point);
+            let before_menu = comments(&h);
 
             h.state_mut().views[0].session.comments.paste_request = Some((0, [185.0, 120.0]));
             h.run_steps(3);
-            check_placement(&h, [185.0, 120.0]);
+            check_placement(&h, &before_menu, [185.0, 120.0]);
         }
     }
 }
