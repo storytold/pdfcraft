@@ -8361,3 +8361,26 @@ upstream `crates/render` `src/text/layout.rs:291` under stable 1.99.x (identical
 `origin/main`). Both branches pushed to the fork.
 
 Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN); the local page-room slice 1.37–1.43 is closed.
+
+## Drift `origin/main` `f07db14409`→`088fc25146` merged (2026-12-22)
+
+`origin/main` moved 67 commits past `8dab4aab8` to `088fc25146` (through #7121/#7337/#10432/
+#10752: a11y MCR `/Stm` form streams in alt/tags/automation/model, annot adjustments, OCR/engine,
+fonts/render system-font fixes and packaging shell test; `Cargo.lock` +1 from merge). Merged
+`--no-ff` into `collab/integration` (`1a9c3f8d28`; only conflict
+`crates/automation/tests/it/automation.rs`, resolved to the upstream/feat fixture with
+`encode_png` over `craft_image_codecs`; `Cargo.lock` merge result only) and
+`feat/collab-adapter-projection` (`3e0c6f2ced`, clean), then cherry-picked the room-save
+wall-clock test fix `e7dd8d92c4` into truth (`2af2262620`). Both heads are 0 behind
+`origin/main` and their trees match (`315f9cb291`); `.github` is untouched (fork base), pins
+(upstream `3d597d24`, `craft-live` `83724dbd`, `craft-crdt` `c87184c6`) are untouched.
+
+Gate on `agents` (gate env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`, `CARGO_INCREMENTAL=0`,
+`CARGO_BUILD_JOBS=4`, umask 022) at `3e0c6f2ced`/`2af2262620`: `cargo xtask ci` 10/11 — fmt,
+pdf-deps, cli-no-default-features, test, i18n-report, layers, wasm, license-check, deny and
+parity green; the only red is the known host-env upstream `crates/render`
+`src/text/layout.rs:291` clippy under stable 1.99.x (identical in `origin/main`). Both
+branches pushed to the fork; `#9753`/`#9770` MERGEABLE.
+
+Next: the pin drops to the `craft-libs#8139`/`#8201` merge commit when they land (both OPEN);
+the local page-room slice 1.37–1.43 is closed.
