@@ -150,6 +150,7 @@ pub(crate) fn run_shared_here(
             reset_calls: 0,
             calculation_evaluations: 0,
             calculation_limit_exceeded: false,
+            rollback_work: 0,
             call: None,
         },
         limits,
@@ -203,13 +204,14 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) reset_calls: usize,
     pub(crate) calculation_evaluations: usize,
     pub(crate) calculation_limit_exceeded: bool,
+    pub(crate) rollback_work: usize,
     /// A timer's function to call in place of the script (#169).
     pub(crate) call: Option<JsObject>,
 }
 
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
 fn run_here(script: &str, event: &Event, doc: &DocInfo, fields: Arc<Vec<FieldState>>, setup: ScriptSetup<'_>, limits: Limits) -> Outcome {
-    match Context::builder().host_hooks(std::rc::Rc::new(NoCodeFromStrings)).build() {
+    match super::jobs::build_context(std::rc::Rc::new(NoCodeFromStrings)) {
         Ok(mut ctx) => run_in_context(&mut ctx, script, event, doc, fields, setup, limits),
         Err(e) => Outcome { rc: true, error: Some(format!("the script engine could not start: {e}")), ..Default::default() },
     }
@@ -229,6 +231,7 @@ fn bind_event(ctx: &mut Context, event: &Event) -> JsResult<(JsObject, JsObject)
     let mut h = host(ctx)?.borrow_mut();
     h.event_name.clone_from(&event.name);
     h.current_event = object.clone().into();
+    h.event_stores = vec![(object.clone(), store.clone())];
     Ok((object, store))
 }
 
@@ -280,9 +283,12 @@ pub(crate) fn run_in_context(
         calculation_evaluations: setup.calculation_evaluations,
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
         calculation_work: 0,
+        rollback_work: setup.rollback_work,
         current_event: JsValue::undefined(),
+        event_stores: Vec::new(),
         reset_calls: setup.reset_calls,
         reset_limit_exceeded: false,
+        rollback_failed: None,
         kept: 0,
         retained: 0,
         dropped: 0,
@@ -290,6 +296,7 @@ pub(crate) fn run_in_context(
     }));
     let mut out = Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), ..Default::default() };
     let mut doc_errors: Vec<(usize, String)> = setup.skipped.iter().map(|(i, why)| (*i, doc_error(*i, why))).collect();
+    super::jobs::reset_jobs(ctx);
     let result = (|| -> JsResult<()> {
         if setup.initialize {
             install(ctx)?;
@@ -308,30 +315,80 @@ pub(crate) fn run_in_context(
             // An initializer that throws or reaches a VM limit must not block later scripts.
             // Definitions it made before the error stay available to field scripts (#3940).
             for &(i, d) in setup.doc_scripts {
-                if let Err(e) = ctx.eval(Source::from_bytes(d)) {
+                let step = ctx.eval(Source::from_bytes(d)).and_then(|_| super::jobs::drain_jobs(ctx));
+                if let Err(e) = step {
                     doc_errors.push((i, doc_error(i, &e)));
+                    super::jobs::reset_jobs(ctx);
                 }
             }
         }
         let (ev, value_store) = bind_event(ctx, event)?;
+        let rc_state = RefCell::new(super::jobs::RcState::default());
+        let sync_rc = |ctx: &mut Context, out: &mut Outcome, allow_accessor: bool, propagate: bool| -> JsResult<()> {
+            super::jobs::sync_rc_slot(ctx, &ev, &mut rc_state.borrow_mut(), &mut out.rc, allow_accessor, propagate)
+        };
+        let drain_step = |ctx: &mut Context, out: &mut Outcome, rc_read: bool| -> JsResult<()> {
+            let res = super::jobs::run_pending_jobs(ctx);
+            let sync_res = sync_rc(ctx, out, rc_read || res.is_err(), res.is_ok());
+            res?;
+            sync_res
+        };
+        let settle = |cache: &mut super::jobs::SettledProp,
+                      ctx: &mut Context,
+                      out: &mut Outcome,
+                      key,
+                      write_store: Option<&boa_engine::JsObject>|
+         -> JsResult<String> {
+            let res = cache.settle(ctx, &ev, key, write_store);
+            let sync_res = sync_rc(ctx, out, true, res.is_ok());
+            let val = res?;
+            sync_res?;
+            Ok(val)
+        };
         let r = match &setup.call {
             Some(f) => f.call(&JsValue::undefined(), &[], ctx)?,
             None => ctx.eval(Source::from_bytes(script))?,
         };
+        drain_step(ctx, &mut out, false)?;
         if !r.is_undefined() {
             out.result = Some(text(&r, ctx)?);
+            drain_step(ctx, &mut out, false)?;
         }
-        let rc = ev.get(js_string!("rc"), ctx)?;
-        out.rc = rc.to_boolean();
-        let v = ev.get(js_string!("value"), ctx)?;
-        out.value = text(&v, ctx)?;
+        let before_rc = super::host::prop_slot(&ev, &js_string!("rc"));
+        out.rc = ev.get(js_string!("rc"), ctx)?.to_boolean();
+        rc_state.borrow_mut().record_read(before_rc, ctx);
+        drain_step(ctx, &mut out, true)?;
+        let mut value_cache = super::jobs::SettledProp::default();
+        let mut change_cache = super::jobs::SettledProp::default();
+        out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
-        let c = ev.get(js_string!("change"), ctx)?;
-        out.change = text(&c, ctx)?;
+        for refresh in 0..=super::jobs::MAX_VALUE_REFRESHES {
+            if !value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))? {
+                super::jobs::bump_activity(ctx);
+                out.value = settle(&mut value_cache, ctx, &mut out, js_string!("value"), Some(&value_store))?;
+                out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
+            }
+            if !change_cache.is_current(ctx, &ev, &js_string!("change"), None)? {
+                out.change = settle(&mut change_cache, ctx, &mut out, js_string!("change"), None)?;
+            }
+            if value_cache.is_current(ctx, &ev, &js_string!("value"), Some(&value_store))?
+                && change_cache.is_current(ctx, &ev, &js_string!("change"), None)?
+            {
+                break;
+            }
+            if refresh == super::jobs::MAX_VALUE_REFRESHES {
+                return Err(JsNativeError::range().with_message("event value conversion did not settle").into());
+            }
+        }
+        if let Some(err) = super::jobs::take_unhandled_rejection(ctx) {
+            return Err(err);
+        }
         Ok(())
     })();
+    let job_limit_exceeded = super::jobs::limit_exceeded(ctx);
+    super::jobs::reset_jobs(ctx);
     if let Err(e) = result {
-        out.execution_refused = matches!(e.as_engine(), Some(boa_engine::error::EngineError::RuntimeLimit(_)));
+        out.execution_refused = matches!(e.as_engine(), Some(boa_engine::error::EngineError::RuntimeLimit(_))) || job_limit_exceeded;
         out.error = Some(e.to_string());
     }
     doc_errors.sort_by_key(|(i, _)| *i);
@@ -342,6 +399,10 @@ pub(crate) fn run_in_context(
         out.calculation_limit_exceeded = h.calculation_limit_exceeded;
         if h.calculation_limit_exceeded && out.error.is_none() {
             out.error = Some("script calculation work limit exceeded".into());
+        }
+        if let Some(reason) = h.rollback_failed.take() {
+            out.execution_refused = true;
+            out.error.get_or_insert(reason);
         }
         out.changed = h.changed.iter().filter_map(|i| h.fields.get(*i).cloned()).collect();
         out.formatted = h.formatted.iter().filter_map(|&i| h.fields.get(i).map(|f| f.name.clone())).collect();
