@@ -1635,6 +1635,24 @@ mod tests {
         h.get_by_label("Expand all tools").rect().center().x
     }
 
+    /// Launching from a saved closed-Tools layout is not a new close action: the saved toolbar position stays put.
+    #[test]
+    fn launching_with_tools_closed_preserves_the_saved_toolbar_position() {
+        let mut saved = harness(|app| app.set_left_open(false));
+        let rect = toolbar_rect(&saved.state().dock).expect("a floating toolbar");
+        move_toolbar(saved.state_mut(), rect.translate(egui::vec2(600.0 - rect.left(), 0.0)));
+        saved.run_steps(4);
+        let placed = toolbar_x(&saved);
+        let snapshot = saved.state().settings_snapshot();
+        let restored = harness(move |app| app.apply_settings(&snapshot));
+        assert!(!restored.state().dock.layout().contains(&PanelId::Tools), "Tools stays closed on launch");
+        assert!(
+            (toolbar_x(&restored) - placed).abs() < 0.5,
+            "restoring closed Tools moved the saved toolbar from {placed} to {}",
+            toolbar_x(&restored)
+        );
+    }
+
     /// A panel moved to the other edge is there again in a new app restored from the saved settings.
     #[test]
     fn saved_value_round_trips() {
