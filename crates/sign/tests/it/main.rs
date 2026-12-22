@@ -4,6 +4,7 @@ mod algorithms;
 mod ber;
 mod certify_first;
 mod chain;
+mod changes_after_signing;
 mod cms;
 mod crypto;
 mod encrypted_signing;
