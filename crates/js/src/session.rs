@@ -685,7 +685,7 @@ mod tests {
     /// A layer the document scripts turn as the realm starts is reported, and the job's own
     /// script sees it as they left it (#8277).
     fn layers_the_document_scripts_turn_are_reported() {
-        let layer = |name: &str| crate::Layer { name: name.into(), on: true, initial: true };
+        let layer = |name: &str| crate::Layer { name: name.into(), on: true, initial: true, ..Default::default() };
         let doc = DocInfo { layers: vec![layer("intro"), layer("warning")], ..DocInfo::default() };
         let mut s = ScriptSession::default();
         let o = s.run(

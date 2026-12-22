@@ -241,6 +241,34 @@ fn get_ocgs_turns_a_layer_in_the_view() {
     assert!(!s.get(id).unwrap().dirty);
 }
 
+#[test]
+fn layer_intents_are_read_only_in_the_script_realm() {
+    let out = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R 6 0 R 7 0 R] /D << /Order [6 0 R 4 0 R 5 0 R 7 0 R] /OFF [5 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /OCG /Name (Default) >>".into(),
+        "<< /Type /OCG /Name (Design) /Intent /Design >>".into(),
+        "<< /Type /OCG /Name (Review) /Intent [/View /Design /Review] >>".into(),
+        "<< /Type /OCG /Name (Broken) /Intent 3 >>".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("intents.pdf", None, Arc::new(out), None).unwrap();
+    let before: Vec<_> = s.get(id).unwrap().info.layers.iter().map(|l| l.visible).collect();
+    let script = "var ocgs = getOCGs(); var first = ocgs[0].getIntent(); first.push('changed'); \
+                  JSON.stringify([ocgs[0].getIntent(), ocgs[1].getIntent(), ocgs[2].getIntent(), \
+                    ocgs[0].constants.intents.view, ocgs[0].constants.intents.design]);";
+    let result = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(result.result.as_deref(), Some(r#"[["View"],["Design"],["View","Design","Review"],"View","Design"]"#));
+    let broken = s.run_javascript(id, "getOCGs()[3].getIntent();", None).unwrap();
+    assert!(broken.error.as_deref().is_some_and(|e| e.contains("layer intent is invalid")), "{broken:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty);
+    assert_eq!(doc.undo_depth(), 0);
+    assert_eq!(doc.info.layers.iter().map(|l| l.visible).collect::<Vec<_>>(), before);
+}
+
 /// A document script that hides a layer as the file opens leaves it hidden and not drawn
 /// (#8277).
 #[test]

@@ -921,6 +921,31 @@ fn radio_button_layer_groups_are_read() {
 }
 
 #[test]
+fn layer_intents_preserve_names_and_refuse_invalid_or_oversized_values() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /D << >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>")
+        .obj("<< /Type /OCG /Name (Default) >>")
+        .obj("<< /Type /OCG /Name (Design) /Intent /Design >>")
+        .obj("<< /Type /OCG /Name (Many) /Intent 10 0 R >>")
+        .obj("<< /Type /OCG /Name (Invalid) /Intent [/View 4] >>")
+        .obj(format!("<< /Type /OCG /Name (Oversized) /Intent [{}] >>", "/View ".repeat(4096)))
+        .obj("<< /Type /OCG /Name (Null) /Intent null >>")
+        .obj("[/View 11 0 R /Review#20Only]")
+        .obj("/Design")
+        .build();
+    let info = inspect(Arc::new(pdf), None).expect("opens");
+    let intents = |name| info.layers.iter().find(|l| l.name == name).unwrap().intents.as_deref();
+    assert_eq!(intents("Default").unwrap(), ["View"]);
+    assert_eq!(intents("Design").unwrap(), ["Design"]);
+    assert_eq!(intents("Many").unwrap(), ["View", "Design", "Review Only"]);
+    assert!(intents("Invalid").is_none());
+    assert!(intents("Oversized").is_none());
+    assert_eq!(intents("Null").unwrap(), ["View"]);
+}
+
+#[test]
 fn initial_layer_visibility_is_the_default_configuration() {
     // BaseState OFF: Red is listed ON; Green is listed both ON and OFF, and OFF wins; Blue
     // isn't listed, so it takes the base state.

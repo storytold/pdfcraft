@@ -3676,8 +3676,10 @@ fn an_empty_popup_menu_answers_null_without_asking() {
 /// a document without layers gives `null` (#169, from #4751).
 #[test]
 fn get_ocgs_lists_layers_and_reports_the_ones_a_script_turns() {
-    let layers =
-        vec![crate::Layer { name: "Frame 1".into(), on: true, initial: true }, crate::Layer { name: "Frame 2".into(), on: false, initial: false }];
+    let layers = vec![
+        crate::Layer { name: "Frame 1".into(), on: true, initial: true, ..Default::default() },
+        crate::Layer { name: "Frame 2".into(), on: false, initial: false, ..Default::default() },
+    ];
     let layered = DocInfo { layers, ..doc() };
     let out = run(
         "var o = this.getOCGs(); var before = o.map(function (l) { return l.name + '=' + l.state + '/' + l.initState; }).join(','); \
@@ -3693,6 +3695,25 @@ fn get_ocgs_lists_layers_and_reports_the_ones_a_script_turns() {
     assert_eq!(out.layers, [(0, false), (1, true)]);
     let none = run("this.getOCGs() === null;", &Event::doc("Console"), &doc(), &[], &[], Default::default());
     assert_eq!(none.result.as_deref(), Some("true"));
+}
+
+#[test]
+fn layer_intent_arrays_are_fresh_and_constants_can_be_compared() {
+    let layers = vec![crate::Layer { intents: Some(["Design".into(), "Custom".into()].into()), ..Default::default() }, crate::Layer::default()];
+    let layered = DocInfo { layers, ..doc() };
+    let out = run(
+        "var layers = getOCGs(); var intent = layers[0].getIntent(); intent[0] = 'changed'; \
+         [layers[0].getIntent().join(':'), layers[0].getIntent()[0] === layers[0].constants.intents.design, \
+          layers[1].getIntent()[0] === layers[1].constants.intents.view].join(',');",
+        &Event::doc("Console"),
+        &layered,
+        &[],
+        &[],
+        Default::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("Design:Custom,true,true"));
+    assert!(out.layers.is_empty());
 }
 
 /// `toSource` writes plain state as a JavaScript literal of the same value (#269, from #344).
