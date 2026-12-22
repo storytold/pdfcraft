@@ -762,6 +762,7 @@ impl DockPanels<PanelId> for Panels<'_> {
                     self.app.hotbar.layout_width = Some(rect.width());
                     ui.ctx().request_repaint();
                 }
+                self.app.hotbar.drawn = Some((rect, ui.ctx().cumulative_pass_nr()));
                 crate::hotbar::show_rail(self.app, ui);
                 Some(rect.height())
             }

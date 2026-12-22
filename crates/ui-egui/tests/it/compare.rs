@@ -2,6 +2,7 @@
 //! the report.
 
 use crate::support::AppHarness as _;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_engine::Session;
@@ -518,4 +519,30 @@ fn the_overlay_and_the_page_box_beside_it_follow_each_other() {
     h.run_steps(2);
     assert_eq!(overlay_pages(&h).map(|p| p.1), Some(2));
     assert_eq!(h.state().views[new_tab].view.current, 2, "and the overlay's turn moves the tab");
+}
+
+/// The strip over the overlay holds its controls whole, the floating toolbar in its default place
+/// covers neither the strip's key nor the fitted sheet, and the panel's page boxes say which is
+/// which on screen.
+#[test]
+fn the_overlay_keeps_clear_of_the_toolbar_and_names_its_page_boxes() {
+    let mut h = six_page_comparison();
+    h.get_by_label("Overlay").click();
+    h.run_steps(4);
+    let view = h.get_by_label_contains("Overlay of the old and new drawings").rect();
+    let toolbar = h.get_by_role_and_label(Role::Button, "Edit toolbar").rect();
+    assert!(toolbar.intersects(view), "the toolbar floats over the view: {toolbar:?} {view:?}");
+    let fit = h.get_by_role_and_label(Role::Button, "Fit").rect();
+    assert!(fit.max.y <= view.min.y, "Fit ends above the view: {fit:?} {view:?}");
+    let key = h.get_by_label("Old: v1.pdf").rect();
+    assert!(key.min.x > toolbar.max.x, "the key starts past the toolbar: {key:?} {toolbar:?}");
+    let (zoom, pan) = {
+        let ov = h.state().compare.as_ref().and_then(|c| c.overlay.as_ref()).unwrap();
+        (ov.zoom().unwrap(), ov.pan())
+    };
+    let sheet = view.min.x - pan.x * zoom;
+    assert!(sheet >= toolbar.max.x, "the fitted sheet starts past the toolbar: {sheet} {toolbar:?}");
+    for name in ["Old page", "New page"] {
+        let _ = h.get_by_role_and_label(Role::Label, name);
+    }
 }

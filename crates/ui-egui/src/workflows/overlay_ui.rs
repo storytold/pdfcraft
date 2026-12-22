@@ -11,13 +11,16 @@ use craft::theme::TypeRole;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
+use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::env::Env;
 use craft::ui::text::NumberField;
 use egui::{Color32, Pos2, Rect, Sense, Vec2, pos2, vec2};
 use pdfcraft_engine::overlay::{OverlayImage, OverlayRenderer, OverlayRequest, OverlayStyle, Placement};
 
 use crate::PdfCraftApp;
+use crate::canvas::rulers::token_color;
 
 /// How long the view stays still before what shows is rendered again, in seconds.
 const SETTLE: f64 = 0.15;
@@ -116,6 +119,11 @@ impl OverlayView {
     /// Screen points per display point, once the view has been drawn.
     pub fn zoom(&self) -> Option<f32> {
         self.zoom
+    }
+
+    /// The display point (of the new page) at the view's top-left corner.
+    pub fn pan(&self) -> Vec2 {
+        self.pan
     }
 
     /// The size in pixels of the render on screen, once there is one.
@@ -274,13 +282,21 @@ struct Paint {
     pasteboard: Color32,
     panel: Color32,
     muted: Color32,
+    focus: egui::Stroke,
     small: egui::FontId,
 }
 
 impl Paint {
     fn of(ui: &egui::Ui) -> Self {
-        let v = ui.visuals();
-        Paint { pasteboard: v.extreme_bg_color, panel: v.panel_fill, muted: v.weak_text_color(), small: egui::TextStyle::Small.resolve(ui.style()) }
+        let env = Env::of(ui);
+        let c = &env.tokens.color;
+        Paint {
+            pasteboard: token_color(c.surface.canvas.0),
+            panel: token_color(c.surface.panel.0),
+            muted: token_color(c.text.muted.0),
+            focus: egui::Stroke::new(env.tokens.stroke.focus, token_color(c.line.focus.0)),
+            small: egui::TextStyle::Small.resolve(ui.style()),
+        }
     }
 }
 
@@ -314,11 +330,13 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 
     let rect = ui.available_rect_before_wrap();
-    let caption_h = ui.spacing().interact_size.y + 4.0;
-    let caption = Rect::from_min_size(rect.min, vec2(rect.width(), caption_h));
-    let body = Rect::from_min_max(pos2(rect.min.x, rect.min.y + caption_h), rect.max);
+    // The floating toolbar stands in the margin of the page area: the strip starts past it, and
+    // Fit keeps the sheets clear of it.
+    let clear = clear_of(rect, app.hotbar.shown_rect(&ctx));
     let before = ov.new_page;
-    caption_bar(ui, &t, caption, &names, ov, pages);
+    let caption = caption_bar(ui, &t, rect, clear.x_range(), &names, ov, pages);
+    let body = Rect::from_min_max(pos2(rect.min.x, caption.max.y), rect.max);
+    let free = Rect::from_x_y_ranges(clear.x_range(), body.y_range());
 
     // The sheets' extent: the new page and the old one over it.
     let old_rect = Rect::from_min_size(Pos2::ZERO, old_size);
@@ -327,9 +345,9 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let zoom = match ov.zoom {
         Some(z) => z,
         None => {
-            let z = (body.width() / extent.width().max(1.0)).min(body.height() / extent.height().max(1.0)) * 0.95;
+            let z = (free.width() / extent.width().max(1.0)).min(free.height() / extent.height().max(1.0)) * 0.95;
             let z = z.clamp(0.01, 64.0);
-            ov.pan = extent.min.to_vec2() - (body.size() / z - extent.size()) / 2.0;
+            ov.pan = extent.center().to_vec2() - (free.center() - body.min) / z;
             ov.zoom = Some(z);
             z
         }
@@ -342,7 +360,7 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let resp = ui.allocate_rect(body, Sense::click_and_drag());
     let to_screen = |pan: Vec2, zoom: f32, q: Pos2| body.min + (q.to_vec2() - pan) * zoom;
 
-    let zoom = navigate(ov, ui, &resp, body, extent, pages, zoom);
+    let zoom = navigate(ov, ui, &resp, free, extent, pages, zoom);
     schedule_render(ov, ui, body, extent, zoom);
 
     // Draw: the pasteboard, the sheets' paper, the last render where it belongs.
@@ -365,7 +383,7 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         painter.galley(at, galley, t.muted);
     }
     if resp.has_focus() {
-        painter.rect_stroke(body.shrink(1.0), 0.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+        painter.rect_stroke(body.shrink(1.0), 0.0, t.focus, egui::StrokeKind::Inside);
     }
     // A page turn by key or wheel happens away from the page box, so it is announced.
     if ov.new_page != before {
@@ -375,8 +393,24 @@ fn draw(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name.clone()));
 }
 
-/// The view's input: zoom, pan and page turns. Returns the new zoom.
-fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, body: Rect, extent: Rect, pages: [usize; 2], mut zoom: f32) -> f32 {
+/// The part of `rect` beside a `toolbar` floating in its left or right margin; all of it when the
+/// toolbar is elsewhere, or stands further in, where the user put it over the sheets.
+fn clear_of(rect: Rect, toolbar: Option<Rect>) -> Rect {
+    let Some(bar) = toolbar.filter(|bar| bar.intersects(rect)) else { return rect };
+    let mut clear = rect;
+    if bar.min.x - rect.min.x < bar.width() {
+        clear.min.x = bar.max.x;
+    } else if rect.max.x - bar.max.x < bar.width() {
+        clear.max.x = bar.min.x;
+    }
+    // A view hardly wider than the toolbar keeps its whole width.
+    if clear.width() < rect.width() / 2.0 { rect } else { clear }
+}
+
+/// The view's input: zoom, pan and page turns. `free` is the view beside the floating toolbar.
+/// Returns the new zoom.
+fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, free: Rect, extent: Rect, pages: [usize; 2], mut zoom: f32) -> f32 {
+    let body = resp.rect;
     let to_page = |pan: Vec2, zoom: f32, s: Pos2| (pan + (s - body.min) / zoom).to_pos2();
     // Zoom about the pointer (Ctrl or ⌘ with the wheel, or a pinch); the wheel alone and a drag pan.
     if resp.hovered() {
@@ -451,13 +485,15 @@ fn navigate(ov: &mut OverlayView, ui: &egui::Ui, resp: &egui::Response, body: Re
     ov.zoom = Some(zoom);
     // Keep the sheets in view: the view may go past an edge by a little, never away from them.
     {
-        let view = body.size() / zoom;
+        let view = free.size() / zoom;
+        let inset = (free.min - body.min) / zoom;
         let margin = 40.0 / zoom;
         let keep = |pan: f32, lo: f32, hi: f32, view: f32| {
             let (min, max) = (lo - margin, hi - view + margin);
             if max < min { (lo + hi - view) / 2.0 } else { pan.clamp(min, max) }
         };
-        ov.pan = vec2(keep(ov.pan.x, extent.min.x, extent.max.x, view.x), keep(ov.pan.y, extent.min.y, extent.max.y, view.y));
+        let pan = ov.pan + inset;
+        ov.pan = vec2(keep(pan.x, extent.min.x, extent.max.x, view.x), keep(pan.y, extent.min.y, extent.max.y, view.y)) - inset;
     }
     // Page Up and Page Down turn both pages, while the view or nothing else has the keyboard.
     if resp.has_focus() || !ui.ctx().egui_wants_keyboard_input() {
@@ -526,16 +562,17 @@ fn rgb([r, g, b]: [u8; 3]) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// The strip over the overlay: which file is which colour, the page pair, and Fit.
-fn caption_bar(ui: &mut egui::Ui, t: &Paint, caption: Rect, names: &[String; 2], ov: &mut OverlayView, pages: [usize; 2]) {
-    ui.painter().rect_filled(caption, 0.0, t.panel);
-    let mut child =
-        ui.new_child(egui::UiBuilder::new().max_rect(caption.shrink2(vec2(10.0, 2.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    Row::new().show(&mut child, |ui, _| {
+/// The strip at the top of `area`: which file is which colour, the page pair, and Fit, laid out
+/// within `clear`. Returns the strip, as tall as its tallest control needs.
+fn caption_bar(ui: &mut egui::Ui, t: &Paint, area: Rect, clear: egui::Rangef, names: &[String; 2], ov: &mut OverlayView, pages: [usize; 2]) -> Rect {
+    let ground = ui.painter().add(egui::Shape::Noop);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_x_y_ranges(clear, area.y_range()).shrink2(vec2(10.0, 2.0))));
+    Row::new().wrap(true).show(&mut child, |ui, _| {
         let dot = t.small.size * 0.8;
+        let line = Env::of(ui).tokens.size.control.md;
         for (name, colour, label) in [(&names[0], ov.style.old, tl!("Old: {name}")), (&names[1], ov.style.new, tl!("New: {name}"))] {
-            let (r, _) = ui.allocate_exact_size(vec2(dot, dot), Sense::hover());
-            ui.painter().rect_filled(r, 2.0, rgb(colour));
+            let (r, _) = ui.allocate_exact_size(vec2(dot, line), Sense::hover());
+            ui.painter().rect_filled(Rect::from_center_size(r.center(), Vec2::splat(dot)), 2.0, rgb(colour));
             Text::new(crate::i18n::fmt(label, &[("name", name)])).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
         }
         if IconButton::new(IconId::new("chevron_left")).label(tl!("Previous page pair")).enabled(ov.new_page > 0).show(ui).clicked() {
@@ -549,6 +586,9 @@ fn caption_bar(ui: &mut egui::Ui, t: &Paint, caption: Rect, names: &[String; 2],
             ov.zoom = None;
         }
     });
+    let strip = Rect::from_min_max(area.min, pos2(area.max.x, (child.min_rect().max.y + 2.0).min(area.max.y)));
+    ui.painter().set(ground, egui::Shape::rect_filled(strip, 0.0, t.panel));
+    strip
 }
 
 /// The overlay's controls in the Compare panel. `pages` is how many pages each file has.
@@ -558,7 +598,9 @@ pub(crate) fn panel_section(ui: &mut egui::Ui, ov: &OverlayView, pages: [usize; 
     for (k, label) in [(0, tl!("Old page")), (1, tl!("New page"))] {
         let last = pages[k].max(1);
         let mut shown = Some(picked[k].saturating_add(1) as f64);
-        NumberField::new(label, Bind::bound(&mut shown)).range(1.0..=last as f64).step(1.0).show(ui);
+        Field::new(label).id_salt(("overlay-page", k)).show(ui, |ui, _| {
+            NumberField::new(label, Bind::bound(&mut shown)).range(1.0..=last as f64).step(1.0).show(ui);
+        });
         if let Some(n) = shown {
             picked[k] = (n.round().max(1.0) as usize - 1).min(pages[k].saturating_sub(1));
         }
@@ -587,6 +629,19 @@ mod tests {
         assert!(!ov.turn(-1, [5, 4]), "nothing before the first page");
         let mut ov = OverlayView::of_pages(3, 3);
         assert!(!ov.turn(1, [5, 4]), "the new file's last page stops both");
+    }
+
+    #[test]
+    fn the_view_keeps_clear_of_a_toolbar_in_its_margin_only() {
+        let view = Rect::from_min_max(pos2(300.0, 50.0), pos2(1100.0, 850.0));
+        let bar = |x: f32| Some(Rect::from_min_size(pos2(x, 64.0), vec2(50.0, 400.0)));
+        assert_eq!(clear_of(view, None), view);
+        assert_eq!(clear_of(view, bar(310.0)).x_range(), egui::Rangef::new(360.0, 1100.0));
+        assert_eq!(clear_of(view, bar(1040.0)).x_range(), egui::Rangef::new(300.0, 1040.0));
+        assert_eq!(clear_of(view, bar(600.0)), view, "put over the sheets by the user");
+        assert_eq!(clear_of(view, bar(200.0)), view, "docked beside the view");
+        let narrow = Rect::from_min_max(view.min, pos2(380.0, 850.0));
+        assert_eq!(clear_of(narrow, bar(310.0)), narrow);
     }
 
     #[test]
