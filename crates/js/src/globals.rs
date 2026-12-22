@@ -618,6 +618,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .build();
     ctx.register_global_property(js_string!("console"), console, rw)?;
     // Button face layout, icon scaling mode and scaling conditions (Field API).
+    // Scripts may reuse these global names while the individual constants stay read-only.
+    let binding = Attribute::WRITABLE | Attribute::CONFIGURABLE;
     let position = ObjectInitializer::new(ctx)
         .property(js_string!("textOnly"), 0, Attribute::READONLY)
         .property(js_string!("iconOnly"), 1, Attribute::READONLY)
@@ -627,19 +629,19 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .property(js_string!("textIconH"), 5, Attribute::READONLY)
         .property(js_string!("overlay"), 6, Attribute::READONLY)
         .build();
-    ctx.register_global_property(js_string!("position"), position, rw)?;
+    ctx.register_global_property(js_string!("position"), position, binding)?;
     let scale_how = ObjectInitializer::new(ctx)
         .property(js_string!("proportional"), 0, Attribute::READONLY)
         .property(js_string!("anamorphic"), 1, Attribute::READONLY)
         .build();
-    ctx.register_global_property(js_string!("scaleHow"), scale_how, rw)?;
+    ctx.register_global_property(js_string!("scaleHow"), scale_how, binding)?;
     let scale_when = ObjectInitializer::new(ctx)
         .property(js_string!("always"), 0, Attribute::READONLY)
         .property(js_string!("never"), 1, Attribute::READONLY)
         .property(js_string!("tooBig"), 2, Attribute::READONLY)
         .property(js_string!("tooSmall"), 3, Attribute::READONLY)
         .build();
-    ctx.register_global_property(js_string!("scaleWhen"), scale_when, rw)?;
+    ctx.register_global_property(js_string!("scaleWhen"), scale_when, binding)?;
     let display = ObjectInitializer::new(ctx)
         .property(js_string!("visible"), DISPLAY_VISIBLE, Attribute::READONLY)
         .property(js_string!("hidden"), DISPLAY_HIDDEN, Attribute::READONLY)
