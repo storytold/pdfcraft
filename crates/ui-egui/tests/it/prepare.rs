@@ -152,6 +152,15 @@ fn card_says(h: &Harness<'static, PdfCraftApp>, text: &str) -> bool {
     h.query_by_label_contains(text).is_some()
 }
 
+/// Click the calculation notice's Undo button even when the main toolbar also offers Undo.
+fn undo_calculation_card(h: &Harness<'static, PdfCraftApp>) {
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    let mut buttons = h.query_all_by_role_and_label(Role::Button, "Undo").filter(|button| !toolbar.contains_rect(button.rect()));
+    let button = buttons.next().expect("the calculation notice offers Undo");
+    assert!(buttons.next().is_none(), "only one calculation notice offers Undo");
+    button.click();
+}
+
 fn text_center_near(h: &Harness<'static, PdfCraftApp>, label: &str, expected: Pos2) -> Option<Pos2> {
     h.output()
         .shapes
@@ -1884,7 +1893,7 @@ fn the_calculation_order_is_moved_dragged_and_fixed() {
     assert!(h.query_by_label("Every field calculates after the fields it reads.").is_some());
     assert!(h.query_by_label("Fix order").is_none());
     // Its Undo takes Fix order back.
-    h.get_by_label("Undo").click();
+    undo_calculation_card(&h);
     h.run_steps(3);
     assert_eq!(order(&h), ["other", "total", "sub"]);
     // A row selects its field.
@@ -2141,7 +2150,7 @@ fn a_formula_reading_a_missing_field_has_its_own_card() {
     h.state_mut().apply_edit(&ctx_h, Edit::SetCalculationOrder { names: vec!["rows".into(), "sub".into()] });
     h.run_steps(3);
     assert!(h.query_by_label("Every field calculates after the fields it reads.").is_none(), "still no all-clear");
-    h.get_by_label("Undo").click();
+    undo_calculation_card(&h);
     h.run_steps(3);
     let order: Vec<String> = {
         let s = h.state();
@@ -2436,4 +2445,171 @@ fn a_paste_on_a_turned_page_moves_right_and_down_as_shown() {
     // Upside down, right and down on screen is left and up in the page's own space.
     let moved = [b[0] - a[0], b[1] - a[1]];
     assert!((moved[0] + 18.0).abs() < 0.01 && (moved[1] - 18.0).abs() < 0.01, "{moved:?}");
+}
+
+/// A blank page with check boxes `first` and `second` and the text field `text`, preparing a form,
+/// with `first` and then `second` (Shift-click) selected.
+fn two_selected() -> Harness<'static, PdfCraftApp> {
+    use egui::{Event, Modifiers, PointerButton};
+    use pdfcraft_engine::{Edit, NewField, Session};
+
+    let mut session = Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 1).unwrap();
+    let id = session.open("move.pdf", None, bytes, None).unwrap();
+    for (name, rect, kind) in [
+        ("first", [40.0, 290.0, 54.0, 304.0], NewField::CheckBox),
+        ("second", [90.0, 290.0, 104.0, 304.0], NewField::CheckBox),
+        ("text", [40.0, 230.0, 230.0, 254.0], NewField::Text { multiline: false }),
+    ] {
+        session.apply(id, Edit::AddField { name: Some(name.into()), page: 0, rect, kind }).unwrap();
+    }
+    let mut h = harness_with("move.pdf", session.save_bytes(id).unwrap().as_ref().clone());
+    assert!(h.execute("form.prepare"));
+    h.run_steps(3);
+    for (x, modifiers) in [(47.0, Modifiers::NONE), (97.0, Modifiers::SHIFT)] {
+        let pos = at(&h, x, 103.0);
+        h.event(Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "two fields selected");
+    h
+}
+
+fn x_of(h: &Harness<'static, PdfCraftApp>, name: &str) -> f64 {
+    rect_of(h, name)[0]
+}
+
+/// #10690: dragging one of several selected fields moves them all by the same offset, as one undo
+/// step, and keeps them selected; an unselected field stays put.
+#[test]
+fn dragging_one_of_several_selected_fields_moves_them_all() {
+    let mut h = two_selected();
+    let (first, second, text) = (x_of(&h, "first"), x_of(&h, "second"), x_of(&h, "text"));
+    // Drag the second (not the anchor) 20 pt right.
+    let c = at(&h, 97.0, 103.0);
+    let d = c + egui::vec2(at(&h, 20.0, 0.0).x - at(&h, 0.0, 0.0).x, 0.0);
+    drag(&mut h, c, d);
+    assert!((x_of(&h, "first") - first - 20.0).abs() < 1.5, "the anchor moved with it: {first} → {}", x_of(&h, "first"));
+    assert!((x_of(&h, "second") - second - 20.0).abs() < 1.5, "the dragged field moved: {second} → {}", x_of(&h, "second"));
+    assert_eq!(x_of(&h, "text"), text, "an unselected field stays put");
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "both stay selected");
+    assert_eq!(undo_label(&h).as_deref(), Some("Move fields"), "one undo step");
+    // Undo puts both back.
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first).abs() < 1e-6 && (x_of(&h, "second") - second).abs() < 1e-6);
+}
+
+/// #10690: an arrow nudges every selected field, one point (Shift: ten), as one undo step.
+#[test]
+fn an_arrow_nudges_every_selected_field() {
+    let mut h = two_selected();
+    let (first, second, text) = (x_of(&h, "first"), x_of(&h, "second"), x_of(&h, "text"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 1.0).abs() < 0.01 && (x_of(&h, "second") - second - 1.0).abs() < 0.01);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 11.0).abs() < 0.01 && (x_of(&h, "second") - second - 11.0).abs() < 0.01);
+    assert_eq!(x_of(&h, "text"), text);
+    assert_eq!(undo_label(&h).as_deref(), Some("Move fields"));
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2);
+}
+
+/// #10690: an arrow nudges the selection even when the field selected first is on a page scrolled out
+/// of view; the fields on both pages move by one point.
+#[test]
+fn an_arrow_nudges_the_selection_when_the_first_fields_page_is_out_of_view() {
+    use egui::{Event, Modifiers, PointerButton};
+    use pdfcraft_engine::{Edit, NewField, Session};
+
+    let mut session = Session::new();
+    let bytes = session.create_blank(300.0, 400.0, 2).unwrap();
+    let id = session.open("move.pdf", None, bytes, None).unwrap();
+    for (name, page) in [("first", 0), ("second", 1)] {
+        let rect = [40.0, 290.0, 54.0, 304.0];
+        session.apply(id, Edit::AddField { name: Some(name.into()), page, rect, kind: NewField::CheckBox }).unwrap();
+    }
+    let mut h = harness_with("move.pdf", session.save_bytes(id).unwrap().as_ref().clone());
+    assert!(h.execute("form.prepare"));
+    h.run_steps(3);
+    let click = |h: &mut Harness<'static, PdfCraftApp>, page: usize, modifiers: Modifiers| {
+        let r = h.state().views[0].page_screen_rect(page).expect("page on screen");
+        let pos = r.min + egui::vec2(47.0, 103.0) * (r.width() / 300.0);
+        h.event(Event::ModifiersChanged(modifiers));
+        h.hover_at(pos);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            h.run_steps(1);
+        }
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(2);
+    };
+    click(&mut h, 0, Modifiers::NONE);
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    click(&mut h, 1, Modifiers::SHIFT);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 2, "both fields selected");
+    let (first, second) = (x_of(&h, "first"), x_of(&h, "second"));
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert!((x_of(&h, "first") - first - 1.0).abs() < 0.01, "the field out of view moved");
+    assert!((x_of(&h, "second") - second - 1.0).abs() < 0.01, "the field in view moved");
+}
+
+/// A click (no drag) on one of several selected fields still selects only that one.
+#[test]
+fn a_click_on_one_of_several_selected_fields_selects_it_alone() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = two_selected();
+    let pos = at(&h, 47.0, 103.0);
+    h.hover_at(pos);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names(), ["first"]);
+}
+
+#[test]
+fn releasing_shift_before_the_mouse_button_keeps_the_added_fields_selected() {
+    use egui::{Event, Modifiers, PointerButton};
+    let mut h = two_selected();
+    let pos = at(&h, 130.0, 158.0); // the unselected text field
+    h.hover_at(pos);
+    h.run_steps(1);
+    h.event(Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "Shift-down adds the third field");
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "releasing Shift before the pointer must not erase the selection intent");
 }
