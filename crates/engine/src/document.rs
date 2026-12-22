@@ -402,6 +402,15 @@ impl Document {
         self.editor.as_ref().and_then(|e| e.text_blocks(page).ok()).map(|b| b.as_ref().clone()).unwrap_or_default()
     }
 
+    /// The first character of added text `t` that can't be drawn on `page` (0-based), in the font of
+    /// the page it names or the standard ones: the text is refused while it holds one.
+    pub fn first_undrawable(&self, page: usize, t: &pdfcraft_edit::AddedText) -> Option<char> {
+        match &self.editor {
+            Some(e) => pdfcraft_edit::first_undrawable_on(&e.cos, page, t),
+            None => pdfcraft_edit::first_undrawable(t),
+        }
+    }
+
     /// Saved measurement annotations, calculated from their geometry and PDF scales, plus
     /// the ones that couldn't be read (unsupported formats are skipped, not fatal).
     pub fn measurements(&self) -> Result<measure::Listing, String> {

@@ -1,6 +1,7 @@
 use super::types::{AddedImage, AddedText};
 use super::{
-    Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, shape_arabic, shape_hebrew, shape_thai,
+    Content, Document, EditError, GlyphError, Level, ObjRef, Object, ParagraphBidiInfo, ShapedScript, page_list, shape_arabic, shape_hebrew,
+    shape_thai,
 };
 
 pub(super) fn nums(doc: &Document, o: Option<&Object>) -> Vec<f64> {
@@ -236,6 +237,26 @@ pub fn first_undrawable(t: &AddedText) -> Option<char> {
             Piece::Shaped(_) => None,
         })
     })
+}
+
+/// [`first_undrawable`] for text to be put on `page`: when `t` names one of the page's own fonts
+/// ([`AddedText::font_resource`]), the first character that font has no code or no glyph for, as
+/// `draw` would refuse it (a font subset often holds only the letters the page already shows).
+/// Text that has to be shaped is only checked when it is drawn.
+pub fn first_undrawable_on(doc: &Document, page: usize, t: &AddedText) -> Option<char> {
+    let Some(resource) = &t.font_resource else { return first_undrawable(t) };
+    if pdfcraft_fonts::source_shaping::required(&t.text) {
+        return None;
+    }
+    let page = page_list(doc).into_iter().nth(page)?;
+    let fonts = doc.dict(doc.dict(page.dict.get(b"Resources")?)?.get(b"Font")?)?;
+    let metrics = pdfcraft_fonts::pdf::Metrics::from_dict(doc, &doc.dict(fonts.get(resource.as_bytes())?)?);
+    t.text.split('\n').find_map(|line| first_unencodable(&metrics, line))
+}
+
+/// The first character of `s` a page font can't show.
+pub(super) fn first_unencodable(metrics: &pdfcraft_fonts::pdf::Metrics, s: &str) -> Option<char> {
+    s.chars().find(|c| metrics.encode(c.encode_utf8(&mut [0; 4])).is_none())
 }
 
 /// Whether `t` has Arabic or Hebrew that its craft-fonts face draws (so `draw` lays it out with
