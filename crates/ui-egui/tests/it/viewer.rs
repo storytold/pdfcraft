@@ -2711,6 +2711,31 @@ fn right_click_on_a_picture_copies_it_at_full_size() {
     assert_eq!(rgba, px.into_raw(), "the image's own pixels, not a rendering of the page");
 }
 
+/// #10032: a picture copied as a file is newer than the pages copied before it, so Create ▸ Clipboard doesn't open the
+/// pages.
+#[test]
+fn a_picture_copied_as_a_file_is_newer_than_the_copied_pages() {
+    let (_, mut h) = picture_harness();
+    assert!(h.execute("page.copy"));
+    // The picture is on a document with a name of its own, which names the copied file: no other test writes that file.
+    let (ctx, pdf) = (h.ctx.clone(), h.state().session.docs()[0].bytes.to_vec());
+    h.state_mut().open_bytes(&ctx, "photo.pdf", None, pdf).unwrap();
+    h.run_steps(4);
+    let at = h.state().views[1].page_screen_rect(0).expect("on screen").center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
+    h.run_steps(2);
+    h.get_by_label("Copy Image in Original Format").click();
+    h.run_steps(2);
+    assert!(h.state().last_copied_file.is_some(), "the picture was copied as a file");
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 2, "the older pages didn't open");
+    assert_eq!(crate::support::shown_notice(&h).as_deref(), Some("The clipboard has no image or text"));
+}
+
 /// A picture drawn through grouped Form artwork with a caption over it (as Word, InDesign and
 /// scanners with OCR write them): one click still selects it, and ⌘C copies the picture.
 #[test]
