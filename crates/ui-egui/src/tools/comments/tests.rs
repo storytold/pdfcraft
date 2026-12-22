@@ -630,3 +630,25 @@ fn a_pdf_date_with_a_zone_reads_as_the_same_instant_in_unix_seconds() {
     assert_eq!(bridge::pdf_date_seconds("D:20240103").zip(day).map(|(next, this)| next - this), Some(86_400));
     assert_eq!(bridge::pdf_date_seconds("not a date"), None);
 }
+
+/// The oval's preview is stroked inside the dragged box, as the saved appearance is, so the
+/// ellipse does not shrink when its page is drawn again.
+#[test]
+fn the_oval_preview_is_stroked_inside_the_dragged_box() {
+    let page = PageInfo { width: 200.0, height: 200.0, label: String::new(), crop: [0.0, 0.0, 200.0, 200.0], rotation: 0 };
+    let xf = PageXform { rect: Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)), rot: 0, pw: 200.0, ph: 200.0 };
+    let info = DocInfo { pages: vec![page], ..Default::default() };
+    let placed = [placed_page(&xf, 1.0)];
+    let map = page_map(&placed, &info, 0);
+    let prefs = CommentPrefs::default();
+    let points = vec![[50.0, 50.0], [150.0, 120.0]];
+    let released = super::state::Settling { page: 0, tool: CommentTool::Oval, points: points.clone(), since: 0.0, committed: false };
+    let oval = super::overlay::settling_annotation(&released, &prefs, bridge::id_of(0, 0), &map).expect("the oval preview");
+    let dragged = craft::behavior::kurbo::Rect::from_points(map.to_doc(0, points[0]), map.to_doc(0, points[1]));
+    let half = oval.stroke_width / 2.0;
+    let outer = oval.rect.inflate(half, half);
+    assert!(half > 0.0);
+    for (got, want) in [(outer.x0, dragged.x0), (outer.y0, dragged.y0), (outer.x1, dragged.x1), (outer.y1, dragged.y1)] {
+        assert!((got - want).abs() < 0.01, "the stroke's outer edge is the dragged box: {outer:?}, {dragged:?}");
+    }
+}

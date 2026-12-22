@@ -77,23 +77,18 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
 /// pass. Bundled replacement selectors are menu choices, never source resource names, so they are
 /// never asked for.
 ///
-/// The key carries the program's length: resource names such as `F1` repeat across documents.
+/// The key names the program by its content ([`source_face_keys`]).
 /// Word-created PDFs often split one face into several subsets: each face chains the page's other
 /// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
 /// interface family's.
 pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
-    // Each program's face key, its resource and its document-face key.
-    let keys: Vec<(String, &str, String)> = programs
-        .iter()
-        .map(|p| (pdfcraft_fonts::embedding::face_key(&p.face), p.resource.as_str(), format!("pdf-source-{}-{}", p.resource, p.bytes.len())))
-        .collect();
+    let keys = source_face_keys(programs.iter().map(|p| (p.face.as_str(), p.resource.as_str(), p.bytes.as_slice())));
     let mut faces = BTreeMap::new();
-    for (program, (face, resource, key)) in programs.iter().zip(&keys) {
-        let siblings: Vec<String> = keys.iter().filter(|(f, r, _)| f == face && r != resource).map(|(.., k)| k.clone()).collect();
+    for (program, SourceFaceKey { key, chain }) in programs.iter().zip(keys) {
         // The load runs as a job: it takes the face already made, so the program's bytes are copied once, here.
-        let state = cx.document_face(key, || {
-            let face = FaceBytes::new(Arc::from(program.bytes.as_slice()), 0).chain(siblings);
+        let state = cx.document_face(&key, || {
+            let face = FaceBytes::new(Arc::from(program.bytes.as_slice()), 0).chain(chain);
             move || Some(face)
         });
         if let FaceState::Ready(face) = state {
@@ -101,6 +96,63 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
         }
     }
     faces
+}
+
+/// A source font program's document-face key, and the keys of the page's other subsets of its face,
+/// which its face chains to.
+pub(super) struct SourceFaceKey {
+    pub(super) key: String,
+    pub(super) chain: Vec<String>,
+}
+
+/// Each program's [`SourceFaceKey`], in order, for programs given as their face name, resource and
+/// bytes. The subsets of one face are grouped here alone, so the key and the chain take the same ones.
+///
+/// The document faces are one registry for every open document, and resource names such as `F1`,
+/// and even programs' lengths, repeat across documents. So the document-face key names the program
+/// by its content, and by the resource and content of every subset of its face on the page, in the
+/// page's order: a face is shared only where it draws the same glyphs from the same chain, so the
+/// editor draws the program the save keeps (#9469).
+pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, &'a str, &'a [u8])>) -> Vec<SourceFaceKey> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let programs: Vec<(String, &str, u64)> = programs
+        .into_iter()
+        .map(|(face, resource, bytes)| {
+            let mut content = DefaultHasher::new();
+            content.write(bytes);
+            (pdfcraft_fonts::embedding::face_key(face), resource, content.finish())
+        })
+        .collect();
+    // Each program's group: the page's subsets of its face, itself included, by index in the page's order.
+    let groups: Vec<Vec<usize>> =
+        programs.iter().map(|(face, ..)| programs.iter().enumerate().filter(|(_, (f, ..))| f == face).map(|(i, _)| i).collect()).collect();
+    // Each key takes the whole group in the page's order, the program's own place in it included:
+    // a sibling's key changes with the group, so a face's chain changes with it too. A face found
+    // by its key keeps the chain it was loaded with, so one key must always mean one chain.
+    let keys: Vec<String> = programs
+        .iter()
+        .zip(&groups)
+        .map(|((_, resource, content), group)| {
+            let mut key = DefaultHasher::new();
+            resource.hash(&mut key);
+            key.write_u64(*content);
+            for (_, member, content) in group.iter().filter_map(|i| programs.get(*i)) {
+                member.hash(&mut key);
+                key.write_u64(*content);
+            }
+            format!("pdf-source-{resource}-{:016x}", key.finish())
+        })
+        .collect();
+    // A face chains the rest of its group, in the page's order.
+    groups
+        .iter()
+        .enumerate()
+        .zip(&keys)
+        .map(|((at, group), key)| SourceFaceKey {
+            key: key.clone(),
+            chain: group.iter().filter(|i| **i != at).filter_map(|i| keys.get(*i).cloned()).collect(),
+        })
+        .collect()
 }
 
 pub(super) fn editor_job(

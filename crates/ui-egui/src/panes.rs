@@ -204,7 +204,25 @@ impl PdfCraftApp {
             let acting = self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).unwrap_or(k);
             for (j, v) in self.views.iter_mut().enumerate() {
                 if j != acting && v.id == id {
+                    let forms = &mut v.session.forms;
+                    let draft = forms.preserve_focus_widget.take().and_then(|object| {
+                        let draft = forms.focus.as_mut()?;
+                        let field = doc.form.iter().find(|f| Some(f.obj) == draft.obj && f.name == draft.name)?;
+                        draft.widget = field.widgets.iter().position(|w| w.obj == object && !w.hidden && w.page.is_some())?;
+                        forms.focus.take()
+                    });
+                    let refocus = draft.is_some() && forms.refocus;
+                    let focused = draft.as_ref().and_then(|draft| {
+                        forms
+                            .focused
+                            .take()
+                            .filter(|(name, obj, _)| name == &draft.name && *obj == draft.obj)
+                            .map(|(name, obj, _)| (name, obj, draft.widget))
+                    });
                     v.follow_document(ctx, &doc.info);
+                    v.session.forms.refocus = refocus;
+                    v.session.forms.focus = draft;
+                    v.session.forms.focused = focused;
                 }
             }
         }

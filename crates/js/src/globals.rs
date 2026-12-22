@@ -5,6 +5,8 @@ use super::document::{
 use super::format::{printd, printf, printx, scand};
 use super::host::{arg, error, function, host, s, strings, text, text_line};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
+use boa_engine::builtins::proxy::Proxy;
+
 use super::{
     Arc, Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, Message, MessageButtons, MessageIcon, NativeFunction, ObjectInitializer,
     Source, js_string,
@@ -171,10 +173,30 @@ fn open_doc(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     Ok(JsValue::null())
 }
 
-/// The attached file `exportDataObject` names, and whether to open it: from an object
+/// Whether `o` or an object it inherits from holds `key`, looked up without running script code:
+/// a Proxy on the way (its traps could throw or have effects) ends the search with `false`, so an
+/// option that cannot be inspected safely is not reported and never fails the export.
+fn has_plain_key(o: &JsObject, key: &str, ctx: &mut Context) -> bool {
+    let mut at = Some(o.clone());
+    while let Some(obj) = at {
+        if obj.is::<Proxy>() {
+            return false;
+        }
+        if obj.has_own_property(JsString::from(key), ctx).unwrap_or(false) {
+            return true;
+        }
+        at = obj.prototype();
+    }
+    false
+}
+
+/// The notice that `exportDataObject` ignored a path or authentication option.
+pub(crate) const IGNORED_OPTIONS: &str = "PdfCraft ignores cDIPath and bAllowAuth in exportDataObject().";
+
+/// The attached file, whether to open it and whether options were ignored: from an object
 /// (`{cName, nLaunch}`) or from the arguments (`cName, cDIPath, bAllowAuth, nLaunch`). `nLaunch`
 /// 1 and 2 open the file; 0 (the default) and any other value save it.
-pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(String, bool)> {
+pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(String, bool, bool)> {
     let first = arg(args, 0);
     // Any object of named parameters is read by key, one without `cName` too, so a missing name
     // is refused rather than read as the object's text.
@@ -191,12 +213,20 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
         None => arg(args, 3),
     };
     let launch = if launch.is_undefined() || launch.is_null() { 0.0 } else { launch.to_number(ctx)? };
-    Ok((name, launch == 1.0 || launch == 2.0))
+    // Check for named options without evaluating getters or logging paths.
+    let ignored = match named {
+        Some(o) => has_plain_key(&o, "cDIPath", ctx) || has_plain_key(&o, "bAllowAuth", ctx),
+        None => args.iter().skip(1).take(2).any(|v| !v.is_undefined() && !v.is_null()),
+    };
+    Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (name, open) = data_object(args, ctx)?;
+    let (name, open, ignored) = data_object(args, ctx)?;
+    if ignored {
+        host(ctx)?.borrow_mut().notice(IGNORED_OPTIONS);
+    }
     host(ctx)?.borrow_mut().request(Request::OpenAttachment { name, open });
     Ok(JsValue::undefined())
 }
@@ -283,18 +313,18 @@ fn console_clear(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 }
 
 /// Recalculate fields in the document's `/CO` order against the writes already made by this
-/// script. A small depth cap stops calculate scripts from recursing forever.
+/// script. A call made while that pass is running (a calculate script that calls
+/// `calculateNow()`, which forms made in Acrobat do) does nothing: the pass already under way
+/// computes every field, and starting another would only recurse.
 fn calculate_now(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    const MAX_CALCULATE_DEPTH: usize = 8;
     let calculations = {
         let shared = host(ctx)?;
         let mut h = shared.borrow_mut();
         if h.calculation_limit_exceeded {
             return Err(error("script calculation work limit exceeded"));
         }
-        if h.calculate_depth >= MAX_CALCULATE_DEPTH {
-            h.calculation_limit_exceeded = true;
-            return Err(error("calculateNow recursion limit exceeded"));
+        if h.calculate_depth > 0 {
+            return Ok(JsValue::undefined());
         }
         h.calculate_depth += 1;
         h.calculations.clone()
@@ -658,16 +688,18 @@ pub(crate) fn event_object(ctx: &mut Context, e: &Event) -> JsResult<(JsObject, 
         .build();
     let value_get = function(ctx, NativeFunction::from_copy_closure_with_captures(get, store.clone()));
     let value_set = function(ctx, NativeFunction::from_copy_closure_with_captures(set, store.clone()));
-    // A link action's target is the document (#2081); other events without a field have none.
-    let link_document = e.target.is_none() && e.kind == "Link";
+    // Document, page and link events target the Doc; field events keep their Field target.
+    // Console input keeps none: the reference names no target for its console event.
+    let console = e.kind == "Doc" && e.name == "Console";
+    let document_target = e.target.is_none() && !console && matches!(e.kind.as_str(), "Doc" | "Page" | "Link");
     let target = match e.target.as_ref() {
         Some(t) if e.target_id.is_some() => crate::document::field_object_by_id(ctx, t, e.target_id).into(),
         Some(t) => crate::document::field_object(ctx, t).into(),
-        None if link_document => ctx.global_object().into(),
+        None if document_target => ctx.global_object().into(),
         None => JsValue::null(),
     };
     // Not enumerable there, so `JSON.stringify(event)` doesn't walk back into the document.
-    let target_attributes = if link_document { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
+    let target_attributes = if document_target { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
     let event = ObjectInitializer::new(ctx)
         .property(js_string!("name"), s(&e.name), Attribute::all())
         .property(js_string!("type"), s(&e.kind), Attribute::all())

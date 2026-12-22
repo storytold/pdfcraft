@@ -110,7 +110,7 @@ mod tests {
             app.create_blank();
             app.text_copies = JobQueue::new(Arc::new(ManualJobs::new()), Wake::none(), QueueOptions::default());
             let id = app.views[0].id;
-            app.text_copies.submit(id, Priority::BACKGROUND, |_| "Older document text".into());
+            app.text_copies.submit(id, Priority::BACKGROUND, |_| crate::state::CopyStep::Done("Older document text".into()));
             if finished {
                 assert!(app.text_copies.finish(std::time::Duration::from_secs(1)));
             }

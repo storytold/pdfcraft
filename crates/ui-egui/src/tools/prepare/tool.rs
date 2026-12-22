@@ -7,7 +7,7 @@ use craft::behavior::item_marquee::MarqueeSelect;
 use craft::behavior::kurbo::{Point, Rect as KRect};
 use craft::behavior::press::{PointerButton, PressPhase};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, Input, Metrics};
-use craft::draw::ui::transform::TransformBox;
+use craft::draw::ui::transform::{BoxLook, TransformBox};
 use craft::pages::ui::PlacedPage;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::contract::{Bind, Common, Component, Cx, MeasureCx, PaintUi, Props, Role, Show as _};
@@ -358,7 +358,7 @@ pub(crate) fn selection_box(
         .rules(rules)
         .reference_point(false)
         .inside_moves(false)
-        .round_handles(true)
+        .look(BoxLook::Document)
         .show_at(ui, body);
     let mut edit = None;
     for event in &shown.edit.events {

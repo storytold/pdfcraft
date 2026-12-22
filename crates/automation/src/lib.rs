@@ -28,15 +28,19 @@ mod links;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 mod measure;
+mod measure_groups;
 mod model3d;
 mod model_render;
+mod ocr_engines;
 #[cfg(not(target_arch = "wasm32"))]
 mod ocr_models;
 mod print_colour;
 mod printing;
 mod reading;
 mod redact;
+mod rename_ink;
 mod signing;
+mod spots_to_process;
 mod text_cache;
 mod tools;
 

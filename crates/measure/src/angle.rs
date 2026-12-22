@@ -30,7 +30,7 @@ fn unit(from: Point, to: Point) -> Option<Point> {
 }
 
 /// The arms' unit directions for `[a, apex, b, ..]`.
-fn arms(points: &[Point]) -> Result<(Point, Point, Point)> {
+pub(crate) fn arms(points: &[Point]) -> Result<(Point, Point, Point)> {
     let [a, apex, b, ..] = points else { return Err(invalid("an angle needs three points: arm, apex, arm")) };
     let da = unit(*apex, *a).ok_or_else(|| invalid("an angle's arms must not have zero length"))?;
     let db = unit(*apex, *b).ok_or_else(|| invalid("an angle's arms must not have zero length"))?;

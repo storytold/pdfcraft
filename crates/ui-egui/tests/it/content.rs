@@ -4,7 +4,7 @@
 use craft::pages::ui::view::GoTo;
 use egui::{Pos2, pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::{PdfCraftApp, QuickTool};
 
 use crate::gpu;
@@ -301,6 +301,47 @@ fn read_mode_over_refused_text_keeps_the_text_and_puts_add_text_down() {
     let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
     assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
     assert!(texts(&h).is_empty(), "nothing was written to the page");
+}
+
+/// #4863: the quick bar's pin keeps Add text selected after Done, so the next click starts another
+/// box; with the pin off, Done goes back to Select.
+#[test]
+fn the_pin_keeps_add_text_selected_after_done() {
+    let _gpu = gpu();
+    let mut h = harness();
+    assert!(h.execute("edit.text"));
+    h.run_steps(2);
+    // The same button the comment tools have, shared with them.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").click();
+    h.run_steps(3);
+    assert!(h.state().comment_prefs.pinned);
+    assert_eq!(
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    for (i, word) in ["First", "Second"].into_iter().enumerate() {
+        let p = at(&h, 40.0, 300.0 - 60.0 * i as f32);
+        click(&mut h, p);
+        assert!(h.state().views[0].session.content.draft.is_some(), "{word}: the editor opened");
+        h.input_mut().events.push(egui::Event::Text(word.into()));
+        h.run_steps(2);
+        h.get_by_label("Done adding text").click();
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::AddText, "{word}: still adding text");
+    }
+    assert_eq!(texts(&h), ["First", "Second"]);
+    // Unpinned, Done goes back to selecting.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").click();
+    h.run_steps(3);
+    assert!(!h.state().comment_prefs.pinned);
+    let p = at(&h, 40.0, 120.0);
+    click(&mut h, p);
+    h.input_mut().events.push(egui::Event::Text("Third".into()));
+    h.run_steps(2);
+    h.get_by_label("Done adding text").click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    assert_eq!(texts(&h), ["First", "Second", "Third"]);
 }
 
 #[test]
@@ -1565,6 +1606,72 @@ fn undo_in_the_frame_of_the_switch_back_takes_back_added_text_typing() {
     assert!(h.execute("edit.undo"));
     h.run_steps(3);
     assert_eq!(h.state().views[0].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Reviewed"), "Undo takes the typing back in A's box");
+}
+
+/// Typing in open added text, then Bold: two steps (#9549). The first Undo takes back the bold and keeps the typing;
+/// the second takes back the typing. The restyle used to write the typing with it as one step.
+#[test]
+fn restyling_open_added_text_after_typing_undoes_on_its_own() {
+    let mut h = harness();
+    let rect = [40.0, 195.0, 240.0, 210.0];
+    let text = pdfcraft_engine::AddedText { rect, text: "Reviewed".into(), ..Default::default() };
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    let point = at(&h, 45.0, 195.0);
+    click(&mut h, point);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().and_then(|d| d.index), Some(0), "the editor opened on the text");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::End);
+    h.event(egui::Event::Text(" twice".into()));
+    h.run_steps(2);
+    h.get_by_label("Bold").click();
+    h.run_steps(4);
+    let item = |h: &Harness<'static, PdfCraftApp>| {
+        let pdfcraft_engine::AddedContent::Text(now) = &added(h)[0].content else { panic!() };
+        (now.text.clone(), now.bold)
+    };
+    assert_eq!(item(&h), ("Reviewed twice".to_string(), true), "typed and bold");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(item(&h), ("Reviewed twice".to_string(), false), "the first Undo takes back the bold and keeps the typing");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(item(&h).0, "Reviewed", "the second Undo takes back the typing");
+}
+
+/// Typing on the second line of open added text, then that line right-aligned: the first Undo takes back the
+/// alignment and keeps the typing. The typing step took the box's alignments after the pick, so the Undo kept the line
+/// right-aligned (#9549 review).
+#[test]
+fn a_line_aligned_after_typing_undoes_on_its_own() {
+    let mut h = harness();
+    let rect = [40.0, 195.0, 240.0, 220.0];
+    let text = pdfcraft_engine::AddedText { rect, text: "Line one\nLine two".into(), ..Default::default() };
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::AddText { page: 0, text }));
+    assert!(h.execute("edit.text"));
+    h.run_steps(3);
+    let point = at(&h, 45.0, 195.0);
+    click(&mut h, point);
+    assert_eq!(h.state().views[0].session.content.draft.as_ref().and_then(|d| d.index), Some(0), "the editor opened on the text");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::End);
+    h.event(egui::Event::Text(" more".into()));
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Home);
+    h.run_steps(2);
+    let button = h.get_by_label("Alignment").rect().center();
+    click(&mut h, button);
+    let item = h.get_by_label("Right align text").rect().center();
+    click(&mut h, item);
+    let now = |h: &Harness<'static, PdfCraftApp>| match &added(h)[0].content {
+        pdfcraft_engine::AddedContent::Text(t) => (t.text.clone(), t.aligns.contains(&Some(pdfcraft_engine::TextAlign::Right))),
+        _ => panic!(),
+    };
+    assert_eq!(now(&h), ("Line one\nLine two more".to_string(), true), "typed and right-aligned");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(4);
+    assert_eq!(now(&h), ("Line one\nLine two more".to_string(), false), "the first Undo takes back the alignment and keeps the typing");
 }
 
 /// Retyping taken back with Ctrl+Z, then Bold picked with the added text box still open: the
