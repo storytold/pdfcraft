@@ -109,6 +109,35 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
 }
 
+/// #10856: an attachment's tab asks the page where to save, even under the opened file's name.
+#[test]
+fn host_save_of_an_attachment_tab_asks_where_to_go() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "report.pdf", None, one_page_pdf()).unwrap();
+    let outer = app.views[0].id;
+    let mime = Some("application/pdf".to_string());
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAttachment { name: "report.pdf".into(), bytes: one_page_pdf(), description: None, mime });
+    let source = app.session.get(outer).unwrap().info.attachments[0].source.clone();
+    let asked = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let sink = asked.clone();
+    app.host_save = Some(Box::new(move |_, _, save_as| {
+        sink.lock().unwrap().push(save_as);
+        Ok(())
+    }));
+
+    app.attachment_action(&ctx, outer, 0, true);
+    app.open_embedded_link(&ctx, outer, source, pdfcraft_render::RemoteDestination::Named("start".into()));
+    assert_eq!(app.views.len(), 3);
+    for index in [1, 2] {
+        let id = app.views[index].id;
+        assert_eq!(app.save_to_host(&ctx, id, "report.pdf", SaveTarget::InPlace), Some(true));
+    }
+    assert_eq!(app.save_to_host(&ctx, outer, "report.pdf", SaveTarget::InPlace), Some(true));
+    assert_eq!(*asked.lock().unwrap(), [true, true, false]);
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
