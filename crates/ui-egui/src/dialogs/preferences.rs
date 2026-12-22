@@ -232,7 +232,7 @@ mod agents_tests {
 
         let ctx = egui::Context::default();
         PdfCraftApp::install_runtime(&ctx);
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         let (mut selection, mut host, answers) = (SelectionChange::default(), DialogHost::new(), Answers::default());
         let mut prefs = Prefs::new(&mut app, &mut draft, &mut selection, &mut host, &answers, &ctx);
         prefs.agents = Some(&mut agents);

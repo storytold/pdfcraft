@@ -232,8 +232,9 @@ fn a_date_the_pdf_cannot_hold_is_refused_with_a_warning_first() {
 /// the saved language until then, and Cancel leaves it there.
 #[test]
 fn a_picked_date_language_shows_its_date_and_warning_before_ok() {
-    let greek = pdfcraft_engine::dates::date_language("el").unwrap();
-    let glyphs: String = greek.days.iter().copied().chain([greek.name]).collect();
+    // Near the top of the list, which only builds the options in view.
+    let japanese = pdfcraft_engine::dates::date_language("ja").unwrap();
+    let glyphs: String = japanese.days.iter().copied().chain([japanese.name]).collect();
     if crate::support::skip_without_glyphs("a_picked_date_language_shows_its_date_and_warning_before_ok", "en", &glyphs) {
         return;
     }
@@ -255,12 +256,12 @@ fn a_picked_date_language_shows_its_date_and_warning_before_ok() {
     h.run_steps(3);
     h.get_by_role_and_label(Role::ComboBox, "Language").click();
     h.run_steps(3);
-    h.get_all_by_label(greek.name).last().expect("the Greek option").scroll_to_me();
+    h.get_all_by_label(japanese.name).last().expect("the Japanese option").scroll_to_me();
     h.run_steps(3);
-    h.get_all_by_label(greek.name).last().expect("the Greek option").click();
+    h.get_all_by_label(japanese.name).last().expect("the Japanese option").click();
     h.run_steps(3);
 
-    let today = h.state().session.today_text(Some("dddd"), Some("el")).unwrap();
+    let today = h.state().session.today_text(Some("dddd"), Some("ja")).unwrap();
     h.get_by_label(&format!("Today: {today}"));
     h.get_by_label_contains("can't be written into the PDF yet");
     assert_eq!(h.state().session.date_language(), None, "the pick waits for OK");
