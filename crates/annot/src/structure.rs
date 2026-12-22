@@ -65,12 +65,12 @@ pub(crate) fn untag_removed_within(doc: &mut Document, gone: &[(ObjRef, Option<i
     let emptied = strip_matching_objrs(doc, &hits, &gone_map);
     if !emptied.is_empty() {
         let all_emptied = detach_emptied_cascade(doc, &hits, emptied, struct_root_ref);
-        prune_flat_id_tree(doc, &root, struct_root_ref, &all_emptied);
+        prune_flat_id_tree(doc, &root, catalog_ref, struct_root_ref, &all_emptied);
     }
 
     // Remove matching `[k v]` pairs from `/ParentTree` number-tree nodes.
     if !parent_tree_targets.is_empty() {
-        prune_parent_tree(doc, &root, struct_root_ref, &parent_tree_targets, limit);
+        prune_parent_tree(doc, &root, catalog_ref, struct_root_ref, &parent_tree_targets, limit);
     }
 }
 
@@ -362,9 +362,24 @@ fn detach_from_parents(doc: &mut Document, emptied: &[ObjRef], struct_root_ref: 
     touched
 }
 
+/// Apply `f` to the `/StructTreeRoot` dictionary, whether it is an indirect object
+/// (`struct_root_ref` is `Some`) or stored directly inside the catalog (`catalog_ref`).
+fn update_struct_root(doc: &mut Document, catalog_ref: ObjRef, struct_root_ref: Option<ObjRef>, f: impl FnOnce(&mut Dict)) {
+    if let Some(sr) = struct_root_ref {
+        let _ = doc.update_dict(sr, f);
+    } else {
+        let _ = doc.update_dict(catalog_ref, |cat| {
+            if let Some(Object::Dict(mut root)) = cat.get(b"StructTreeRoot").cloned() {
+                f(&mut root);
+                cat.set(b"StructTreeRoot".to_vec(), Object::Dict(root));
+            }
+        });
+    }
+}
+
 /// Drop `emptied` elements from `/IDTree` when it is a single flat `/Names` node (no `/Kids` or
 /// `/Limits`); otherwise leave `/IDTree` untouched.
-fn prune_flat_id_tree(doc: &mut Document, root: &Dict, struct_root_ref: Option<ObjRef>, emptied: &[ObjRef]) {
+fn prune_flat_id_tree(doc: &mut Document, root: &Dict, catalog_ref: ObjRef, struct_root_ref: Option<ObjRef>, emptied: &[ObjRef]) {
     let Some(id_tree) = root.get(b"IDTree") else { return };
     let drop_set: HashSet<ObjRef> = emptied.iter().copied().collect();
     let filter_names = |names: &[Object]| -> Option<Vec<Object>> {
@@ -415,9 +430,8 @@ fn prune_flat_id_tree(doc: &mut Document, root: &Dict, struct_root_ref: Option<O
             }
             match d.get(b"Names") {
                 Some(Object::Array(names)) => {
-                    let Some(sr) = struct_root_ref else { return };
                     if let Some(new_names) = filter_names(names) {
-                        let _ = doc.update_dict(sr, |rd| {
+                        update_struct_root(doc, catalog_ref, struct_root_ref, |rd| {
                             if let Some(Object::Dict(mut id_dict)) = rd.get(b"IDTree").cloned() {
                                 id_dict.set(b"Names".to_vec(), Object::Array(new_names));
                                 rd.set(b"IDTree".to_vec(), Object::Dict(id_dict));
@@ -441,7 +455,14 @@ fn prune_flat_id_tree(doc: &mut Document, root: &Dict, struct_root_ref: Option<O
 
 /// Remove `[k v]` pairs from `/ParentTree` number-tree nodes where `(k, v)` is in `targets`.
 /// Leaves `/ParentTreeNextKey` alone.
-fn prune_parent_tree(doc: &mut Document, root: &Dict, struct_root_ref: Option<ObjRef>, targets: &HashSet<(i64, ObjRef)>, limit: usize) {
+fn prune_parent_tree(
+    doc: &mut Document,
+    root: &Dict,
+    catalog_ref: ObjRef,
+    struct_root_ref: Option<ObjRef>,
+    targets: &HashSet<(i64, ObjRef)>,
+    limit: usize,
+) {
     let Some(pt) = root.get(b"ParentTree") else { return };
     let mut todo: Vec<ObjRef> = Vec::new();
     let mut seen: HashSet<ObjRef> = HashSet::new();
@@ -454,10 +475,8 @@ fn prune_parent_tree(doc: &mut Document, root: &Dict, struct_root_ref: Option<Ob
         Object::Dict(d) => {
             match d.get(b"Nums") {
                 Some(Object::Array(nums)) => {
-                    if let Some(new_nums) = filter_nums(doc, nums, targets)
-                        && let Some(sr) = struct_root_ref
-                    {
-                        let _ = doc.update_dict(sr, |rd| {
+                    if let Some(new_nums) = filter_nums(doc, nums, targets) {
+                        update_struct_root(doc, catalog_ref, struct_root_ref, |rd| {
                             if let Some(Object::Dict(mut pt_dict)) = rd.get(b"ParentTree").cloned() {
                                 pt_dict.set(b"Nums".to_vec(), Object::Array(new_nums));
                                 rd.set(b"ParentTree".to_vec(), Object::Dict(pt_dict));

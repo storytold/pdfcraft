@@ -6794,6 +6794,59 @@ fn untag_skips_cleanup_when_the_page_walk_stops_early() {
     let mut cut = gone();
     assert!(!crate::structure::drop_still_listed(&doc, walk, &mut cut));
 }
+
+#[test]
+fn link_delete_prunes_direct_id_tree_under_direct_struct_tree_root() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot << /Type /StructTreeRoot /K 5 0 R /IDTree << /Names [(lnk) 6 0 R (keep) 7 0 R] >> >> >>", // 1
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>", // 2
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /StructParents 0 >>",  // 3
+        b"<< /Type /Annot /Subtype /Link /Rect [10 10 100 30] /A << /S /URI /URI (https://example.org) >> /StructParent 1 >>", // 4
+        b"<< /S /Document /K [7 0 R 6 0 R] >>",                               // 5
+        b"<< /S /Link /P 5 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 4 0 R /Pg 3 0 R >> >>", // 6
+        b"<< /S /P /P 5 0 R /Pg 3 0 R /K 0 >>",                               // 7
+    ]);
+    links::delete(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+
+    // Link (6) had only the OBJR, so it is detached from Document's /K (keeping sibling 7).
+    let doc_elem = doc.get(ObjRef::new(5, 0));
+    assert_eq!(doc_elem.as_dict().unwrap().get(b"K").unwrap().as_array().unwrap(), &[Object::Ref(ObjRef::new(7, 0))]);
+
+    // Direct /StructTreeRoot -> direct /IDTree -> direct /Names dropped (lnk) 6 0 R and kept (keep) 7 0 R.
+    let catalog = doc.get(ObjRef::new(1, 0));
+    let sr = catalog.as_dict().unwrap().get(b"StructTreeRoot").unwrap().as_dict().unwrap();
+    let id_names = sr.get(b"IDTree").unwrap().as_dict().unwrap().get(b"Names").unwrap().as_array().unwrap();
+    assert_eq!(id_names.len(), 2);
+    assert_eq!(id_names[1], Object::Ref(ObjRef::new(7, 0)));
+}
+
+#[test]
+fn link_delete_prunes_direct_parent_tree_under_direct_struct_tree_root() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot << /Type /StructTreeRoot /K 5 0 R /ParentTree << /Nums [0 [7 0 R] 1 6 0 R] >> /ParentTreeNextKey 2 /IDTree << /Names [(lnk) 6 0 R (keep) 7 0 R] >> >> >>", // 1
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>", // 2
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] /StructParents 0 >>",  // 3
+        b"<< /Type /Annot /Subtype /Link /Rect [10 10 100 30] /A << /S /URI /URI (https://example.org) >> /StructParent 1 >>", // 4
+        b"<< /S /Document /K [7 0 R 6 0 R] >>",                               // 5
+        b"<< /S /Link /P 5 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 4 0 R /Pg 3 0 R >> >>", // 6
+        b"<< /S /P /P 5 0 R /Pg 3 0 R /K 0 >>",                               // 7
+    ]);
+    links::delete(&mut doc, 0, 0).unwrap();
+    let doc = reopen(&doc);
+
+    // Direct /StructTreeRoot -> direct /ParentTree -> direct /Nums dropped key 1, kept key 0,
+    // and preserved /ParentTreeNextKey as well as the pruned /IDTree.
+    let pairs = parent_tree_pairs(&doc);
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].0, 0);
+    let catalog = doc.get(ObjRef::new(1, 0));
+    let sr = catalog.as_dict().unwrap().get(b"StructTreeRoot").unwrap().as_dict().unwrap();
+    assert_eq!(sr.int(b"ParentTreeNextKey"), Some(2));
+    let id_names = sr.get(b"IDTree").unwrap().as_dict().unwrap().get(b"Names").unwrap().as_array().unwrap();
+    assert_eq!(id_names.len(), 2);
+    assert_eq!(id_names[1], Object::Ref(ObjRef::new(7, 0)));
+}
 /// Geometry stored as indirect objects (`/Rect 5 0 R`) is valid. Moving the comment moves it,
 /// writes direct arrays, and leaves the shared source object as it was.
 #[test]
