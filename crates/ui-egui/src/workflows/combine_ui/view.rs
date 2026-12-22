@@ -282,7 +282,7 @@ pub(crate) fn combine_labels(open: &[(usize, String, Option<String>)]) -> Vec<(u
     for (_, label, _) in open {
         *counts.entry(label.as_str()).or_insert(0) += 1;
     }
-    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut used: BTreeSet<String> = open.iter().map(|(_, label, _)| label.clone()).collect();
     open.iter()
         .map(|(i, label, path)| {
             let mut display = label.clone();
@@ -292,10 +292,13 @@ pub(crate) fn combine_labels(open: &[(usize, String, Option<String>)]) -> Vec<(u
                 {
                     display = format!("{label} ({folder})");
                 }
-                let count = seen.entry(label.as_str()).or_insert(0);
-                *count += 1;
-                if display == *label {
-                    display = format!("{label} ({count})");
+                if !used.insert(display.clone()) {
+                    let base = display.clone();
+                    let mut n = 1;
+                    while !used.insert(format!("{base} ({n})")) {
+                        n += 1;
+                    }
+                    display = format!("{base} ({n})");
                 }
             }
             (*i, display)

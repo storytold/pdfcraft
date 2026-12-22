@@ -20,6 +20,30 @@ fn the_combine_menu_tells_same_named_open_files_apart() {
     assert_eq!(labels, ["report.pdf (1)", "report.pdf (x)"]);
 }
 
+/// A generated qualifier must not collide with an original label or another generated one, and two
+/// files from same-named parent folders must still be told apart.
+#[test]
+fn the_combine_menu_keeps_every_label_unique_after_qualifying() {
+    let open = vec![
+        (0, "Report".to_string(), Some("/docs/tax/Report".to_string())),
+        (1, "Report".to_string(), Some("/docs/old/Report".to_string())),
+        (2, "Report (tax)".to_string(), None),
+    ];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, d)| d).collect();
+    let mut unique = labels.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), labels.len(), "{labels:?}");
+    assert_eq!(labels[2], "Report (tax)");
+
+    let open = vec![
+        (0, "report.pdf".to_string(), Some("/work/2025/tax/report.pdf".to_string())),
+        (1, "report.pdf".to_string(), Some("/work/2026/tax/report.pdf".to_string())),
+    ];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, d)| d).collect();
+    assert_ne!(labels[0], labels[1], "{labels:?}");
+}
+
 #[test]
 fn utc_stamp_is_utc_minutes_and_clamps_pre_epoch() {
     let at = |s: u64| utc_stamp(SystemTime::UNIX_EPOCH + Duration::from_secs(s));
