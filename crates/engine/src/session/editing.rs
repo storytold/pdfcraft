@@ -521,7 +521,9 @@ impl Session {
                 // import before sharing) must not clear exclusions recorded after it.
                 if run.relaid {
                     xfa_skipped.clear();
-                    cx.xfa_needs_relayout = false;
+                    if ran.is_ok() {
+                        cx.xfa_needs_relayout = false;
+                    }
                 }
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
