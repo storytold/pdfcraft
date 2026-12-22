@@ -30,3 +30,11 @@ Revision history: 2026-10-17 — added local gapless-display controls and docume
 
 In a side-by-side comparison, the gap setting applies to both panes. Changing it in
 Organize Pages keeps your document scroll position when you return to the viewer.
+
+## Jump to a page by its label
+
+Type the label into the **Current page** box and press Enter. For example, `été` can find a
+page labelled `ÉTÉ`; accents still matter, so `ete` is different. The box tries the
+original spelling and ASCII letter-case matches first, then uses Find's case rules.
+If labels still tie, it goes to the first match. Pressing Enter on the current label without
+changing it keeps you on that page, even if the label occurs more than once.
