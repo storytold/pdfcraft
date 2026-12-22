@@ -68,6 +68,14 @@ enum Action {
     Close,
 }
 
+/// The note the console shows while JavaScript is off. A function of its own so the test lays out
+/// exactly what the console draws: the arrow must be in the app's own faces, because egui 0.37
+/// panics on a character no loaded face has (`MissingGlyphPolicy::Panic`), and "▸" (U+25B8),
+/// which this note used before, is in none of them (#5880).
+pub(crate) fn javascript_off_note() -> &'static str {
+    tl!("JavaScript is turned off (Preferences → JavaScript).")
+}
+
 fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool) {
     let actions = [
         (Action::Run, FooterButton::new(tl!("Run"), DialogRole::Accept).stays_open(true)),
@@ -80,7 +88,7 @@ fn console(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool) {
     let console = &mut app.js_console;
     let shown = Dialog::new(tl!("JavaScript Console")).opened(Bind::bound(&mut *open)).buttons(buttons).show(ui, |ui, _cx| {
         if !javascript {
-            Text::new(tl!("JavaScript is turned off (Preferences ▸ JavaScript).")).shade(Shade::Muted).show(ui);
+            Text::new(javascript_off_note()).shade(Shade::Muted).show(ui);
         }
         Stack::new().scroll(Scroll::vertical().anchored_end()).show(ui, |ui, _| {
             if console.log.is_empty() {

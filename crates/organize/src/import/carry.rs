@@ -1,5 +1,5 @@
 use super::copy::Copier;
-use super::{Dict, Document, HashMap, ObjRef, Object, OrganizeError, name_tree_entries};
+use super::{Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError, name_tree_entries};
 
 /// Copy a source's document-level attachments (`/Names /EmbeddedFiles`) into `dst`.
 pub(super) fn collect_attachments(dst: &mut Document, src: &Document, out: &mut Vec<(Vec<u8>, Object)>) -> Result<(), OrganizeError> {
@@ -121,7 +121,9 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
         .and_then(|r| src.get(r).as_dict().cloned())
         .and_then(|c| c.get(b"Outlines").map(|o| src.resolve(o)))
         .and_then(|o| o.as_dict().and_then(|d| d.reference(b"First")));
-    let whole = crate::page_count(src).is_ok_and(|n| pages.len() >= n);
+    // Alias keys name one copy by several generations: count the copies, not the keys.
+    let copied = pages.values().collect::<HashSet<_>>().len();
+    let whole = crate::page_count(src).is_ok_and(|n| copied >= n);
     let mapper = Copier::new(src, HashMap::new(), pages);
     let mut budget = 10_000usize;
     let outline = outline_level(&mapper, first, 0, &mut budget);

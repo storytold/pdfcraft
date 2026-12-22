@@ -101,7 +101,7 @@ fn pin_from_quick_bar_survives_restart_and_unpinning() {
     assert!(!h.state().comment_prefs.pinned);
     assert_eq!(
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Keep tool selected").accesskit_node().toggled(),
-        None,
+        Some(egui::accesskit::Toggled::False),
         "unpinning toggles the pin button off"
     );
     shot(&mut h, "pin-disabled.png");

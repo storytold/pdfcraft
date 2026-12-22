@@ -4,14 +4,16 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::PageBody;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::FocusRequest;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, vec2};
 use pdfcraft_engine::{BorderShape, Edit};
 use pdfcraft_render::DocInfo;
 
-use super::{TypedLook, typed_with};
+use super::submit_text;
 
 use crate::canvas::PageSession;
 
@@ -115,12 +117,13 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
         let count = self.text.chars().count();
         let (start, end) = (range.start.min(count), range.end.clamp(range.start.min(count), count));
         let (a, b) = (self.byte_of(start), self.byte_of(end));
         self.text.replace_range(a..b, text);
-        Some(text.chars().count())
+        let inserted = start..start + text.chars().count();
+        Some(TextReplacement::new(inserted.clone(), TextSelection::caret_at(inserted.end)))
     }
 
     fn hit(&mut self, at: Point) -> (usize, usize) {
@@ -130,8 +133,10 @@ impl TextEditorHost for TypeBoxHost<'_> {
         (self.nearest(line, at.x as f32 - self.origin.x), line)
     }
 
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
-        let line = line.unwrap_or_else(|| self.line_of(offset));
+    // The box breaks lines only at its line breaks, never at a soft wrap, so a caret's affinity
+    // never names another line here.
+    fn caret(&mut self, offset: usize, _affinity: CaretAffinity) -> Option<CaretLine> {
+        let line = self.line_of(offset);
         let x = self.x_of(offset, line);
         let top = self.point(x, line);
         Some(CaretLine::new(top, Point::new(top.x, top.y + f64::from(self.line_height()))))
@@ -182,24 +187,29 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.line_ranges().get(line).cloned().unwrap_or(0..0)
     }
 
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, _affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let from = self.line_of(offset);
         let last = self.line_ranges().len().saturating_sub(1) as i64;
         let to = (from as i64 + i64::from(lines)).clamp(0, last) as usize;
         let x = self.x_of(offset, from);
-        self.nearest(to, x)
+        (self.nearest(to, x), CaretAffinity::Downstream)
     }
 
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
+    fn line_edge(&mut self, offset: usize, _affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
         let range = self.line_range(self.line_of(offset));
-        if end { range.end } else { range.start }
+        (if end { range.end } else { range.start }, CaretAffinity::Downstream)
     }
 }
 
 /// The type box's editor over its page. Returns the edit once it is committed (Cmd+Enter, Tab,
 /// or a press elsewhere on the canvas); Escape or an empty box drops it.
 pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, info: &DocInfo, author: &str) -> Option<Edit> {
-    let PageSession { fill_text, fill_selection, .. } = session;
+    let PageSession { fill_text, fill_text_placement, fill_selection, .. } = session;
+    // The page may already have submitted this box while handling the same click. Its lost
+    // focus must not queue it again or discard the next box requested by that click.
+    if fill_text_placement.is_some() {
+        return None;
+    }
     let tb = fill_text.as_mut()?;
     let placed = body.pages.iter().find(|p| p.page == tb.page)?;
     let page = info.pages.get(tb.page)?;
@@ -267,13 +277,7 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
             *fill_text = None;
             None
         }
-        EditorEnd::Commit | EditorEnd::Next | EditorEnd::Previous => {
-            let tb = fill_text.take()?;
-            (!tb.text.trim().is_empty()).then(|| {
-                let look = TypedLook { color: tb.color, border: tb.border };
-                typed_with(tb.page, tb.at, &tb.text, tb.size, crate::comments::page_rotation(info, tb.page), author, look)
-            })
-        }
+        EditorEnd::Commit | EditorEnd::Next | EditorEnd::Previous => submit_text(fill_text, fill_text_placement, None, info, author),
         // `EditorEnd` is non-exhaustive: an end this code does not know leaves the box open.
         _ => None,
     }

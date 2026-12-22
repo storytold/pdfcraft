@@ -48,7 +48,7 @@ fn shown_with_picks() -> (Harness<'static, crate::PdfCraftApp>, Arc<ScriptedFile
 /// Answers the open Save picker with `path`, and lets the app take the answer on later passes and run the
 /// jobs it starts for the write.
 fn answer_save(h: &mut Harness<'static, crate::PdfCraftApp>, files: &ScriptedFiles, jobs: &ManualJobs, path: &Path) {
-    assert!(files.answer(Picked::Paths(vec![path.to_path_buf()])).is_some(), "a Save picker was open");
+    assert!(files.answer(Picked::Saved { path: path.to_path_buf(), file_type: None }).is_some(), "a Save picker was open");
     for _ in 0..6 {
         jobs.run_all();
         h.run_steps(1);
@@ -122,6 +122,39 @@ fn no_changes_pdf() -> Vec<u8> {
     };
     doc.set_encryption(&encryption).unwrap();
     pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+/// `one_page_pdf`, opening without a password, whose permissions allow changes but refuse copying.
+fn no_copying_pdf() -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
+    let encryption = pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 16,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    };
+    doc.set_encryption(&encryption).unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
+/// #9832: a disabled Export comments or Export form data says why while a document is open:
+/// changes or copying refused, or nothing to export, never "Open a document first".
+#[test]
+fn a_disabled_export_says_why_while_a_document_is_open() {
+    let reasons = |pdf: Option<Vec<u8>>| {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        if let Some(pdf) = pdf {
+            app.open_bytes(&egui::Context::default(), "a.pdf", None, pdf).unwrap();
+        }
+        ["comment.export", "form.export_data"].map(|id| app.disabled_reason(pdfcraft_engine::commands::command(id).unwrap()))
+    };
+    assert_eq!(reasons(None), ["Open a document first"; 2]);
+    assert_eq!(reasons(Some(one_page_pdf())), ["This document has no comments to export", "This document has no form fields to export"]);
+    assert_eq!(reasons(Some(no_copying_pdf())), [crate::copy_refused().to_string(), crate::copy_refused().to_string()]);
+    assert_eq!(reasons(Some(no_changes_pdf())), ["The document's security settings don't allow this change"; 2]);
 }
 
 /// Undo with a new text box open on a document that refuses changes: the box is put back as
@@ -220,6 +253,49 @@ fn moving_pages_cancels_an_in_progress_drawing() {
     assert!(app.views[0].session.comments.tool.drawing().is_empty(), "the drawing's page index would now be a different page");
 }
 
+/// Saving two documents from the same input folder reuses the chosen output folder,
+/// with each document's own name. A removed output folder falls back to the source.
+#[test]
+fn save_as_remembers_the_destination_across_documents() {
+    use craft::dialogs::{Answer, service::FileService, ui::FileChooser};
+    use craft::ui::dialog::StackDialog;
+
+    let source = staging_dir("save-as-folders");
+    let output = source.join("output");
+    std::fs::create_dir(&output).unwrap();
+    let first = output.join("renamed.pdf");
+    let fallback = || Answer::Unavailable("show the in-app chooser".into());
+    let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: first.clone(), filter: None }, fallback(), fallback()]);
+    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    for name in ["first.pdf", "second.pdf"] {
+        let path = source.join(name);
+        let bytes = one_page_pdf();
+        std::fs::write(&path, &bytes).unwrap();
+        app.open_bytes(&ctx, name, Some(path.to_string_lossy().into_owned()), bytes).unwrap();
+        app.save_active(&ctx, SaveTarget::As);
+        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.save_flow_pass(&ctx);
+    }
+    assert!(first.is_file());
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), output.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+
+    app.dialogs.cancel::<FileChooser>(&ctx);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    std::fs::remove_dir_all(&output).unwrap();
+    app.save_active(&ctx, SaveTarget::As);
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    let fields = app.dialogs.get::<FileChooser>().unwrap().json_fields().unwrap();
+    assert_eq!(fields["folder"].as_str(), source.to_str());
+    assert_eq!(fields["name"], "second.pdf");
+    std::fs::remove_dir_all(source).unwrap();
+}
+
 #[test]
 fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alone() {
     let dir = staging_dir("mail-temp");
@@ -244,6 +320,54 @@ fn save_asks_where_to_keep_an_email_attachment_and_leaves_the_temporary_copy_alo
     let app = h.state_mut();
     assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
     assert!(app.save_active(&egui::Context::default(), SaveTarget::InPlace));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #10241: Save that opens the picker because the file is an email attachment's temporary copy
+/// says why, as the picker opens; a document with no file, which opens the same picker, and an
+/// ordinary file saved in place say nothing of the kind.
+#[test]
+fn save_says_why_it_asks_where_to_keep_an_email_attachment() {
+    let mail_notice = || craft::ui::notices::PostedNotice::new(super::save::mail_copy_notice());
+    let dir = staging_dir("mail-temp-notice");
+    let cache = dir.join("INetCache").join("Content.Outlook").join("AB12CD34");
+    std::fs::create_dir_all(&cache).unwrap();
+    let attachment = cache.join("Quote.pdf");
+    std::fs::write(&attachment, one_page_pdf()).unwrap();
+    let ordinary = dir.join("Kept.pdf");
+    std::fs::write(&ordinary, one_page_pdf()).unwrap();
+    let ctx = egui::Context::default();
+
+    // The attachment's copy: the picker opens and a notice says why.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Quote.pdf", Some(attachment.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(app.posted_notices.contains(&mail_notice()), "Save said why it asks: {:?}", app.posted_notices);
+
+    // A document with no file opens the same picker without that notice.
+    let (mut h, files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Untitled.pdf", None, one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    let picks = files.requests().len();
+    assert!(!app.save_active(&ctx, SaveTarget::InPlace));
+    assert!(files.requests().len() > picks, "the picker opened");
+    assert!(!app.posted_notices.contains(&mail_notice()), "a new document is no email attachment: {:?}", app.posted_notices);
+
+    // An ordinary file saves in place without it.
+    let (mut h, _files, _jobs) = shown_with_picks();
+    let app = h.state_mut();
+    app.open_bytes(&ctx, "Kept.pdf", Some(ordinary.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    app.posted_notices.clear();
+    assert!(app.save_active(&ctx, SaveTarget::InPlace), "an ordinary file is written in place");
+    assert!(!app.posted_notices.contains(&mail_notice()), "an ordinary file is no email attachment: {:?}", app.posted_notices);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

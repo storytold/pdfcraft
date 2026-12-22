@@ -53,7 +53,15 @@ fn window(dir: &Path, folder: &Path, switch: Arc<AtomicBool>) -> Harness<'static
         let host = Host::builder(crate::control::info()).files(files).build();
         let mut app = PdfCraftApp::with_host(Arc::new(host), crate::control::services());
         let watched = switch.clone();
-        let switch = AgentSwitch::watch_with(true, move || watched.load(Ordering::SeqCst), Duration::from_millis(10), || {});
+        let switch = AgentSwitch::watch_with(
+            true,
+            move || watched.load(Ordering::SeqCst),
+            || {
+                std::thread::sleep(Duration::from_millis(10));
+                true
+            },
+            || {},
+        );
         let mut settings = AgentSettings::default();
         settings.read_root = folder.to_string_lossy().into_owned();
         settings.write_root = folder.to_string_lossy().into_owned();

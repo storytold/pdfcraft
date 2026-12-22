@@ -43,6 +43,10 @@ with the selected image, also when the picture sits inside a clip it shares with
 (a report drawing each picture as `q re W n cm Do Q` within a table's clip): the picture's own
 clip scales with it, and shared clips stay fixed without moving neighbouring text or artwork.
 
+**Opacity** of a picture or placed figure is set in its own `q /GSn gs … Q` around the `Do`, with an
+`/ExtGState` entry (`/ca` and `/CA`) the page owns; setting it again replaces that scope instead of
+stacking another, and a clip inside the scope that holds only the figure moves with it.
+
 A picture with transparency (a soft mask, a stencil or colour-key `/Mask`, or a stencil
 image) is picked only where it shows: a click through the transparent margin of a PNG
 signature or a cut-out photo goes to what is below it. Opacity is read on a grid of at most

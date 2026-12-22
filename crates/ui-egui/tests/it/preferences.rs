@@ -44,6 +44,27 @@ fn preferences_shown(h: &H) -> bool {
     h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some()
 }
 
+#[test]
+fn preferences_opens_centred_inside_the_current_window() {
+    let mut h = harness();
+    // Exercise the desktop path, where a dialog may request its own OS window.
+    h.ctx.set_embed_viewports(false);
+    for size in [egui::vec2(1400.0, 900.0), egui::vec2(900.0, 650.0)] {
+        h.set_size(size);
+        h.run_steps(2);
+        h.state_mut().open_preferences();
+        h.run_steps(5);
+
+        let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Preferences").rect();
+        let window = h.ctx.viewport_rect();
+        assert!(window.contains_rect(dialog), "Preferences must fit in the window: {dialog:?} in {window:?}");
+        assert!((dialog.center() - window.center()).length() < 3.0, "Preferences must open at the window centre: {dialog:?} in {window:?}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!preferences_shown(&h));
+    }
+}
+
 fn click(h: &mut H, label: &str) {
     // Preferences is one scrolling page: bring the row into view first.
     h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).scroll_to_me();

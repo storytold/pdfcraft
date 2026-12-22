@@ -2,8 +2,6 @@
 //! ([`pdfcraft_engine::Document::plan_replace`]) and it is applied as one edit, so Replace all
 //! is one undo step; what was left alone is said, never skipped silently.
 
-use std::collections::BTreeMap;
-
 use pdfcraft_engine::find_replace::{Replace, Replacement, Which};
 
 use crate::PdfCraftApp;
@@ -27,10 +25,11 @@ impl PdfCraftApp {
         let (pages, which, found) = if all {
             // What the find bar holds on each page it has searched, so matches no paragraph
             // holds (a form field, a comment) are counted rather than lost.
-            let mut found: BTreeMap<usize, usize> = view.session.texts.keys().map(|p| (*p, 0)).collect();
+            // Each by where it is drawn, so one that runs from a paragraph into another is told from one in none.
+            let mut found: pdfcraft_engine::find_replace::Found = view.session.texts.keys().map(|p| (*p, Vec::new())).collect();
             for m in find.matches.matches() {
-                let n = found.entry(m.page).or_insert(0);
-                *n = n.saturating_add(1);
+                let ends = view.session.texts.get(&m.page).and_then(|t| pdfcraft_engine::find_replace::match_ends(t, &m.range));
+                found.entry(m.page).or_default().push(ends);
             }
             ((0..doc.info.pages.len()).collect::<Vec<_>>(), Which::All, Some(found))
         } else {

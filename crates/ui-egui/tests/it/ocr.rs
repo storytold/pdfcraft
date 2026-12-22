@@ -398,6 +398,7 @@ fn ocr_verify_screen_controls_keyboard_and_accept() {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "scan.pdf", None, scan()).unwrap();
             app
         }

@@ -279,6 +279,11 @@ pub(crate) type Fits = std::collections::HashMap<ObjRef, Option<Circle>>;
 /// foreign line reads as a plain distance. Each fit run is charged to `work` before it runs, and
 /// none runs once `work` would pass `limit`.
 pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut Fits, work: &mut usize, limit: usize) -> Option<Kind> {
+    saved_circle(doc, d, fits, work, limit).map(|(kind, _)| kind)
+}
+
+/// [`saved_kind`] with the circle the points fit.
+pub(crate) fn saved_circle(doc: &Document, d: &Dict, fits: &mut Fits, work: &mut usize, limit: usize) -> Option<(Kind, Circle)> {
     let subject = d.get(b"Subj").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()))?;
     let kind = Kind::from_name(&subject).filter(|k| is_circular(*k))?;
     let raw = d.get(b"PCMeasurePoints")?;
@@ -301,7 +306,7 @@ pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut Fits, work: &mut u
     let line = numbers(doc, d, b"L")?;
     let [from, to] = line.as_slice() else { return None };
     let (a, b) = leader(kind, &circle);
-    (distance(a, *from) <= LEADER_TOLERANCE && distance(b, *to) <= LEADER_TOLERANCE).then_some(kind)
+    (distance(a, *from) <= LEADER_TOLERANCE && distance(b, *to) <= LEADER_TOLERANCE).then_some((kind, circle))
 }
 
 fn numbers(doc: &Document, d: &Dict, key: &[u8]) -> Option<Vec<Point>> {

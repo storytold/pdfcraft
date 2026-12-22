@@ -120,29 +120,27 @@ fn f4_toggles_the_side_panel_and_shift_f4_the_tools_panel() {
     h.get_by_label("Expand all tools");
 }
 
-/// The Open… button on the tab strip names the command by its `@id` row, in the interface
-/// language (the way the menus do), not by the English command label (#8960).
+/// The Open button on the tab strip is in the interface language (#8960) and reads "Open", without the menu item's
+/// ellipsis (#9220).
 #[test]
 fn the_open_button_on_the_tab_strip_is_in_the_interface_language() {
     if crate::support::skip_without_catalogs("the_open_button_on_the_tab_strip_is_in_the_interface_language") {
         return;
     }
     let de = pdfcraft_ui_egui::i18n::Lang::from_code("de").unwrap();
-    let expected = {
-        pdfcraft_ui_egui::i18n::set_current(de);
-        let expected = pdfcraft_ui_egui::i18n::menu_label("file.open", "Open…");
-        pdfcraft_ui_egui::i18n::set_current(pdfcraft_ui_egui::i18n::Lang::EN);
-        expected
-    };
-    if expected == "Open…" {
-        eprintln!("skipping: German has no @id row for file.open");
+    // The button follows the file.open command's translation, not the generic "Open" string: its own `@id` row when
+    // German has one, else the translation of its English label "Open…", as the menu item does.
+    let label = pdfcraft_ui_egui::i18n::tr_id(de, "file.open", "Open…");
+    let expected = label.strip_suffix('…').map_or(label, str::trim_end).to_owned();
+    if expected == "Open" {
+        eprintln!("skipping: German has no translation for the file.open command");
         return;
     }
     let mut h = harness(|_| {});
     h.set_option("language", "de").unwrap();
     h.run_steps(2);
-    assert!(h.query_by_label(&expected).is_some(), "the Open… button is in the interface language: {expected:?}");
-    assert!(h.query_by_label("Open…").is_none(), "the Open… button is not in English when the translation exists");
+    assert!(h.query_by_label(&expected).is_some(), "the Open button is in the interface language: {expected:?}");
+    assert!(h.query_by_label("Open").is_none(), "the Open button is not in English when the translation exists");
 }
 
 /// Clicks the mode bar's tab for a workspace.
@@ -195,4 +193,95 @@ fn keyboard_and_accessibility_reopen_the_current_tool_panel() {
         let tab = h.get_all_by_role_and_label(Role::Tab, "Edit").find(|n| n.rect().bottom() < 120.0).expect("Edit mode tab");
         assert_eq!(tab.accesskit_node().is_selected(), Some(true));
     }
+}
+
+/// Removes every `name` from the arrays of a serialized workspace.
+fn without_panel(value: &mut serde_json::Value, name: &str) {
+    match value {
+        serde_json::Value::Array(items) => {
+            items.retain(|v| v.as_str() != Some(name));
+            items.iter_mut().for_each(|v| without_panel(v, name));
+        }
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| without_panel(v, name)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_restored_dock_gains_the_properties_panel_and_keeps_its_arrangement() {
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut app = crate::control::new_app();
+    let mut saved = serde_json::to_value(&*app.dock).unwrap();
+    without_panel(&mut saved, "properties");
+    assert!(!saved.to_string().contains("properties"), "the saved layout predates the panel");
+    let mut settings = app.settings_snapshot();
+    settings.dock.dock = Some(saved.to_string());
+    app.apply_settings(&settings);
+    assert!(app.dock.layout().contains(&PanelId::Properties), "added to the restored layout");
+    assert!(app.dock.layout().contains(&PanelId::Comments), "the rest is kept");
+}
+
+#[test]
+fn a_restored_dock_keeps_its_active_tab_when_it_gains_the_properties_panel() {
+    use pdfcraft_ui_egui::{RightPanel, side_panels::PanelId};
+    let mut app = crate::control::new_app();
+    app.choose_right_panel(Some(RightPanel::Comments));
+    assert_eq!(crate::support::right(&app), Some(RightPanel::Comments));
+    let mut saved = serde_json::to_value(&*app.dock).unwrap();
+    without_panel(&mut saved, "properties");
+    let mut settings = app.settings_snapshot();
+    settings.dock.dock = Some(saved.to_string());
+    app.apply_settings(&settings);
+    assert!(app.dock.layout().contains(&PanelId::Properties));
+    assert_eq!(crate::support::right(&app), Some(RightPanel::Comments), "the tab the user left open stays active");
+}
+
+/// Minimizes the group holding `name` in a serialized workspace and shows its column as a full column, not icons.
+fn minimize_group_of(value: &mut serde_json::Value, name: &str) {
+    let holds = |group: &serde_json::Value| group["panels"].as_array().is_some_and(|p| p.iter().any(|v| v.as_str() == Some(name)));
+    match value {
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| minimize_group_of(v, name)),
+        serde_json::Value::Object(map) => {
+            if let Some(groups) = map.get_mut("groups").and_then(|g| g.as_array_mut()).filter(|g| g.iter().any(holds)) {
+                groups.iter_mut().filter(|g| holds(g)).for_each(|g| g["minimized"] = true.into());
+                map.insert("iconic".into(), false.into());
+                return;
+            }
+            map.values_mut().for_each(|v| minimize_group_of(v, name));
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn a_restored_minimized_side_group_stays_minimized_when_it_gains_the_properties_panel() {
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut app = crate::control::new_app();
+    app.choose_right_panel(Some(pdfcraft_ui_egui::RightPanel::Comments));
+    let mut saved = serde_json::to_value(&*app.dock).unwrap();
+    without_panel(&mut saved, "properties");
+    minimize_group_of(&mut saved, "comments");
+    let mut settings = app.settings_snapshot();
+    settings.dock.dock = Some(saved.to_string());
+    app.apply_settings(&settings);
+    let layout = app.dock.layout();
+    let group = layout.place(&PanelId::Comments).and_then(|place| layout.group(&place)).expect("the side group");
+    assert_eq!(group.active_panel(), Some(&PanelId::Comments), "the saved tab stays active");
+    assert!(group.minimized, "the group the user minimized stays minimized");
+}
+
+/// #9961: a Planned group's banner names the chip rows actually show ("Coming soon"), not the
+/// gone Ready chip, and leaves out the internal milestone name.
+#[test]
+fn a_planned_tool_groups_banner_names_the_coming_soon_chip() {
+    // The harness starts in All tools with the Tools panel open. Protect is one of five Planned
+    // groups; they share this banner (edit returns to its own panel first).
+    let mut h = harness(|_| {});
+    h.get_by_label("Protect a PDF").click();
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Items marked Coming soon are not available yet.").is_some(), "the banner names the Coming soon chip");
+    // Notice exposes STATUS with ALERT/LABEL alternatives, so match on the label alone.
+    let banner = h.get_by_label_contains("Items marked Coming soon are not available yet.");
+    let label = banner.accesskit_node().label().unwrap_or_default();
+    assert_eq!(label, "Items marked Coming soon are not available yet.", "no Ready marker and no milestone wording");
 }
