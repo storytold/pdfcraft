@@ -336,7 +336,7 @@ pub(crate) fn apply_changes(
         }
         if let Some(display) = c.display {
             for w in &f.widgets {
-                let old = doc.get(w.obj).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0);
+                let old = doc.get(w.obj).as_dict().and_then(|d| d.get(b"F")).and_then(|v| doc.resolve(v).as_int()).unwrap_or(0);
                 // Hidden 2, Print 4, NoView 32 (Table 167).
                 let base = old & !(2 | 4 | 32);
                 let new = match display {

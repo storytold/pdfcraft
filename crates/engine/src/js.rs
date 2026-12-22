@@ -283,15 +283,17 @@ fn kind(k: FieldKind) -> pdfcraft_js::FieldType {
 
 /// `field.display` from the first widget's annotation flags.
 fn display(doc: &pdfcraft_cos::Document, f: &Field) -> i32 {
-    let flags = f.widgets.first().and_then(|w| doc.get(w.obj).as_dict().and_then(|d| d.int(b"F"))).unwrap_or(4);
-    if flags & 2 != 0 {
-        pdfcraft_js::DISPLAY_HIDDEN
-    } else if flags & 32 != 0 {
-        pdfcraft_js::DISPLAY_NO_VIEW
-    } else if flags & 4 == 0 {
-        pdfcraft_js::DISPLAY_NO_PRINT
-    } else {
-        pdfcraft_js::DISPLAY_VISIBLE
+    let Some(w) = f.widgets.first() else { return pdfcraft_js::DISPLAY_VISIBLE };
+    let flags = doc.get(w.obj).as_dict().and_then(|d| d.get(b"F")).and_then(|v| doc.resolve(v).as_int()).unwrap_or_default();
+    // Hidden suppresses both screen and print; NoView suppresses only screen. Without /F the
+    // PDF's default is zero, so the widget is not printed unless the Print bit is set.
+    let on_screen = flags & (2 | 32) == 0;
+    let printed = flags & 2 == 0 && flags & 4 != 0;
+    match (on_screen, printed) {
+        (true, true) => pdfcraft_js::DISPLAY_VISIBLE,
+        (true, false) => pdfcraft_js::DISPLAY_NO_PRINT,
+        (false, true) => pdfcraft_js::DISPLAY_NO_VIEW,
+        (false, false) => pdfcraft_js::DISPLAY_HIDDEN,
     }
 }
 
