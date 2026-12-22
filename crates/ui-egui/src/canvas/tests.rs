@@ -326,7 +326,7 @@ fn snapshot_tabs_read_like_their_source_plus_the_suffix() {
 fn titled_pdf_pdf() -> Vec<u8> {
     let body = "BT /F1 14 Tf 20 150 Td (needle) Tj ET";
     let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
-    let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>");
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_string();
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),

@@ -1,7 +1,24 @@
 use std::time::{Duration, SystemTime};
 
+use super::view::combine_labels;
 use super::*;
 use crate::PdfCraftApp;
+
+/// #10416: two open files with the same tab label stay distinct in the Combine menu. A parent
+/// folder qualifier keeps them readable; without a usable path a numeric suffix does.
+#[test]
+fn the_combine_menu_tells_same_named_open_files_apart() {
+    let open = vec![
+        (0, "report.pdf".to_string(), Some("/docs/tax/report.pdf".to_string())),
+        (1, "report.pdf".to_string(), Some("/docs/old/report.pdf".to_string())),
+        (2, "notes.txt".to_string(), None),
+    ];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(labels, ["report.pdf (tax)", "report.pdf (old)", "notes.txt"]);
+    let open = vec![(0, "report.pdf".to_string(), None), (1, "report.pdf".to_string(), Some("/x/report.pdf".to_string()))];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(labels, ["report.pdf (1)", "report.pdf (x)"]);
+}
 
 #[test]
 fn utc_stamp_is_utc_minutes_and_clamps_pre_epoch() {
