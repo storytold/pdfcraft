@@ -573,6 +573,35 @@ fn a_script_past_256_kib_shows_its_start_and_is_kept() {
     assert!(city_calculation(&h) == (Calculate::None, Some(long)));
 }
 
+/// Pasting a long custom calculation script keeps the script box, OK and Cancel on screen, and
+/// saves the whole script (#7294).
+#[test]
+fn calculate_tab_long_paste_keeps_script_box_and_ok_on_screen() {
+    use pdfcraft_engine::form_scripts::Calculate;
+    let script = (0..200).map(|i| format!("var line{i} = {i};")).collect::<Vec<_>>().join("\n");
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_calculate(&mut h, "city");
+    choose(&mut h, CUSTOM);
+    h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).click();
+    h.run_steps(1);
+    h.event(egui::Event::Paste(script.clone()));
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    for _ in 0..3 {
+        h.run_steps(1);
+        let script_box = h.get_by_role_and_label(Role::MultilineTextInput, CUSTOM).rect();
+        assert!(script_box.height() < 300.0, "the script box grew to {script_box:?}");
+        assert!(screen.contains_rect(script_box), "the script box at {script_box:?} is off the {screen:?} window");
+        for label in ["OK", "Cancel"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(screen.contains_rect(rect), "{label} at {rect:?} is off the {screen:?} window");
+        }
+    }
+    press(&mut h, "OK");
+    assert_eq!(city_calculation(&h), (Calculate::None, Some(script)));
+}
+
 /// Renaming a field in Field Properties renames it in the formulas that read it, in the same undo
 /// step, and says how many changed.
 #[test]
@@ -1321,6 +1350,78 @@ fn actions_tab_edits_the_script_of_an_existing_action() {
             (FieldTrigger::OnBlur, FieldAction::Uri("https://example.org".into()))
         ]
     );
+}
+
+/// A long script scrolls inside its box: pasting into an empty Actions box keeps the box, Add,
+/// OK and Cancel on screen across frames and saves the whole paste, and editing a stored script
+/// stops at ten lines with Update, OK and Cancel on screen (#7294).
+#[test]
+fn actions_tab_scrolls_a_long_script_and_keeps_ok_on_screen() {
+    use pdfcraft_engine::{FieldAction, FieldTrigger};
+    let lines: Vec<String> = (0..200).map(|i| format!("var line{i} = {i};")).collect();
+    // A push button "go" whose On Blur script is 200 lines long.
+    let fixture = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        &format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 300 100 320] /P 3 0 R /AA << /Bl << /S /JavaScript /JS ({}) >> >> >>",
+            lines.join("\\n")
+        ),
+    ]);
+    let script = lines.join("\n");
+    let mut h = harness_with("long.pdf", fixture);
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "go");
+    tab(&mut h, "Actions");
+    // The menu bar's Edit menu and the Edit tab come first; the On Blur row's follows.
+    h.get_all_by_label("Edit").last().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(boxes(&h, ACTION_SCRIPT), [script.as_str()]);
+    // The box stops growing at ten lines; 200 lines would be over 3000 points tall.
+    let script_box = h.get_by_role_and_label(Role::MultilineTextInput, ACTION_SCRIPT).rect();
+    assert!(script_box.height() < 300.0, "the script box grew to {script_box:?}");
+    // The window `harness` builds.
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+    assert!(screen.contains_rect(script_box), "the script box at {script_box:?} is off the {screen:?} window");
+    for label in ["Update", "OK", "Cancel"] {
+        let rect = h.get_by_label(label).rect();
+        assert!(screen.contains_rect(rect), "{label} at {rect:?} is off the {screen:?} window");
+    }
+    h.get_by_label("Update").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().field_actions("go"), [(FieldTrigger::OnBlur, FieldAction::JavaScript(script.clone()))]);
+
+    // Pasting the 200-line script into an empty Actions box keeps the box, Add, OK and Cancel
+    // on screen across the following frames while the caret stays at the end, and Add saves it.
+    let mut h = harness();
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "city");
+    tab(&mut h, "Actions");
+    h.get_by_role_and_label(Role::MultilineTextInput, ACTION_SCRIPT).click();
+    h.run_steps(1);
+    h.event(egui::Event::Paste(script.clone()));
+    for _ in 0..3 {
+        h.run_steps(1);
+        let script_box = h.get_by_role_and_label(Role::MultilineTextInput, ACTION_SCRIPT).rect();
+        assert!(script_box.height() < 300.0, "the script box grew to {script_box:?}");
+        assert!(screen.contains_rect(script_box), "the script box at {script_box:?} is off the {screen:?} window");
+        for label in ["Add", "OK", "Cancel"] {
+            let rect = h.get_by_label(label).rect();
+            assert!(screen.contains_rect(rect), "{label} at {rect:?} is off the {screen:?} window");
+        }
+    }
+    h.get_by_label("Add").click();
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let s = h.state();
+    assert_eq!(s.session.get(s.views[0].id).unwrap().field_actions("city"), [(FieldTrigger::MouseUp, FieldAction::JavaScript(script))]);
 }
 
 /// One page with a push button "go": Mouse Up runs a script with a link chained after it, On Blur

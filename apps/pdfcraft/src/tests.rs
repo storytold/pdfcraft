@@ -20,6 +20,16 @@ pub(crate) fn install_runtime(ctx: &egui::Context) {
 }
 
 #[test]
+fn the_desktop_monitor_service_installs_once_on_the_root_context() {
+    use craft::window::policy::{Backend, decide_for};
+    use pdfcraft_ui_egui::i18n::Lang;
+    let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+    let frame = decide_for(craft::window::Prefix::new("PDFCRAFT"), Backend::from_env(), Default::default());
+    super::install_runtime(&cc, frame.clone(), Lang::EN).expect("the desktop runtime installs before the first frame");
+    assert!(super::install_runtime(&cc, frame, Lang::EN).is_err(), "the same root cannot be initialized twice");
+}
+
+#[test]
 fn a_power_preference_without_an_explicit_renderer_retries_native_opengl_on_windows() {
     use eframe::wgpu::Backends;
     for power in [false, true] {
@@ -129,27 +139,28 @@ fn the_window_and_windows_taskbar_icons_load_from_the_bundled_png() {
     }
 }
 
+/// The notices the window shows after one frame of `app`.
+fn shown(app: pdfcraft_ui_egui::PdfCraftApp) -> Vec<String> {
+    let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
+        install_runtime(&cc.egui_ctx);
+        app
+    });
+    h.run_steps(2);
+    let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main());
+    // A posted notice's text is the card's title; a message and bullet lines follow it.
+    cards
+        .iter()
+        .map(|card| {
+            let toast = &card.toast;
+            let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
+            parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+        })
+        .collect()
+}
+
 #[test]
 fn a_software_renderer_is_shown_to_the_user() {
     use eframe::wgpu::DeviceType;
-    // The notices the window shows after one frame of `app`.
-    fn shown(app: pdfcraft_ui_egui::PdfCraftApp) -> Vec<String> {
-        let mut h = egui_kittest::Harness::builder().build_eframe(move |cc| {
-            install_runtime(&cc.egui_ctx);
-            app
-        });
-        h.run_steps(2);
-        let cards = craft::ui::runtime::toast::cards(&h.ctx, &craft::ui::runtime::env::WindowKey::main());
-        // A posted notice's text is the card's title; a message and bullet lines follow it.
-        cards
-            .iter()
-            .map(|card| {
-                let toast = &card.toast;
-                let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
-                parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
-            })
-            .collect()
-    }
     // Issue #519: WARP or llvmpipe is announced in the app, not just in pdfcraft.log.
     let mut app = crate::startup::test_app();
     super::notify_software_renderer(&mut app, DeviceType::Cpu);
@@ -172,33 +183,35 @@ fn a_failed_update_says_why_at_the_next_start() {
     let paths = craft_update::Paths::under(&root);
     std::fs::create_dir_all(paths.logs()).unwrap();
     std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
-    let mut app = super::PdfCraftApp::new();
+    let mut app = crate::startup::test_app();
     super::notify_failed_update(&mut app, &paths);
-    let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
+    let notice = shown(app).join("\n");
     assert!(notice.contains("didn't install") && notice.contains("Access is denied"), "{notice:?}");
     // Said once: the start after that, like one after an update that worked, says nothing.
-    let mut app = super::PdfCraftApp::new();
+    let mut app = crate::startup::test_app();
     super::notify_failed_update(&mut app, &paths);
-    assert!(app.toast.is_none(), "{:?}", app.toast);
+    let notices = shown(app);
+    assert!(notices.is_empty(), "{notices:?}");
     // The file is outside PdfCraft's hands: a long one is cut, not shown whole. Its start and its
-    // end stay, and the end of a failed put-back says where the previous files are.
+    // end stay, and the end of a failed put-back says where the previous files are. (Past 4096
+    // bytes `take_failure` itself keeps only the start.)
     let long = format!(
         "couldn't replace pdfcraft.exe ({}); couldn't put back pdfcraft.exe (Access is denied). The previous files are in C:\\PdfCraft\\update-recovery-1",
-        "é".repeat(100_000)
+        "é".repeat(1_000)
     );
     std::fs::write(paths.logs().join("self-update-error.txt"), long).unwrap();
-    let mut app = super::PdfCraftApp::new();
+    let mut app = crate::startup::test_app();
     super::notify_failed_update(&mut app, &paths);
-    let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
+    let notice = shown(app).join("\n");
     assert!(notice.chars().count() < 700, "{} chars", notice.chars().count());
     assert!(notice.contains("couldn't replace pdfcraft.exe (éé") && notice.contains("é … é"), "{notice}");
     assert!(notice.ends_with("The previous files are in C:\\PdfCraft\\update-recovery-1"), "{notice}");
-    // An earlier start-up notice stays in the toast, above the reason.
+    // An earlier start-up notice is shown too, not replaced by the reason.
     std::fs::write(paths.logs().join("self-update-error.txt"), "couldn't replace pdfcraft.exe (Access is denied. (os error 5))").unwrap();
-    let mut app = super::PdfCraftApp::new();
+    let mut app = crate::startup::test_app();
     super::notify_software_renderer(&mut app, eframe::wgpu::DeviceType::Cpu);
     super::notify_failed_update(&mut app, &paths);
-    let notice = app.toast.as_ref().map(|(m, _)| m.as_str()).unwrap_or_default();
+    let notice = shown(app).join("\n");
     assert!(notice.contains("without a graphics processor") && notice.contains("Access is denied"), "{notice:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
