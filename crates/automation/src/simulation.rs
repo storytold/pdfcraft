@@ -28,6 +28,10 @@ impl Automation {
             // Cached renderers hold the old setting; page_render must read it again.
             self.renderers.remove(&id);
         }
-        Ok(json!({ "profile": kind, "name": name }))
+        let mut result = json!({ "profile": kind, "name": name });
+        if kind != "none" {
+            result["note"] = json!("Approximate: simulated on the rendered sRGB page, without ink values, paper white or black ink.");
+        }
+        Ok(result)
     }
 }

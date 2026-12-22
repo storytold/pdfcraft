@@ -133,5 +133,7 @@ fn the_view_menu_commands_run_headless() {
     for (id, profile) in [("view.simulation.output_intent", "output-intent"), ("view.simulation.none", "none")] {
         let got = ok(&mut a, "command_run", json!({ "id": id, "params": { "doc": doc, "profile": profile } }));
         assert_eq!(got["profile"], profile, "{got}");
+        let approximate = got["note"].as_str().is_some_and(|n| n.starts_with("Approximate"));
+        assert_eq!(approximate, profile != "none", "{got}");
     }
 }

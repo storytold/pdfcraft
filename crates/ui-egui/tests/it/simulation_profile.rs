@@ -8,6 +8,8 @@ use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles, Wake};
 use craft::platform::clipboard::{Clipboard, EventClipboard};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
+use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::toast;
 use craft_cms::Builtin;
 use egui_kittest::Harness;
 use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
@@ -59,6 +61,10 @@ fn the_menu_commands_set_and_clear_the_documents_simulation_profile() {
     assert_eq!(current(&h), None, "off to begin with");
     assert!(h.execute("view.simulation.output_intent"));
     assert_eq!(current(&h), Some(true));
+    h.run_steps(2);
+    let notice =
+        toast::cards(&h.ctx, &WindowKey::main()).last().map(|card| card.toast.title.as_ref().unwrap_or(&card.toast.message).as_str().to_owned());
+    assert!(notice.as_deref().is_some_and(|n| n.contains("(approximate)")), "{notice:?}");
     assert!(h.execute("view.simulation.none"));
     assert_eq!(current(&h), None);
 

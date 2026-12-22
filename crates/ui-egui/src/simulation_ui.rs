@@ -45,8 +45,8 @@ impl PdfCraftApp {
         }
         match name {
             None => self.notify_tr("Simulation profile off"),
-            Some(name) if name.is_empty() => self.notify_tr("Simulating the chosen profile"),
-            Some(name) => self.notify_fmt("Simulating {name}", &[("name", &name)]),
+            Some(name) if name.is_empty() => self.notify_tr("Simulating the chosen profile (approximate)"),
+            Some(name) => self.notify_fmt("Simulating {name} (approximate)", &[("name", &name)]),
         }
     }
 
