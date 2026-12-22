@@ -5032,6 +5032,97 @@ trailer << /Root 1 0 R >>
     assert!(matches!(a.call("accessibility_mark_tag_artifact", &json!({ "doc": doc, "object": 6, "generation": 0 })), Err(ToolError::Failed(_))));
 }
 
+/// A figure drawn in a form XObject, owned through an MCR's `/Stm` (#3221): the tools locate it,
+/// read it and retag it in the form, never the page content that uses the same MCID.
+#[test]
+fn tag_tools_act_on_the_form_an_mcr_names() {
+    let dir = workdir("a11y-form-stm");
+    let page = "/Figure <</MCID 0>> BDC 1 0 0 rg 72 600 60 60 re f EMC\n\
+                /P <</MCID 1>> BDC BT /F1 14 Tf 72 560 Td (Page paragraph) Tj ET EMC\n\
+                q 1 0 0 1 300 600 cm /FmF Do Q\n";
+    let form = "/Figure <</MCID 0>> BDC 0 0 1 rg 0 0 60 60 re f EMC";
+    let pdf = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /StructTreeRoot 3 0 R /MarkInfo << /Marked true >> /Lang (en) >> endobj
+2 0 obj << /Type /Pages /Kids [10 0 R] /Count 1 >> endobj
+3 0 obj << /Type /StructTreeRoot /K 4 0 R /ParentTree 5 0 R /ParentTreeNextKey 2 >> endobj
+4 0 obj << /Type /StructElem /S /Document /P 3 0 R /K [20 0 R 21 0 R 22 0 R] >> endobj
+5 0 obj << /Nums [0 [20 0 R 21 0 R] 1 [22 0 R]] >> endobj
+6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+10 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 11 0 R /StructParents 0 /Resources << /Font << /F1 6 0 R >> /XObject << /FmF 12 0 R >> >> >> endobj
+11 0 obj << /Length {} >> stream
+{page}
+endstream endobj
+12 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 60 60] /StructParents 1 /Length {} >> stream
+{form}
+endstream endobj
+20 0 obj << /Type /StructElem /S /Figure /P 4 0 R /Pg 10 0 R /K 0 /Alt (Page figure) >> endobj
+21 0 obj << /Type /StructElem /S /P /P 4 0 R /Pg 10 0 R /K 1 >> endobj
+22 0 obj << /Type /StructElem /S /Figure /P 4 0 R /Pg 10 0 R /K << /Type /MCR /MCID 0 /Stm 12 0 R /Pg 10 0 R >> /Alt (Form figure) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF",
+        page.len(),
+        form.len()
+    );
+    std::fs::write(dir.join("stm_figures.pdf"), &pdf).unwrap();
+    // The same document with a `/Stm` that isn't a reference: it names no stream at all.
+    std::fs::write(dir.join("stm_unreadable.pdf"), pdf.replace("/Stm 12 0 R", "/Stm 12")).unwrap();
+    // The decoded content of the page and of the form, in a saved file.
+    let saved_marks = |name: &str| {
+        let saved = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        let page = pdfcraft_model::pages(&saved)[0].dict.clone();
+        let read = |o: &pdfcraft_cos::Object| match &*saved.resolve(o) {
+            pdfcraft_cos::Object::Stream(s) => String::from_utf8(s.decoded().unwrap()).unwrap(),
+            _ => String::new(),
+        };
+        let res = saved.resolve(page.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+        let fm = res.get(b"XObject").and_then(|x| x.as_dict()).and_then(|x| x.get(b"FmF")).cloned().unwrap();
+        (read(page.get(b"Contents").unwrap()), read(&fm), pdfcraft_engine::a11y::figures(&saved))
+    };
+    for tool in ["accessibility_set_alt", "accessibility_mark_tag_artifact"] {
+        let mut a = auto(&dir);
+        let fd = ok(&mut a, "doc_open", json!({ "path": "stm_figures.pdf" }))["doc"].as_u64().unwrap();
+        let figs = ok(&mut a, "accessibility_figures", json!({ "doc": fd }));
+        let rects: Vec<_> = figs["figures"].as_array().unwrap().iter().map(|f| (f["alt"].clone(), f["rect"].clone())).collect();
+        assert_eq!(
+            rects,
+            [(json!("Page figure"), json!([72.0, 132.0, 132.0, 192.0])), (json!("Form figure"), json!([300.0, 132.0, 360.0, 192.0]))],
+            "each figure where its own square is drawn"
+        );
+        let content = ok(&mut a, "accessibility_tag_content", json!({ "doc": fd, "object": 22, "generation": 0 }));
+        assert_eq!(content["content"][0]["stream"], json!({ "object": 12, "generation": 0 }));
+        assert_eq!(content["content"][0]["stream_unreadable"], json!(false));
+        assert_eq!(content["content"][0]["mcid"], 0);
+        let page_content = ok(&mut a, "accessibility_tag_content", json!({ "doc": fd, "object": 21, "generation": 0 }));
+        assert_eq!(page_content["content"][0]["stream"], Value::Null);
+        assert_eq!(page_content["content"][0]["text"], "Page paragraph");
+        if tool == "accessibility_set_alt" {
+            let form_figure = figs["figures"][1]["figure"].clone();
+            ok(&mut a, tool, json!({ "doc": fd, "figure": form_figure, "decorative": true }));
+        } else {
+            ok(&mut a, tool, json!({ "doc": fd, "object": 22, "generation": 0 }));
+        }
+        let out = format!("{tool}.pdf");
+        ok(&mut a, "doc_save", json!({ "doc": fd, "path": out, "full": true }));
+        let (page_marks, form_marks, figures) = saved_marks(&out);
+        assert_eq!(page_marks.trim_end(), page.trim_end(), "{tool}: the page's figure and paragraph keep their tags");
+        assert_eq!(form_marks.trim_end(), "/Artifact BMC 0 0 1 rg 0 0 60 60 re f EMC", "{tool}: the form's figure is the artifact");
+        assert_eq!(figures.len(), 1);
+        assert_eq!(figures[0].alt.as_deref(), Some("Page figure"));
+        assert_eq!(figures[0].bbox, Some([72.0, 600.0, 132.0, 660.0]), "{tool}: the page figure keeps its content");
+        assert!(ok(&mut a, "edit_undo", json!({ "doc": fd }))["undone"].is_string());
+        assert_eq!(ok(&mut a, "accessibility_figures", json!({ "doc": fd }))["count"], 2);
+    }
+    // A `/Stm` that isn't a reference names no stream: the tool says so, rather than handing out
+    // object 0 (which no PDF has) as if it were the form.
+    let mut a = auto(&dir);
+    let fd = ok(&mut a, "doc_open", json!({ "path": "stm_unreadable.pdf" }))["doc"].as_u64().unwrap();
+    let content = ok(&mut a, "accessibility_tag_content", json!({ "doc": fd, "object": 22, "generation": 0 }));
+    assert_eq!(content["content"][0]["stream"], Value::Null);
+    assert_eq!(content["content"][0]["stream_unreadable"], json!(true));
+    assert_eq!(content["content"][0]["text"], "", "the page's MCID 0 text is not the form figure's");
+}
+
 #[test]
 fn marking_untagged_content_as_artifacts_through_automation_is_one_undo_step_and_saved() {
     let dir = workdir("a11y-untagged-artifact");
@@ -5107,7 +5198,10 @@ trailer << /Root 1 0 R >>\n%%EOF",
         form.len()
     );
     for annotation_owned in [false, true] {
-        let mut synthetic = CosDocument::open(Arc::new(source.clone().into_bytes())).unwrap();
+        // A form named by a valid `/Stm` is supported (tag_tools_act_on_the_form_an_mcr_names);
+        // one naming no object is an invalid content reference.
+        let source = if annotation_owned { source.clone() } else { source.replace("/Stm 10 0 R", "/Stm 99 0 R") };
+        let mut synthetic = CosDocument::open(Arc::new(source.into_bytes())).unwrap();
         if annotation_owned {
             use pdfcraft_cos::{Dict, ObjRef};
             let annotation = synthetic.add(Object::Dict(Dict::from_iter([
@@ -5172,7 +5266,7 @@ trailer << /Root 1 0 R >>\n%%EOF",
                 ("accessibility_mark_tag_artifact", json!({"doc":doc,"object":figure,"generation":0})),
             ] {
                 let Err(ToolError::Failed(message)) = a.call(tool, &args) else { panic!("{tool} must refuse unsupported ownership") };
-                let reason = if annotation_owned { "annotation or object references" } else { "form streams" };
+                let reason = if annotation_owned { "annotation or object references" } else { "invalid content references" };
                 assert!(message.contains(reason), "useful unsupported-content reason: {message}");
                 assert_eq!(ok(&mut a, "doc_info", json!({"doc":doc}))["document"], before);
                 assert_eq!(ok(&mut a, "accessibility_tags", json!({"doc":doc})), tags);
@@ -7601,7 +7695,7 @@ fn adding_content_through_tools() {
 #[test]
 fn a_rejected_image_replacement_changes_nothing() {
     let dir = workdir("content-bad-image");
-    let png = encode_png(40, 20, craft_image_codecs::ChannelLayout::Rgb, vec![200u8; 2400]);
+    let png = encode_png(40, 20, craft_image_codecs::ChannelLayout::Rgb, vec![200; 2400]);
     std::fs::write(dir.join("logo.png"), png).unwrap();
     std::fs::write(dir.join("broken.png"), b"not an image").unwrap();
     let mut a = auto(&dir);
@@ -11485,14 +11579,78 @@ fn pdfa_through_tools() {
     let r = ok(&mut a, "pdfa_verify", json!({ "doc": doc }));
     assert_eq!(r["compliant"], false);
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.6.2.1"), "{r}");
+    // Its Helvetica isn't embedded, which conversion can't fix: the file isn't identified as
+    // PDF/A, the result says why, and a save writes no identification (#6845).
     let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
-    assert_eq!(r["declared"]["pdfa"], "PDF/A-3b", "{r}");
-    assert!(r["issues"].as_array().unwrap().iter().all(|i| i["fixable"] == false), "{r}");
+    assert_eq!(r["compliant"], false, "{r}");
+    assert!(r["declared"]["pdfa"].is_null(), "{r}");
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.2.11.4" && i["fixable"] == false), "{r}");
+    assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("not identified as PDF/A-3b")), "{r}");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "fonts.pdf" }));
+    let saved = std::fs::read(dir.join("fonts.pdf")).unwrap();
+    assert!(!saved.windows(7).any(|w| w == b"pdfaid:"), "the saved file declares PDF/A");
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "fonts.pdf" }))["doc"].as_u64().unwrap();
+    assert!(ok(&mut a, "pdfa_verify", json!({ "doc": reopened, "level": "3b" }))["declared"]["pdfa"].is_null());
     assert!(a.call("pdfa_verify", &json!({ "doc": doc, "level": "9z" })).is_err());
+    // A blank page has no fonts: it converts, is identified, and the identification comes off again.
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
+    assert_eq!(r["compliant"], true, "{r}");
+    assert_eq!(r["declared"]["pdfa"], "PDF/A-3b", "{r}");
+    assert!(r.get("warnings").is_none(), "{r}");
     ok(&mut a, "standards_remove_id", json!({ "doc": doc, "standard": "pdfa" }));
     let r = ok(&mut a, "pdfa_verify", json!({ "doc": doc }));
     assert!(r["declared"]["pdfa"].is_null() && !r["declared"]["output_intents"].as_array().unwrap().is_empty(), "{r}");
     assert!(matches!(a.call("standards_remove_id", &json!({ "doc": doc, "standard": "pdfa" })), Err(ToolError::Failed(_))), "nothing left");
+}
+
+/// Issue #6845: a file that already declared a PDF/A level keeps that identification when
+/// conversion leaves problems (including cross-level conversion), so the warning names what it
+/// kept rather than saying the file isn't identified.
+#[test]
+fn pdfa_convert_reports_an_earlier_identification_it_keeps() {
+    let dir = workdir("pdfa-earlier-identification");
+    let xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
+    let body = "BT /F1 18 Tf 20 150 Td (Archive me) Tj ET";
+    let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let metadata = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        &content,
+        &metadata,
+    ];
+    std::fs::write(dir.join("declared.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "declared.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "pdfa_verify", json!({ "doc": doc, "level": "2b" }))["declared"]["pdfa"], "PDF/A-2b");
+    // Helvetica isn't embedded, which conversion can't fix: the identification the file already
+    // had stays, so the warning says it was kept.
+    let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "2b" }));
+    assert_eq!(r["compliant"], false, "{r}");
+    assert_eq!(r["declared"]["pdfa"], "PDF/A-2b", "{r}");
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.2.11.4"), "{r}");
+    let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(warnings.iter().any(|w| w.starts_with("kept its earlier PDF/A-2b identification")), "{r}");
+    assert!(!warnings.iter().any(|w| w.starts_with("not identified as")), "{r}");
+    // A save keeps the identification the file already had.
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "declared-saved.pdf" }));
+    let saved = std::fs::read(dir.join("declared-saved.pdf")).unwrap();
+    assert!(saved.windows(7).any(|w| w == b"pdfaid:"), "the saved file keeps the identification it had");
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "declared-saved.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "pdfa_verify", json!({ "doc": reopened, "level": "2b" }))["declared"]["pdfa"], "PDF/A-2b");
+    // Cross-level conversion with unfixable problems also keeps the earlier identification and
+    // names it in the warning.
+    let r = ok(&mut a, "pdfa_convert", json!({ "doc": reopened, "level": "3b" }));
+    assert_eq!(r["compliant"], false, "{r}");
+    assert_eq!(r["level"], "PDF/A-3b", "{r}");
+    assert_eq!(r["declared"]["pdfa"], "PDF/A-2b", "{r}");
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.2.11.4"), "{r}");
+    let warnings: Vec<&str> = r["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(warnings.iter().any(|w| w.starts_with("kept its earlier PDF/A-2b identification")), "{r}");
+    assert!(!warnings.iter().any(|w| w.starts_with("not identified as")), "{r}");
 }
 
 #[test]
@@ -14933,8 +15091,10 @@ fn convert_colours_through_tools() {
     assert_eq!(r["undo"], "Convert colours");
     assert_eq!(r["loses_conformance"], json!([]), "{r}");
     assert!(matches!(a.call("doc_convert_colours", &json!({ "doc": doc, "to": "lab" })), Err(ToolError::InvalidArgs(_))));
-    // A file that declares a standard is told what it may have lost.
-    ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
+    // A file that declares a standard is told what it may have lost. A blank page has no fonts to
+    // embed, so conversion identifies it as PDF/A (#6845).
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }))["declared"]["pdfa"], "PDF/A-3b");
     ok(&mut a, "page_add_text", json!({ "doc": doc, "page": 1, "text": "Blue", "at": [20, 40], "color": "#0000FF" }));
     let r = ok(&mut a, "doc_convert_colours", json!({ "doc": doc, "to": "cmyk", "pages": [1] }));
     let loses = r["loses_conformance"].as_array().unwrap();
