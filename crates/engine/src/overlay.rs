@@ -72,6 +72,23 @@ impl Default for Placement {
     }
 }
 
+impl Placement {
+    /// Whether every number is finite and the scale positive.
+    fn usable(&self) -> bool {
+        self.scale.is_finite() && self.scale > 0.0 && self.offset.iter().all(|o| o.is_finite())
+    }
+
+    /// The scale the old page is drawn at when the new one is at `scale`, in pixels a point.
+    fn old_scale(&self, scale: f32) -> f32 {
+        (f64::from(scale) * self.scale) as f32
+    }
+
+    /// Whether the old page can be drawn when the new one is at `scale`.
+    fn draws_at(&self, scale: f32) -> bool {
+        self.usable() && RENDER_SCALES.contains(&self.old_scale(scale))
+    }
+}
+
 /// What an overlay render shows: page `old_page` of the old document placed on page `new_page`
 /// of the new by `placement`, drawn in `style`: the `size` pixels from device pixel `origin` of
 /// the new page at `scale` pixels a display point. The origin may lie left of or above the page,
@@ -157,7 +174,8 @@ impl Session {
         let old_size = r.old_size(old_page).ok_or_else(|| EditError::Invalid(format!("the old file has no page {}", old_page.saturating_add(1))))?;
         let dpi = dpi.clamp(*DPI.start(), *DPI.end());
         let scale = dpi / 72.0;
-        let Extent { origin, size } = Extent::of(new_size, Some(old_size), placement, scale);
+        let drawn = placement.draws_at(scale).then_some(old_size);
+        let Extent { origin, size } = Extent::of(new_size, drawn, placement, scale);
         if !fits(size) {
             let [w, h] = size;
             let most = MAX_PIXELS / 1_000_000;
@@ -188,11 +206,10 @@ struct Extent {
 }
 
 impl Extent {
-    /// Of pages of these display sizes, in points, at `scale`. An old page whose placement can't
-    /// be used isn't drawn, so it takes no room.
+    /// Of pages of these display sizes, in points, at `scale`; no `old` when it isn't drawn.
     fn of(new: [f32; 2], old: Option<[f32; 2]>, placement: Placement, scale: f32) -> Self {
         let Placement { scale: s, offset } = placement;
-        let old = old.filter(|_| s.is_finite() && s > 0.0 && offset.iter().all(|o| o.is_finite()));
+        let old = old.filter(|_| placement.usable());
         let mut extent = Self { origin: [0.0; 2], size: [0.0; 2] };
         for i in 0..2 {
             let (mut lo, mut hi) = (0.0, f64::from(new[i]));
@@ -212,7 +229,7 @@ fn fits([w, h]: [f64; 2]) -> bool {
     w <= f64::from(MAX_SIDE) && h <= f64::from(MAX_SIDE) && w * h <= MAX_PIXELS as f64
 }
 
-/// The largest whole dpi at which the placed pages fit one render; `None` when none does.
+/// The largest whole dpi at which both placed pages fit one render; `None` when none does.
 fn largest_dpi(new: [f32; 2], old: [f32; 2], placement: Placement) -> Option<u32> {
     let (mut lo, mut hi) = (*DPI.start() as u32, *DPI.end() as u32);
     let fits_at = |dpi: u32| fits(Extent::of(new, Some(old), placement, dpi as f32 / 72.0).size);
@@ -256,10 +273,11 @@ impl OverlayRenderer {
         // finely as the whole; one larger than that is kept within the budget too.
         let k = if req.style.solid_lines {
             let region = supersample(req.scale, [w, h].map(f64::from));
-            self.new_size(req.new_page).map_or(region, |new| {
-                let all = Extent::of(new, self.old_size(req.old_page), req.placement, req.scale);
-                region.min(supersample(req.scale, all.size))
-            })
+            let old = self.old_size(req.old_page).filter(|_| req.placement.draws_at(req.scale));
+            let all = self.new_size(req.new_page).map_or(region, |new| supersample(req.scale, Extent::of(new, old, req.placement, req.scale).size));
+            // No finer than the old page, which may be placed larger, can be drawn.
+            let most = old.map_or(MAX_SUPERSAMPLE, |_| (RENDER_SCALES.end() / req.placement.old_scale(req.scale)) as u32);
+            region.min(all).min(most.max(1))
         } else {
             1
         };
@@ -282,27 +300,24 @@ impl OverlayRenderer {
         };
         // The old page at the scale that puts its points where the placement says: device pixel
         // (x, y) of the new page is old display point ((x / scale) - offset) / placement scale.
-        let old_scale = scale as f64 * req.placement.scale;
         let old_ink = match self.old_size(req.old_page) {
-            Some(_) if old_scale.is_finite() && old_scale > 0.0 && !RENDER_SCALES.contains(&(old_scale as f32)) => {
+            Some(_) if !req.placement.usable() => {
+                out.errors.push(UNPLACED.into());
+                None
+            }
+            Some(_) if !req.placement.draws_at(req.scale) => {
                 out.errors.push(format!(
-                    "the old file's placement draws it at {old_scale:.3} pixels a point, outside the 0.01 to 400 that can be drawn, so it isn't drawn"
+                    "the old file's placement draws it at {:.3} pixels a point, outside the 0.01 to 400 that can be drawn, so it isn't drawn",
+                    req.placement.old_scale(req.scale)
                 ));
                 None
             }
-            Some(size) if old_scale.is_finite() && old_scale > 0.0 => {
-                let ox = x - req.placement.offset[0] * scale as f64;
-                let oy = y - req.placement.offset[1] * scale as f64;
-                if ox.is_finite() && oy.is_finite() {
-                    ink_of(&mut self.old, req.old_page, size, old_scale as f32, Region { x: ox, y: oy, w: mw, h: mh }, true, &mut out)
-                } else {
-                    out.errors.push(UNPLACED.into());
-                    None
-                }
-            }
-            Some(_) => {
-                out.errors.push(UNPLACED.into());
-                None
+            Some(size) => {
+                // The placement goes to whole pixels by itself, whatever region is drawn, and to
+                // the nearest: a hair short of one, rounding down would shift a whole pixel.
+                let [ox, oy] = req.placement.offset.map(|o| (o * f64::from(scale)).round());
+                let region = Region { x: x - ox, y: y - oy, w: mw, h: mh };
+                ink_of(&mut self.old, req.old_page, size, req.placement.old_scale(scale), region, true, &mut out)
             }
             None => {
                 out.errors.push(format!("the old file has no page {}", req.old_page.saturating_add(1)));
@@ -350,8 +365,7 @@ fn crop(ink: &[u8], stride: usize, margin: usize, w: usize, h: usize) -> Vec<u8>
     out
 }
 
-/// `w` × `h` device pixels from device pixel (`x`, `y`) of a page drawn at some scale; a corner
-/// between pixels is taken to the nearest.
+/// `w` × `h` device pixels from the whole device pixel (`x`, `y`) of a page drawn at some scale.
 #[derive(Clone, Copy)]
 struct Region {
     x: f64,
@@ -365,8 +379,6 @@ struct Region {
 /// `None` when nothing of the page is in it or it couldn't be drawn (said in `out`).
 fn ink_of(r: &mut PageRenderer, page: usize, size: [f32; 2], scale: f32, region: Region, old: bool, out: &mut Out) -> Option<Vec<u8>> {
     let Region { x, y, w, h } = region;
-    // To the nearest pixel, not down: a placement a hair short of one would shift a whole pixel.
-    let (x, y) = (x.round(), y.round());
     let (pw, ph) = (f64::from(device_pixels(size[0], scale)), f64::from(device_pixels(size[1], scale)));
     // The part of the region on the page, in page pixels.
     let (x0, y0) = (x.max(0.0), y.max(0.0));
@@ -948,5 +960,41 @@ mod tests {
             let [r, g, b] = px(&image.rgba, 200, x, 100);
             assert!(r.abs_diff(g) < 12 && g.abs_diff(b) < 12, "coloured at {x}: {:?}", [r, g, b]);
         }
+    }
+
+    #[test]
+    fn a_placement_half_a_pixel_off_is_the_same_in_a_region_and_the_whole() {
+        let mut s = Session::new();
+        let (old, new) = (open(&mut s, 200, 100, "0 0 0 rg 50 0 1 100 re f\n"), open(&mut s, 200, 100, ""));
+        let mut r = s.overlay_renderer(old, new).unwrap();
+        let style = OverlayStyle { solid_lines: false, ..Default::default() };
+        for x in [0.5, -0.5] {
+            let placement = Placement { scale: 1.0, offset: [x, 0.0] };
+            let whole = OverlayRequest { old_page: 0, new_page: 0, scale: 1.0, origin: [0.0, 0.0], size: [200, 100], placement, style };
+            let all = r.render(whole);
+            let part = r.render(OverlayRequest { origin: [40.0, 0.0], size: [60, 100], ..whole });
+            for x in 0..60 {
+                assert_eq!(px(&part.rgba, 60, x, 50), px(&all.rgba, 200, x + 40, 50), "at {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_page_takes_room_only_when_it_is_drawn() {
+        // A page of one point, black, over a 200 × 100 point sheet.
+        let mut s = Session::new();
+        let (old, new) = (open(&mut s, 1, 1, "0 0 0 rg 0 0 1 1 re f\n"), open(&mut s, 200, 100, ""));
+        let style = OverlayStyle::default();
+        let at = |scale: f64| {
+            let placement = Placement { scale, offset: [0.0, 0.0] };
+            s.overlay_page(old, new, PageOverlay { old_page: 0, new_page: 0, dpi: 72.0, placement, style }).unwrap()
+        };
+        let drawn = at(250.0);
+        assert_eq!((drawn.width, drawn.height), (250, 250));
+        assert!(drawn.errors.is_empty(), "{:?}", drawn.errors);
+        assert_eq!(px(&drawn.rgba, 250, 225, 225), [255, 0, 0], "the old page, past the new one");
+        let left_out = at(500.0);
+        assert_eq!((left_out.width, left_out.height), (200, 100), "no blank room for it");
+        assert_eq!(left_out.errors.len(), 1, "{:?}", left_out.errors);
     }
 }
