@@ -3475,6 +3475,45 @@ fn shift_on_another_page_does_not_constrain_to_the_first_pages_points() {
     assert!((first[0] - 50.0).abs() < 1e-6 && (first[1] - 150.0).abs() < 1e-6, "on the endpoint, not held to page 1's point: {first:?}");
 }
 
+/// Backspace with the pointer off the pages measures the points left, not on to where the pointer last was.
+#[test]
+fn taking_a_measure_point_back_leaves_out_a_pointer_that_has_gone() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "plan.pdf", None, one_line_pdf()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        app.set_option(&egui::Context::default(), "quick", "measure-perimeter").unwrap();
+    });
+    h.run_steps(4);
+    h.state_mut().views[0].session.measure.snap_enabled = false;
+    let r = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x: f32, y: f32| egui::pos2(r.left() + x * r.width() / 200.0, r.top() + (300.0 - y) * r.height() / 300.0);
+    let value = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.measure.reading.as_ref().expect("a reading").value;
+    let click = |h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2| {
+        h.hover_at(p);
+        h.run_steps(1);
+        h.drag_at(p); // press
+        h.drop_at(p); // release
+        h.run_steps(2);
+    };
+    click(&mut h, at(60.0, 250.0));
+    click(&mut h, at(60.0, 200.0));
+    let two_points = value(&h);
+    let viewport = h.state().views[0].viewport_rect();
+    let off_canvas = egui::pos2(viewport.right() + 60.0, viewport.center().y);
+    // Gone from the window, or only over to a panel.
+    for left_by in [egui::Event::PointerGone, egui::Event::PointerMoved(off_canvas)] {
+        click(&mut h, at(120.0, 200.0));
+        h.hover_at(at(120.0, 120.0));
+        h.run_steps(2);
+        h.event(left_by.clone());
+        h.run_steps(2);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        assert_eq!(h.state().views[0].session.measure.points.len(), 2, "the last point is taken back");
+        assert!((value(&h) - two_points).abs() < 0.01, "{} for the points that read {two_points}, after {left_by:?}", value(&h));
+    }
+}
+
 /// Shift can turn a snapped point off its target; the marker then no longer names it.
 #[test]
 fn shift_drops_the_snap_marker_when_it_moves_the_point_off_the_target() {
