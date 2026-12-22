@@ -4146,6 +4146,28 @@ fn paint_beside_a_narrow_mark_on_a_large_page_is_not_under_it() {
     s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
 }
 
+/// On a page a million points wide, the inner part of a long, narrow mark holds no whole pixel of
+/// the page's drawing, and a tile of it at most 4000 pixels long would be finer than the renderer
+/// draws a tile (0.01 pixel a point). Read at the finer scale, its pixels would be taken for the
+/// wrong part of the page: a Type 3 glyph's paint under the mark, 500 points above the glyph's
+/// box, would be missed. The apply is refused and the document is left as it was.
+#[test]
+fn a_mark_too_long_for_a_fine_enough_tile_refuses_the_apply() {
+    let glyph = "100 0 d0 0 5000 100 1000 re f";
+    let font = [
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ];
+    let body = "BT /T3 10 Tf 1000 100 Td (a) Tj ET";
+    let page = page_with_mark([1_000_000.0, 1000.0], "/Font << /T3 6 0 R >>", body, &font, [10.0, 513.0, 900_034.0, 987.0]);
+    let mut s = Session::new();
+    let id = s.open("long.pdf", None, Arc::new(page), None).unwrap();
+    let applied = s.apply(id, Edit::ApplyRedactions { pages: None });
+    let changed = s.get(id).unwrap().dirty;
+    let refused = matches!(applied, Err(EditError::Redact(pdfcraft_redact::RedactError::Unreadable(1) | pdfcraft_redact::RedactError::Residue(_))));
+    assert!(refused && !changed, "the paint under the mark was not caught: {applied:?}, document changed: {changed}");
+}
+
 /// Marks whose inner part lies past the left or top edge of the page as shown, partly or wholly,
 /// and a mark over words on a page whose CropBox was cut after marking: nothing past the edge is
 /// drawn, so the drawn-page check passes each apply and the marked words are gone.
@@ -10712,6 +10734,59 @@ fn xfa_scripts_initialize_calculate_validate_toggle_and_add_rows() {
     assert!(!d2.dirty);
 }
 
+#[test]
+fn xfa_inactive_containers_skip_events_until_reactivated() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"? "visible" : "hidden";"#, r#"? "visible" : "inactive";"#)
+        .replace(
+            r#"<subform name="details" layout="tb" presence="hidden">"#,
+            r#"<field name="hiddenControl" presence="hidden"><ui><textEdit/></ui>
+               <calculate><script contentType="application/x-javascript">console.println("hidden calculation"); 1</script></calculate></field>
+            <subform presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed inactive initialize");</script></event>
+              <subform><event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed descendant initialize");</script></event></subform>
+              <field name="inactiveChild"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">console.println("unnamed inactive calculation"); 1</script></calculate></field>
+            </subform>
+            <subform name="details" layout="tb" presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive container initialize");</script></event>"#,
+        )
+        .replace(
+            r#"<value><text>Note</text></value></caption></field>"#,
+            r#"<value><text>Note</text></value></caption>
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive field initialize");</script></event>
+              <calculate><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
+              <event activity="change"><script contentType="application/x-javascript">xfa.form.form.page1.details.presence = "inactive";</script></event>
+              <event activity="change"><script contentType="application/x-javascript">console.println("late details change");</script></event>
+              <event activity="exit"><script contentType="application/x-javascript">console.println("details exit");</script></event>
+              <validate><script contentType="application/x-javascript">console.println("details validate"); false</script><message><text name="scriptTest">Inactive details must not validate</text></message></validate>
+            </field>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("activity.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let open = s.take_js_output(id);
+    assert!(open.console.iter().any(|line| line.contains("hidden calculation")), "hidden fields still calculate: {open:?}");
+    assert!(
+        !open.console.iter().any(|line| line.contains("inactive") || line.contains("unnamed descendant") || line.contains("details calculation")),
+        "{open:?}"
+    );
+
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    let activated = s.take_js_output(id);
+    assert!(activated.console.iter().any(|line| line.contains("details calculation")), "{activated:?}");
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "note").unwrap().value, ["4"]);
+
+    // The first change handler makes its container inactive. The other change handler, exit,
+    // validation and calculation must observe that new state, retaining the typed data.
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("manual".into()) }).unwrap();
+    let deactivated = s.take_js_output(id);
+    assert!(!deactivated.console.iter().any(|line| line.contains("details")), "{deactivated:?}");
+    assert!(!deactivated.alerts.iter().any(|a| a.text.contains("Inactive details")), "{deactivated:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!doc.form.iter().any(|f| f.name == "note"));
+    let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].details[0].note[0]")), Some("manual"));
+}
+
 /// An XFA button's click returns only what the click produced. The alerts and errors of the
 /// scripts that ran on open stay in the document's output.
 #[test]
@@ -13117,6 +13192,123 @@ fn printing_as_image_sends_pictures_instead_of_pages() {
     let png = ex.png(0, 36.0).unwrap();
     let img = image::load_from_memory(&png).unwrap().to_rgba8();
     assert!(img.pixels().all(|p| p[0] == p[1] && p[1] == p[2]), "every pixel grey");
+}
+
+/// A PDF of one page per size in `sizes` points, with no content.
+fn sized_pages(sizes: &[(f64, f64)]) -> Vec<u8> {
+    let kids: Vec<String> = (0..sizes.len()).map(|i| format!("{} 0 R", 3 + i)).collect();
+    let mut pdf = pdfcraft_testkit::Pdf::new().obj("<< /Type /Catalog /Pages 2 0 R >>").obj(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        sizes.len()
+    ));
+    for &(w, h) in sizes {
+        pdf = pdf.obj(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] >>"));
+    }
+    pdf.build()
+}
+
+/// `sizes` printed as pictures in `order`, through the same `rasterize` the print path calls.
+fn rasterized(sizes: &[(f64, f64)], order: &[usize], raster: pdfcraft_print::Raster, content: pdfcraft_print::Content) -> Result<Vec<u8>, String> {
+    let mut s = Session::new();
+    let id = s.open("sizes.pdf", None, Arc::new(sized_pages(sizes)), None).unwrap();
+    crate::print_raster::rasterize(s.get(id).unwrap(), order, &raster, content)
+}
+
+/// Each picture page is its source page's size, within 1 %: the renderer rounds up to whole
+/// device pixels, so a page can be up to 1/scale pt larger (in these fixtures the excess stays
+/// under 0.7 pt), never a multiple.
+fn assert_picture_sizes(pictures: Vec<u8>, want: &[(f64, f64)]) {
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let got: Vec<(f64, f64)> = pdfcraft_model::pages(&doc).iter().map(|p| p.display_size(&doc)).collect();
+    assert_eq!(got.len(), want.len(), "{got:?}");
+    for (i, (&(gw, gh), &(w, h))) in got.iter().zip(want).enumerate() {
+        assert!((gw - w).abs() <= w * 0.01 && (gh - h).abs() <= h * 0.01, "page {}: {w}x{h} printed {gw}x{gh}", i + 1);
+    }
+}
+
+/// #10195: one page too large for the renderer must not enlarge the others. At 600 dpi the
+/// 2880x720 banner is capped at 8192 px wide (204.8 dpi); the 200x200 square is not capped,
+/// but it prints 200x200, not about 586x586 as it did when it was rendered at 600 dpi and
+/// placed at the banner's resolution.
+#[test]
+fn print_as_image_keeps_each_pages_size_when_one_page_is_too_large() {
+    let sizes = [(2880.0, 720.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// The shared scale is the lowest over all pages, whichever page comes first: a fix that
+/// lowers it as it renders would leave the pages before the oversized one enlarged.
+#[test]
+fn print_as_image_sizes_do_not_depend_on_page_order() {
+    let sizes = [(200.0, 200.0), (1000.0, 100.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    for order in [[0, 1], [1, 0]] {
+        let pictures = rasterized(&sizes, &order, raster.clone(), pdfcraft_print::Content::Document).unwrap();
+        let want: Vec<(f64, f64)> = order.iter().map(|&i| sizes[i]).collect();
+        assert_picture_sizes(pictures, &want);
+    }
+}
+
+/// 14400 pt is the largest page `pdfcraft_create` writes (it clamps larger ones, and refuses
+/// a dpi below 1): at 72 dpi the banner is capped at 8192 px wide (8192/14400 scale, 40.96
+/// dpi), and the 200x200 square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_for_a_page_at_the_largest_side() {
+    let sizes = [(14_400.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 72.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
+}
+
+/// A page index past the end is refused by the scale pass before any page is rendered. The
+/// first page is one the renderer rejects (a 0.4 pt box), so the old render-as-you-go code
+/// failed on it first with the renderer's message; this asserts the missing index instead.
+#[test]
+fn print_as_image_refuses_a_missing_page() {
+    // One page, so index 1 is past the end: pre-fix the renderer rejects page 1 first,
+    // post-fix the scale pass refuses index 1 before rendering anything.
+    let err = rasterized(&[(0.4, 0.4)], &[0, 1], pdfcraft_print::Raster::default(), pdfcraft_print::Content::Document).unwrap_err();
+    assert_eq!(err, "page 2 does not exist");
+}
+
+/// When every page fits, the shared scale is the requested one: no page is rendered below
+/// the chosen dpi. Each picture XObject's pixel size is checked against its page at 600 dpi
+/// (one image is added per page, in page order).
+#[test]
+fn print_as_image_keeps_the_requested_dpi_when_every_page_fits() {
+    let sizes = [(200.0, 100.0), (100.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 600.0, ..Default::default() };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    let doc = pdfcraft_cos::Document::open(Arc::new(pictures)).unwrap();
+    let pixels: Vec<(i64, i64)> = doc
+        .scan_objects()
+        .filter_map(|(_, o)| match &*o {
+            pdfcraft_cos::Object::Stream(st) if st.dict.name(b"Subtype") == Some(b"Image") => Some((st.dict.int(b"Width")?, st.dict.int(b"Height")?)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pixels.len(), sizes.len(), "{pixels:?}");
+    for (&(pw, ph), &(w, h)) in pixels.iter().zip(&sizes) {
+        let want = (w * 600.0 / 72.0, h * 600.0 / 72.0);
+        assert!(
+            (pw as f64 - want.0).abs() <= want.0 * 0.01 && (ph as f64 - want.1).abs() <= want.1 * 0.01,
+            "{w}x{h} pt: {pw}x{ph} px, want {want:?}"
+        );
+    }
+}
+
+/// A low-resolution print - 150 dpi is the most a print-permission-limited file may use - in
+/// grey and black only: the paper and colour steps change pixels, never page sizes. The
+/// 6000x100 banner is capped at 8192 px wide (98.3 dpi); the square must still print 200x200.
+#[test]
+fn print_as_image_keeps_sizes_in_monochrome_at_low_resolution() {
+    let sizes = [(6000.0, 100.0), (200.0, 200.0)];
+    let raster = pdfcraft_print::Raster { dpi: 150.0, grayscale: true, black_only: true, colour: None };
+    let pictures = rasterized(&sizes, &[0, 1], raster, pdfcraft_print::Content::Document).unwrap();
+    assert_picture_sizes(pictures, &sizes);
 }
 
 /// Print colours as black: the printed pictures are pure black and white. Colour and light grey
