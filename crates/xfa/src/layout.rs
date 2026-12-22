@@ -71,6 +71,10 @@ const MAX_DATA_IMAGE: usize = 32 << 20;
 /// own copy, so a large picture in repeating subforms would otherwise multiply into gigabytes
 /// (a failed allocation aborts the app); a real form's logos and photos stay far below.
 const MAX_IMAGE_BYTES: usize = 256 << 20;
+
+/// Bytes of tooltip, value, default and name text the widgets of one layout may carry in all: each
+/// widget holds its own copy of a field's text, so many widgets of one long tooltip multiply it.
+const MAX_WIDGET_TEXT_BYTES: usize = 256 << 20;
 /// Placeholder for the page count in text laid out before the count is known.
 const PAGE_COUNT_MARK: char = '\u{E000}';
 
@@ -205,6 +209,8 @@ struct Layouter<'t> {
     items: usize,
     /// Picture bytes laid out so far (see [`MAX_IMAGE_BYTES`]).
     image_bytes: usize,
+    /// Text carried by the widgets laid out so far (see [`MAX_WIDGET_TEXT_BYTES`]).
+    text_bytes: usize,
     /// Container sizes by (address of the subform or area in the template, available width,
     /// depth), with the inherited font and paragraph they were measured with.
     measured: RefCell<HashMap<MeasureKey, Measured>>,
@@ -307,6 +313,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         fields: 0,
         items: 0,
         image_bytes: 0,
+        text_bytes: 0,
         measured: RefCell::new(HashMap::new()),
         measures: Cell::new(0),
         drawn_chars: Cell::new(0),

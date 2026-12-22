@@ -1,7 +1,7 @@
 use super::common::{WidgetRest, clamp_opt, divide, flows_as_subform, is_row, moved, solid_extent, split_line, split_widget, widget_box};
 use super::items::Item;
 use super::{
-    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
+    Ctx, Frame, Layout, Layouter, MAX_DEPTH, MAX_INSTANCES, MAX_ITEMS, MAX_MEASURES, Node, Rect, SomIndices, Splitting, Subform, XfaError, data_path,
     subform_instances,
 };
 
@@ -199,6 +199,7 @@ impl Layouter<'_> {
             };
             let mut here = Vec::new();
             let mut below = Vec::new();
+            let before = rest.len();
             // The rest of the split widget's box: a piece down to this break, closed on every
             // side, and what is left of it goes on.
             if let Some((r, border)) = widget_rest.take() {
@@ -238,6 +239,13 @@ impl Layouter<'_> {
                     }
                     (None, None) => {}
                 }
+            }
+            // Dividing an item adds one, and a widget's box adds its pieces: what a pass adds counts
+            // toward the item limit, as the items laid out directly do, so a block split across
+            // many content areas cannot grow past it unseen.
+            self.items = self.items.saturating_add((here.len() + below.len()).saturating_sub(before));
+            if self.items > MAX_ITEMS {
+                return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
             }
             // The piece of the field being split on this page, where its border goes.
             if let Some(f) = field {

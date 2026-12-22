@@ -121,6 +121,14 @@ impl Layouter<'_> {
         if self.items > MAX_ITEMS {
             return Err(XfaError::TooLarge("the form has too many objects to lay out".into()));
         }
+        if let Item::Widget(w) = &item {
+            let text = [&w.tooltip, &w.value, &w.default, &w.display_date].iter().map(|t| t.as_ref().map_or(0, String::len)).sum::<usize>();
+            let bytes = text.saturating_add(w.name.len()).saturating_add(w.som.len()).saturating_add(w.items.iter().map(String::len).sum::<usize>());
+            self.text_bytes = self.text_bytes.saturating_add(bytes);
+            if self.text_bytes > super::MAX_WIDGET_TEXT_BYTES {
+                return Err(XfaError::TooLarge("the form's fields hold too much text together to lay out".into()));
+            }
+        }
         let views = self.views;
         let item = match item {
             Item::Widget(mut w) => {
