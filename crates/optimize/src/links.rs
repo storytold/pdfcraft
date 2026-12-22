@@ -65,12 +65,24 @@ fn tree_entries(doc: &Document, node: &Object) -> Vec<(Vec<u8>, Object)> {
 }
 
 /// The destination of a link, bookmark or action dictionary: `/Dest`, or a GoTo's `/D`.
-fn destination(doc: &Document, d: &Dict) -> Option<Object> {
+///
+/// Shared, not copied: a bookmark or link naming a large destination object costs a reference.
+fn destination(doc: &Document, d: &Dict) -> Option<Arc<Object>> {
     if let Some(dest) = d.get(b"Dest") {
-        return Some(doc.resolve(dest).as_ref().clone());
+        return Some(doc.resolve(dest));
     }
-    let a = d.get(b"A").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned())?;
-    (a.name(b"S") == Some(b"GoTo")).then(|| a.get(b"D").map(|x| doc.resolve(x).as_ref().clone())).flatten()
+    let a = d.get(b"A").map(|a| doc.resolve(a))?;
+    let a = a.as_dict()?;
+    (a.name(b"S") == Some(b"GoTo")).then(|| a.get(b"D").map(|x| doc.resolve(x))).flatten()
+}
+
+/// [`dest_name`] without a copy.
+fn dest_name_ref(o: &Object) -> Option<&[u8]> {
+    match o {
+        Object::String(s) => Some(&s.bytes[..]),
+        Object::Name(n) => Some(&n[..]),
+        _ => None,
+    }
 }
 
 /// The name a destination refers to, if it is a named one.
@@ -82,26 +94,22 @@ fn dest_name(o: &Object) -> Option<Vec<u8>> {
     }
 }
 
-/// The `[page /Fit …]` array of an explicit destination (an array or a `<< /D […] >>` dictionary).
-fn explicit_array(doc: &Document, o: &Object) -> Option<Vec<Object>> {
-    match doc.resolve(o).as_ref() {
-        Object::Array(a) => Some(a.clone()),
-        Object::Dict(d) => d.get(b"D").and_then(|x| doc.resolve(x).as_array().cloned()),
-        _ => None,
-    }
-}
-
 /// Whether an explicit destination targets one of the document's pages.
 fn valid_explicit(doc: &Document, o: &Object, pages: &HashSet<ObjRef>, count: usize) -> bool {
-    explicit_array(doc, o).is_some_and(|a| match a.first() {
+    let check = |a: &[Object]| match a.first() {
         Some(Object::Ref(r)) => pages.contains(r),
         Some(Object::Int(i)) => usize::try_from(*i).is_ok_and(|i| i < count),
         _ => false,
-    })
+    };
+    match doc.resolve(o).as_ref() {
+        Object::Array(a) => check(a),
+        Object::Dict(d) => d.get(b"D").is_some_and(|x| doc.resolve(x).as_array().is_some_and(|a| check(a))),
+        _ => false,
+    }
 }
 
 fn valid(doc: &Document, o: &Object, pages: &HashSet<ObjRef>, count: usize, names: &HashSet<Vec<u8>>) -> bool {
-    valid_explicit(doc, o, pages, count) || dest_name(o).is_some_and(|n| names.contains(&n))
+    valid_explicit(doc, o, pages, count) || dest_name_ref(o).is_some_and(|n| names.contains(n))
 }
 
 /// Remove links whose destination is missing, and clear the destination of such bookmarks
@@ -110,8 +118,16 @@ pub(crate) fn remove_invalid(doc: &mut Document, pages: &[ObjRef]) -> Result<(us
     let set: HashSet<ObjRef> = pages.iter().copied().collect();
     let names = named_dests(doc, &set, pages.len());
     let mut links = 0;
+    // An `/Annots` array shared by reference between pages is filtered once, in place.
+    let mut done: HashSet<ObjRef> = HashSet::new();
     for p in pages {
         let Some(pd) = doc.get(*p).as_dict().cloned() else { continue };
+        let shared = pd.get(b"Annots").and_then(Object::as_ref);
+        if let Some(r) = shared
+            && !done.insert(r)
+        {
+            continue;
+        }
         let Some(annots) = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) else { continue };
         let keep: Vec<Object> = annots
             .iter()
@@ -126,7 +142,10 @@ pub(crate) fn remove_invalid(doc: &mut Document, pages: &[ObjRef]) -> Result<(us
             .collect();
         if keep.len() != annots.len() {
             links += annots.len() - keep.len();
-            doc.update_dict(*p, |d| d.set(b"Annots".to_vec(), Object::Array(keep)))?;
+            match shared {
+                Some(r) => doc.set(r, Object::Array(keep)),
+                None => doc.update_dict(*p, |d| d.set(b"Annots".to_vec(), Object::Array(keep)))?,
+            }
         }
     }
     // Bookmarks, depth-first.

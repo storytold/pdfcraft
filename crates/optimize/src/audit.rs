@@ -192,9 +192,16 @@ impl Audit<'_> {
     }
 }
 
-/// A page's annotations.
-fn annotations(doc: &Document, page: &Dict) -> Vec<Object> {
-    page.get(b"Annots").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default()
+/// A page's annotations, except those a page before it (the same `seen`) already listed: pages
+/// sharing one `/Annots` array, or one annotation, are not walked again for each of them.
+fn annotations(doc: &Document, page: &Dict, seen: &mut HashSet<ObjRef>) -> Vec<Object> {
+    if let Some(array) = page.get(b"Annots").and_then(Object::as_ref)
+        && !seen.insert(array)
+    {
+        return Vec::new();
+    }
+    let all = page.get(b"Annots").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default();
+    all.into_iter().filter(|x| x.as_ref().is_none_or(|r| seen.insert(r))).collect()
 }
 
 /// Form fields' widgets belong to the form; every other annotation is a comment.
@@ -240,16 +247,18 @@ pub fn audit_space(doc: &Document, file_len: u64) -> Vec<SpaceUse> {
     }
     let form = a.resolve_dict(cat.get(b"AcroForm"));
     a.resources_of(form.get(b"DR"), 0);
+    let mut seen = HashSet::new();
     for p in &pages {
-        for x in annotations(doc, &p.dict) {
+        for x in annotations(doc, &p.dict, &mut seen) {
             a.appearance_resources(&x);
         }
     }
     if let Some(s) = cat.get(b"StructTreeRoot") {
         // Structure elements point at pages and annotations; those stay out (claim skips pages,
         // and annotations are claimed first).
+        let mut seen = HashSet::new();
         for p in &pages {
-            for x in annotations(doc, &p.dict) {
+            for x in annotations(doc, &p.dict, &mut seen) {
                 a.claim(&x, annotation_category(doc, &x));
             }
         }
@@ -258,8 +267,9 @@ pub fn audit_space(doc: &Document, file_len: u64) -> Vec<SpaceUse> {
     if let Some(f) = cat.get(b"AcroForm") {
         a.claim(f, SpaceCategory::Forms);
     }
+    let mut seen = HashSet::new();
     for p in &pages {
-        for x in annotations(doc, &p.dict) {
+        for x in annotations(doc, &p.dict, &mut seen) {
             a.claim(&x, annotation_category(doc, &x));
         }
         if let Some(c) = p.dict.get(b"Contents") {

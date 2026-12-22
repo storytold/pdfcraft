@@ -51,6 +51,9 @@ pub(crate) fn content_bytes(doc: &Document, contents: &Object, budget: &mut Deco
     Some(Pieces::join(&pieces).data().to_vec())
 }
 
+/// Most `q` saves one content stream holds open that the walk tracks a matrix for.
+const MAX_SAVES: usize = 256;
+
 /// Forms nested deeper than this aren't followed.
 const MAX_FORM_DEPTH: usize = 12;
 /// Walks of a form already walked once (other scale or caller) before the measurement gives up.
@@ -69,6 +72,9 @@ struct Walk<'a> {
     /// Forms walked at least once.
     seen: HashSet<ObjRef>,
     rewalks: usize,
+    /// Shared `/XObject` dictionaries whose entries were recorded, by object number and whether
+    /// default colour spaces were in force.
+    listed: HashSet<(u32, bool)>,
     /// Decoded bytes left for the page being walked.
     budget: DecodeBudget,
     /// False once a use may have been missed (depth or work limit).
@@ -108,7 +114,9 @@ impl Walk<'_> {
     fn content(&mut self, data: &[u8], resources: &Dict, holder: ObjRef, ctm: Matrix, defaults: bool) {
         let doc = self.doc;
         let defaults = defaults || remaps_device_spaces(doc, resources);
-        let xobjects = resources.get(b"XObject").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+        let held = resources.get(b"XObject").map(|x| doc.resolve(x));
+        let empty = Dict::new();
+        let xobjects = held.as_deref().and_then(Object::as_dict).unwrap_or(&empty);
         let xholder = match resources.get(b"XObject").and_then(Object::as_ref) {
             Some(x) => {
                 self.read.entries.insert((x.num, holder.num, Entry::XObject));
@@ -117,8 +125,13 @@ impl Walk<'_> {
             None => holder,
         };
         // Every entry counts as read, drawn here or not: content using these resources (a Type3
-        // glyph without its own, say) draws it under the same defaults.
-        for (name, v) in xobjects.iter() {
+        // glyph without its own, say) draws it under the same defaults. A shared dictionary is
+        // listed once for each setting of `defaults`, not once per stream that uses it.
+        let listed = match resources.get(b"XObject").and_then(Object::as_ref) {
+            Some(x) => self.listed.insert((x.num, defaults)),
+            None => true,
+        };
+        for (name, v) in xobjects.iter().filter(|_| listed) {
             if let Some(r) = v.as_ref() {
                 self.read.entries.insert((r.num, xholder.num, Entry::Name(name.to_vec())));
                 if defaults {
@@ -127,10 +140,15 @@ impl Walk<'_> {
             }
         }
         let mut stack = vec![ctm];
-        for op in pdfcraft_content::parse(data).ops {
+        // Saves past the cap keep the matrix they started from and are matched with their `Q`.
+        let mut over = 0usize;
+        // An operator at a time: dense content parsed whole holds about 80 bytes for each byte.
+        for op in pdfcraft_content::ops(data) {
             let top = stack.last().copied().unwrap_or(ctm);
             match op.op.as_slice() {
+                b"q" if stack.len() >= MAX_SAVES => over = over.saturating_add(1),
                 b"q" => stack.push(top),
+                b"Q" if over > 0 => over -= 1,
                 b"Q" if stack.len() > 1 => {
                     stack.pop();
                 }
@@ -230,8 +248,11 @@ impl Walk<'_> {
         let doc = self.doc;
         let m = s.dict.get(b"Matrix").map(|m| doc.resolve(m)).and_then(|m| m.as_array().map(|a| Matrix::from_operands(a))).flatten();
         let inner = m.unwrap_or(Matrix([1.0, 0.0, 0.0, 1.0, 0.0, 0.0])).then(&ctm);
-        let own = s.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
         // A form without resources uses its caller's, so the same form can draw other images.
+        // Whether it has its own is decided before the dictionary is copied, so a form drawn
+        // again at the same scale costs no copy.
+        let own = s.dict.get(b"Resources").map(|r| doc.resolve(r));
+        let own = own.as_deref().filter(|r| r.as_dict().is_some());
         if own.is_some() {
             let [a, b, c, d, ..] = inner.0;
             if !self.walked.insert((r, [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()], defaults)) {
@@ -254,7 +275,7 @@ impl Walk<'_> {
             return;
         };
         self.path.push(r);
-        match &own {
+        match own.and_then(Object::as_dict) {
             Some(own) => {
                 let own_holder = match s.dict.get(b"Resources").and_then(Object::as_ref) {
                     Some(res) => {
@@ -326,6 +347,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn 
         walked: HashSet::new(),
         seen: HashSet::new(),
         rewalks: 0,
+        listed: HashSet::new(),
         budget: DecodeBudget::page(),
         complete: true,
         out: HashMap::new(),
