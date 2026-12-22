@@ -311,7 +311,7 @@ fn printd_names() -> Names {
 }
 
 /// `util.printd(cFormat, oDate)`: yyyy yy mmmm mmm mm m dddd ddd dd d HH H hh h MM M ss s tt,
-/// and the numeric formats 0 (D:yyyymmddHHMMss), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
+/// and the numeric formats 0 (PDF date with zone), 1 (yyyy.mm.dd HH:MM:ss) and 2 (m/d/yy h:MM:ss tt).
 pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let f = arg(args, 0);
     let fmt = if f.is_number() {
@@ -330,7 +330,7 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         let func = func.as_callable().ok_or_else(|| error("util.printd needs a Date"))?;
         let v = func.call(&d, &[], ctx)?.to_number(ctx)?;
         // Scripts can override Date methods. Check the month before casting and adding one.
-        if !v.is_finite() || (m == "getMonth" && (v.fract() != 0.0 || !(0.0..12.0).contains(&v))) {
+        if !v.is_finite() || (m == "getTimezoneOffset" && v.abs() >= 1440.0) || (m == "getMonth" && (v.fract() != 0.0 || !(0.0..12.0).contains(&v))) {
             return Err(error("invalid date"));
         }
         Ok(v as i64)
@@ -397,6 +397,19 @@ pub(crate) fn printd(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
             }
         }
         i += run;
+    }
+    if f.as_number() == Some(0.0) {
+        // JavaScript counts minutes west of UTC. PDF offsets count minutes east.
+        // Historical zones can include seconds. The conversion in part truncates toward
+        // zero to the whole minutes that PDF dates can represent.
+        let west = part("getTimezoneOffset")?;
+        if west == 0 {
+            out.push('Z');
+        } else {
+            let sign = if west < 0 { '+' } else { '-' };
+            let minutes = west.unsigned_abs();
+            out.push_str(&format!("{sign}{:02}'{:02}'", minutes / 60, minutes % 60));
+        }
     }
     Ok(s(&out))
 }

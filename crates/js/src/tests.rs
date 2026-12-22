@@ -614,6 +614,28 @@ fn printd_rejects_invalid_months_without_panicking() {
     assert_eq!(o.result.as_deref(), Some("5|12"));
 }
 
+/// The numeric PDF format includes the time zone of the supplied date (#8708).
+#[test]
+fn printd_pdf_format_preserves_timezone_offsets() {
+    let o = go(
+        "var d=new Date(2024,0,2,3,4,5); var out=[];
+        for (var offset of [-330,210,-9.35,296.033333,0]) {
+            d.getTimezoneOffset=function(){return offset};
+            out.push(util.printd(0,d));
+        }
+        d.getTimezoneOffset=function(){throw 1};
+        out.push(util.printd('D:yyyymmddHHMMss',d)); out.join('|')",
+        &Event::doc("Open"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(
+        o.result.as_deref(),
+        Some("D:20240102030405+05'30'|D:20240102030405-03'30'|D:20240102030405+00'09'|D:20240102030405-04'56'|D:20240102030405Z|D:20240102030405")
+    );
+    let bad = go("var d=new Date(); d.getTimezoneOffset=function(){return 1440}; util.printd(0,d)", &Event::doc("Open"));
+    assert!(bad.error.as_deref().is_some_and(|e| e.contains("invalid date")));
+}
+
 #[test]
 fn printd_reads_a_long_literal_run_in_linear_work() {
     crate::PRINTD_SCANNED.store(0, std::sync::atomic::Ordering::Relaxed);
